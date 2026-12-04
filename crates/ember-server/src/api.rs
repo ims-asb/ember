@@ -2038,6 +2038,7 @@ mod tests {
                 chars: 30,
                 words: 6,
                 generic: false,
+                sim: None,
             })
         };
         let events = vec![

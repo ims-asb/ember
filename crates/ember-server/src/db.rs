@@ -125,6 +125,19 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN last_ts INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    let has_intervals: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'intervals'")?
+        .exists([])?;
+    if !has_intervals {
+        // The wall-clock time each receipt's credit covers, as JSON `[[start,end],...]`,
+        // so the same real time is counted once across receipts and projects.
+        // `verified_intervals` is the part that counts as verified. It is NULL for
+        // receipts submitted before this existed.
+        conn.execute_batch(
+            "ALTER TABLE submissions ADD COLUMN intervals TEXT;
+             ALTER TABLE submissions ADD COLUMN verified_intervals TEXT;",
+        )?;
+    }
     let has_last_sync: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'last_sync_at'")?
         .exists([])?;
@@ -348,6 +361,41 @@ pub struct NewSubmission<'a> {
     /// First and last event time of the project in this receipt.
     pub first_ts: i64,
     pub last_ts: i64,
+    /// The stretches of the clock the receipt's credit covers, and the part of
+    /// them that counts as verified (after leaving out time an earlier receipt
+    /// already has).
+    pub intervals: &'a [(i64, i64)],
+    pub verified_intervals: &'a [(i64, i64)],
+}
+
+fn intervals_json(v: &[(i64, i64)]) -> String {
+    serde_json::to_string(v).expect("pairs of numbers serialize")
+}
+
+fn parse_intervals(text: Option<String>) -> Option<Vec<(i64, i64)>> {
+    serde_json::from_str(&text?).ok()
+}
+
+/// The verified stretches of every earlier submission from this user, with
+/// each one's project, oldest first. Receipts from before intervals were kept
+/// are not included.
+pub fn verified_intervals(
+    conn: &Connection,
+    user: i64,
+) -> rusqlite::Result<Vec<(String, Vec<(i64, i64)>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, verified_intervals FROM submissions
+         WHERE user_id = ?1 AND verified_intervals IS NOT NULL ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (project, text) = row?;
+        out.push((project, parse_intervals(text).unwrap_or_default()));
+    }
+    Ok(out)
 }
 
 /// Earlier submissions from this user (any project) whose event times overlap
@@ -371,8 +419,9 @@ pub fn overlapping(
 pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review,
-                                  win_from, win_to, verified_secs, first_ts, last_ts)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                  win_from, win_to, verified_secs, first_ts, last_ts,
+                                  intervals, verified_intervals)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             s.id,
             s.user,
@@ -385,7 +434,9 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
             s.to,
             s.verified_secs,
             s.first_ts,
-            s.last_ts
+            s.last_ts,
+            intervals_json(s.intervals),
+            intervals_json(s.verified_intervals)
         ],
     )?;
     Ok(())
@@ -530,9 +581,10 @@ pub fn credited_on(
     Ok(total)
 }
 
-/// Time backed by clean receipts. Overlapping receipts for the same project
-/// count once: a later receipt whose window overlaps one already counted is
-/// skipped.
+/// Time backed by clean receipts: the size of the union of the verified
+/// stretches of the clock across all of this user's receipts and projects, so
+/// the same real hour counts once however many receipts or project names it
+/// was claimed under.
 pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     verified_secs_in(conn, user, &[], 0, i64::MAX)
 }
@@ -544,6 +596,10 @@ pub fn project_verified_secs(conn: &Connection, user: i64, project: &str) -> rus
 
 /// Like `verified_secs`, but only receipts whose whole window lies inside
 /// `from..=to` (unix seconds) and, when `projects` isn't empty, only those projects.
+///
+/// Receipts from before intervals were kept have no clock stretches. They are
+/// added by their stored seconds, and a later one for the same project whose
+/// window overlaps one already counted is skipped.
 pub fn verified_secs_in(
     conn: &Connection,
     user: i64,
@@ -552,7 +608,7 @@ pub fn verified_secs_in(
     to: i64,
 ) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
-        "SELECT project, win_from, win_to, verified_secs FROM submissions
+        "SELECT project, win_from, win_to, verified_secs, verified_intervals FROM submissions
          WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map(params![user], |r| {
@@ -561,27 +617,35 @@ pub fn verified_secs_in(
             r.get::<_, i64>(1)?,
             r.get::<_, i64>(2)?,
             r.get::<_, i64>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
+    let mut stretches: Vec<(i64, i64)> = Vec::new();
     let mut counted: Vec<(String, i64, i64)> = Vec::new();
-    let mut total = 0;
+    let mut legacy_total = 0;
     for row in rows {
-        let (project, win_from, win_to, secs) = row?;
+        let (project, win_from, win_to, secs, text) = row?;
         if win_from < from || win_to > to {
             continue;
         }
         if !projects.is_empty() && !projects.contains(&project) {
             continue;
         }
-        let overlaps = counted
-            .iter()
-            .any(|(p, f, t)| *p == project && win_from <= *t && *f <= win_to);
-        if !overlaps {
-            total += secs;
-            counted.push((project, win_from, win_to));
+        match parse_intervals(text) {
+            Some(v) => stretches.extend(v),
+            None => {
+                let overlaps = counted
+                    .iter()
+                    .any(|(p, f, t)| *p == project && win_from <= *t && *f <= win_to);
+                if !overlaps {
+                    legacy_total += secs;
+                    counted.push((project, win_from, win_to));
+                }
+            }
         }
     }
-    Ok(total)
+    let union = ember_core::intervals::merge(stretches);
+    Ok(legacy_total + ember_core::intervals::total(&union))
 }
 
 /// Whether this user hid the project's name on public pages. Other routes

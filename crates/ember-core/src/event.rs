@@ -71,12 +71,20 @@ impl EventKind {
 pub struct PromptStats {
     pub chars: u32,
     pub words: u32,
-    /// True for low-effort prompts like "continue" or "fix it".
+    /// True for short prompts with nothing specific in them, like "continue"
+    /// or "make it better" (see [`is_generic`]).
     pub generic: bool,
+    /// A salted SimHash of the prompt's words, so a reviewer can see repeats
+    /// and near-duplicates without any text. The salt never leaves the
+    /// machine, so these only compare within one ledger. Older events and
+    /// events from tools that can't make one have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim: Option<u64>,
 }
 
 impl PromptStats {
-    /// Build stats from prompt text. The caller should drop the text afterwards.
+    /// Build stats from prompt text, without a SimHash. The caller should drop
+    /// the text afterwards.
     pub fn from_text(text: &str) -> Self {
         let trimmed = text.trim();
         let mut words = trimmed.split_whitespace().count() as u32;
@@ -89,43 +97,88 @@ impl PromptStats {
         PromptStats {
             chars,
             words,
-            generic: is_generic(trimmed),
+            generic: is_generic(trimmed, words),
+            sim: None,
+        }
+    }
+
+    /// The same, with a SimHash made using the ledger's local `salt`.
+    pub fn from_text_salted(text: &str, salt: &[u8]) -> Self {
+        PromptStats {
+            sim: simhash(text, salt),
+            ..Self::from_text(text)
         }
     }
 }
 
-const GENERIC_PROMPTS: &[&str] = &[
-    "continue",
-    "go on",
-    "keep going",
-    "go",
-    "next",
-    "yes",
-    "y",
-    "ok",
-    "okay",
-    "do it",
-    "fix it",
-    "fix",
-    "try again",
-    "again",
-    "retry",
-    "it doesnt work",
-    "it doesn't work",
-    "still broken",
-    "same error",
-    "proceed",
-    "k",
-];
-
-fn is_generic(text: &str) -> bool {
-    let normalized: String = text
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'')
+/// A prompt is generic when it has 4 words or fewer and nothing in it names a
+/// specific thing: no path, `snake_case`, `camelCase`, dotted name, digit or
+/// backtick. "continue", "fix it" and "make it better" are generic;
+/// "rename load_game" and "bump to v2" are not. `words` is the (padding-proof)
+/// word count. Repeating a word, or adding one-letter filler, doesn't make a
+/// prompt longer: only distinct words of two letters or more count.
+fn is_generic(text: &str, words: u32) -> bool {
+    let lower = text.to_lowercase();
+    let distinct: std::collections::BTreeSet<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
         .collect();
-    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
-    normalized.chars().count() < 4 || GENERIC_PROMPTS.contains(&normalized.as_str())
+    let words = words.min(distinct.len() as u32);
+    words <= 4 && !text.split_whitespace().any(identifier_like)
+}
+
+fn identifier_like(token: &str) -> bool {
+    if token.contains(['/', '\\', '`', '_']) || token.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // A dot with a letter or digit on both sides ("main.rs"), not a full stop.
+    let chars: Vec<char> = token.chars().collect();
+    let dotted = chars
+        .windows(3)
+        .any(|w| w[1] == '.' && w[0].is_alphanumeric() && w[2].is_alphanumeric());
+    // A capital after a lowercase letter ("loadGame").
+    let camel = chars
+        .windows(2)
+        .any(|w| w[0].is_lowercase() && w[1].is_uppercase());
+    dotted || camel
+}
+
+/// 64-bit SimHash of a prompt's words, mixed with `salt`. Each distinct word
+/// votes for the bits of its salted hash; the result keeps the winning bits.
+/// Prompts that share most of their words differ in few bits. `None` when the
+/// text has no words.
+pub fn simhash(text: &str, salt: &[u8]) -> Option<u64> {
+    use sha2::{Digest, Sha256};
+    let lower = text.to_lowercase();
+    let words: std::collections::BTreeSet<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    let mut votes = [0i32; 64];
+    for w in &words {
+        let mut h = Sha256::new();
+        h.update(salt);
+        h.update(w.as_bytes());
+        let d = h.finalize();
+        let bits = u64::from_le_bytes(d[..8].try_into().expect("8 bytes"));
+        for (i, v) in votes.iter_mut().enumerate() {
+            *v += if bits >> i & 1 == 1 { 1 } else { -1 };
+        }
+    }
+    Some(
+        votes
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (i, v)| if *v > 0 { acc | 1 << i } else { acc }),
+    )
+}
+
+/// Bits that differ between two SimHashes.
+pub fn hamming(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
 }
 
 #[cfg(test)]
@@ -138,6 +191,109 @@ mod tests {
         assert!(PromptStats::from_text("  Fix it!! ").generic);
         assert!(PromptStats::from_text("ok").generic);
         assert!(!PromptStats::from_text("the jump feels floaty, lower gravity to 18").generic);
+    }
+
+    #[test]
+    fn paraphrases_of_continue_are_generic_too() {
+        // The old exact phrase list missed all of these (RT-03).
+        for p in [
+            "please carry on",
+            "keep at it now",
+            "make it better",
+            "do the next one",
+            "go ahead and finish",
+            "Looks good, proceed!",
+            "",
+            "   ",
+        ] {
+            assert!(PromptStats::from_text(p).generic, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn five_words_or_naming_something_is_not_generic() {
+        assert!(!PromptStats::from_text("make the button a lot bluer").generic);
+        for p in [
+            "rename load_game",
+            "fix loadGame",
+            "open src/main",
+            "edit C:\\game",
+            "fix main.rs",
+            "bump to v2",
+            "run `make`",
+            "line 40",
+        ] {
+            assert!(!PromptStats::from_text(p).generic, "{p:?}");
+        }
+        // A full stop at the end of a sentence is not a dotted name.
+        assert!(PromptStats::from_text("fix it.").generic);
+        assert!(PromptStats::from_text("ok.thanks").generic == false);
+    }
+
+    #[test]
+    fn padding_cannot_hide_a_generic_prompt() {
+        let padded = vec!["a"; 20].join(" ");
+        assert!(PromptStats::from_text(&padded).generic);
+        // One-letter filler and repeated words don't add length.
+        assert!(PromptStats::from_text("continue a b c d e f").generic);
+        assert!(PromptStats::from_text(&vec!["continue"; 12].join(" ")).generic);
+        // Five different real words are not generic.
+        assert!(!PromptStats::from_text("please make the footer sticky").generic);
+    }
+
+    #[test]
+    fn simhash_is_salted_and_ignores_case_and_punctuation() {
+        let text = "Please add a jump animation to the player sprite, and make it smooth.";
+        let a = simhash(text, b"salt-one").unwrap();
+        let b = simhash(
+            "please ADD a jump animation to the player sprite and make it smooth",
+            b"salt-one",
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        let other_salt = simhash(text, b"salt-two").unwrap();
+        assert!(
+            hamming(a, other_salt) > 3,
+            "a different salt gives unrelated hashes"
+        );
+        assert_eq!(simhash("  ... ", b"s"), None);
+    }
+
+    #[test]
+    fn near_duplicates_are_close_and_different_prompts_are_not() {
+        let salt = b"s";
+        let base = "add a jump animation to the player sprite using the existing sprite sheet, \
+                    keep the frame rate at twelve, make the landing feel heavy, and update the \
+                    tests for the player controller so they cover the new animation states";
+        let tweaked = base.replace("twelve", "ten");
+        let a = simhash(base, salt).unwrap();
+        let b = simhash(&tweaked, salt).unwrap();
+        assert!(hamming(a, b) <= 3, "one word changed: {}", hamming(a, b));
+        let different = simhash("the database migration fails on the second run because the column already exists and the transaction is never rolled back", salt).unwrap();
+        assert!(hamming(a, different) > 3);
+    }
+
+    #[test]
+    fn the_simhash_is_in_the_event_only_when_there_is_one() {
+        let plain = PromptStats::from_text("add a jump animation please now");
+        assert_eq!(plain.sim, None);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !json.contains("sim"),
+            "old events keep their exact bytes: {json}"
+        );
+        let salted = PromptStats::from_text_salted("add a jump animation please now", b"x");
+        assert!(salted.sim.is_some());
+        assert_eq!(salted.words, plain.words);
+        let back: PromptStats =
+            serde_json::from_str(&serde_json::to_string(&salted).unwrap()).unwrap();
+        assert_eq!(back, salted);
+        // An event written before this field existed still reads.
+        let old: PromptStats =
+            serde_json::from_str(r#"{"chars":9,"words":2,"generic":true}"#).unwrap();
+        assert_eq!(old.sim, None);
+        // No prompt text is in the stats.
+        assert!(!serde_json::to_string(&salted).unwrap().contains("jump"));
     }
 
     #[test]
@@ -189,6 +345,7 @@ mod tests {
                 chars: 10,
                 words: 2,
                 generic: false,
+                sim: Some(u64::MAX),
             }),
         };
         let json = serde_json::to_string(&e).unwrap();

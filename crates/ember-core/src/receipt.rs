@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::credit::{credit, credit_with_tools, ProjectTotals, Rules};
+use crate::credit::{credit, credit_detail, credit_with_tools, ProjectTotals, Rules};
+use crate::intervals;
 use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
@@ -24,7 +25,13 @@ pub struct Commit {
 }
 
 /// The receipt format. Version 2 left the event digest out of redacted entries.
-pub const VERSION: u32 = 2;
+/// Version 3 adds the time and a "person was acting" flag to redacted entries
+/// (so time in other projects is never counted twice). Receipts are made as
+/// version 3; the server still accepts version 2.
+pub const VERSION: u32 = 3;
+
+/// The oldest receipt version the server still accepts.
+pub const MIN_VERSION: u32 = 2;
 
 /// A note signed by the server when it accepted a sync: it saw a log with
 /// `entries` entries ending in `head` at `time` (server clock). Only the server
@@ -153,17 +160,51 @@ fn backwards_entries(r: &Receipt) -> usize {
     count
 }
 
+/// The project's events plus a stand-in event for every time the receipt says
+/// a person acted in another project. The stand-ins earn nothing for this
+/// project; they only stop time being counted twice (rule 9), the same as
+/// when the whole log is at hand.
+fn credit_input(r: &Receipt) -> (Vec<Event>, String) {
+    let mut events = project_events(r);
+    // A project name no real one can have, so the stand-ins stay apart.
+    let other = format!("{}\0other", r.project);
+    for ts in r.entries.iter().filter_map(SegmentEntry::human_time) {
+        if ts >= r.from && ts <= r.to {
+            events.push(Event {
+                ts,
+                project: other.clone(),
+                tool: "other-project".into(),
+                kind: EventKind::HumanEdit,
+            });
+        }
+    }
+    (events, other)
+}
+
 /// Re-run the credit rules on what the receipt shows.
 pub fn recompute(r: &Receipt) -> ProjectTotals {
-    credit(&project_events(r), Rules::default())
+    let (events, _) = credit_input(r);
+    credit(&events, Rules::default())
         .remove(&r.project)
         .unwrap_or_default()
+}
+
+/// The stretches of wall-clock time this receipt's credit covers, merged and
+/// sorted, as half-open `(start, end)` unix seconds. Their total is exactly
+/// the recomputed credit. The server keeps these so the same real time isn't
+/// counted again under another receipt or project name.
+pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
+    let (events, _) = credit_input(r);
+    let mut detail = credit_detail(&events, Rules::default());
+    intervals::merge(detail.intervals.remove(&r.project).unwrap_or_default())
 }
 
 /// Credited seconds per tool, most time first (ties by name). Tools that
 /// earned nothing are left out. The numbers add up to `recompute(r).credited`.
 pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
-    let (_, by_tool) = credit_with_tools(&project_events(r), Rules::default());
+    let (events, _) = credit_input(r);
+    let (_, mut by_tool) = credit_with_tools(&events, Rules::default());
+    by_tool.remove("other-project");
     let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows
@@ -226,8 +267,14 @@ pub fn review(r: &Receipt) -> Review {
     }
     if t.prompts >= 6 && t.generic_prompts * 3 > t.prompts {
         flags.push(format!(
-            "{} of {} prompts were generic (\"continue\", \"fix it\").",
+            "{} of {} prompts were generic (4 words or fewer, naming no file or code, like \"continue\" or \"make it better\").",
             t.generic_prompts, t.prompts
+        ));
+    }
+    let (similar, with_sim) = near_duplicate_prompts(&events);
+    if with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3 {
+        flags.push(format!(
+            "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
     }
     if t.credited >= 3_600 && r.commits.is_empty() {
@@ -257,6 +304,57 @@ pub fn review(r: &Receipt) -> Review {
         flags,
         notes: notes(r),
     }
+}
+
+/// Two prompts whose SimHashes differ in at most this many bits are
+/// near-duplicates.
+const NEAR_BITS: u32 = 3;
+
+/// How many prompts (with a SimHash) a receipt needs before repeats are flagged.
+const MIN_PROMPTS_FOR_REPEATS: usize = 6;
+
+/// Most prompts looked at for repeats, so a huge receipt can't make this slow.
+const MAX_PROMPTS_FOR_REPEATS: usize = 20_000;
+
+/// How many prompts have a near-duplicate among the others, and how many
+/// prompts have a SimHash at all (up to a limit).
+///
+/// Two hashes within 3 bits of each other agree on at least one of four
+/// 16-bit quarters, so only hashes that share a quarter are compared.
+fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
+    use std::collections::HashMap;
+    let sims: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Prompt(p) => p.sim,
+            _ => None,
+        })
+        .take(MAX_PROMPTS_FOR_REPEATS)
+        .collect();
+    let mut similar = vec![false; sims.len()];
+    for quarter in 0..4 {
+        let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, sim) in sims.iter().enumerate() {
+            buckets
+                .entry(sim >> (16 * quarter) & 0xffff)
+                .or_default()
+                .push(i);
+        }
+        for group in buckets.values().filter(|g| g.len() > 1) {
+            for (n, &i) in group.iter().enumerate() {
+                for &j in &group[n + 1..] {
+                    if similar[i] && similar[j] {
+                        continue;
+                    }
+                    if crate::event::hamming(sims[i], sims[j]) <= NEAR_BITS {
+                        similar[i] = true;
+                        similar[j] = true;
+                    }
+                }
+            }
+        }
+    }
+    (similar.iter().filter(|s| **s).count(), sims.len())
 }
 
 /// A day claiming more than this much credit gets a note.
@@ -360,6 +458,7 @@ mod tests {
                 chars: 30,
                 words: 6,
                 generic,
+                sim: None,
             }),
         )
     }
@@ -414,6 +513,163 @@ mod tests {
             tools.iter().map(|t| t.1).sum::<i64>(),
             recompute(&r).credited
         );
+    }
+
+    /// One ledger that alternates between two projects every minute for an hour.
+    fn alternating() -> Vec<Entry> {
+        let mut events = Vec::new();
+        for i in 0..60 {
+            let project = if i % 2 == 0 { "a" } else { "b" };
+            events.push(ev(i * 60, project, EventKind::HumanEdit));
+        }
+        ledger(events)
+    }
+
+    fn strip_hints(r: &mut Receipt) {
+        for e in &mut r.entries {
+            if let SegmentEntry::Full(full) = e {
+                if full.event.project != r.project {
+                    *e = SegmentEntry::redact_bare(full);
+                }
+            }
+        }
+        for e in &mut r.entries {
+            if let SegmentEntry::Redacted { ts, human, .. } = e {
+                *ts = None;
+                *human = None;
+            }
+        }
+    }
+
+    #[test]
+    fn alternating_projects_cannot_each_claim_the_whole_hour() {
+        // RT-07: one hour of wall time, every other minute in each project.
+        let log = alternating();
+        let a = build(&log, "a", 0, 3_600, vec![]);
+        let b = build(&log, "b", 0, 3_600, vec![]);
+        assert_eq!(a.version, VERSION);
+        let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
+        assert!(
+            secs_a + secs_b <= 3_600,
+            "an hour of clock, not two: {secs_a} + {secs_b}"
+        );
+        assert!(secs_a > 1_500 && secs_b > 1_400, "each still earns its own time");
+        assert_eq!(a.claimed_secs, secs_a, "the honest claim matches");
+        // Their credited stretches never overlap.
+        let (ia, ib) = (credited_intervals(&a), credited_intervals(&b));
+        assert_eq!(intervals::overlap(&ia, &ib), 0);
+        assert_eq!(intervals::total(&ia), secs_a);
+    }
+
+    #[test]
+    fn without_the_hints_the_same_log_double_counts_which_is_why_the_server_dedups() {
+        let log = alternating();
+        let mut a = build(&log, "a", 0, 3_600, vec![]);
+        let mut b = build(&log, "b", 0, 3_600, vec![]);
+        strip_hints(&mut a);
+        strip_hints(&mut b);
+        // A version 2 receipt looks like this: it still verifies...
+        assert!(review(&a).chain_ok);
+        let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
+        assert!(secs_a + secs_b > 3_600 + 1_000, "{secs_a} + {secs_b}");
+        // ...but the real time they cover overlaps, and that is what the
+        // server counts once.
+        let (ia, ib) = (credited_intervals(&a), credited_intervals(&b));
+        let overlap = intervals::overlap(&ia, &ib);
+        assert!(overlap > 3_000, "{overlap}");
+        let union = intervals::total(&intervals::merge([ia, ib].concat()));
+        assert!(union <= 3_600, "{union}");
+    }
+
+    #[test]
+    fn redacted_entries_carry_only_a_time_and_a_flag() {
+        let log = alternating();
+        let r = build(&log, "a", 0, 3_600, vec![]);
+        let json = serde_json::to_value(&r).unwrap();
+        let hidden = json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e.get("event").is_none())
+            .unwrap();
+        let mut keys: Vec<&str> = hidden.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["hash", "human", "prev", "seq", "ts"]);
+        assert_eq!(hidden["human"], true);
+        // A version 2 entry (links only) still reads.
+        let old: SegmentEntry =
+            serde_json::from_str(r#"{"seq":1,"prev":"aa","hash":"bb"}"#).unwrap();
+        assert_eq!(old.human_time(), None);
+        assert_eq!(old.seq(), 1);
+    }
+
+    fn salted(ts: i64, text: &str) -> Event {
+        ev(
+            ts,
+            "game",
+            EventKind::Prompt(PromptStats::from_text_salted(text, b"salt")),
+        )
+    }
+
+    #[test]
+    fn the_same_prompt_over_and_over_is_flagged() {
+        // RT-04: events hold counts only, so repeats were invisible.
+        let mut events = Vec::new();
+        for i in 0..12 {
+            events.push(salted(
+                i * 100,
+                "Refactor the whole renderer so that every draw call goes through the new batching queue",
+            ));
+            events.push(ev(i * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let r = build(&ledger(events), "game", 0, 2_000, vec![]);
+        let rev = review(&r);
+        assert!(
+            rev.flags.iter().any(|f| f.contains("near-duplicates")),
+            "{:?}",
+            rev.flags
+        );
+    }
+
+    #[test]
+    fn different_prompts_and_prompts_without_a_hash_are_not_flagged() {
+        let texts = [
+            "add a jump animation to the player sprite using the existing sprite sheet",
+            "the database migration fails on the second run because the column already exists",
+            "write a short readme section that explains how to run the tests locally",
+            "profile the level loader, it spends most of its time parsing the tile json",
+            "replace the hand written vector math with the glam crate throughout the physics code",
+            "why does the camera jitter when the player stands on a moving platform",
+            "turn the score counter into a component and show it in the top right corner",
+        ];
+        let mut events = Vec::new();
+        for (i, t) in texts.iter().enumerate() {
+            events.push(salted(i as i64 * 100, t));
+            events.push(ev(i as i64 * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let rev = review(&build(&ledger(events), "game", 0, 2_000, vec![]));
+        assert!(!rev.flags.iter().any(|f| f.contains("near-duplicates")), "{:?}", rev.flags);
+
+        // Old events have no SimHash: nothing to compare, nothing flagged.
+        let mut events = Vec::new();
+        for i in 0..12 {
+            events.push(prompt(i * 100, "game", false));
+            events.push(ev(i * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let rev = review(&build(&ledger(events), "game", 0, 2_000, vec![]));
+        assert!(!rev.flags.iter().any(|f| f.contains("near-duplicates")));
+    }
+
+    #[test]
+    fn near_duplicates_are_found_without_comparing_everything() {
+        let base = "add a jump animation to the player sprite using the existing sprite sheet, \
+                    keep the frame rate at twelve, make the landing feel heavy, and update the \
+                    tests for the player controller so they cover the new animation states";
+        let mut events: Vec<Event> = (0..4)
+            .map(|i| salted(i, &base.replace("twelve", if i % 2 == 0 { "ten" } else { "twelve" })))
+            .collect();
+        events.push(salted(9, "something else entirely about the audio mixer and its buffers"));
+        assert_eq!(near_duplicate_prompts(&events), (4, 5));
     }
 
     #[test]

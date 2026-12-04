@@ -114,6 +114,16 @@ pub enum SegmentEntry {
         seq: u64,
         prev: String,
         hash: String,
+        /// When it happened, and whether a person was acting, so the credit
+        /// rules can still see your other projects' activity (time is never
+        /// counted twice). Nothing else about the event. These two are not
+        /// covered by the hash: a receipt that lies about them only makes
+        /// itself look busier, and the server counts real time once across
+        /// receipts anyway. Receipts before version 3 don't have them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<bool>,
     },
 }
 
@@ -121,16 +131,44 @@ impl SegmentEntry {
     fn links(&self) -> (u64, &str, &str) {
         match self {
             SegmentEntry::Full(e) => (e.seq, &e.prev, &e.hash),
-            SegmentEntry::Redacted { seq, prev, hash } => (*seq, prev, hash),
+            SegmentEntry::Redacted {
+                seq, prev, hash, ..
+            } => (*seq, prev, hash),
         }
     }
 
-    /// Keep only the links.
+    /// Keep the links, plus the time and whether a person was acting.
     pub fn redact(entry: &Entry) -> SegmentEntry {
         SegmentEntry::Redacted {
             seq: entry.seq,
             prev: entry.prev.clone(),
             hash: entry.hash.clone(),
+            ts: Some(entry.event.ts),
+            human: Some(entry.event.kind.is_human()),
+        }
+    }
+
+    /// Keep only the links.
+    pub fn redact_bare(entry: &Entry) -> SegmentEntry {
+        SegmentEntry::Redacted {
+            seq: entry.seq,
+            prev: entry.prev.clone(),
+            hash: entry.hash.clone(),
+            ts: None,
+            human: None,
+        }
+    }
+
+    /// For a redacted entry that says so: when a person acted, in some other
+    /// project.
+    pub fn human_time(&self) -> Option<i64> {
+        match self {
+            SegmentEntry::Redacted {
+                ts: Some(ts),
+                human: Some(true),
+                ..
+            } => Some(*ts),
+            _ => None,
         }
     }
 
