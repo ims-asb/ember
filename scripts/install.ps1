@@ -6,12 +6,16 @@
 #   $env:EMBER_INSTALL_DIR   where to put ember.exe (default: %LOCALAPPDATA%\Ember\bin)
 #   $env:EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 draws a progress bar that makes downloads much slower.
+$ProgressPreference = 'SilentlyContinue'
 
 $base = if ($env:EMBER_DOWNLOAD_BASE) { $env:EMBER_DOWNLOAD_BASE } else { 'https://github.com/ims-asb/ember/releases/latest/download' }
 $dir = if ($env:EMBER_INSTALL_DIR) { $env:EMBER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Ember\bin' }
 $name = 'ember-windows-x86_64.exe'
 
-if (-not $base.StartsWith('https://')) {
+# https only. Plain http is allowed for this machine alone, so tests can serve
+# files locally.
+if (-not ($base.StartsWith('https://') -or $base -match '^http://(127\.0\.0\.1|localhost)(:\d+)?(/|$)')) {
     Write-Error 'EMBER_DOWNLOAD_BASE must start with https://'
 }
 # Windows PowerShell 5 may default to old TLS versions.

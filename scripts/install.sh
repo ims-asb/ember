@@ -11,8 +11,12 @@ set -eu
 base="${EMBER_DOWNLOAD_BASE:-https://github.com/ims-asb/ember/releases/latest/download}"
 dir="${EMBER_INSTALL_DIR:-$HOME/.local/bin}"
 
+# https only. Plain http is allowed for this machine alone, so tests can serve
+# files locally.
+proto='=https'
 case "$base" in
   https://*) ;;
+  http://127.0.0.1:* | http://127.0.0.1/* | http://localhost:* | http://localhost/*) proto='=http,https' ;;
   *) echo "ember: EMBER_DOWNLOAD_BASE must start with https://" >&2; exit 1 ;;
 esac
 
@@ -30,9 +34,9 @@ name="ember-$os-$arch"
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+    curl --proto "$proto" --tlsv1.2 -fsSL "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget --https-only -qO "$2" "$1"
+    if [ "$proto" = '=https' ]; then wget --https-only -qO "$2" "$1"; else wget -qO "$2" "$1"; fi
   else
     echo "ember: needs curl or wget" >&2
     exit 1
