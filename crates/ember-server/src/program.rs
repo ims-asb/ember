@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Hackatime-shaped read API, so Hack Club YSWS programs that read hours from
 //! Hackatime can read Ember hours with small changes.
 //!

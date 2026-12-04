@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Storage: one SQLite file. Small on purpose; the server only ever sees
 //! per-project, per-day totals.
 

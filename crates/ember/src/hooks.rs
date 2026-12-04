@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Turning AI tool hook payloads into Ember events.
 //!
 //! Prompt text is read only to count it, then dropped. It is never stored.
 
 use std::path::Path;
 
-use ember_core::{Event, EventKind};
+use ember_core::{DiffStat, Event, EventKind};
 use serde_json::Value;
 
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
@@ -27,12 +30,69 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
         _ => return Ok(None),
     };
     let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or(".");
+    let diff = (name == "PostToolUse")
+        .then(|| claude_edit_diff(&v))
+        .flatten();
     Ok(Some(Event {
         ts: now,
         project: project_name(Path::new(cwd)),
         tool: "claude-code".into(),
         kind,
+        diff,
     }))
+}
+
+/// Size of one text change, from the text before and after. Only counts are
+/// kept; the text is dropped.
+fn size_of_change(old: &str, new: &str) -> DiffStat {
+    DiffStat {
+        added: new.lines().count() as u32,
+        removed: old.lines().count() as u32,
+        bytes: old.len().max(new.len()) as u64,
+    }
+}
+
+fn add_stat(total: &mut Option<DiffStat>, one: DiffStat) {
+    let t = total.get_or_insert_with(DiffStat::default);
+    t.added = t.added.saturating_add(one.added);
+    t.removed = t.removed.saturating_add(one.removed);
+    t.bytes = t.bytes.saturating_add(one.bytes);
+}
+
+/// The size of the edit a Claude Code `PostToolUse` payload describes: `Edit`
+/// (`old_string`, `new_string`), `MultiEdit` (a list of those) and `Write`
+/// (`content`). Other tools give `None`.
+fn claude_edit_diff(v: &Value) -> Option<DiffStat> {
+    let input = v.get("tool_input")?;
+    let text = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(str::to_owned);
+    let mut total = None;
+    match v.get("tool_name").and_then(Value::as_str)? {
+        "Edit" => add_stat(
+            &mut total,
+            size_of_change(&text(input, "old_string")?, &text(input, "new_string")?),
+        ),
+        "MultiEdit" => {
+            for edit in input.get("edits")?.as_array()? {
+                let (old, new) = (text(edit, "old_string")?, text(edit, "new_string")?);
+                add_stat(&mut total, size_of_change(&old, &new));
+            }
+        }
+        "Write" => add_stat(&mut total, size_of_change("", &text(input, "content")?)),
+        _ => {}
+    }
+    total
+}
+
+/// The size of the edit a Cursor `afterFileEdit` payload describes: its `edits`
+/// list of `old_string`/`new_string` pairs.
+fn cursor_edit_diff(v: &Value) -> Option<DiffStat> {
+    let mut total = None;
+    for edit in v.get("edits")?.as_array()? {
+        let old = edit.get("old_string").and_then(Value::as_str)?;
+        let new = edit.get("new_string").and_then(Value::as_str)?;
+        add_stat(&mut total, size_of_change(old, new));
+    }
+    total
 }
 
 /// The project a folder belongs to: the name of the nearest folder holding `.git`,
@@ -79,11 +139,15 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
         .and_then(|roots| roots.first())
         .and_then(Value::as_str)
         .unwrap_or(".");
+    let diff = (name == "afterFileEdit")
+        .then(|| cursor_edit_diff(&v))
+        .flatten();
     Ok(Some(Event {
         ts: now,
         project: project_name(Path::new(root)),
         tool: "cursor".into(),
         kind,
+        diff,
     }))
 }
 
@@ -118,6 +182,7 @@ pub fn from_copilot(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "copilot".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -142,6 +207,7 @@ pub fn from_gemini(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "gemini".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -170,6 +236,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "opencode".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -366,5 +433,41 @@ mod tests {
             EventKind::AgentTool
         );
         assert!(from_opencode(r#"{"event":"other"}"#, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn claude_edits_are_measured_without_keeping_text() {
+        let edit = r#"{"hook_event_name":"PostToolUse","cwd":"/tmp/x/game","tool_name":"Edit","tool_input":{"file_path":"/secret/a.rs","old_string":"a\nb","new_string":"a\nb\nc\nd"}}"#;
+        let e = from_claude_code(edit, 1).unwrap().unwrap();
+        assert_eq!(e.kind, EventKind::AgentTool);
+        let d = e.diff.unwrap();
+        assert_eq!((d.added, d.removed, d.bytes), (4, 2, 7));
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("secret") && !json.contains("old_string"));
+
+        let write = r#"{"hook_event_name":"PostToolUse","cwd":".","tool_name":"Write","tool_input":{"file_path":"f","content":"1\n2\n3\n"}}"#;
+        let d = from_claude_code(write, 1).unwrap().unwrap().diff.unwrap();
+        assert_eq!((d.added, d.removed, d.bytes), (3, 0, 6));
+
+        let multi = r#"{"hook_event_name":"PostToolUse","cwd":".","tool_name":"MultiEdit","tool_input":{"edits":[{"old_string":"a","new_string":"b"},{"old_string":"c\nd","new_string":"e"}]}}"#;
+        let d = from_claude_code(multi, 1).unwrap().unwrap().diff.unwrap();
+        assert_eq!((d.added, d.removed), (2, 3));
+
+        // Tools that aren't edits, and prompts, carry no diffstat.
+        let bash = r#"{"hook_event_name":"PostToolUse","cwd":".","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+        assert_eq!(from_claude_code(bash, 1).unwrap().unwrap().diff, None);
+        let prompt = r#"{"hook_event_name":"UserPromptSubmit","cwd":".","prompt":"hi there"}"#;
+        assert_eq!(from_claude_code(prompt, 1).unwrap().unwrap().diff, None);
+    }
+
+    #[test]
+    fn cursor_edits_are_measured() {
+        let input = r#"{"hook_event_name":"afterFileEdit","workspace_roots":["/tmp/x/game"],"file_path":"/p/a.ts","edits":[{"old_string":"x","new_string":"y\nz"}]}"#;
+        let e = from_cursor(input, 1).unwrap().unwrap();
+        assert_eq!(e.kind, EventKind::AgentTool);
+        let d = e.diff.unwrap();
+        assert_eq!((d.added, d.removed, d.bytes), (2, 1, 3));
+        let none = r#"{"hook_event_name":"afterFileEdit","workspace_roots":["/tmp/x/game"]}"#;
+        assert_eq!(from_cursor(none, 1).unwrap().unwrap().diff, None);
     }
 }

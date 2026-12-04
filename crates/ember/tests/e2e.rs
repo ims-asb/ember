@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! End to end: the real `ember` and `ember-server` binaries, talking over
 //! localhost, with a fake Claude Code session and a fake Codex session.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Checking a command line before anything runs: unknown flags and stray
 //! arguments are an error (exit 2) instead of being silently ignored, so a
 //! typo like `--projct` can't quietly do the wrong thing.

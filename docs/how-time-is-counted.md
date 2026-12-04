@@ -11,7 +11,7 @@ Only actions by you start a stretch of credit:
 | Event | Source |
 | --- | --- |
 | prompt | Claude Code, Cursor, Codex |
-| hand edit | `ember event human_edit` |
+| hand edit | `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` |
 | commit | git post-commit hook |
 
