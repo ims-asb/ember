@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -92,6 +92,8 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
+        .route("/api/token/rotate", post(rotate_token))
+        .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
@@ -145,7 +147,9 @@ const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'
 /// address limit always applies, so making up new tokens doesn't help.
 fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
-        "/api/signup" | "/auth/login" | "/auth/callback" => ("signin", Rate::per_minute(10), None),
+        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token" => {
+            ("signin", Rate::per_minute(10), None)
+        }
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
@@ -271,6 +275,54 @@ async fn signup(State(s): State<AppState>, Json(body): Json<SignupBody>) -> ApiR
         Json(json!({ "username": username, "token": token })),
     )
         .into_response())
+}
+
+/// The account behind the request's bearer token.
+fn bearer_user(s: &AppState, headers: &HeaderMap) -> Result<i64, (StatusCode, String)> {
+    let token = bearer(headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .map(|(user, _)| user)
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))
+}
+
+/// Issue a new token. The one in the request stops working.
+async fn rotate_token(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let user = bearer_user(&s, &headers)?;
+    let token = random_hex(32)?;
+    db::set_token(&db::lock(&s.conn), user, &token).map_err(internal)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "token": token })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct RevokeQuery {
+    force: Option<String>,
+}
+
+/// Turn the token off. Signing in with Hack Club makes a new one, so an
+/// account without a Hack Club identity is only revoked with `?force=1`:
+/// otherwise it would be locked out for good.
+async fn revoke_token(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RevokeQuery>,
+) -> ApiResult {
+    let user = bearer_user(&s, &headers)?;
+    let conn = db::lock(&s.conn);
+    if !db::has_hc(&conn, user).map_err(internal)? && q.force.as_deref() != Some("1") {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "this account has no Hack Club sign-in, so revoking its token locks you out for good. \
+             Add ?force=1 to do it anyway, or rotate the token instead.",
+        ));
+    }
+    db::revoke_token(&conn, user).map_err(internal)?;
+    Ok(Json(json!({ "revoked": true })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1381,7 +1433,7 @@ fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode
 
 async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
-    let receipt: serde_json::Value = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
     Ok(Json(json!({
         "id": id,
@@ -1391,9 +1443,62 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "review": review["review"],
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
+        "tools": tools_json(&receipt),
         "receipt": receipt,
     }))
     .into_response())
+}
+
+/// Credited seconds per tool, and whether the server knows the tool's name.
+fn tools_json(receipt: &Receipt) -> serde_json::Value {
+    receipt::tool_secs(receipt)
+        .into_iter()
+        .map(|(tool, secs)| {
+            json!({ "tool": tool, "secs": secs, "known": ember_core::is_known_tool(&tool) })
+        })
+        .collect()
+}
+
+/// Most tools shown on a receipt page, and the longest name shown in full.
+const MAX_TOOL_ROWS: usize = 20;
+const MAX_TOOL_NAME: usize = 40;
+
+/// A small table of credited time per tool. Tool names come from the client,
+/// so they are escaped, cut short, and any the server doesn't know is called out.
+fn tools_html(receipt: &Receipt) -> String {
+    let rows = receipt::tool_secs(receipt);
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut body: String = rows
+        .iter()
+        .take(MAX_TOOL_ROWS)
+        .map(|(tool, secs)| {
+            let shown: String = tool.chars().take(MAX_TOOL_NAME).collect();
+            let cut = if shown.len() < tool.len() { "…" } else { "" };
+            let note = if ember_core::is_known_tool(tool) {
+                ""
+            } else {
+                " <span class=flags>unknown tool, reported by the client</span>"
+            };
+            format!(
+                "<tr><td><code>{}{cut}</code>{note}</td><td>{}</td></tr>",
+                escape(&shown),
+                hours(*secs)
+            )
+        })
+        .collect();
+    if rows.len() > MAX_TOOL_ROWS {
+        body.push_str(&format!(
+            "<tr><td colspan=2>and {} more</td></tr>",
+            rows.len() - MAX_TOOL_ROWS
+        ));
+    }
+    format!(
+        "<h2>Credited time by tool</h2>\
+         <p class=muted>Tool names are reported by the client. The server only knows the ones Ember writes itself.</p>\
+         <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
+    )
 }
 
 /// A short commit hash, linked to the commit on GitHub when the project has a
@@ -1478,8 +1583,8 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <title>Ember receipt</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
-         .flags li{{color:#a40}}.ok{{color:#070}}a{{color:#c2410c}}.muted{{color:#666;font-size:.9rem}}h1{{overflow-wrap:anywhere}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.muted{{color:#999}}.flags li{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
+         .flags li,span.flags{{color:#a40}}table{{border-collapse:collapse}}th,td{{text-align:left;padding:2px 16px 2px 0}}.ok{{color:#070}}a{{color:#c2410c}}.muted{{color:#666;font-size:.9rem}}h1{{overflow-wrap:anywhere}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.muted{{color:#999}}.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
          <h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
          <dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
@@ -1488,8 +1593,9 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd>\
          <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
          <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
-         <h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
+         {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
+        tools = tools_html(&receipt),
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
         claimed = hours(n("claimed_secs")),
@@ -1930,6 +2036,81 @@ mod tests {
         assert_eq!(code, StatusCode::NOT_FOUND);
         let (code, _) = call(&app, "POST", "/api/submissions", None, receipt_json().0).await;
         assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    /// A receipt whose events were reported by the given tools, 60 seconds apart.
+    fn receipt_by_tools(tools: &[&str]) -> serde_json::Value {
+        use ember_core::{Entry, Event, EventKind};
+        let base = now() - 3_600;
+        let mut ledger: Vec<Entry> = Vec::new();
+        for (i, tool) in tools.iter().enumerate() {
+            let e = Event {
+                ts: base + 60 * i as i64,
+                project: "game".into(),
+                tool: tool.to_string(),
+                kind: EventKind::HumanEdit,
+            };
+            let next = Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+        let r = receipt::build(&ledger, "game", base, base + 600, vec![]);
+        serde_json::to_value(&r).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_receipt_page_lists_time_per_tool_and_calls_out_unknown_ones() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let evil = "<img src=x onerror=alert(1)>";
+        let long = "x".repeat(100);
+        let r = receipt_by_tools(&["cursor", "cursor", "cursor", "git", evil, &long]);
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains("Credited time by tool"));
+        assert!(html.contains("<code>cursor</code>"), "{html}");
+        assert!(html.contains("<code>git</code>"));
+        assert_eq!(
+            html.matches("unknown tool, reported by the client").count(),
+            2,
+            "{html}"
+        );
+        assert!(!html.contains("<img"), "tool names must be escaped");
+        assert!(html.contains("&lt;img"));
+        assert!(!html.contains(&long), "long names are cut short");
+
+        let (_, json_body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&json_body).unwrap();
+        let tools = v["tools"].as_array().unwrap();
+        assert_eq!(tools[0]["tool"], "cursor");
+        assert_eq!(tools[0]["secs"], 120);
+        assert_eq!(tools[0]["known"], true);
+        let evil_row = tools.iter().find(|t| t["tool"] == evil).unwrap();
+        assert_eq!(evil_row["known"], false);
+        let total: i64 = tools.iter().map(|t| t["secs"].as_i64().unwrap()).sum();
+        assert_eq!(total, v["review"]["recomputed_secs"].as_i64().unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_receipt_page_keeps_its_policy_and_adds_no_script() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let r = receipt_by_tools(&["cursor", "cursor"]);
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+        let res = raw_get(&app, &format!("/s/{id}")).await;
+        assert_eq!(res.headers()["content-security-policy"], CSP);
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains("<script"));
     }
 
     #[tokio::test]
@@ -3045,6 +3226,132 @@ mod tests {
         );
         assert!(!html.contains("<script>x"));
         assert!(html.contains("href='/u/luke/game'"));
+    }
+
+    #[tokio::test]
+    async fn rotating_a_token_replaces_it() {
+        let app = app();
+        let old = signup_token(&app, "luke").await;
+        let (code, body) = call(&app, "POST", "/api/token/rotate", Some(&old), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let new = serde_json::from_str::<serde_json::Value>(&body).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(new.len(), 64);
+        assert_ne!(new, old);
+
+        let uri = "/api/projects/game/visibility";
+        let body = json!({"private": true});
+        let (code, _) = call(&app, "PUT", uri, Some(&old), body.clone()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "PUT", uri, Some(&new), body).await;
+        assert_ne!(code, StatusCode::UNAUTHORIZED);
+        // The old token can't rotate again, and only a hash is stored.
+        let (code, _) = call(&app, "POST", "/api/token/rotate", Some(&old), json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn revoking_a_token_ends_it_for_good() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=1",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        for (method, uri) in [("DELETE", "/api/token"), ("POST", "/api/token/rotate")] {
+            let (code, _) = call(&app, method, uri, Some(&token), json!(null)).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+        let uri = "/api/projects/game/visibility";
+        let (code, _) = call(&app, "PUT", uri, Some(&token), json!({"private": true})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn token_routes_need_a_token_and_hold_only_hashes() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        for method in ["POST", "DELETE"] {
+            let uri = if method == "POST" {
+                "/api/token/rotate"
+            } else {
+                "/api/token"
+            };
+            let (code, _) = call(&app, method, uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED);
+            let (code, _) = call(&app, method, uri, Some("nope"), json!(null)).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED);
+        }
+        let old = signup_token(&app, "luke").await;
+        let (_, body) = call(&app, "POST", "/api/token/rotate", Some(&old), json!(null)).await;
+        let new = serde_json::from_str::<serde_json::Value>(&body).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let stored: String = db::lock(&conn)
+            .query_row("SELECT token_hash FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, db::hash_token(&new));
+        assert_ne!(stored, new);
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=1",
+            Some(&new),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let stored: String = db::lock(&conn)
+            .query_row("SELECT token_hash FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert!(stored.starts_with("revoked:"));
+    }
+
+    #[tokio::test]
+    async fn revoking_needs_force_unless_hack_club_can_sign_you_back_in() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let plain = signup_token(&app, "plain").await;
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+
+        // Plain sign-up account: refused with a clear 409, token still works.
+        let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(body.contains("locks you out for good") && body.contains("force=1"));
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=0",
+            Some(&plain),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        let (code, _) = call(&app, "POST", "/api/token/rotate", Some(&plain), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "rotate is always allowed");
+
+        // Hack Club account: revoked without force.
+        let (code, _) = call(&app, "DELETE", "/api/token", Some("hc-token"), json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _) = call(&app, "DELETE", "/api/token", Some("hc-token"), json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn token_routes_use_the_signin_rate_limit() {
+        assert_eq!(rates_for("/api/token/rotate").0, "signin");
+        assert_eq!(rates_for("/api/token").0, "signin");
+        assert!(rates_for("/api/token").2.is_none());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::credit::{credit, ProjectTotals, Rules};
+use crate::credit::{credit, credit_with_tools, ProjectTotals, Rules};
 use crate::event::{Event, EventKind};
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
 
@@ -155,6 +155,15 @@ pub fn recompute(r: &Receipt) -> ProjectTotals {
     credit(&project_events(r), Rules::default())
         .remove(&r.project)
         .unwrap_or_default()
+}
+
+/// Credited seconds per tool, most time first (ties by name). Tools that
+/// earned nothing are left out. The numbers add up to `recompute(r).credited`.
+pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
+    let (_, by_tool) = credit_with_tools(&project_events(r), Rules::default());
+    let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +316,26 @@ mod tests {
         assert_eq!(rev.claimed_secs, rev.recomputed_secs);
         assert!(rev.recomputed_secs > 0);
         assert!(rev.flags.is_empty(), "{:?}", rev.flags);
+    }
+
+    #[test]
+    fn tool_time_adds_up_and_ignores_other_projects() {
+        let mut events = vec![
+            prompt(0, "game", false),
+            ev(60, "game", EventKind::HumanEdit),
+            ev(100, "game", EventKind::Commit),
+            ev(130, "secret-project", EventKind::HumanEdit),
+        ];
+        events[1].tool = "cursor".into();
+        events[2].tool = "git".into();
+        events[3].tool = "evil-tool".into();
+        let r = build(&ledger(events), "game", 0, 600, vec![]);
+        let tools = tool_secs(&r);
+        assert_eq!(tools, vec![("cursor".into(), 60), ("git".into(), 40)]);
+        assert_eq!(
+            tools.iter().map(|t| t.1).sum::<i64>(),
+            recompute(&r).credited
+        );
     }
 
     #[test]
