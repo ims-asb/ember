@@ -27,6 +27,16 @@ never part of an event.
 | `commit` | You made a git commit | | Yes |
 
 `generic` is true for low-effort prompts such as "continue" or "fix it".
+If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
+`words` is counted as `chars / 5`.
+
+A commit made by a git hook is not logged when it is empty (no change from its
+parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
+Copilot, Cursor, Codex, Devin, Gemini and similar), it is logged as `agent_tool`.
+
+The log is trusted by the machine's owner: `ember event ...` is a plain command,
+so these checks make cheating harder, not impossible. The server-side checks on
+receipts are what reviewers should rely on.
 
 ## How time is credited
 
@@ -42,7 +52,11 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    earns more.
 4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
 5. A generic prompt can claim at most 1 minute.
-6. Time is never counted twice across projects.
+6. A prompt sent while the agent is still running, straight after another prompt,
+   can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
+   run keeps full credit.
+7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
+8. Time is never counted twice across projects.
 
 ## The local log
 

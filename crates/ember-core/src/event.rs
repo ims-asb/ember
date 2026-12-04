@@ -60,8 +60,13 @@ impl PromptStats {
     /// Build stats from prompt text. The caller should drop the text afterwards.
     pub fn from_text(text: &str) -> Self {
         let trimmed = text.trim();
-        let words = trimmed.split_whitespace().count() as u32;
+        let mut words = trimmed.split_whitespace().count() as u32;
         let chars = trimmed.chars().count() as u32;
+        // Padding like "a a a a" has far too few characters per word. Count it as
+        // ordinary text of the same length (about 5 characters a word).
+        if chars < words * 2 {
+            words = chars / 5;
+        }
         PromptStats {
             chars,
             words,
@@ -121,6 +126,16 @@ mod tests {
         let s = PromptStats::from_text("make the button blue");
         assert_eq!(s.words, 4);
         assert_eq!(s.chars, 20);
+    }
+
+    #[test]
+    fn padding_does_not_inflate_the_word_count() {
+        let padded = vec!["a"; 60].join(" ");
+        let s = PromptStats::from_text(&padded);
+        assert_eq!(s.chars, 119);
+        assert_eq!(s.words, 23);
+        // Normal text is untouched.
+        assert_eq!(PromptStats::from_text("it is ok to go on now").words, 7);
     }
 
     #[test]

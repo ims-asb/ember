@@ -49,7 +49,8 @@ a few questions to fill in (what broke, what you tried, what's next). It's saved
 ```sh
 EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
 curl -X POST localhost:8787/api/signup -H 'content-type: application/json' -d '{"username":"luke"}'
-ember login --server http://127.0.0.1:8787 --token <token from signup>
+EMBER_TOKEN=<token from signup> ember login --server http://127.0.0.1:8787   # or leave it out and paste when asked
+                                                           # (--token works too, but lands in shell history)
 ember sync                                                 # sends the last 7 days of totals
 open http://127.0.0.1:8787/u/luke                          # public profile
 ```
