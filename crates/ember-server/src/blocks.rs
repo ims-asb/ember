@@ -113,26 +113,28 @@ pub fn check(
     Ok(out)
 }
 
-/// Swap this user's blocks from `from` on for `blocks`. A block that was
+/// Swap this device's blocks from `from` on for `blocks`. A block that was
 /// still running at `from` goes too, so the new ones can't overlap it.
 /// Runs inside the caller's transaction, so it is saved with the daily totals.
 pub fn replace_in(
     tx: &Connection,
     user: i64,
+    device: &str,
     from: i64,
     blocks: &[Checked],
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM blocks WHERE user_id = ?1 AND end_ts > ?2",
-        params![user, from],
+        "DELETE FROM blocks WHERE user_id = ?1 AND device = ?2 AND end_ts > ?3",
+        params![user, device, from],
     )?;
     let mut insert = tx.prepare(
-        "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO blocks (user_id, device, project, start_ts, end_ts, kind, tool)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for b in blocks {
         insert.execute(params![
             user,
+            device,
             b.project,
             b.start,
             b.end,
@@ -152,7 +154,7 @@ pub fn replace(
     blocks: &[Checked],
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    replace_in(&tx, user, from, blocks)?;
+    replace_in(&tx, user, "default", from, blocks)?;
     tx.commit()
 }
 

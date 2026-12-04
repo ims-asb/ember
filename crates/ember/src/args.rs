@@ -68,6 +68,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--quiet"],
     },
     Command {
+        name: "devices",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "link",
         positional: &["[GITHUB_URL]"],
         valued: &[("--project", "NAME")],

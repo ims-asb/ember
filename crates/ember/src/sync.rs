@@ -209,6 +209,13 @@ pub fn revoke_token(cfg: &Config, force: bool) -> Result<(), String> {
     request(cfg, "DELETE", path, &serde_json::Value::Null).map(|_| ())
 }
 
+/// The computers this account has synced from, newest first.
+pub fn list_devices(cfg: &Config) -> Result<Vec<serde_json::Value>, String> {
+    let body = request(cfg, "GET", "/api/devices", &serde_json::Value::Null)?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(v["devices"].as_array().cloned().unwrap_or_default())
+}
+
 /// Everything the server holds about this account, as JSON text.
 pub fn export_account(cfg: &Config) -> Result<String, String> {
     request(cfg, "GET", "/api/me/export", &serde_json::Value::Null)

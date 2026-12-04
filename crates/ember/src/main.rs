@@ -19,6 +19,7 @@
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
+//!   ember devices                 list the computers this account syncs from
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
@@ -52,6 +53,7 @@ mod args;
 mod codex;
 mod commits;
 mod control;
+mod device;
 mod diffstat;
 mod doctor;
 mod freebuff;
@@ -90,6 +92,7 @@ const USAGE: &str = "usage:
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
+  ember devices
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -134,6 +137,7 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["devices"] => result(device::run()),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
@@ -715,6 +719,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     };
     let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
     receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
+    receipt.device = device::current().unwrap_or_default();
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"
@@ -853,6 +858,7 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         "ledger_entries": count,
         "ledger_head": head,
         "utc_offset_minutes": offset / 60,
+        "device": device::current(),
         "window_from": since,
         "days": rows,
         "blocks_from": blocks_from,

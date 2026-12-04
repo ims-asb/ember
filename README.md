@@ -76,6 +76,7 @@ Other commands:
 | --- | --- |
 | `ember verify` | checks your local log was not edited |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits `~/.wakatime.cfg`; `off` puts the old settings back) |
+| `ember devices` | lists the computers you sync from (each has a random id kept in `~/.ember/device`; only you can see them) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |

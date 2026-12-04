@@ -52,6 +52,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
+| GET | `/api/devices` | token | this account's computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
 | DELETE | `/api/token` | token | revoke the token |
 | GET | `/api/me` | token | `{"username": ...}`; checks the token works |
@@ -72,6 +73,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 {
   "ledger_entries": 1042,
   "ledger_head": "<sha256 hex of the newest log entry>",
+  "device": "<random id from ~/.ember/device; optional>",
   "days": [
     {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
      "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12,
@@ -85,9 +87,11 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 - negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
 - dates in the future, or over a month back, or from before the account existed
 - more than 24 credited hours on one day, counted across all projects and across syncs
-- a log with fewer entries than an earlier sync ("logs only grow")
+- a log with fewer entries than an earlier sync from the same device ("logs only grow"); another computer's log may be shorter
 
-Rows replace the same project and day. Returns `{"saved": N}`.
+Rows replace the same project and day from the same device. Without `device`
+the sync is from the device `"default"`. See "Several computers" in
+[events.md](events.md). Returns `{"saved": N}`.
 
 ### Profile JSON
 

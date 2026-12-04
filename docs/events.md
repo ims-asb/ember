@@ -202,6 +202,35 @@ follows on its own. The server keeps the last one on the account.
 - **Summer time:** one offset is used for the whole window, so an event from the
   other side of a clock change can land up to an hour off its day edge.
 
+## Several computers (device ids)
+
+Each computer keeps its own log, so each is a "device". The first time Ember
+syncs it makes a random 128-bit id and saves it in `~/.ember/device` (mode
+0600). The id says nothing about the machine (no host name, no user name). It
+goes with every sync as `device` and in each receipt as `device`.
+
+- **Per device:** "a log only grows", the head check and the seal a receipt is
+  compared with are all kept per (account, device). A second computer whose log
+  is shorter than the first one's is accepted. Its own log still can't shrink.
+- **Day rows:** each device's rows replace only that device's earlier rows. The
+  `days` table holds the sum over devices, so every page and total reads as it
+  did, and the per-date cap (elapsed time since local midnight, doubled for the
+  total) still applies to the sum.
+- **Blocks:** each device replaces only its own blocks.
+- **The same time on two computers** counts once where it is checked against
+  wall-clock time: receipts. Two receipts that cover the same half hour (one
+  from each computer) give 30 verified minutes, not 60. Daily totals are sums,
+  so they can't be deduplicated by the clock: they are bounded by the per-date
+  caps instead.
+- **Old clients** send no `device`; the server files them under the device
+  `"default"`, which also holds everything synced before this change.
+- **Privacy:** an id is never on a public page, API or board. `GET /api/devices`
+  (account token only) lists `{device, first_seen, last_seen, entries}`, and
+  `ember devices` prints it. `GET /api/me/export` includes the ids (a `devices`
+  list and `device` on each sync).
+- **Format:** 1 to 64 characters of letters, digits, `-` and `_`. Anything else
+  is refused with 400.
+
 ## What the server will not believe
 
 Day rows come from your computer, so the server limits what they can say:

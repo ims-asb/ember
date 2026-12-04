@@ -133,6 +133,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/me", get(me).delete(delete_me))
         .route("/api/me/export", get(export_me))
+        .route("/api/devices", get(devices))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -487,6 +488,32 @@ struct SyncBody {
     /// Unix time the window of days begins (the user's midnight).
     #[serde(default)]
     window_from: Option<i64>,
+    /// Which computer this is (a random id its CLI made). Older clients send
+    /// none, which means the "default" device.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+const DEFAULT_DEVICE: &str = "default";
+
+/// A device id is 1-64 characters of a-z, A-Z, 0-9, `-` or `_`.
+fn device_name(sent: Option<&str>) -> Result<String, (StatusCode, String)> {
+    let name = match sent {
+        None | Some("") => return Ok(DEFAULT_DEVICE.into()),
+        Some(n) => n,
+    };
+    let ok = name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if ok {
+        Ok(name.to_string())
+    } else {
+        Err(err(
+            StatusCode::BAD_REQUEST,
+            "device must be 1-64 characters: a-z, 0-9, - or _",
+        ))
+    }
 }
 
 /// -12:00 (Baker Island) to +14:00 (Kiribati) are the real extremes.
@@ -681,6 +708,18 @@ async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({ "username": username })).into_response())
 }
 
+/// The computers this account syncs from. Only for the owner: ids never
+/// appear on public pages.
+async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let list = db::list_devices(&conn, user).map_err(internal)?;
+    Ok(Json(json!({ "devices": list })).into_response())
+}
+
 /// Everything the server holds about the account, as one JSON file.
 async fn export_me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
@@ -733,12 +772,13 @@ async fn sync(
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, token)?;
 
-    let last = db::last_ledger_entries(&conn, user).map_err(internal)?;
+    let device = device_name(body.device.as_deref())?;
+    let last = db::last_ledger_entries(&conn, user, &device).map_err(internal)?;
     if body.ledger_entries < last {
         return Err(err(
             StatusCode::CONFLICT,
             format!(
-                "your log has {} entries but an earlier sync had {last}; logs only grow",
+                "your log has {} entries but an earlier sync from this computer had {last}; logs only grow",
                 body.ledger_entries
             ),
         ));
@@ -792,7 +832,7 @@ async fn sync(
         let others = if replaced {
             0
         } else {
-            db::credited_on(&conn, user, date, &projects).map_err(internal)?
+            db::credited_on(&conn, user, date, &projects, &device).map_err(internal)?
         };
         if secs + others > limits.allowed_total(date) {
             return Err(err(
@@ -822,6 +862,7 @@ async fn sync(
     db::save_sync(
         &mut conn,
         user,
+        &device,
         &body.days,
         body.ledger_entries,
         &body.ledger_head,
@@ -1884,7 +1925,8 @@ async fn submit(
                 "the receipt's window starts before this account existed: make a receipt for a later window",
             ));
         }
-        let heads = db::sync_heads(&conn, user).map_err(internal)?;
+        let device = device_name(Some(&r.device))?;
+        let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
             None => Vec::new(),
@@ -4998,6 +5040,236 @@ mod tests {
         assert_eq!(v["total_credited_secs"], 70_000);
     }
 
+    // ---- per-device sync ----
+
+    /// A log of `n` human edits a minute apart from `base`, made by `tool`
+    /// (so two computers' logs share times but not hashes).
+    fn edits_log(base: i64, n: i64, tool: &str) -> Vec<ember_core::Entry> {
+        use ember_core::{Entry, Event, EventKind};
+        let mut ledger: Vec<Entry> = Vec::new();
+        let mut ts = base;
+        for i in 0..n {
+            // 60 to 119 seconds apart, not evenly (even gaps look scripted).
+            ts += if i == 0 { 0 } else { 60 + (i * 37) % 60 };
+            let e = Event {
+                ts,
+                project: "game".into(),
+                tool: tool.into(),
+                kind: EventKind::HumanEdit,
+                // Real edits differ in size (identical diffstats are flagged).
+                diff: Some(ember_core::event::DiffStat {
+                    added: 1 + (i as u32 * 7) % 9,
+                    removed: (i as u32 * 3) % 5,
+                    bytes: 80 + i as u64 * 13 + (i as u64 * 5) % 11,
+                }),
+            };
+            let next = Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+        ledger
+    }
+
+    async fn sync_device(
+        app: &Router,
+        token: &str,
+        device: Option<&str>,
+        ledger: &[ember_core::Entry],
+        days: Vec<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        let mut body = json!({
+            "ledger_entries": ledger.len(),
+            "ledger_head": ledger.last().unwrap().hash,
+            "days": days,
+        });
+        if let Some(d) = device {
+            body["device"] = json!(d);
+        }
+        call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn a_shorter_log_from_a_second_computer_is_accepted() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        let long = edits_log(base, 20, "laptop-tool");
+        let short = edits_log(base, 5, "desktop-tool");
+        let (code, body) = sync_device(&app, &token, Some("laptop"), &long, vec![]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        // Fewer entries than the laptop has, but it is another computer.
+        let (code, body) = sync_device(&app, &token, Some("desktop"), &short, vec![]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        // Each computer's own log still can't shrink.
+        let (code, _) = sync_device(&app, &token, Some("laptop"), &long[..10], vec![]).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        let (code, _) = sync_device(&app, &token, Some("desktop"), &short[..2], vec![]).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        // And each can grow.
+        let (code, body) = sync_device(
+            &app,
+            &token,
+            Some("desktop"),
+            &edits_log(base, 8, "desktop-tool"),
+            vec![],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn each_computer_replaces_only_its_own_day_rows() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        let a = edits_log(base, 3, "a");
+        let b = edits_log(base, 4, "b");
+        sync_device(&app, &token, Some("a"), &a, vec![day("game", 600)]).await;
+        sync_device(&app, &token, Some("b"), &b, vec![day("game", 900)]).await;
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        assert_eq!(reply(&body)["total_credited_secs"], 1_500, "{body}");
+        // Computer `a` syncs again with a new total: only its share changes.
+        let a2 = edits_log(base, 6, "a");
+        let (code, body) = sync_device(&app, &token, Some("a"), &a2, vec![day("game", 700)]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        assert_eq!(reply(&body)["total_credited_secs"], 1_600, "{body}");
+    }
+
+    /// The same half hour worked on two computers (say a remote session
+    /// open on both) counts as 30 minutes, not 60.
+    #[tokio::test]
+    async fn the_same_half_hour_on_two_computers_counts_once() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        let laptop = edits_log(base, 21, "laptop-tool");
+        let desktop = edits_log(base, 21, "desktop-tool");
+        assert_ne!(laptop[0].hash, desktop[0].hash);
+
+        let mut verified = Vec::new();
+        for (device, ledger) in [("laptop", &laptop), ("desktop", &desktop)] {
+            let (code, body) = sync_device(&app, &token, Some(device), ledger, vec![]).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            let mut r = receipt::build(ledger, "game", base, base + 3_000, vec![]);
+            r.device = device.to_string();
+            let seal: receipt::Seal = serde_json::from_value(reply(&body)["seal"].clone()).unwrap();
+            r.attach_seals(&[seal]);
+            let (code, text) = call(
+                &app,
+                "POST",
+                "/api/submissions",
+                Some(&token),
+                serde_json::to_value(&r).unwrap(),
+            )
+            .await;
+            assert_eq!(code, StatusCode::CREATED, "{text}");
+            assert!(
+                !reply(&text)["review"]["flags"]
+                    .to_string()
+                    .contains("Held out"),
+                "an honest receipt is not held: {text}"
+            );
+            assert!(
+                reply(&text)["review"]["flags"]
+                    .to_string()
+                    .contains("overlap")
+                    == (device == "desktop")
+            );
+            let (_, profile) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+            verified.push(reply(&profile)["verified_secs"].as_i64().unwrap());
+        }
+        let alone = receipt::build(&laptop, "game", base, base + 3_000, vec![]).claimed_secs;
+        assert!(
+            (1_500..=2_100).contains(&alone),
+            "about 30 minutes: {alone}"
+        );
+        assert_eq!(verified[0], alone, "the first computer counts in full");
+        assert_eq!(
+            verified[1], alone,
+            "the second adds nothing for the same time"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_with_no_device_is_the_default_device() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        let log = edits_log(base, 10, "t");
+        // An old client sends no device; naming "default" is the same computer.
+        let (code, body) = sync_device(&app, &token, None, &log, vec![]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, _) = sync_device(&app, &token, Some("default"), &log[..5], vec![]).await;
+        assert_eq!(
+            code,
+            StatusCode::CONFLICT,
+            "same device, so it can't shrink"
+        );
+        let (code, _) = sync_device(&app, &token, Some(""), &log[..5], vec![]).await;
+        assert_eq!(code, StatusCode::CONFLICT, "an empty id is the default too");
+        let (_, body) = call(&app, "GET", "/api/devices", Some(&token), json!(null)).await;
+        let list = reply(&body)["devices"].as_array().unwrap().clone();
+        assert_eq!(list.len(), 1, "{body}");
+        assert_eq!(list[0]["device"], "default");
+        assert_eq!(list[0]["entries"], 10);
+    }
+
+    #[tokio::test]
+    async fn device_ids_must_be_plain_words() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let log = edits_log(now() - 7_200, 3, "t");
+        for bad in ["a b", "x/y", "<b>", &"z".repeat(65), "é"] {
+            let (code, _) = sync_device(&app, &token, Some(bad), &log, vec![]).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let (code, body) = sync_device(&app, &token, Some(&"z".repeat(64)), &log, vec![]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn device_ids_are_private_and_in_the_export() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let other = signup_token(&app, "sam").await;
+        let id = "0123456789abcdef0123456789abcdef";
+        let log = edits_log(now() - 7_200, 4, "t");
+        let (code, body) = sync_device(&app, &token, Some(id), &log, vec![day("game", 600)]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert!(!body.contains(id), "the sync reply doesn't echo it");
+
+        // Nothing public shows it.
+        for uri in [
+            "/api/users/luke",
+            "/api/users/luke/projects/game",
+            "/api/users/luke/blocks",
+            "/u/luke",
+            "/u/luke/game",
+            "/leaderboard",
+            "/api/users",
+        ] {
+            let (_, text) = call(&app, "GET", uri, None, json!(null)).await;
+            assert!(!text.contains(id), "{uri} shows a device id");
+        }
+        // The list needs the account's own token.
+        let (code, _) = call(&app, "GET", "/api/devices", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (_, text) = call(&app, "GET", "/api/devices", Some(&other), json!(null)).await;
+        assert!(!text.contains(id), "another account can't see it");
+        let (code, text) = call(&app, "GET", "/api/devices", Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(reply(&text)["devices"][0]["device"], id);
+
+        // The account export has it, for the owner only.
+        let (_, text) = call(&app, "GET", "/api/me/export", Some(&token), json!(null)).await;
+        assert!(text.contains(id), "export lists the device");
+        let v = reply(&text);
+        assert_eq!(v["syncs"][0]["device"], id);
+        assert_eq!(v["devices"][0]["device"], id);
+        let (_, text) = call(&app, "GET", "/api/me/export", Some(&other), json!(null)).await;
+        assert!(!text.contains(id));
+    }
+
     #[tokio::test]
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
@@ -6117,6 +6389,7 @@ mod tests {
         let r = db::save_sync(
             &mut conn,
             user,
+            "default",
             std::slice::from_ref(&day),
             5,
             &head,
@@ -6134,7 +6407,18 @@ mod tests {
         assert_eq!((days, syncs), (0, 0), "the days were rolled back too");
         // Without the trigger both are saved.
         conn.execute_batch("DROP TRIGGER no_blocks").unwrap();
-        db::save_sync(&mut conn, user, &[day], 5, &head, t, None, blocks).unwrap();
+        db::save_sync(
+            &mut conn,
+            user,
+            "default",
+            &[day],
+            5,
+            &head,
+            t,
+            None,
+            blocks,
+        )
+        .unwrap();
         let days: i64 = conn
             .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
             .unwrap();

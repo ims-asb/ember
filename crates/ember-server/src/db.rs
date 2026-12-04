@@ -56,6 +56,29 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              source   TEXT NOT NULL,
              PRIMARY KEY (hash, user_id, source)
          );
+         -- Each computer an account syncs from, by the random id its CLI made.
+         -- Ids are shown only to the account's owner, never on public pages.
+         CREATE TABLE IF NOT EXISTS devices (
+             user_id    INTEGER NOT NULL REFERENCES users(id),
+             device     TEXT NOT NULL,
+             first_seen INTEGER NOT NULL,
+             last_seen  INTEGER NOT NULL,
+             PRIMARY KEY (user_id, device)
+         );
+         -- What each device's last sync said for a project and date. `days`
+         -- holds the sum over devices, so every page reads one number.
+         CREATE TABLE IF NOT EXISTS device_days (
+             user_id          INTEGER NOT NULL REFERENCES users(id),
+             device           TEXT NOT NULL,
+             project          TEXT NOT NULL,
+             date             TEXT NOT NULL,
+             credited_secs    INTEGER NOT NULL,
+             inferred_secs    INTEGER NOT NULL,
+             agent_alone_secs INTEGER NOT NULL,
+             prompts          INTEGER NOT NULL,
+             generic_prompts  INTEGER NOT NULL,
+             PRIMARY KEY (user_id, device, project, date)
+         );
          CREATE TABLE IF NOT EXISTS private_projects (
              user_id INTEGER NOT NULL REFERENCES users(id),
              project TEXT NOT NULL,
@@ -216,6 +239,33 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN last_ts INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    // Per-device sync. Everything stored before it came from the one device
+    // that has no id, called "default".
+    let has_device: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('syncs') WHERE name = 'device'")?
+        .exists([])?;
+    if !has_device {
+        conn.execute_batch("ALTER TABLE syncs ADD COLUMN device TEXT NOT NULL DEFAULT 'default';")?;
+    }
+    let blocks_have_device: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('blocks') WHERE name = 'device'")?
+        .exists([])?;
+    if !blocks_have_device {
+        // Each computer replaces only its own blocks.
+        conn.execute_batch(
+            "ALTER TABLE blocks ADD COLUMN device TEXT NOT NULL DEFAULT 'default';",
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
+         INSERT INTO device_days
+           SELECT user_id, 'default', project, date, credited_secs, inferred_secs,
+                  agent_alone_secs, prompts, generic_prompts FROM days
+           WHERE NOT EXISTS (SELECT 1 FROM device_days);
+         INSERT INTO devices (user_id, device, first_seen, last_seen)
+           SELECT user_id, 'default', MIN(at), MAX(at) FROM syncs GROUP BY user_id
+           ON CONFLICT DO NOTHING;",
+    )?;
     let has_intervals: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'intervals'")?
         .exists([])?;
@@ -336,12 +386,13 @@ pub fn user_id(conn: &Connection, username: &str) -> rusqlite::Result<Option<i64
     .optional()
 }
 
-/// The most entries any earlier sync reported. A log only ever grows, so a
-/// smaller count later means it was cut or replaced.
-pub fn last_ledger_entries(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+/// The most entries any earlier sync from this device reported. A log only
+/// ever grows, so a smaller count later means it was cut or replaced. Each
+/// computer has its own log, so each is checked on its own.
+pub fn last_ledger_entries(conn: &Connection, user: i64, device: &str) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT COALESCE(MAX(ledger_entries), 0) FROM syncs WHERE user_id = ?1",
-        params![user],
+        "SELECT COALESCE(MAX(ledger_entries), 0) FROM syncs WHERE user_id = ?1 AND device = ?2",
+        params![user, device],
         |r| r.get(0),
     )
 }
@@ -388,10 +439,14 @@ pub fn reset_from(
 }
 
 // One transaction saves everything a sync carries, so it takes it all.
+/// Save one device's sync. Its rows replace what that device sent before for
+/// the same project and date; `days` is then the sum over devices, so a second
+/// computer adds to the day instead of overwriting the first.
 #[allow(clippy::too_many_arguments)]
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
+    device: &str,
     rows: &[DayRow],
     entries: i64,
     head: &str,
@@ -400,15 +455,25 @@ pub fn save_sync(
     blocks: Option<(i64, &[crate::blocks::Checked])>,
 ) -> rusqlite::Result<()> {
     // Days are cut at the user's midnight, so a new offset moves the day lines.
-    // Rows already stored from the sync's window were cut the old way and would
+    // This device's rows from the sync's window were cut the old way and would
     // count the same time again, so they go; the sync carries the whole window.
     let reset = reset_from(conn, user, zone)?;
     let tx = conn.transaction()?;
+    let mut touched: std::collections::BTreeSet<(String, String)> = Default::default();
     if let Some(z) = zone {
         if let Some(from) = &reset {
+            let mut stmt = tx.prepare(
+                "SELECT project, date FROM device_days
+                 WHERE user_id = ?1 AND device = ?2 AND date >= ?3",
+            )?;
+            let old = stmt
+                .query_map(params![user, device, from], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            drop(stmt);
+            touched.extend(old);
             tx.execute(
-                "DELETE FROM days WHERE user_id = ?1 AND date >= ?2",
-                params![user, from],
+                "DELETE FROM device_days WHERE user_id = ?1 AND device = ?2 AND date >= ?3",
+                params![user, device, from],
             )?;
         }
         tx.execute(
@@ -418,10 +483,10 @@ pub fn save_sync(
     }
     for r in rows {
         tx.execute(
-            "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
-                               agent_alone_secs, prompts, generic_prompts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (user_id, project, date) DO UPDATE SET
+            "INSERT INTO device_days (user_id, device, project, date, credited_secs,
+                                      inferred_secs, agent_alone_secs, prompts, generic_prompts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (user_id, device, project, date) DO UPDATE SET
                credited_secs = excluded.credited_secs,
                inferred_secs = excluded.inferred_secs,
                agent_alone_secs = excluded.agent_alone_secs,
@@ -429,6 +494,7 @@ pub fn save_sync(
                generic_prompts = excluded.generic_prompts",
             params![
                 user,
+                device,
                 r.project,
                 r.date,
                 r.credited_secs,
@@ -438,21 +504,44 @@ pub fn save_sync(
                 r.generic_prompts
             ],
         )?;
+        touched.insert((r.project.clone(), r.date.clone()));
     }
-    // Only store a row when the head changed since this user's last row, so
+    for (project, date) in &touched {
+        tx.execute(
+            "DELETE FROM days WHERE user_id = ?1 AND project = ?2 AND date = ?3",
+            params![user, project, date],
+        )?;
+        tx.execute(
+            "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
+                               agent_alone_secs, prompts, generic_prompts)
+             SELECT user_id, project, date, SUM(credited_secs), SUM(inferred_secs),
+                    SUM(agent_alone_secs), SUM(prompts), SUM(generic_prompts)
+             FROM device_days WHERE user_id = ?1 AND project = ?2 AND date = ?3
+             GROUP BY user_id, project, date",
+            params![user, project, date],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO devices (user_id, device, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
+         ON CONFLICT (user_id, device) DO UPDATE SET last_seen = excluded.last_seen",
+        params![user, device, now],
+    )?;
+    // Only store a row when the head changed since this device's last row, so
     // the table doesn't grow every 5 minutes. The first row for a head keeps
     // its time: receipt anchoring (anchor_flags) checks entries against `at`.
     let last_head: Option<String> = tx
         .query_row(
-            "SELECT ledger_head FROM syncs WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
-            params![user],
+            "SELECT ledger_head FROM syncs WHERE user_id = ?1 AND device = ?2
+             ORDER BY rowid DESC LIMIT 1",
+            params![user, device],
             |r| r.get(0),
         )
         .optional()?;
     if last_head.as_deref() != Some(head) {
         tx.execute(
-            "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
-            params![user, now, entries, head],
+            "INSERT INTO syncs (user_id, device, at, ledger_entries, ledger_head)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user, device, now, entries, head],
         )?;
     }
     tx.execute(
@@ -461,9 +550,38 @@ pub fn save_sync(
     )?;
     // Same transaction as the days: both are saved, or neither.
     if let Some((from, list)) = blocks {
-        crate::blocks::replace_in(&tx, user, from, list)?;
+        crate::blocks::replace_in(&tx, user, device, from, list)?;
     }
     tx.commit()
+}
+
+/// One computer an account has synced from.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct Device {
+    pub device: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    /// Entries in that computer's log at its last sync.
+    pub entries: i64,
+}
+
+/// This account's computers, most recently synced first. Only for the owner.
+pub fn list_devices(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Device>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.device, d.first_seen, d.last_seen,
+                COALESCE((SELECT MAX(ledger_entries) FROM syncs s
+                          WHERE s.user_id = d.user_id AND s.device = d.device), 0)
+         FROM devices d WHERE d.user_id = ?1 ORDER BY d.last_seen DESC, d.device",
+    )?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok(Device {
+            device: r.get(0)?,
+            first_seen: r.get(1)?,
+            last_seen: r.get(2)?,
+            entries: r.get(3)?,
+        })
+    })?;
+    rows.collect()
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -507,11 +625,31 @@ pub struct SyncHead {
     pub at: i64,
 }
 
-/// Every sync this user has made. Receipts are checked against these.
+/// Every sync this user has made, from any device.
 pub fn sync_heads(conn: &Connection, user: i64) -> rusqlite::Result<Vec<SyncHead>> {
     let mut stmt =
         conn.prepare("SELECT ledger_entries, ledger_head, at FROM syncs WHERE user_id = ?1")?;
     let rows = stmt.query_map(params![user], |r| {
+        Ok(SyncHead {
+            entries: r.get(0)?,
+            head: r.get(1)?,
+            at: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The syncs one device made. A receipt is checked against its own computer's
+/// syncs: another computer's log is a different chain.
+pub fn sync_heads_for(
+    conn: &Connection,
+    user: i64,
+    device: &str,
+) -> rusqlite::Result<Vec<SyncHead>> {
+    let mut stmt = conn.prepare(
+        "SELECT ledger_entries, ledger_head, at FROM syncs WHERE user_id = ?1 AND device = ?2",
+    )?;
+    let rows = stmt.query_map(params![user, device], |r| {
         Ok(SyncHead {
             entries: r.get(0)?,
             head: r.get(1)?,
@@ -891,13 +1029,15 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
     )?;
     let syncs = rows(
         conn,
-        "SELECT at, ledger_entries, ledger_head FROM syncs WHERE user_id = ?1 ORDER BY rowid",
+        "SELECT at, ledger_entries, ledger_head, device FROM syncs
+         WHERE user_id = ?1 ORDER BY rowid",
         user,
         |r| {
             Ok(json!({
                 "at": r.get::<_, i64>(0)?,
                 "ledger_entries": r.get::<_, i64>(1)?,
                 "ledger_head": r.get::<_, String>(2)?,
+                "device": r.get::<_, String>(3)?,
             }))
         },
     )?;
@@ -1095,7 +1235,7 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
 const SYNC_KEEP_SECS: i64 = 400 * 86_400;
 
 /// Delete `syncs` rows older than 400 days, at most once an hour. Two rows
-/// per user always stay: the earliest, and the one with the highest entry
+/// per user and device always stay: the earliest, and the one with the highest entry
 /// count (the "logs only grow" check and receipt anchoring rely on it).
 /// Receipts cover at most 90 days, so older rows can no longer witness one.
 pub fn prune_syncs(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
@@ -1107,10 +1247,11 @@ pub fn prune_syncs(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     let gone = tx.execute(
         "DELETE FROM syncs
          WHERE at < ?1
-           AND rowid NOT IN (SELECT MIN(rowid) FROM syncs GROUP BY user_id)
+           AND rowid NOT IN (SELECT MIN(rowid) FROM syncs GROUP BY user_id, device)
            AND rowid NOT IN (
                SELECT s.rowid FROM syncs s
-               WHERE s.rowid = (SELECT s2.rowid FROM syncs s2 WHERE s2.user_id = s.user_id
+               WHERE s.rowid = (SELECT s2.rowid FROM syncs s2
+                                WHERE s2.user_id = s.user_id AND s2.device = s.device
                                 ORDER BY s2.ledger_entries DESC, s2.rowid DESC LIMIT 1))",
         params![now - SYNC_KEEP_SECS],
     )?;
@@ -1127,23 +1268,30 @@ pub fn user_created_at(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     )
 }
 
-/// Credited seconds stored for `date`, leaving out `except` projects (the ones
-/// a sync is about to replace).
+/// Credited seconds stored for `date` by every device, leaving out what
+/// `device` itself sent for the `except` projects (the rows its sync is about
+/// to replace).
 pub fn credited_on(
     conn: &Connection,
     user: i64,
     date: &str,
     except: &[&str],
+    device: &str,
 ) -> rusqlite::Result<i64> {
-    let mut stmt =
-        conn.prepare("SELECT project, credited_secs FROM days WHERE user_id = ?1 AND date = ?2")?;
+    let mut stmt = conn.prepare(
+        "SELECT device, project, credited_secs FROM device_days WHERE user_id = ?1 AND date = ?2",
+    )?;
     let rows = stmt.query_map(params![user, date], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })?;
     let mut total = 0;
     for row in rows {
-        let (project, secs) = row?;
-        if !except.contains(&project.as_str()) {
+        let (dev, project, secs) = row?;
+        if !(dev == device && except.contains(&project.as_str())) {
             total += secs;
         }
     }
@@ -1764,7 +1912,9 @@ mod prune_tests {
             .unwrap();
             conn.execute_batch(&format!(
                 "INSERT INTO days VALUES ({id}, 'p', '2026-12-01', 60, 0, 0, 1, 0);
-                 INSERT INTO syncs VALUES ({id}, 200, 5, 'head{id}');
+                 INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES ({id}, 200, 5, 'head{id}');
+                 INSERT INTO devices VALUES ({id}, 'dev{id}', 100, 200);
+                 INSERT INTO device_days VALUES ({id}, 'dev{id}', 'p', '2026-12-01', 60, 0, 0, 1, 0);
                  INSERT INTO private_projects VALUES ({id}, 'secret');
                  INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review)
                    VALUES ('sub{id}', {id}, 'p', 300, 60, '{{\"a\":1}}', '{{\"flags\":[]}}');
@@ -1774,7 +1924,7 @@ mod prune_tests {
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
-                 INSERT INTO blocks VALUES ({id}, 'p', 10, 20, 'agent', 'claude');
+                 INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool) VALUES ({id}, 'p', 10, 20, 'agent', 'claude');
                  INSERT INTO approvals (program, submission_id, user_id, week, decision,
                      approved_secs, verified_secs, note, reviewer, at)
                    VALUES ('prog', 'sub{id}', {id}, '2026-W49', 'approved', 60, 60, '', 'rev', 1);
@@ -1815,7 +1965,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 12);
+        assert_eq!(gone, 14);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -1903,7 +2053,7 @@ mod prune_tests {
             (now - 10, 4),
         ] {
             conn.execute(
-                "INSERT INTO syncs VALUES (1, ?1, ?2, 'h')",
+                "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (1, ?1, ?2, 'h')",
                 params![at, entries],
             )
             .unwrap();
@@ -1918,10 +2068,13 @@ mod prune_tests {
             .collect();
         assert_eq!(left, vec![1, 9, 4]);
         // Max entries still answers the "logs only grow" question.
-        assert_eq!(last_ledger_entries(&conn, 1).unwrap(), 9);
+        assert_eq!(last_ledger_entries(&conn, 1, "default").unwrap(), 9);
         // Not again within the hour.
-        conn.execute("INSERT INTO syncs VALUES (1, ?1, 1, 'h')", params![old])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (1, ?1, 1, 'h')",
+            params![old],
+        )
+        .unwrap();
         assert_eq!(prune_syncs(&mut conn, now + 60).unwrap(), 0);
         assert_eq!(prune_syncs(&mut conn, now + 3_600).unwrap(), 1);
     }
