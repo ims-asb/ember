@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! A small in-memory rate limiter (token buckets), so one client can't flood
 //! sign-in, sync or submissions. One server, one SQLite file: no need for
 //! anything shared.

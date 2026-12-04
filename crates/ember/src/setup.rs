@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Installing Ember's hooks into AI tools and git.
 //!
 //! Every installer merges into what is already there instead of replacing it,

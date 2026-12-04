@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! OpenAI Codex support. Codex keeps a log of each session ("rollout" files under
 //! `~/.codex/sessions`), so there is nothing to install: Ember reads the new
 //! part of those files whenever it reports, syncs, exports or makes a receipt.

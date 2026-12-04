@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Sending daily totals to an Ember server. Only what `ember export` prints is sent.
 
 use serde::{Deserialize, Serialize};

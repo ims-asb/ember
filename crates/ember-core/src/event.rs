@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! The event format every plugin sends to the local agent.
 //!
 //! Events carry counts and timestamps only. Prompt text, code and file
