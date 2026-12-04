@@ -6,7 +6,9 @@
 //! 2. Two human events in the same project less than [`Rules::heartbeat_gap`] apart:
 //!    the whole gap counts (you were working).
 //! 3. After the agent finishes, if you act again within [`Rules::reply_window`], that gap
-//!    counts as reading, testing and deciding. It is marked *inferred*.
+//!    counts as reading, testing and deciding. It is marked *inferred*. If that next
+//!    action is only a prompt, the credit is capped at [`Rules::prompt_read_base`] plus
+//!    [`Rules::prompt_secs_per_word`] per word of it.
 //! 4. Time between your prompt and the agent finishing is agent time and never counts,
 //!    unless you were also doing something yourself (rule 2 still applies).
 //! 5. A generic prompt like "continue" can claim at most [`Rules::generic_cap`].
@@ -29,6 +31,13 @@ pub struct Rules {
     pub heartbeat_gap: i64,
     pub reply_window: i64,
     pub generic_cap: i64,
+    /// When the next thing you do after the AI stops is only another prompt,
+    /// reading time is capped at `prompt_read_base` plus `prompt_secs_per_word`
+    /// for each word of that prompt (never more than `reply_window`). A short
+    /// "ok now do X" earns about a minute; a long, thought-out reply earns the
+    /// full window. An edit, test or commit always unlocks the full window.
+    pub prompt_read_base: i64,
+    pub prompt_secs_per_word: i64,
     pub busy_prompt_cap: i64,
     pub commit_gap: i64,
 }
@@ -39,6 +48,8 @@ impl Default for Rules {
             heartbeat_gap: 120,
             reply_window: 300,
             generic_cap: 60,
+            prompt_read_base: 60,
+            prompt_secs_per_word: 3,
             busy_prompt_cap: 15,
             commit_gap: 300,
         }
@@ -76,7 +87,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
 
     let mut states: BTreeMap<&str, ProjectState> = BTreeMap::new();
     let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
-    // Last human action in any project: credit never reaches back past it (rule 6).
+    // Last human action in any project: credit never reaches back past it (rule 8).
     let mut last_human_anywhere: Option<i64> = None;
 
     for e in sorted {
@@ -115,6 +126,11 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
                 earned = gap;
                 inferred = true;
+                if let EventKind::Prompt(stats) = &e.kind {
+                    let cap = rules.prompt_read_base
+                        + rules.prompt_secs_per_word * i64::from(stats.words);
+                    earned = earned.min(cap);
+                }
             }
         } else if let Some(prev) = state.last_human {
             // Rule 2: ordinary working gap.
@@ -249,11 +265,35 @@ mod tests {
 
     #[test]
     fn agent_alone_time_does_not_count() {
-        // Prompt, agent works 20 minutes alone, you reply 2 minutes after it stops.
-        let t = run(vec![prompt(0, "a"), stop(1200, "a"), prompt(1320, "a")]);
+        // Prompt, agent works 20 minutes alone, you edit 2 minutes after it stops.
+        let t = run(vec![prompt(0, "a"), stop(1200, "a"), edit(1320, "a")]);
         assert_eq!(t["a"].credited, 120);
         assert_eq!(t["a"].inferred, 120);
         assert_eq!(t["a"].agent_alone, 1200);
+    }
+
+    #[test]
+    fn reading_credit_scales_with_the_next_prompt() {
+        let words = |ts, n| {
+            ev(
+                ts,
+                "a",
+                EventKind::Prompt(PromptStats {
+                    chars: n * 5,
+                    words: n,
+                    generic: false,
+                }),
+            )
+        };
+        // 4 minutes after the AI stops, then a 5-word prompt: 60 + 5*3 = 75 s.
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), words(300, 5)]);
+        assert_eq!(t["a"].credited, 75);
+        // A 60-word reply earns the whole 4 minutes (cap 240 s).
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), words(300, 60)]);
+        assert_eq!(t["a"].credited, 240);
+        // An edit always earns the whole gap.
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), edit(300, "a")]);
+        assert_eq!(t["a"].credited, 240);
     }
 
     #[test]
@@ -345,9 +385,11 @@ mod tests {
 
     #[test]
     fn a_prompt_after_a_stop_keeps_full_reading_credit() {
-        let t = run(vec![prompt(0, "a"), stop(100, "a"), prompt(250, "a")]);
-        assert_eq!(t["a"].credited, 150);
-        assert_eq!(t["a"].inferred, 150);
+        // Not capped at the busy 15s. (An 8-word prompt's reading cap is 60 + 8 * 3 = 84s,
+        // so the 80s gap is kept in full.)
+        let t = run(vec![prompt(0, "a"), stop(100, "a"), prompt(180, "a")]);
+        assert_eq!(t["a"].credited, 80);
+        assert_eq!(t["a"].inferred, 80);
     }
 
     #[test]
