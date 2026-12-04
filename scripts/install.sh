@@ -91,5 +91,8 @@ Next, connect your AI tools (each shows the change first; add --write to apply):
   ember setup copilot
   ember setup gemini
   ember setup opencode
+  ember setup qwen
+  ember setup amp
+  ember setup antigravity
   ember setup git        (run inside each project)
 NEXT
