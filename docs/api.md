@@ -1,0 +1,100 @@
+# Server and API
+
+`ember-server` is one Rust program (axum, SQLite in a single file). It handles
+accounts, syncing daily totals, public profiles and receipt pages.
+
+> **Hackatime-compatible API:** the Hackatime-shaped read API (`/api/v1/users/{name}/stats`
+> and friends, program keys) and WakaTime heartbeat intake are documented in
+> [events.md](events.md), under "For YSWS programs: reading hours" and
+> "Editor time (WakaTime plugins)".
+
+## Run it
+
+```sh
+EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `EMBER_DB` | SQLite file (default `ember.db`) |
+| `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
+| `EMBER_PUBLIC_URL` | the server's public address |
+| `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
+
+With the three Hack Club variables set, people sign in at `/auth/login`. Register the
+app at auth.hackclub.com/developer/apps with redirect URI
+`<EMBER_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
+requested.
+
+A `Dockerfile` and `fly.toml` are included for Fly.io: one machine and a 1 GB volume.
+Run one machine only, since the data is one SQLite file.
+
+## Auth
+
+Routes that write use `Authorization: Bearer <token>`. Tokens come from signing in
+(shown once, then only a hash is kept) or from `/api/signup` when open signup is on.
+Signing in again retires the old token.
+
+## Routes
+
+| Method | Path | Auth | What |
+| --- | --- | --- | --- |
+| GET | `/healthz` | no | `ok` |
+| POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
+| GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
+| POST | `/api/sync` | token | send daily totals |
+| GET | `/api/users/{username}?days=N` | no | profile data as JSON |
+| GET | `/u/{username}` | no | public profile page |
+| POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
+| GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
+| GET | `/s/{id}` | no | receipt page for reviewers |
+
+### POST /api/sync
+
+```json
+{
+  "ledger_entries": 1042,
+  "ledger_head": "<sha256 hex of the newest log entry>",
+  "days": [
+    {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
+     "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12,
+     "generic_prompts": 2}
+  ]
+}
+```
+
+`ember export` prints the same shape. The server rejects:
+
+- negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
+- dates in the future, or over a month back, or from before the account existed
+- more than 24 credited hours on one day, counted across all projects and across syncs
+- a log with fewer entries than an earlier sync ("logs only grow")
+
+Rows replace the same project and day. Returns `{"saved": N}`.
+
+### Profile JSON
+
+`GET /api/users/{username}` returns `total_credited_secs`, `today_credited_secs`,
+`last_sync_at`, `verified_secs` (from clean receipts), per-project totals and a
+`daily` list.
+
+### POST /api/submissions
+
+Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
+recomputes the hours, compares with earlier sync heads and returns the review.
+See [reviewing-receipts.md](reviewing-receipts.md).
+
+## Limits
+
+Per minute, per client address (and per token where noted):
+
+| Routes | Address | Token |
+| --- | --- | --- |
+| signup, sign-in | 10 | |
+| `/api/sync` | 300 | 30 |
+| `/api/submissions` | 30 | 10 |
+| everything else | 240 | |
+
+Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
+comes from `Fly-Client-IP`.
