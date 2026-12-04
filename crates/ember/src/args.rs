@@ -92,8 +92,31 @@ const COMMANDS: &[Command] = &[
         name: "receipt",
         positional: &[],
         valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
-        // `--yes` is accepted already so scripts can pass it before it does anything.
         switches: &["--submit", "--yes"],
+    },
+    Command {
+        name: "token",
+        positional: &["<rotate>"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "logout",
+        positional: &[],
+        valued: &[],
+        switches: &["--revoke", "--yes"],
+    },
+    Command {
+        name: "doctor",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "update",
+        positional: &[],
+        valued: &[],
+        switches: &["--check"],
     },
 ];
 

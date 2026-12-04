@@ -9,6 +9,11 @@ A receipt page (`/s/<id>`) is one project's proof for a time window: the unbroke
 run of log entries, plus the git commits made in the window. The same data is at
 `/api/submissions/<id>` as JSON.
 
+The page has a small table of credited time per tool. Tool names are whatever the
+client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
+Treat that as a question to ask, not as proof of anything.
+
 The server did these checks itself, without trusting the client:
 
 1. **Chain.** Every entry carries the hash of the one before. Editing, removing or

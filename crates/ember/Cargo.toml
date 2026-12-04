@@ -10,4 +10,5 @@ repository.workspace = true
 ember-core = { path = "../ember-core" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
 ureq = { version = "3.5.2", features = ["json"] }

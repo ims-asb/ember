@@ -163,6 +163,18 @@ fn is_stale(age: Duration, owner_alive: Option<bool>) -> bool {
     age > STALE_AFTER && owner_alive != Some(true)
 }
 
+/// Whether a lock file on disk was left behind by a crash (old, owner gone).
+pub fn lock_is_stale(path: &std::path::Path) -> bool {
+    let age = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| t.elapsed().unwrap_or_default());
+    let owner = fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .and_then(process_alive);
+    age.is_ok_and(|a| is_stale(a, owner))
+}
+
 impl Lock {
     fn take(path: PathBuf) -> Result<Lock, String> {
         for _ in 0..200 {
