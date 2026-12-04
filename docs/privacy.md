@@ -93,6 +93,9 @@ available as JSON.
   pages and in the Hackatime-style API. The hours still count toward your
   totals. **It does not fully hide the name yet:** a receipt's JSON still
   shows the project name (see the data map).
+- Leaderboards are opt-in. Until you join (`PUT /api/leaderboard/me`), you
+  are on no board. A board shows your username, rank and credited time, at most
+  14 hours per day. It never shows project names. You can leave any time.
 - A reviewer opening a receipt sees the project name, claimed and recomputed
   hours, prompt counts, commit subjects, and flags. A YSWS program with a key
   can read per-user totals and project names (private ones hidden).
@@ -113,19 +116,52 @@ The app does not write IP addresses to its database. The rate limiter keeps them
 in memory. The host (Fly.io) may keep ordinary request logs; **TBD:** confirm
 and state how long.
 
-## How long it's kept
+## What the server keeps, and for how long
 
-Raw editor-plugin rows are deleted after 45 days (the daily editor totals stay).
-Everything else on the server is kept until it is deleted by hand. There is no
-other automatic expiry yet. **TBD:** set one.
+| Data | Kept | Notes |
+| --- | --- | --- |
+| Account (username, token hash, Hack Club id, created and last-sync times) | until you delete the account | the token itself is never stored |
+| Daily totals (`days`) and editor time (`editor_days`) | until you delete the account | numbers only |
+| Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
+| Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
+| Receipts | until you delete the account | they are public to anyone with the link |
+| Private-project flags, linked repo URLs | until you delete the account | |
+| Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 
-## Deleting your data
+Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
+90 days of log, so sync rows older than 400 days can no longer vouch for one. The
+earliest row and the one with the highest entry count per account are kept, so
+"logs only grow" and the anchor checks keep working. The server keeps no seal
+rows (it signs a seal when you sync and stores nothing). If the operator tools'
+`admin_log` table exists, deleting your account rewrites the rows that name you so
+only your user id remains (the name is replaced by `user <id>` and the free-text
+reason is dropped).
 
-- On your computer: delete `~/.ember`, and remove Ember's entries from your tools' hook files (or restore the
-  `.ember-backup` copy).
-- On the server: there is no delete button or endpoint yet. For now, ask the
-  server's operator to remove your account and receipts. **TBD:** build account
-  deletion and a full export before launch.
+## Getting a copy of your server data
+
+```sh
+ember account export --out my-ember-data.json
+```
+
+(`GET /api/me/export`, bearer.) One JSON file with your account, days, syncs,
+receipts, heartbeats, editor time, private projects and repo links. Token hashes
+are left out. The file is created readable only by you.
+
+## Deleting
+
+**On your computer:** delete `~/.ember` to remove everything local.
+
+**On the server:**
+
+```sh
+ember account delete
+```
+
+It asks you to type your username (or pass `--yes-delete-<username>`). The server
+then deletes the account and every row tied to it, receipts included, in one
+transaction (program payout records stay, see the table above), and the command removes your saved login. Your local log is kept, so
+you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
+does the same over the API. A deleted username can be signed up for again.
 
 You can turn your token off without deleting data: `ember logout` forgets it on
 this computer, `ember logout --revoke` turns it off on the server, and

@@ -52,6 +52,7 @@ pub fn routes() -> Router<AppState> {
             get(user_project),
         )
         .route("/api/v1/users/{username}/trust_factor", get(user_trust))
+        .route("/api/v1/users/{username}/heartbeats/spans", get(user_spans))
         .route("/api/summary", get(summary))
         .route(
             "/api/hackatime/v1/users/{id}/summaries",
@@ -64,6 +65,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/users/lookup_slack_uid/{slack_uid}",
             get(lookup_slack_uid),
         )
+        .route("/api/v1/users/lookup_email/{email}", get(lookup_email))
 }
 
 /// The program a request's key belongs to, or a 401.
@@ -924,6 +926,96 @@ async fn lookup_slack_uid(
             Json(json!({ "error": "User not found", "slack_uid": slack_uid })),
         )),
     }
+}
+
+/// Hackatime's `lookup_email`. Ember keeps no email addresses (see
+/// docs/privacy.md), so no address can match. The route exists so a program
+/// that calls it gets a clear answer instead of a missing-route error. It
+/// needs a program key, like the other lookups, and nothing is logged or kept.
+async fn lookup_email(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(email): Path<String>,
+) -> Reply {
+    program(&s, &headers)?;
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(json!({
+            "error": "User not found: Ember keeps no email addresses; use lookup_slack_uid or a username",
+            "email": email,
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SpansQuery {
+    start_date: Option<String>,
+    end_date: Option<String>,
+    project: Option<String>,
+    filter_by_project: Option<String>,
+}
+
+/// Hackatime's `heartbeats/spans`: when the credited time happened, as
+/// `{spans: [{start_time, end_time, duration, project}]}` (unix seconds).
+///
+/// Ember has no heartbeats, so spans are its credited blocks (human time only,
+/// never the AI alone). Like `/api/users/{u}/blocks`, the public gets times
+/// rounded to 15 minutes; the account's own token or a program key gets exact
+/// times, plus `tool` and `kind`. Private projects show as "Private project"
+/// and can't be filtered by name.
+async fn user_spans(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+    Query(q): Query<SpansQuery>,
+) -> Reply {
+    let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = user_or_404(&conn, &username)?;
+    let mut only = split_list(q.filter_by_project.as_deref());
+    only.extend(split_list(q.project.as_deref()));
+    let private = db::private_projects(&conn, user).map_err(internal)?;
+    let max = crate::blocks::MAX_BLOCKS;
+    let mut rows =
+        crate::blocks::between(&conn, user, range.start_ts(), range.end_ts() + 1, max + 1)
+            .map_err(internal)?;
+    let truncated = rows.len() > max;
+    rows.truncate(max);
+    // Programs add up span durations, so time the AI ran alone (shown on
+    // profiles, never credited) must not be a span.
+    rows.retain(|r| r.4 != ember_core::BlockKind::Agent.as_str());
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    if !exact {
+        rows = crate::blocks::blur(rows);
+    }
+    let spans: Vec<Value> = rows
+        .into_iter()
+        .filter(|r| only.is_empty() || (!private.contains(&r.2) && only.contains(&r.2)))
+        .map(|(start, end, project, tool, kind)| {
+            let project = if private.contains(&project) {
+                crate::blocks::PRIVATE_NAME.to_string()
+            } else {
+                project
+            };
+            let mut one = json!({
+                "start_time": start, "end_time": end,
+                "duration": end - start, "project": project,
+            });
+            if exact {
+                one["tool"] = json!(tool);
+                one["kind"] = json!(kind);
+            }
+            one
+        })
+        .collect();
+    Ok(Json(json!({
+        "start_date": range.start_iso(),
+        "end_date": range.end_iso(),
+        "precision": if exact { "exact" } else { "15min" },
+        "truncated": truncated,
+        "spans": spans,
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1987,5 +2079,84 @@ mod tests {
         let (_, body) = get_as(&app, uri, Some(&key)).await;
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["users"][0]["total_seconds"], 0);
+    }
+
+    fn give_blocks(state: &AppState) {
+        let conn = db::lock(&state.conn);
+        let t = now().div_euclid(86_400) * 86_400 - 3_600; // an hour before today starts
+        for (start, end, project) in [
+            (t + 100, t + 1_000, "my-game"),
+            (t + 2_000, t + 2_500, "site"),
+            (t + 3_000, t + 9_000, "agent-only"),
+        ] {
+            let kind = if project == "agent-only" {
+                "agent"
+            } else {
+                "human"
+            };
+            conn.execute(
+                "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
+                 VALUES (1, ?1, ?2, ?3, ?4, 'claude-code')",
+                rusqlite::params![project, start, end, kind],
+            )
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn spans_are_blurred_in_public_and_exact_with_a_key() {
+        let (app, key, state) = setup_state().await;
+        give_blocks(&state);
+        let uri = "/api/v1/users/luke/heartbeats/spans";
+        let (code, v) = get_json(&app, uri, None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["precision"], "15min");
+        let spans = v["spans"].as_array().unwrap();
+        assert!(!spans.is_empty());
+        for sp in spans {
+            assert_eq!(sp["start_time"].as_i64().unwrap() % 900, 0);
+            assert!(sp.get("tool").is_none(), "public spans don't name the tool");
+        }
+        let (_, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(v["precision"], "exact");
+        let spans = v["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 2, "AI-alone blocks are never spans");
+        assert!(!v.to_string().contains("agent-only"));
+        assert_eq!(spans[0]["duration"], 900);
+        assert_eq!(spans[0]["project"], "my-game");
+        assert_eq!(spans[0]["tool"], "claude-code");
+        let (_, v) = get_json(&app, &format!("{uri}?filter_by_project=site"), Some(&key)).await;
+        assert_eq!(v["spans"].as_array().unwrap().len(), 1);
+        let (code, _) = get_json(&app, "/api/v1/users/nobody/heartbeats/spans", None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn spans_hide_private_project_names() {
+        let (app, key, state) = setup_state().await;
+        give_blocks(&state);
+        db::set_private(&db::lock(&state.conn), 1, "my-game", true).unwrap();
+        let uri = "/api/v1/users/luke/heartbeats/spans";
+        let (_, v) = get_json(&app, uri, Some(&key)).await;
+        assert!(!v.to_string().contains("my-game"));
+        assert_eq!(v["spans"][0]["project"], "Private project");
+        // The real name can't be used to probe for the project.
+        let (_, v) = get_json(
+            &app,
+            &format!("{uri}?filter_by_project=my-game"),
+            Some(&key),
+        )
+        .await;
+        assert!(v["spans"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lookup_email_needs_a_key_and_never_matches() {
+        let (app, key, _state) = setup_state().await;
+        let uri = "/api/v1/users/lookup_email/luke@example.com";
+        assert_eq!(get_as(&app, uri, None).await.0, StatusCode::UNAUTHORIZED);
+        let (code, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert!(v["error"].as_str().unwrap().contains("no email"));
     }
 }
