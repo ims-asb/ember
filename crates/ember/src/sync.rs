@@ -169,6 +169,23 @@ fn put(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, 
     request(cfg, "PUT", path, payload)
 }
 
+/// Whether this account is on the public daily and weekly boards.
+pub fn leaderboard_joined(cfg: &Config) -> Result<bool, String> {
+    let text = request(cfg, "GET", "/api/leaderboard/me", &serde_json::Value::Null)?;
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(v["joined"].as_bool().unwrap_or(false))
+}
+
+/// Join (`true`) or leave (`false`) the public boards.
+pub fn set_leaderboard(cfg: &Config, joined: bool) -> Result<(), String> {
+    put(
+        cfg,
+        "/api/leaderboard/me",
+        &serde_json::json!({ "joined": joined }),
+    )
+    .map(|_| ())
+}
+
 /// Ask the server for a new token. The one in `cfg` stops working.
 pub fn rotate_token(cfg: &Config) -> Result<String, String> {
     let text = post(cfg, "/api/token/rotate", &serde_json::json!(null))?;

@@ -128,6 +128,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "leaderboard",
+        positional: &["[join|leave|status]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "wakatime",
         positional: &["[on|off|status]"],
         valued: &[],
@@ -261,6 +267,8 @@ mod tests {
             // README, docs, installers and the hooks Ember writes.
             &["setup", "claude-code", "--write"],
             &["setup", "cursor"],
+            &["setup", "all", "--write"],
+            &["leaderboard", "join"],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],

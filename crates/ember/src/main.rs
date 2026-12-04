@@ -20,7 +20,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git|all> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -29,6 +29,8 @@
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember wakatime [on|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
+//!   ember leaderboard [join|leave|status]
+//!                                 show up on the public daily and weekly boards (off by default)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -78,7 +80,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|git|all> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -91,6 +93,7 @@ const USAGE: &str = "usage:
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
   ember import
+  ember leaderboard [join|leave|status]
   ember wakatime [on|off|status]";
 
 fn main() -> ExitCode {
@@ -128,7 +131,9 @@ fn main() -> ExitCode {
         ["account", "export", rest @ ..] => result(account_export(rest)),
         ["account", "delete", rest @ ..] => result(account_delete(rest)),
         ["import"] => result(import_cmd()),
+        ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -176,6 +181,67 @@ fn run_hook(tool: &str) -> Result<(), String> {
     if let Some(event) = event {
         store::append(event)?;
         sync::maybe_auto_sync();
+    }
+    Ok(())
+}
+
+/// Tools `ember setup all` looks for: the name, and the folder whose presence
+/// means it is installed. `git` is left out: it is per repository.
+const DETECTED_TOOLS: &[(&str, &[&str])] = &[
+    ("claude-code", &[".claude"]),
+    ("cursor", &[".cursor"]),
+    ("copilot", &[".copilot"]),
+    ("gemini", &[".gemini"]),
+    ("opencode", &[".config", "opencode"]),
+];
+
+/// `ember setup all`: set up every supported tool found in your home folder.
+fn setup_all(write: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let found: Vec<&str> = DETECTED_TOOLS
+        .iter()
+        .filter(|(_, dir)| dir.iter().fold(home.clone(), |p, d| p.join(d)).is_dir())
+        .map(|(name, _)| *name)
+        .collect();
+    if found.is_empty() {
+        println!("No supported tools found in your home folder. Codex needs no setup.");
+        return Ok(());
+    }
+    println!("Found: {}.", found.join(", "));
+    for tool in found {
+        println!("\n== {tool} ==");
+        run_setup(tool, write)?;
+    }
+    println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
+    Ok(())
+}
+
+/// `ember leaderboard [join|leave|status]`.
+fn leaderboard(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    match rest {
+        ["join"] => {
+            sync::set_leaderboard(&cfg, true)?;
+            println!(
+                "You are on the public daily and weekly boards at {}/leaderboard.",
+                cfg.server
+            );
+        }
+        ["leave"] => {
+            sync::set_leaderboard(&cfg, false)?;
+            println!("You are off the boards.");
+        }
+        [] | ["status"] => {
+            if sync::leaderboard_joined(&cfg)? {
+                println!(
+                    "on the boards ({}/leaderboard). `ember leaderboard leave` to go off.",
+                    cfg.server
+                );
+            } else {
+                println!("not on the boards. `ember leaderboard join` to show up.");
+            }
+        }
+        _ => return Err("usage: ember leaderboard [join|leave|status]".into()),
     }
     Ok(())
 }
