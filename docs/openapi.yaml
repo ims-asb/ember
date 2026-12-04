@@ -18,7 +18,7 @@ info:
     show identity fields (`hca_id`, `slack_uid`); make a key with
     `ember-server keys create <program-name>`.
 
-    Not supported: Hackatime OAuth, `heartbeats/spans`, `user_email` lookups,
+    Not supported: Hackatime OAuth, `user_email` lookups (`lookup_email` always answers 404),
     and the editor, language, machine, OS, branch and entity breakdowns (these
     are empty because Ember never sees them).
   license:
@@ -434,6 +434,50 @@ paths:
                   not_found: { type: array, items: { type: string } }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}/heartbeats/spans:
+    get:
+      tags: [Programs]
+      summary: Credited time spans (Hackatime heartbeats/spans), from Ember's blocks.
+      description: >
+        Public times are rounded to 15 minutes with no tool; the account's own
+        token or a program key gets exact times plus `tool` and `kind`. Private
+        projects show as "Private project".
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string } }
+        - { name: start_date, in: query, schema: { type: string } }
+        - { name: end_date, in: query, schema: { type: string } }
+        - { name: filter_by_project, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Spans, oldest first (at most 5000; `truncated` says if cut).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  precision: { type: string }
+                  truncated: { type: boolean }
+                  spans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        start_time: { type: integer }
+                        end_time: { type: integer }
+                        duration: { type: integer }
+                        project: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/lookup_email/{email}:
+    get:
+      tags: [Programs]
+      summary: Always 404; Ember keeps no email addresses.
+      security: [{ programKey: [] }]
+      parameters:
+        - { name: email, in: path, required: true, schema: { type: string } }
+      responses:
+        "401": { $ref: "#/components/responses/Error" }
+        "404":
+          description: Never matches.
   /api/v1/users/lookup_slack_uid/{slack_uid}:
     get:
       tags: [Programs]
