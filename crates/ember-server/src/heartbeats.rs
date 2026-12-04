@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! WakaTime-style heartbeats: reading them, judging them and turning them into
 //! editor time. No I/O here; `db.rs` stores the result.
 //!

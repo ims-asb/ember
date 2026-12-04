@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
@@ -23,27 +26,41 @@
 //!                                 save everything the server holds about you, as JSON
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
+//!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
+//!   ember wakatime [on|off|status]
+//!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
+//!   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
+//!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
+//!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember token rotate            get a new token (the old one stops working)
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
 
+mod args;
 mod codex;
 mod commits;
+mod diffstat;
 mod doctor;
+mod goals;
 mod hooks;
 mod journal;
 mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tokens;
+mod tz;
+mod update;
+mod wakatime;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -62,18 +79,28 @@ const USAGE: &str = "usage:
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember tokens <on|off>
+  ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
   ember doctor
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
-  ember import";
+  ember update [--check]
+  ember import
+  ember wakatime [on|off|status]";
 
 fn main() -> ExitCode {
+    update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(msg) = args::check(&args) {
+        eprintln!("ember: {msg}");
+        return ExitCode::from(2);
+    }
     match args.as_slice() {
         ["hook", tool] => {
             // A hook must never break the AI tool, so errors are reported but never fatal.
@@ -90,14 +117,18 @@ fn main() -> ExitCode {
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["link", rest @ ..] => result(link(rest)),
+        ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["update", rest @ ..] => result(update::run(rest)),
         ["doctor"] => doctor::run_cli(),
+        ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
         ["account", "export", rest @ ..] => result(account_export(rest)),
         ["account", "delete", rest @ ..] => result(account_delete(rest)),
         ["import"] => result(import_cmd()),
+        ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -244,20 +275,27 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
     let mut kind = kind;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut diff = None;
     if kind == EventKind::Commit && tool == "git" {
         // From the commit hook: look at the commit itself before trusting it.
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         match commits::judge_head(&cwd) {
             commits::Verdict::Empty => return Ok(()),
             commits::Verdict::Agent => kind = EventKind::AgentTool,
             commits::Verdict::Human => {}
         }
+        diff = diffstat::commit_diff(&cwd);
+    } else if kind == EventKind::HumanEdit {
+        // How much the working tree changed since the last edit event. Unknown
+        // (not zero) the first time or outside a git repository.
+        diff = diffstat::worktree_delta(&cwd);
     }
     store::append(Event {
         ts: store::now(),
         project,
         tool,
         kind,
+        diff,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -306,6 +344,70 @@ fn report(rest: &[&str]) -> Result<(), String> {
         );
     }
     println!("\nTotal credited: {}", duration(sum));
+    Ok(())
+}
+
+/// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.
+/// Goals live in `goals.json` here; see `goals.rs` for moving them to a server.
+fn goal(rest: &[&str]) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    let period = if rest.contains(&"--weekly") {
+        if rest.contains(&"--daily") {
+            return Err("choose --daily or --weekly, not both".into());
+        }
+        Some(goals::Period::Weekly)
+    } else if rest.contains(&"--daily") {
+        Some(goals::Period::Daily)
+    } else {
+        None
+    };
+    let project = flag(rest, "--project")?;
+    match rest {
+        [] => show_goals(&dir),
+        ["set", hours, ..] => {
+            let period = period.unwrap_or(goals::Period::Daily);
+            let secs = goals::parse_hours(hours, period)?;
+            let goal = goals::Goal {
+                period,
+                project: project.map(String::from),
+                secs,
+            };
+            goals::set(&dir, goal)?;
+            let what = project.unwrap_or("all projects");
+            println!("Goal set: {} {} for {what}.", duration(secs), period.name());
+            Ok(())
+        }
+        ["set"] => Err("`ember goal set` needs the hours, like `ember goal set 2`".into()),
+        ["clear", ..] => {
+            let removed = goals::clear(&dir, period, project)?;
+            println!(
+                "Cleared {removed} goal{}.",
+                if removed == 1 { "" } else { "s" }
+            );
+            Ok(())
+        }
+        _ => Err("use `ember goal`, `ember goal set HOURS` or `ember goal clear`".into()),
+    }
+}
+
+fn show_goals(dir: &std::path::Path) -> Result<(), String> {
+    let goals = goals::load(dir)?;
+    if goals.is_empty() {
+        println!(
+            "No goals yet. Try `ember goal set 2` (hours a day) or `ember goal set 10 --weekly`."
+        );
+        return Ok(());
+    }
+    import_quietly();
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let now = store::now();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    for g in &goals {
+        println!(
+            "{}",
+            goals::describe(g, goals::progress(g, &events, now, offset))
+        );
+    }
     Ok(())
 }
 
@@ -530,11 +632,12 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
     }
 }
 
-/// The start of the UTC day `days` days ago. Windows start at midnight so the
-/// oldest day is never a partial day (a partial day would overwrite the full
-/// one on the server).
-fn window_start(now: i64, days: i64) -> i64 {
-    (now - days * 86_400).div_euclid(86_400) * 86_400
+/// The start of the day `days` days ago, where days begin `offset_secs` ahead
+/// of UTC (your own midnight). Windows start at midnight so the oldest day is
+/// never a partial day (a partial day would overwrite the full one on the
+/// server).
+fn window_start(now: i64, days: i64, offset_secs: i64) -> i64 {
+    (now + offset_secs - days * 86_400).div_euclid(86_400) * 86_400 - offset_secs
 }
 
 fn export_payload(days: i64) -> Result<serde_json::Value, String> {
@@ -545,32 +648,55 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
-    let since = window_start(store::now(), days);
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let since = window_start(store::now(), days, offset);
     let events: Vec<Event> = entries
         .into_iter()
         .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
-    let rows: Vec<serde_json::Value> = ember_core::credit_by_day(&events, Rules::default())
-        .into_iter()
-        .map(|((date, project), t)| {
-            serde_json::json!({
-                "date": date,
-                "project": project,
-                "credited_secs": t.credited,
-                "inferred_secs": t.inferred,
-                "agent_alone_secs": t.agent_alone,
-                "prompts": t.prompts,
-                "generic_prompts": t.generic_prompts,
+    let (blocks_from, blocks) = block_window(&events, since);
+    let rows: Vec<serde_json::Value> =
+        ember_core::credit_by_day_at(&events, Rules::default(), offset)
+            .into_iter()
+            .map(|((date, project), t)| {
+                serde_json::json!({
+                    "date": date,
+                    "project": project,
+                    "credited_secs": t.credited,
+                    "inferred_secs": t.inferred,
+                    "agent_alone_secs": t.agent_alone,
+                    "prompts": t.prompts,
+                    "generic_prompts": t.generic_prompts,
+                })
             })
-        })
-        .collect();
+            .collect();
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
         "ledger_head": head,
+        "utc_offset_minutes": offset / 60,
+        "window_from": since,
         "days": rows,
+        "blocks_from": blocks_from,
+        "blocks": blocks,
     }))
+}
+
+/// The most blocks one sync carries. The server refuses more.
+const MAX_BLOCKS: usize = 5000;
+
+/// The blocks to send and the time they cover. The server replaces its own
+/// blocks from that time on. Past the cap the oldest blocks are left out and
+/// the window starts later, so what is sent still matches what is replaced.
+fn block_window(events: &[Event], since: i64) -> (i64, Vec<ember_core::Block>) {
+    let mut blocks = ember_core::blocks(events, Rules::default());
+    let mut from = since;
+    if blocks.len() > MAX_BLOCKS {
+        blocks.drain(..blocks.len() - MAX_BLOCKS);
+        from = blocks[0].start;
+    }
+    (from, blocks)
 }
 
 fn export(rest: &[&str]) -> Result<(), String> {
@@ -950,10 +1076,66 @@ mod tests {
     #[test]
     fn windows_start_at_utc_midnight() {
         let now = 1_796_360_508; // 2026-12-04 05:01 UTC
-        let start = window_start(now, 1);
+        let start = window_start(now, 1, 0);
         assert_eq!(start % 86_400, 0);
         assert_eq!(ember_core::utc_date(start), "2026-12-03");
         assert!(start <= now - 86_400);
+    }
+
+    fn edit_at(ts: i64, project: &str) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        }
+    }
+
+    #[test]
+    fn blocks_are_sent_with_the_window_they_cover() {
+        let events = [edit_at(1000, "a"), edit_at(1060, "a")];
+        let (from, blocks) = block_window(&events, 500);
+        assert_eq!(from, 500);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
+        // The wire shape the server reads.
+        let json = serde_json::to_value(&blocks[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"start":1000,"end":1060,"project":"a","tool":"vscode","kind":"human"})
+        );
+    }
+
+    #[test]
+    fn too_many_blocks_drop_the_oldest_and_move_the_window() {
+        // 20-minute gaps keep every pair of edits a separate block.
+        let mut events = Vec::new();
+        for i in 0..(MAX_BLOCKS as i64 + 10) {
+            events.push(edit_at(i * 1200, "a"));
+            events.push(edit_at(i * 1200 + 60, "a"));
+        }
+        let (from, blocks) = block_window(&events, 0);
+        assert_eq!(blocks.len(), MAX_BLOCKS);
+        assert_eq!(from, blocks[0].start);
+        assert!(from > 0);
+    }
+
+    #[test]
+    fn windows_start_at_your_own_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        for minutes in [840, -720, 330, 0] {
+            let offset = minutes * 60;
+            let start = window_start(now, 1, offset);
+            assert_eq!((start + offset) % 86_400, 0, "{minutes}");
+            assert!(
+                start <= now - 86_400 && start > now - 2 * 86_400,
+                "{minutes}"
+            );
+        }
+        // +14:00: it is 19:01 on the 4th there, so one day back starts the 3rd.
+        let start = window_start(now, 1, 14 * 3600);
+        assert_eq!(ember_core::utc_date(start + 14 * 3600), "2026-12-03");
     }
 
     #[test]

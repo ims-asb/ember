@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Storage: one SQLite file. Small on purpose; the server only ever sees
 //! per-project, per-day totals.
 
@@ -44,6 +47,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         -- Which account presented which log hashes (a synced head, or the entries
+         -- of a submitted receipt; `source` is the submission id, or '' for a
+         -- sync). The same hash under two accounts means a copied log.
+         CREATE TABLE IF NOT EXISTS chain_claims (
+             hash     TEXT NOT NULL,
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             source   TEXT NOT NULL,
+             PRIMARY KEY (hash, user_id, source)
+         );
          CREATE TABLE IF NOT EXISTS private_projects (
              user_id INTEGER NOT NULL REFERENCES users(id),
              project TEXT NOT NULL,
@@ -57,6 +69,65 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              claimed_secs INTEGER NOT NULL,
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS programs (
+             slug            TEXT PRIMARY KEY,
+             name            TEXT NOT NULL,
+             weekly_cap_secs INTEGER,
+             created_at      INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS crews (
+             id         INTEGER PRIMARY KEY,
+             program    TEXT NOT NULL REFERENCES programs(slug),
+             name       TEXT NOT NULL,
+             team       TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             UNIQUE (program, name)
+         );
+         CREATE TABLE IF NOT EXISTS crew_members (
+             crew_id  INTEGER NOT NULL REFERENCES crews(id),
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT,
+             added_at INTEGER NOT NULL,
+             PRIMARY KEY (crew_id, user_id)
+         );
+         -- Every reviewer decision, never changed or deleted. The newest row for
+         -- a submission is the one that counts.
+         CREATE TABLE IF NOT EXISTS approvals (
+             id              INTEGER PRIMARY KEY,
+             program         TEXT NOT NULL,
+             submission_id   TEXT NOT NULL,
+             user_id         INTEGER NOT NULL,
+             week            TEXT NOT NULL,
+             decision        TEXT NOT NULL,
+             approved_secs   INTEGER NOT NULL,
+             verified_secs   INTEGER NOT NULL,
+             override_reason TEXT,
+             note            TEXT NOT NULL,
+             reviewer        TEXT NOT NULL,
+             at              INTEGER NOT NULL
+         );
+         -- Hours Ember can't see (hardware), entered by a reviewer with evidence.
+         CREATE TABLE IF NOT EXISTS manual_hours (
+             id           INTEGER PRIMARY KEY,
+             program      TEXT NOT NULL,
+             user_id      INTEGER NOT NULL,
+             week         TEXT NOT NULL,
+             secs         INTEGER NOT NULL,
+             evidence_url TEXT NOT NULL,
+             note         TEXT NOT NULL,
+             reviewer     TEXT NOT NULL,
+             at           INTEGER NOT NULL,
+             voided_at    INTEGER
+         );
+         -- Reviewer web sign-ins. Only the hash of the cookie's session id is kept.
+         CREATE TABLE IF NOT EXISTS program_sessions (
+             id_hash    TEXT PRIMARY KEY,
+             program    TEXT NOT NULL,
+             reviewer   TEXT NOT NULL,
+             csrf       TEXT NOT NULL,
+             key_hash   TEXT NOT NULL,
+             expires_at INTEGER NOT NULL
          );
          CREATE TABLE IF NOT EXISTS settings (
              key   TEXT PRIMARY KEY,
@@ -77,6 +148,14 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );
          -- WakaTime heartbeats: only time, project, category and is_write.
          -- Never a file path, line number or branch.
+         -- Every action an operator takes with `ember-server users ...`.
+         CREATE TABLE IF NOT EXISTS admin_log (
+             id      INTEGER PRIMARY KEY,
+             at      INTEGER NOT NULL,
+             action  TEXT NOT NULL,
+             target  TEXT NOT NULL,
+             reason  TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS heartbeats (
              user_id   INTEGER NOT NULL REFERENCES users(id),
              time_ms   INTEGER NOT NULL,
@@ -87,6 +166,17 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );
          -- Editor time rolled up from heartbeats. Kept apart from `days`, which
          -- holds ledger time, so the two are never added together.
+         -- Credited stretches of time (start, end, project, tool, kind). Times
+         -- and names only. A sync replaces the ones inside its window.
+         CREATE TABLE IF NOT EXISTS blocks (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT NOT NULL,
+             start_ts INTEGER NOT NULL,
+             end_ts   INTEGER NOT NULL,
+             kind     TEXT NOT NULL,
+             tool     TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS blocks_user_start ON blocks(user_id, start_ts);
          CREATE TABLE IF NOT EXISTS editor_days (
              user_id  INTEGER NOT NULL REFERENCES users(id),
              project  TEXT NOT NULL,
@@ -131,10 +221,46 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
+    let has_program: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('program_keys') WHERE name = 'program_slug'")?
+        .exists([])?;
+    if !has_program {
+        // The program a key belongs to (older keys only read hours and have none).
+        conn.execute_batch("ALTER TABLE program_keys ADD COLUMN program_slug TEXT;")?;
+    }
+    let has_suspended: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'suspended_at'")?
+        .exists([])?;
+    if !has_suspended {
+        // Set (to the time) while an account is suspended. Nothing is deleted.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN suspended_at INTEGER;
+             ALTER TABLE users ADD COLUMN suspend_reason TEXT;",
+        )?;
+    }
+    let has_offset: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'utc_offset_minutes'")?
+        .exists([])?;
+    if !has_offset {
+        // Minutes east of UTC, from the CLI's last sync. 0 (UTC) until one is sent.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     if !has_hc {
         conn.execute_batch(
             "ALTER TABLE users ADD COLUMN hc_id TEXT;
              CREATE UNIQUE INDEX IF NOT EXISTS users_hc_id ON users(hc_id);",
+        )?;
+    }
+    // The Slack id Hack Club reports at sign-in. Only program-key routes show it.
+    let has_slack: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'slack_id'")?
+        .exists([])?;
+    if !has_slack {
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN slack_id TEXT;
+             CREATE INDEX IF NOT EXISTS users_slack_id ON users(slack_id);",
         )?;
     }
     Ok(conn)
@@ -217,6 +343,38 @@ pub struct DayRow {
     pub generic_prompts: i64,
 }
 
+/// The time zone a sync reports: minutes east of UTC, and where the window of
+/// days it sends begins (unix seconds).
+pub struct Zone {
+    pub offset_minutes: i32,
+    pub window_from: Option<i64>,
+}
+
+/// The user's UTC offset in minutes (0 until a sync has sent one).
+pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
+    conn.query_row(
+        "SELECT utc_offset_minutes FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Dates from this one on are about to be replaced by a sync that changes the
+/// user's offset (see `save_sync`). `None` when it doesn't.
+pub fn reset_from(
+    conn: &Connection,
+    user: i64,
+    zone: Option<&Zone>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(z) = zone else { return Ok(None) };
+    if user_offset(conn, user)? == z.offset_minutes {
+        return Ok(None);
+    }
+    Ok(z.window_from.map(ember_core::utc_date))
+}
+
+// One transaction saves everything a sync carries, so it takes it all.
+#[allow(clippy::too_many_arguments)]
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
@@ -224,8 +382,26 @@ pub fn save_sync(
     entries: i64,
     head: &str,
     now: i64,
+    zone: Option<&Zone>,
+    blocks: Option<(i64, &[crate::blocks::Checked])>,
 ) -> rusqlite::Result<()> {
+    // Days are cut at the user's midnight, so a new offset moves the day lines.
+    // Rows already stored from the sync's window were cut the old way and would
+    // count the same time again, so they go; the sync carries the whole window.
+    let reset = reset_from(conn, user, zone)?;
     let tx = conn.transaction()?;
+    if let Some(z) = zone {
+        if let Some(from) = &reset {
+            tx.execute(
+                "DELETE FROM days WHERE user_id = ?1 AND date >= ?2",
+                params![user, from],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET utc_offset_minutes = ?1 WHERE id = ?2",
+            params![z.offset_minutes, user],
+        )?;
+    }
     for r in rows {
         tx.execute(
             "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
@@ -269,6 +445,10 @@ pub fn save_sync(
         "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
         params![now, user],
     )?;
+    // Same transaction as the days: both are saved, or neither.
+    if let Some((from, list)) = blocks {
+        crate::blocks::replace_in(&tx, user, from, list)?;
+    }
     tx.commit()
 }
 
@@ -306,6 +486,7 @@ pub fn projects(
 
 /// One earlier sync: the log had `entries` entries, the last one hashed to
 /// `head`, and the server saw it at `at` (server clock).
+#[derive(Clone)]
 pub struct SyncHead {
     pub entries: i64,
     pub head: String,
@@ -460,14 +641,123 @@ pub fn create_hc_user(
     conn: &Connection,
     username: &str,
     hc_id: &str,
+    slack_id: Option<&str>,
     token: &str,
     now: i64,
 ) -> rusqlite::Result<i64> {
     conn.execute(
-        "INSERT INTO users (username, token_hash, created_at, hc_id) VALUES (?1, ?2, ?3, ?4)",
-        params![username, hash_token(token), now, hc_id],
+        "INSERT INTO users (username, token_hash, created_at, hc_id, slack_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![username, hash_token(token), now, hc_id, slack_id],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Remember the Slack id Hack Club reported. A missing one never erases a stored one.
+pub fn set_slack_id(conn: &Connection, user: i64, slack_id: Option<&str>) -> rusqlite::Result<()> {
+    if let Some(id) = slack_id {
+        conn.execute(
+            "UPDATE users SET slack_id = ?1 WHERE id = ?2",
+            params![id, user],
+        )?;
+    }
+    Ok(())
+}
+
+/// The Hack Club identity id and Slack id behind an account (either may be unknown).
+pub fn identity_of(
+    conn: &Connection,
+    user: i64,
+) -> rusqlite::Result<(Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT hc_id, slack_id FROM users WHERE id = ?1",
+        params![user],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+/// Find an account the way Hackatime's `lookup_by_identifier` does: by username,
+/// Slack id, Hack Club id or numeric id (in that order).
+pub fn user_by_identifier(
+    conn: &Connection,
+    ident: &str,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    if ident.is_empty() {
+        return Ok(None);
+    }
+    let one = |sql: &str, p: &str| {
+        conn.query_row(sql, params![p], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+    };
+    if let Some(found) = one(
+        "SELECT id, username FROM users WHERE username = ?1",
+        &ident.to_lowercase(),
+    )? {
+        return Ok(Some(found));
+    }
+    for column in ["slack_id", "hc_id"] {
+        let sql = format!("SELECT id, username FROM users WHERE {column} = ?1");
+        if let Some(found) = one(&sql, ident)? {
+            return Ok(Some(found));
+        }
+    }
+    match ident.parse::<i64>() {
+        Ok(id) => conn
+            .query_row(
+                "SELECT id, username FROM users WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional(),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The account with this Slack id, if any.
+pub fn user_for_slack(
+    conn: &Connection,
+    slack_id: &str,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT id, username FROM users WHERE slack_id = ?1",
+        params![slack_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Credited seconds per day and project between two dates (both included):
+/// `(date, project, secs)`, oldest day first. `only` filters like `project_secs_between`.
+pub fn project_day_secs(
+    conn: &Connection,
+    user: i64,
+    from: &str,
+    to: &str,
+    only: &[String],
+) -> rusqlite::Result<Vec<(String, String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, project, credited_secs FROM days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3 ORDER BY date, project",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row: (String, String, i64) = row?;
+        if only.is_empty() || only.contains(&row.1) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// What each of a user's receipts looked like: (verified seconds, stored review JSON).
+pub fn receipt_reviews(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT verified_secs, review FROM submissions WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
 }
 
 /// Replace a user's token. The old one stops working.
@@ -625,7 +915,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             }))
         },
     )?;
-    Ok(json!({
+    let mut out = json!({
         "account": account,
         "days": days,
         "syncs": syncs,
@@ -636,8 +926,56 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         "project_repos": project_repos,
         // The server stores no seals; it signs them on the fly and keeps nothing.
         "seals": [],
-    }))
+    });
+    // Every other table with a `user_id` column goes in whole (minus that
+    // column), so a table added later can't be left out of the export.
+    for table in user_tables(conn)? {
+        if out.get(&table).is_some() {
+            continue;
+        }
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\" WHERE user_id = ?1"))?;
+        let cols: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        let found = stmt.query_map(params![user], |r| {
+            let mut row = serde_json::Map::new();
+            for (i, c) in cols.iter().enumerate() {
+                if c == "user_id" {
+                    continue;
+                }
+                let v = match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Null => Value::Null,
+                    rusqlite::types::ValueRef::Integer(n) => json!(n),
+                    rusqlite::types::ValueRef::Real(f) => json!(f),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        Value::String(String::from_utf8_lossy(t).into_owned())
+                    }
+                    rusqlite::types::ValueRef::Blob(_) => Value::String("[binary]".into()),
+                };
+                row.insert(c.clone(), v);
+            }
+            Ok(Value::Object(row))
+        })?;
+        out[table.as_str()] = Value::Array(found.collect::<rusqlite::Result<_>>()?);
+    }
+    Ok(out)
 }
+
+/// Every table with a `user_id` column.
+fn user_tables(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.name FROM sqlite_master m
+         WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
+           AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'user_id')
+         ORDER BY m.name",
+    )?;
+    let names = stmt.query_map([], |r| r.get(0))?;
+    names.collect()
+}
+
+/// Reviewer decisions and reviewer-entered hours are a program's payout
+/// record, not the account's own data. They hold no username, and they stay
+/// when an account is deleted so the same hours can't be approved and paid
+/// twice by deleting and signing up again.
+const KEPT_ON_DELETE: &[&str] = &["approvals", "manual_hours"];
 
 /// Whether `text` names `name` as a whole word (names are letters, digits, `-` and `_`).
 fn mentions(text: &str, name: &str) -> bool {
@@ -678,22 +1016,18 @@ fn scrub_admin_log(conn: &Connection, user: i64) -> rusqlite::Result<()> {
 }
 
 /// Delete an account and every row tied to it, in one transaction. Tables are
-/// found by their `user_id` column, so a table added later is covered too.
+/// found by their `user_id` column, so a table added later is covered too
+/// (except `KEPT_ON_DELETE`).
 /// Returns how many rows went (the user row included).
 pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
-    let tables: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT m.name FROM sqlite_master m
-             WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
-               AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'user_id')",
-        )?;
-        let names = stmt.query_map([], |r| r.get(0))?;
-        names.collect::<rusqlite::Result<_>>()?
-    };
+    let tables = user_tables(&tx)?;
     scrub_admin_log(&tx, user)?;
     let mut gone = 0;
     for table in tables {
+        if KEPT_ON_DELETE.contains(&table.as_str()) {
+            continue;
+        }
         gone += tx.execute(
             &format!("DELETE FROM \"{table}\" WHERE user_id = ?1"),
             params![user],
@@ -877,9 +1211,12 @@ pub fn project_secs_between(
 }
 
 /// Credited seconds of every user between two dates (both included).
+/// Suspended accounts are left out.
 pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date >= ?1 AND date <= ?2",
+        "SELECT COALESCE(SUM(d.credited_secs), 0) FROM days d
+         JOIN users u ON u.id = d.user_id
+         WHERE u.suspended_at IS NULL AND d.date >= ?1 AND d.date <= ?2",
         params![from, to],
         |r| r.get(0),
     )
@@ -1059,13 +1396,30 @@ pub fn editor_projects(
     rows.collect()
 }
 
-/// Editor seconds on one UTC date, all projects.
-pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
-        params![user, date],
+/// Editor seconds between two times (unix milliseconds), worked out from the
+/// heartbeats themselves, so a day can start at the user's midnight. Only as
+/// far back as heartbeats are kept.
+pub fn editor_between(
+    conn: &Connection,
+    user: i64,
+    start_ms: i64,
+    end_ms: i64,
+) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start_ms, end_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end_ms],
         |r| r.get(0),
-    )
+    )?;
+    Ok(heartbeats::credit(&beats, next_after).values().sum())
 }
 
 /// A user's totals per day for one project, oldest first.
@@ -1160,6 +1514,107 @@ pub fn repo_for(conn: &Connection, user: i64, project: &str) -> rusqlite::Result
     .optional()
 }
 
+// ---- moderation ------------------------------------------------------------------------------
+
+/// Whether an operator has suspended this account.
+pub fn is_suspended(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT suspended_at IS NOT NULL FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Suspend (`Some((time, reason))`) or unsuspend (`None`) an account.
+pub fn set_suspended(
+    conn: &Connection,
+    user: i64,
+    state: Option<(i64, &str)>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET suspended_at = ?1, suspend_reason = ?2 WHERE id = ?3",
+        params![state.map(|s| s.0), state.map(|s| s.1), user],
+    )?;
+    Ok(())
+}
+
+pub fn rename_user(conn: &Connection, user: i64, new_name: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET username = ?1 WHERE id = ?2",
+        params![new_name, user],
+    )?;
+    Ok(())
+}
+
+pub fn log_admin(
+    conn: &Connection,
+    at: i64,
+    action: &str,
+    target: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO admin_log (at, action, target, reason) VALUES (?1, ?2, ?3, ?4)",
+        params![at, action, target, reason],
+    )?;
+    Ok(())
+}
+
+pub struct AdminLogRow {
+    pub at: i64,
+    pub action: String,
+    pub target: String,
+    pub reason: String,
+}
+
+/// The newest `limit` log rows, newest first.
+pub fn admin_log(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<AdminLogRow>> {
+    let mut stmt =
+        conn.prepare("SELECT at, action, target, reason FROM admin_log ORDER BY id DESC LIMIT ?1")?;
+    let rows = stmt.query_map(params![limit], |r| {
+        Ok(AdminLogRow {
+            at: r.get(0)?,
+            action: r.get(1)?,
+            target: r.get(2)?,
+            reason: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub struct UserRow {
+    pub username: String,
+    pub has_hc: bool,
+    pub created_at: i64,
+    pub last_sync_at: Option<i64>,
+    pub credited_secs: i64,
+    pub suspended: bool,
+    pub suspend_reason: Option<String>,
+}
+
+/// Accounts, newest first. `limit` keeps only the most recent ones.
+pub fn list_users(conn: &Connection, limit: Option<i64>) -> rusqlite::Result<Vec<UserRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT u.username, u.hc_id IS NOT NULL, u.created_at,
+                COALESCE(u.last_sync_at, (SELECT MAX(at) FROM syncs WHERE user_id = u.id)),
+                COALESCE((SELECT SUM(credited_secs) FROM days WHERE user_id = u.id), 0),
+                u.suspended_at IS NOT NULL, u.suspend_reason
+         FROM users u ORDER BY u.created_at DESC, u.id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit.unwrap_or(-1)], |r| {
+        Ok(UserRow {
+            username: r.get(0)?,
+            has_hc: r.get(1)?,
+            created_at: r.get(2)?,
+            last_sync_at: r.get(3)?,
+            credited_secs: r.get(4)?,
+            suspended: r.get(5)?,
+            suspend_reason: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod index_tests {
     #[test]
@@ -1229,6 +1684,11 @@ mod prune_tests {
     /// Two accounts, each with a row in every table that has a user_id.
     fn two_accounts() -> Connection {
         let mut conn = open(":memory:").unwrap();
+        conn.execute_batch(
+            "INSERT INTO programs (slug, name, created_at) VALUES ('prog', 'Prog', 1);
+             INSERT INTO crews (id, program, name, team, created_at) VALUES (1, 'prog', 'c', 't', 1);",
+        )
+        .unwrap();
         for (id, name) in [(1, "luke"), (2, "sam")] {
             conn.execute(
                 "INSERT INTO users (id, username, token_hash, created_at, hc_id)
@@ -1244,7 +1704,15 @@ mod prune_tests {
                    VALUES ('sub{id}', {id}, 'p', 300, 60, '{{\"a\":1}}', '{{\"flags\":[]}}');
                  INSERT INTO project_repos VALUES ({id}, 'p', 'https://github.com/x/y');
                  INSERT INTO heartbeats VALUES ({id}, 1000, 'p', 'coding', 1);
-                 INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);"
+                 INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
+                 INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
+                 INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
+                 INSERT INTO blocks VALUES ({id}, 'p', 10, 20, 'agent', 'claude');
+                 INSERT INTO approvals (program, submission_id, user_id, week, decision,
+                     approved_secs, verified_secs, note, reviewer, at)
+                   VALUES ('prog', 'sub{id}', {id}, '2026-W49', 'approved', 60, 60, '', 'rev', 1);
+                 INSERT INTO manual_hours (program, user_id, week, secs, evidence_url, note, reviewer, at)
+                   VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);"
             ))
             .unwrap();
         }
@@ -1264,6 +1732,10 @@ mod prune_tests {
         assert_eq!(v["editor_days"][0]["secs"], 30);
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
+        // Tables without their own section still come out, minus user_id.
+        assert_eq!(v["blocks"][0]["tool"], "claude");
+        assert_eq!(v["approvals"][0]["decision"], "approved");
+        assert!(v["blocks"][0].get("user_id").is_none());
         let text = v.to_string();
         assert!(!text.contains("hash-luke") && !text.contains("token"));
         assert!(
@@ -1276,7 +1748,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 8);
+        assert_eq!(gone, 11);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -1287,8 +1759,9 @@ mod prune_tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(tables.len(), 7, "{tables:?}");
+        assert!(tables.len() >= 11, "{tables:?}");
         for t in &tables {
+            let kept = KEPT_ON_DELETE.contains(&t.as_str());
             let mine = count(
                 &conn,
                 &format!("SELECT COUNT(*) FROM {t} WHERE user_id = 1"),
@@ -1297,7 +1770,8 @@ mod prune_tests {
                 &conn,
                 &format!("SELECT COUNT(*) FROM {t} WHERE user_id = 2"),
             );
-            assert_eq!((mine, theirs), (0, 1), "{t}");
+            let want = if kept { 1 } else { 0 };
+            assert_eq!((mine, theirs), (want, 1), "{t}");
         }
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 1"), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 2"), 1);
@@ -1383,4 +1857,76 @@ mod prune_tests {
         assert_eq!(prune_syncs(&mut conn, now + 60).unwrap(), 0);
         assert_eq!(prune_syncs(&mut conn, now + 3_600).unwrap(), 1);
     }
+}
+
+/// Note that `user` presented these log hashes.
+pub fn record_claims(
+    conn: &Connection,
+    user: i64,
+    source: &str,
+    hashes: &[String],
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
+    )?;
+    for h in hashes {
+        stmt.execute(params![h, user, source])?;
+    }
+    Ok(())
+}
+
+/// Other accounts that presented any of these hashes: (account, source),
+/// where source is a submission id or '' for a synced head.
+pub fn claim_conflicts(
+    conn: &Connection,
+    user: i64,
+    hashes: &[String],
+) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT user_id, source FROM chain_claims WHERE hash = ?1 AND user_id != ?2",
+    )?;
+    let mut found = std::collections::BTreeSet::new();
+    for h in hashes {
+        let rows = stmt.query_map(params![h, user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for row in rows {
+            found.insert(row?);
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Add a flag to an earlier submission's review and take its hours out of
+/// verified time.
+pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Result<()> {
+    let Some(text): Option<String> = conn
+        .query_row(
+            "SELECT review FROM submissions WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut review: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(flags) = review["review"]["flags"].as_array_mut() {
+        if !flags.iter().any(|f| f == flag) {
+            flags.push(flag.into());
+        }
+    }
+    conn.execute(
+        "UPDATE submissions SET review = ?1, verified_secs = 0 WHERE id = ?2",
+        params![review.to_string(), id],
+    )?;
+    Ok(())
+}
+
+/// Where this account's sync of `head` came in the order claims were made
+/// (across all accounts), so two syncs in the same second still have an order.
+pub fn sync_claim_order(conn: &Connection, user: i64, head: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MIN(rowid) FROM chain_claims WHERE user_id = ?1 AND hash = ?2 AND source = ''",
+        params![user, head],
+        |r| r.get(0),
+    )
 }

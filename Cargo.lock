@@ -209,6 +209,7 @@ dependencies = [
  "ember-core",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 
@@ -227,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "ember-core",
+ "futures-util",
  "getrandom 0.4.3",
  "http-body-util",
  "rusqlite",
