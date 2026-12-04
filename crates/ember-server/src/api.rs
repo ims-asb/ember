@@ -2805,6 +2805,7 @@ mod tests {
                 words: 6,
                 generic: false,
                 sim: None,
+                bag: None,
             })
         };
         let events = vec![
@@ -3271,9 +3272,10 @@ mod tests {
                 kind: EventKind::HumanEdit,
                 // A real change, so the "no diffstat" cap doesn't apply.
                 diff: Some(ember_core::DiffStat {
-                    added: 3,
-                    removed: 1,
-                    bytes: 80,
+                    // Varied, since identical diffstats are a scripting flag.
+                    added: 3 + (offset % 7) as u32,
+                    removed: (offset % 3) as u32,
+                    bytes: 80 + (offset % 53) as u64,
                 }),
             };
             let next = Entry::next(ledger.last(), e);
