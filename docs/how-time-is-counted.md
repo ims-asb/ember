@@ -33,8 +33,19 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
    can claim at most **15 seconds**.
 7. At most one commit per project per **5 minutes** earns credit. Empty commits and
    commits with an AI `Co-Authored-By` trailer are not logged as yours.
-8. Time is never counted twice. When you switch projects, the new stretch starts
-   from your last action anywhere.
+8. After **3 prompts in a row** with no edit, test or commit between them, each
+   further prompt can claim at most **15 seconds**. A person steering an AI still
+   works by hand now and then; a script that only sends prompts does not. Any edit,
+   test or commit starts the count again.
+9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
+   completely: it is not a sign of presence. (A cron job that logs an edit every
+   two minutes without changing anything is what this is for.)
+10. A hand edit with no diffstat at all is capped at 15 s once it follows more than 10 other
+    no-diffstat edits with no prompt, test, commit or measured edit between. Old
+    logs and tools that cannot measure edits are fine in short runs; a long unbroken
+    run of unmeasured edits is not.
+11. Time is never counted twice. When you switch projects, the new stretch starts
+    from your last action anywhere.
 
 ## Examples
 

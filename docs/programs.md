@@ -2,7 +2,8 @@
 
 This page is for the person who organises a program (a YSWS, for example) and
 wants Ember to hold the roster, take reviewer decisions and add up hours.
-Everything here is JSON over HTTP. There is no web page for it yet.
+Everything here is JSON over HTTP. Reviewers who prefer a browser can use the
+pages at `/p/<slug>` (see the end of this page).
 
 ## The idea in one minute
 
