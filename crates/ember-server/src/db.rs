@@ -175,12 +175,25 @@ pub fn projects(
     rows.collect()
 }
 
-/// Every (entry count, head hash) this user has synced: the head is the hash of
-/// entry number `count - 1`. Receipts are checked against these.
-pub fn sync_heads(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+/// One earlier sync: the log had `entries` entries, the last one hashed to
+/// `head`, and the server saw it at `at` (server clock).
+pub struct SyncHead {
+    pub entries: i64,
+    pub head: String,
+    pub at: i64,
+}
+
+/// Every sync this user has made. Receipts are checked against these.
+pub fn sync_heads(conn: &Connection, user: i64) -> rusqlite::Result<Vec<SyncHead>> {
     let mut stmt =
-        conn.prepare("SELECT ledger_entries, ledger_head FROM syncs WHERE user_id = ?1")?;
-    let rows = stmt.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        conn.prepare("SELECT ledger_entries, ledger_head, at FROM syncs WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok(SyncHead {
+            entries: r.get(0)?,
+            head: r.get(1)?,
+            at: r.get(2)?,
+        })
+    })?;
     rows.collect()
 }
 

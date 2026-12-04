@@ -298,24 +298,47 @@ async fn profile_html(
     Ok(Html(page).into_response())
 }
 
-/// Check a receipt's entries against the heads this account synced before.
-/// A synced head pins the hash of one entry; if the receipt holds that entry
-/// with a different hash, the log was rebuilt after the fact.
-fn anchor_flags(entries: &[SegmentEntry], heads: &[(i64, String)]) -> (usize, Vec<String>) {
+/// Check a receipt against what this account synced before, using the
+/// server's own clock and hashes:
+/// - a synced head pins the hash of one entry; a different hash there means
+///   the log was rebuilt after the fact;
+/// - an entry the server had already counted at sync time can't carry a
+///   timestamp later than that sync, or the clock was faked.
+fn anchor_flags(
+    entries: &[SegmentEntry],
+    heads: &[db::SyncHead],
+    now: i64,
+) -> (usize, Vec<String>) {
+    // Five minutes of slack for ordinary clock drift.
+    const SLACK: i64 = 300;
     let mut matched = 0;
     let mut flags = Vec::new();
-    for (count, head) in heads {
-        let seq = count - 1;
-        let Some(e) = entries.iter().find(|e| e.seq() as i64 == seq) else {
-            continue;
-        };
-        if e.hash() == head {
-            matched += 1;
-        } else {
-            flags.push(format!(
-                "Entry {seq} differs from the one this account synced earlier: the log was rewritten."
-            ));
+    for h in heads {
+        let seq = h.entries - 1;
+        if let Some(e) = entries.iter().find(|e| e.seq() as i64 == seq) {
+            if e.hash() == h.head {
+                matched += 1;
+            } else {
+                flags.push(format!(
+                    "Entry {seq} differs from the one this account synced earlier: the log was rewritten."
+                ));
+            }
         }
+        let late = entries.iter().any(|e| {
+            (e.seq() as i64) < h.entries && e.event().is_some_and(|ev| ev.ts > h.at + SLACK)
+        });
+        if late {
+            flags.push(
+                "Some entries are timestamped after the server had already received them: the clock was changed."
+                    .into(),
+            );
+        }
+    }
+    if entries
+        .iter()
+        .any(|e| e.event().is_some_and(|ev| ev.ts > now + SLACK))
+    {
+        flags.push("Some entries are timestamped in the future.".into());
     }
     flags.sort();
     flags.dedup();
@@ -344,7 +367,7 @@ async fn submit(
     // The server never trusts the client's own review: it re-runs it.
     let mut review = receipt::review(&r);
     let heads = db::sync_heads(&conn, user).map_err(internal)?;
-    let (anchored, mut flags) = anchor_flags(&r.entries, &heads);
+    let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
     review.flags.append(&mut flags);
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(internal)?;
@@ -750,5 +773,27 @@ mod tests {
         let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
         let flags = reply["review"]["flags"].to_string();
         assert!(flags.contains("rewritten"), "{flags}");
+    }
+
+    #[test]
+    fn faked_clocks_are_flagged() {
+        let (r, _) = receipt_json();
+        let r: Receipt = serde_json::from_value(r).unwrap();
+        // The server saw 3 entries at t=1100, but entry 2 claims t=1200.
+        let heads = vec![db::SyncHead {
+            entries: 3,
+            head: r.entries[2].hash().to_string(),
+            at: 600,
+        }];
+        let (matched, flags) = anchor_flags(&r.entries, &heads, 10_000);
+        assert_eq!(matched, 1);
+        assert!(
+            flags.iter().any(|f| f.contains("clock was changed")),
+            "{flags:?}"
+        );
+        let (_, flags) = anchor_flags(&r.entries, &[], 500);
+        assert!(flags.iter().any(|f| f.contains("future")), "{flags:?}");
+        let (_, flags) = anchor_flags(&r.entries, &[], 10_000);
+        assert!(flags.is_empty(), "{flags:?}");
     }
 }
