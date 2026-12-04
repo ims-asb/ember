@@ -21,7 +21,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -91,7 +91,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -235,7 +235,7 @@ fn main() -> ExitCode {
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
             result(remove_setup(target, rest.contains(&"--write")))
         }
-        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
+        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"), true)),
         [name, ..] if !args::is_command(name) && !name.starts_with('-') => {
             eprintln!("ember: `{name}` isn't a command. Run `ember help` for the short list.");
             ExitCode::from(2)
@@ -336,7 +336,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     println!("Found: {}.", found.join(", "));
     for tool in found {
         println!("\n== {tool} ==");
-        run_setup(tool, write)?;
+        run_setup(tool, write, false)?;
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
@@ -485,7 +485,7 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_setup(target: &str, write: bool) -> Result<(), String> {
+fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }
@@ -583,7 +583,7 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             setup::make_executable(&path)?;
         }
         println!("Installed Ember into {}. {after}", path.display());
-        if target != "git" {
+        if hint && target != "git" {
             println!("{}", after_setup_hint());
         }
     } else {
