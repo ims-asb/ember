@@ -4,9 +4,15 @@ on:
   push:
     branches: [main, deploy]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new push cancels the older run, so minutes aren't spent on stale commits.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,11 +29,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # Linux runs on every push and PR. Windows and macOS bill at 2x and 10x, so
+  # they run only after a push to main/deploy or when started by hand.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
