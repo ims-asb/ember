@@ -18,6 +18,8 @@
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
+//!   ember private <on|off> [--project NAME]
+//!                                 hide (or show) a project's name on your public profile
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
 //!                                 proof for submitted hours (other projects redacted)
 
@@ -43,6 +45,7 @@ const USAGE: &str = "usage:
   ember login --server URL --token TOKEN
   ember sync [--days N]
   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
   ember import";
 
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
@@ -512,6 +516,30 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
+    let private = parse_on_off(mode)?;
+    let cfg = sync::load_config()?;
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
+    };
+    sync::set_private(&cfg, &project, private)?;
+    if private {
+        println!("`{project}` now shows as \"Private project\" on your public profile.");
+    } else {
+        println!("`{project}` now shows its name on your public profile.");
+    }
+    Ok(())
+}
+
+fn parse_on_off(mode: &str) -> Result<bool, String> {
+    match mode {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
+    }
+}
+
 fn verify() -> Result<(), String> {
     let entries = store::load()?;
     let head = entries
@@ -574,6 +602,13 @@ mod tests {
         assert_eq!(duration(59), "0m");
         assert_eq!(duration(125), "2m");
         assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn private_takes_on_or_off() {
+        assert_eq!(parse_on_off("on"), Ok(true));
+        assert_eq!(parse_on_off("off"), Ok(false));
+        assert!(parse_on_off("maybe").is_err());
     }
 
     #[test]

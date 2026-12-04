@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
+        .route("/api/projects/{project}/visibility", put(set_visibility))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
         // Receipts carry log entries, so they can be bigger than other bodies.
@@ -77,8 +78,32 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/callback", get(callback))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
+
+/// Every response says not to guess its type. HTML pages also get a strict
+/// policy: no framing, no other origins, scripts only from this server (plus
+/// small inline ones).
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    let is_html = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    if is_html {
+        headers.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+        headers.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
+        headers.insert(header::CONTENT_SECURITY_POLICY, CSP.parse().unwrap());
+    }
+    res
+}
+
+const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; \
+    script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
+    base-uri 'none'; frame-ancestors 'none'";
 
 /// How fast a client address may call each kind of route, and (for routes that
 /// take a token) how fast one account may. Both must allow a request. The
@@ -176,7 +201,7 @@ async fn signup(State(s): State<AppState>, Json(body): Json<SignupBody>) -> ApiR
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(internal)?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     if db::user_id(&conn, &username).map_err(internal)?.is_some() {
         return Err(err(StatusCode::CONFLICT, "that username is taken"));
     }
@@ -204,19 +229,30 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .map(str::trim)
 }
 
+/// `YYYY-MM-DD` and a real day: 2026-02-31 and 0000-00-00 are refused.
 fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
-    b.len() == 10
+    let shaped = b.len() == 10
         && b[4] == b'-'
         && b[7] == b'-'
         && b.iter()
             .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    // A fake day doesn't survive going to a timestamp and back.
+    shaped
+        && ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+            .is_some_and(|t| ember_core::utc_date(t) == d)
 }
+
+/// The most project-days one sync may carry (a year or so of one project).
+const MAX_DAY_ROWS: usize = 400;
 
 /// Reject numbers that can't be real. This is a sanity check, not the trust
 /// model: submitted hours get their own audit.
 fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
+    if rows.len() > MAX_DAY_ROWS {
+        return Err(format!("too many rows: at most {MAX_DAY_ROWS} per sync"));
+    }
     let mut per_date: HashMap<&str, i64> = HashMap::new();
     for r in rows {
         if !valid_date(&r.date) {
@@ -259,7 +295,7 @@ async fn sync(
     Json(body): Json<SyncBody>,
 ) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
-    let mut conn = s.conn.lock().map_err(internal)?;
+    let mut conn = db::lock(&s.conn);
     let (user, _) = db::user_for_token(&conn, token)
         .map_err(internal)?
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
@@ -326,6 +362,36 @@ async fn sync(
     Ok(Json(json!({ "saved": body.days.len() })).into_response())
 }
 
+/// What public pages show instead of a private project's name.
+const PRIVATE_NAME: &str = "Private project";
+
+#[derive(Deserialize)]
+struct VisibilityBody {
+    private: bool,
+}
+
+/// Hide (or show again) a project's name on public pages. Needs the token.
+async fn set_visibility(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(body): Json<VisibilityBody>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    if project.is_empty() || project.len() > 100 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "project names must be 1-100 bytes",
+        ));
+    }
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    db::set_private(&conn, user, &project, body.private).map_err(internal)?;
+    Ok(Json(json!({ "project": project, "private": body.private })).into_response())
+}
+
 #[derive(Deserialize)]
 struct ProfileQuery {
     days: Option<i64>,
@@ -336,12 +402,19 @@ fn profile_data(
     username: &str,
     days: i64,
 ) -> Result<serde_json::Value, (StatusCode, String)> {
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = db::user_id(&conn, username)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such user"))?;
     let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
-    let projects = db::projects(&conn, user, &since).map_err(internal)?;
+    let mut projects = db::projects(&conn, user, &since).map_err(internal)?;
+    // Private projects keep their hours (and count in the total) but not their name.
+    let private = db::private_projects(&conn, user).map_err(internal)?;
+    for p in &mut projects {
+        if private.contains(&p.project) {
+            p.project = PRIVATE_NAME.to_string();
+        }
+    }
     let total: i64 = projects.iter().map(|p| p.credited_secs).sum();
     let daily = db::daily(&conn, user, &since).map_err(internal)?;
     let today = ember_core::utc_date(now());
@@ -569,7 +642,7 @@ async fn submit(
         ));
     }
     let (user, username) = {
-        let conn = s.conn.lock().map_err(internal)?;
+        let conn = db::lock(&s.conn);
         db::user_for_token(&conn, token)
             .map_err(internal)?
             .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?
@@ -581,7 +654,7 @@ async fn submit(
     let mut review = tokio::task::spawn_blocking(move || receipt::review(&rr))
         .await
         .map_err(internal)?;
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let heads = db::sync_heads(&conn, user).map_err(internal)?;
     let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
     review.flags.append(&mut flags);
@@ -627,7 +700,7 @@ fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode
     if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err(StatusCode::NOT_FOUND, "no such submission"));
     }
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     db::submission(&conn, id)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such submission"))
@@ -697,7 +770,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <title>Ember receipt</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
-         .flags li{{color:#a40}}.ok{{color:#070}}\
+         .flags li{{color:#a40}}.ok{{color:#070}}.muted{{color:#666;font-size:.9rem}}\
          @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}.flags li{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
          <h1>{project}</h1><p>Submitted by <a href='/u/{user}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
@@ -705,7 +778,8 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
          <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
          <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd></dl>\
-         <h2>For the reviewer</h2>{flag_html}<h2>Commits</h2>{commits}",
+         <h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
+         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
         project = escape(&sub.project),
         user = escape(&sub.username),
         claimed = hours(n("claimed_secs")),
@@ -807,7 +881,7 @@ async fn callback(
     }
 
     let token = random_hex(32)?;
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let (username, is_new) = match db::user_for_hc(&conn, &identity.id).map_err(internal)? {
         Some((user, username)) => {
             db::set_token(&conn, user, &token).map_err(internal)?;
@@ -1481,5 +1555,236 @@ mod tests {
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
         assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
+    }
+
+    #[test]
+    fn dates_must_be_real_days() {
+        assert!(valid_date("2026-02-28"));
+        assert!(valid_date("2028-02-29"));
+        for bad in [
+            "2026-02-31",
+            "2026-02-29",
+            "0000-00-00",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-1-01",
+            "2026-11-1x",
+        ] {
+            assert!(!valid_date(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_dates_and_huge_syncs_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut fake = day("a", 60);
+        fake["date"] = json!("2026-02-31");
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [fake]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+
+        let many = |n: usize| vec![day("a", 1); n];
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": many(401)}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too many rows"), "{body}");
+        assert!(check_rows(&[], &today()).is_ok());
+    }
+
+    #[test]
+    fn a_poisoned_lock_is_recovered() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = Arc::clone(&state.conn);
+        let _ = std::thread::spawn(move || {
+            let _guard = conn.lock().unwrap();
+            panic!("poison it");
+        })
+        .join();
+        assert!(state.conn.is_poisoned());
+        let conn = db::lock(&state.conn);
+        assert!(db::user_id(&conn, "nobody").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_lock_doesnt_break_the_routes() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = Arc::clone(&state.conn);
+        let _ = std::thread::spawn(move || {
+            let _guard = conn.lock().unwrap();
+            panic!("poison it");
+        })
+        .join();
+        let app = router(state);
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/signup",
+            None,
+            json!({"username": "luke"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn syncs_with_the_same_head_add_no_rows() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = Arc::clone(&state.conn);
+        let app = router(state);
+        let token = signup_token(&app, "luke").await;
+        let other = "a".repeat(64);
+        let sync = |entries: i64, head: &str| json!({"ledger_entries": entries, "ledger_head": head, "days": [day("a", 60)]});
+        for (entries, head) in [
+            (5, HEAD),
+            (5, HEAD),
+            (5, HEAD),
+            (6, other.as_str()),
+            (6, other.as_str()),
+        ] {
+            let (code, body) =
+                call(&app, "POST", "/api/sync", Some(&token), sync(entries, head)).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+        }
+        let conn = db::lock(&conn);
+        let user = db::user_id(&conn, "luke").unwrap().unwrap();
+        let heads = db::sync_heads(&conn, user).unwrap();
+        assert_eq!(heads.len(), 2, "one row per head");
+        assert_eq!(
+            heads.iter().map(|h| h.head.as_str()).collect::<Vec<_>>(),
+            [HEAD, other.as_str()]
+        );
+        assert!(db::last_sync_at(&conn, user).unwrap().is_some());
+    }
+
+    async fn raw_get(app: &Router, uri: &str) -> axum::http::Response<Body> {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(req).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn html_pages_get_security_headers_and_json_gets_nosniff() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("a", 60)]}),
+        )
+        .await;
+        let res = raw_get(&app, "/u/luke").await;
+        let h = res.headers();
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["x-frame-options"], "DENY");
+        assert_eq!(h["referrer-policy"], "same-origin");
+        assert_eq!(h["content-security-policy"], CSP);
+        let csp = h["content-security-policy"].to_str().unwrap();
+        assert!(csp.starts_with("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), "{csp}");
+
+        let res = raw_get(&app, "/api/users/luke").await;
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        assert!(res.headers().get("content-security-policy").is_none());
+        assert!(res.headers().get("x-frame-options").is_none());
+        let res = raw_get(&app, "/healthz").await;
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    }
+
+    #[tokio::test]
+    async fn receipt_page_says_commits_are_unchecked() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains("Commits (reported by the submitter, not checked)"));
+        assert!(html.contains("can't see the repository"));
+    }
+
+    #[tokio::test]
+    async fn private_projects_are_hidden_but_counted() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        call(&app, "POST", "/api/sync", Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("secret-game", 3600), day("site", 600)]})).await;
+
+        // Needs a token, and a real body.
+        let uri = "/api/projects/secret-game/visibility";
+        let (code, _) = call(&app, "PUT", uri, None, json!({"private": true})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "PUT", uri, Some("nope"), json!({"private": true})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "PUT", uri, Some(&token), json!({"hidden": 1})).await;
+        assert!(code.is_client_error());
+
+        // Public by default.
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        assert!(body.contains("secret-game"));
+
+        let (code, body) = call(&app, "PUT", uri, Some(&token), json!({"private": true})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        assert!(!body.contains("secret-game"), "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["projects"][0]["project"], "Private project");
+        assert_eq!(v["projects"][0]["credited_secs"], 3600);
+        assert_eq!(v["projects"][1]["project"], "site");
+        assert_eq!(v["total_credited_secs"], 4200, "still counted");
+        let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(!html.contains("secret-game"));
+        assert!(html.contains("Private project"));
+
+        // Other people's projects with the same name aren't affected.
+        let other = signup_token(&app, "ann").await;
+        call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&other),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("secret-game", 60)]}),
+        )
+        .await;
+        let (_, body) = call(&app, "GET", "/api/users/ann", None, json!(null)).await;
+        assert!(body.contains("secret-game"));
+
+        // And it can be turned back off.
+        call(&app, "PUT", uri, Some(&token), json!({"private": false})).await;
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        assert!(body.contains("secret-game"));
+    }
+
+    #[test]
+    fn is_private_helper_works_per_user() {
+        let conn = db::open(":memory:").unwrap();
+        db::create_user(&conn, "luke", "t1", 0).unwrap();
+        db::create_user(&conn, "ann", "t2", 0).unwrap();
+        let (luke, ann) = (
+            db::user_id(&conn, "luke").unwrap().unwrap(),
+            db::user_id(&conn, "ann").unwrap().unwrap(),
+        );
+        assert!(!db::is_private(&conn, luke, "p").unwrap());
+        db::set_private(&conn, luke, "p", true).unwrap();
+        db::set_private(&conn, luke, "p", true).unwrap();
+        assert!(db::is_private(&conn, luke, "p").unwrap());
+        assert!(!db::is_private(&conn, ann, "p").unwrap());
+        db::set_private(&conn, luke, "p", false).unwrap();
+        assert!(!db::is_private(&conn, luke, "p").unwrap());
     }
 }
