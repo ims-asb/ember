@@ -11,6 +11,12 @@ $base = if ($env:EMBER_DOWNLOAD_BASE) { $env:EMBER_DOWNLOAD_BASE } else { 'https
 $dir = if ($env:EMBER_INSTALL_DIR) { $env:EMBER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Ember\bin' }
 $name = 'ember-windows-x86_64.exe'
 
+if (-not $base.StartsWith('https://')) {
+    Write-Error 'EMBER_DOWNLOAD_BASE must start with https://'
+}
+# Windows PowerShell 5 may default to old TLS versions.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
 if (-not [Environment]::Is64BitOperatingSystem) {
     Write-Error 'Ember needs 64-bit Windows.'
 }
@@ -23,17 +29,20 @@ try {
     $exe = Join-Path $tmp 'ember.exe'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $exe
 
-    # Check the download against the published checksums when we can.
+    # The download must match the release's published checksum. A missing
+    # SHA256SUMS file or a missing line for this build stops the install, the
+    # same way in Windows PowerShell 5 and PowerShell 7.
+    $sums = Join-Path $tmp 'SHA256SUMS'
     try {
-        $sums = Join-Path $tmp 'SHA256SUMS'
         Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums
-        $line = Get-Content $sums | Where-Object { $_ -match " $([regex]::Escape($name))$" } | Select-Object -First 1
-        if ($line) {
-            $want = ($line -split ' ')[0].ToLower()
-            $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-            if ($want -ne $got) { Write-Error "Checksum mismatch for $name; not installing." }
-        }
-    } catch [System.Net.WebException] { }
+    } catch {
+        Write-Error "Could not download SHA256SUMS; not installing."
+    }
+    $line = Get-Content $sums | Where-Object { $_ -match " $([regex]::Escape($name))$" } | Select-Object -First 1
+    if (-not $line) { Write-Error "SHA256SUMS has no line for $name; not installing." }
+    $want = ($line -split ' ')[0].ToLower()
+    $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+    if ($want -ne $got) { Write-Error "Checksum mismatch for $name; not installing." }
 
     Move-Item -Force $exe (Join-Path $dir 'ember.exe')
 } finally {
@@ -43,8 +52,10 @@ Write-Host "Installed $(Join-Path $dir 'ember.exe')"
 
 # Add the folder to the user's PATH (no admin rights needed).
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not $userPath) { $userPath = '' }
 if (-not ($userPath -split ';' | Where-Object { $_ -eq $dir })) {
-    [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ";$dir"), 'User')
+    $newPath = if ($userPath) { $userPath.TrimEnd(';') + ";$dir" } else { $dir }
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
     Write-Host "Added $dir to your PATH. Open a new terminal to use ``ember``."
 }
 
@@ -52,4 +63,7 @@ Write-Host ''
 Write-Host 'Next, connect your AI tools (each shows the change first; add --write to apply):'
 Write-Host '  ember setup claude-code'
 Write-Host '  ember setup cursor'
+Write-Host '  ember setup copilot'
+Write-Host '  ember setup gemini'
+Write-Host '  ember setup opencode'
 Write-Host '  ember setup git        (run inside each project)'
