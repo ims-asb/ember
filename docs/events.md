@@ -98,6 +98,7 @@ the first time (username from the first name), and shows a token to paste into
 Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
 `EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
 `<EMBER_PUBLIC_URL>/auth/callback`.
+
 ## Codex
 
 Codex keeps a log of every session in `~/.codex/sessions` (or `$CODEX_HOME/sessions`),
