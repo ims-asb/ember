@@ -89,6 +89,14 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );
          -- WakaTime heartbeats: only time, project, category and is_write.
          -- Never a file path, line number or branch.
+         -- Every action an operator takes with `ember-server users ...`.
+         CREATE TABLE IF NOT EXISTS admin_log (
+             id      INTEGER PRIMARY KEY,
+             at      INTEGER NOT NULL,
+             action  TEXT NOT NULL,
+             target  TEXT NOT NULL,
+             reason  TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS heartbeats (
              user_id   INTEGER NOT NULL REFERENCES users(id),
              time_ms   INTEGER NOT NULL,
@@ -153,6 +161,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         .exists([])?;
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
+    }
+    let has_suspended: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'suspended_at'")?
+        .exists([])?;
+    if !has_suspended {
+        // Set (to the time) while an account is suspended. Nothing is deleted.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN suspended_at INTEGER;
+             ALTER TABLE users ADD COLUMN suspend_reason TEXT;",
+        )?;
     }
     let has_offset: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'utc_offset_minutes'")?
@@ -850,9 +868,12 @@ pub fn project_secs_between(
 }
 
 /// Credited seconds of every user between two dates (both included).
+/// Suspended accounts are left out.
 pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date >= ?1 AND date <= ?2",
+        "SELECT COALESCE(SUM(d.credited_secs), 0) FROM days d
+         JOIN users u ON u.id = d.user_id
+         WHERE u.suspended_at IS NULL AND d.date >= ?1 AND d.date <= ?2",
         params![from, to],
         |r| r.get(0),
     )
@@ -1148,6 +1169,107 @@ pub fn repo_for(conn: &Connection, user: i64, project: &str) -> rusqlite::Result
         |r| r.get(0),
     )
     .optional()
+}
+
+// ---- moderation ------------------------------------------------------------------------------
+
+/// Whether an operator has suspended this account.
+pub fn is_suspended(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT suspended_at IS NOT NULL FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Suspend (`Some((time, reason))`) or unsuspend (`None`) an account.
+pub fn set_suspended(
+    conn: &Connection,
+    user: i64,
+    state: Option<(i64, &str)>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET suspended_at = ?1, suspend_reason = ?2 WHERE id = ?3",
+        params![state.map(|s| s.0), state.map(|s| s.1), user],
+    )?;
+    Ok(())
+}
+
+pub fn rename_user(conn: &Connection, user: i64, new_name: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET username = ?1 WHERE id = ?2",
+        params![new_name, user],
+    )?;
+    Ok(())
+}
+
+pub fn log_admin(
+    conn: &Connection,
+    at: i64,
+    action: &str,
+    target: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO admin_log (at, action, target, reason) VALUES (?1, ?2, ?3, ?4)",
+        params![at, action, target, reason],
+    )?;
+    Ok(())
+}
+
+pub struct AdminLogRow {
+    pub at: i64,
+    pub action: String,
+    pub target: String,
+    pub reason: String,
+}
+
+/// The newest `limit` log rows, newest first.
+pub fn admin_log(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<AdminLogRow>> {
+    let mut stmt =
+        conn.prepare("SELECT at, action, target, reason FROM admin_log ORDER BY id DESC LIMIT ?1")?;
+    let rows = stmt.query_map(params![limit], |r| {
+        Ok(AdminLogRow {
+            at: r.get(0)?,
+            action: r.get(1)?,
+            target: r.get(2)?,
+            reason: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub struct UserRow {
+    pub username: String,
+    pub has_hc: bool,
+    pub created_at: i64,
+    pub last_sync_at: Option<i64>,
+    pub credited_secs: i64,
+    pub suspended: bool,
+    pub suspend_reason: Option<String>,
+}
+
+/// Accounts, newest first. `limit` keeps only the most recent ones.
+pub fn list_users(conn: &Connection, limit: Option<i64>) -> rusqlite::Result<Vec<UserRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT u.username, u.hc_id IS NOT NULL, u.created_at,
+                COALESCE(u.last_sync_at, (SELECT MAX(at) FROM syncs WHERE user_id = u.id)),
+                COALESCE((SELECT SUM(credited_secs) FROM days WHERE user_id = u.id), 0),
+                u.suspended_at IS NOT NULL, u.suspend_reason
+         FROM users u ORDER BY u.created_at DESC, u.id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit.unwrap_or(-1)], |r| {
+        Ok(UserRow {
+            username: r.get(0)?,
+            has_hc: r.get(1)?,
+            created_at: r.get(2)?,
+            last_sync_at: r.get(3)?,
+            credited_secs: r.get(4)?,
+            suspended: r.get(5)?,
+            suspend_reason: r.get(6)?,
+        })
+    })?;
+    rows.collect()
 }
 
 #[cfg(test)]

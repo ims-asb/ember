@@ -304,13 +304,17 @@ fn streak(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
 }
 
 /// The account for a username (any case) and nothing else. Public routes use
-/// this, so a Slack id or Hack Club id can never unmask an account.
+/// this, so a Slack id or Hack Club id can never unmask an account. A
+/// suspended account is "not found", like no account.
 fn user_or_404(conn: &Connection, name: &str) -> Result<(i64, String), (StatusCode, Json<Value>)> {
     let name = name.trim().to_lowercase();
-    db::user_id(conn, &name)
+    let id = db::user_id(conn, &name)
         .map_err(internal)?
-        .map(|id| (id, name))
-        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
+        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))?;
+    if db::is_suspended(conn, id).map_err(internal)? {
+        return Err(fail(StatusCode::NOT_FOUND, "User not found"));
+    }
+    Ok((id, name))
 }
 
 /// For program-key routes: a username, Slack id, Hack Club id or numeric id
@@ -881,9 +885,15 @@ async fn total_stats(
             let (user, username) = user_by_any_id(&conn, name)?;
             who = identity_fields(&conn, user)?;
             who["username"] = json!(username);
-            let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
-                .map_err(internal)?;
-            rows.iter().map(|r| r.1).sum()
+            // A program key still sees the account, with no time.
+            if db::is_suspended(&conn, user).map_err(internal)? {
+                who["suspended"] = json!(true);
+                0
+            } else {
+                let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
+                    .map_err(internal)?;
+                rows.iter().map(|r| r.1).sum()
+            }
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
     };
@@ -956,6 +966,16 @@ async fn bulk_stats(
             missing.push(given);
             continue;
         };
+        if db::is_suspended(&conn, user).map_err(internal)? {
+            let mut one = identity_fields(&conn, user)?;
+            one["username"] = json!(username);
+            one["total_seconds"] = json!(0);
+            one["verified_secs"] = json!(0);
+            one["projects"] = json!([]);
+            one["suspended"] = json!(true);
+            users.push(one);
+            continue;
+        }
         let private = private_of(&conn, user)?;
         let only = public_filter(only.clone(), &private);
         let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &only)
@@ -976,6 +996,7 @@ async fn bulk_stats(
             &private,
             usize::MAX
         )?);
+        one["suspended"] = json!(false);
         users.push(one);
     }
     Ok(Json(json!({
@@ -1345,6 +1366,61 @@ mod tests {
         assert_eq!(code, StatusCode::NOT_FOUND);
         let (code, _) = get_as(&app, "/api/v1/stats?user_email=a@b.c", Some(&key)).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+
+    fn suspend(state: &AppState, name: &str) {
+        let args = ["suspend".to_string(), name.to_string()];
+        crate::users::run(&db::lock(&state.conn), &args, now()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_suspended_user_is_not_found_on_public_routes() {
+        let (app, _, state) = setup_state().await;
+        suspend(&state, "luke");
+        for uri in [
+            "/api/v1/users/luke/stats",
+            "/api/v1/users/luke/projects",
+            "/api/v1/users/luke/projects/details?projects=my-game",
+            "/api/v1/users/luke/project/my-game",
+            "/api/summary?user=luke&interval=last_7_days",
+        ] {
+            let (code, _) = get_as(&app, uri, None).await;
+            assert_eq!(code, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let (code, _) = get_as(&app, "/api/v1/users/ada/stats", None).await;
+        assert_eq!(code, StatusCode::OK, "other users are untouched");
+    }
+
+    #[tokio::test]
+    async fn program_keys_see_a_suspended_user_with_no_time_and_a_flag() {
+        let (app, key, state) = setup_state().await;
+        suspend(&state, "luke");
+        let (_, body) = get_as(&app, "/api/v1/stats?username=luke", Some(&key)).await;
+        assert_eq!(body, "0");
+        let (_, v) = get_json(&app, "/api/v1/stats?username=luke&format=json", Some(&key)).await;
+        assert_eq!(v["total_seconds"], 0);
+        assert_eq!(v["suspended"], true);
+        let (_, body) = get_as(&app, "/api/v1/stats", Some(&key)).await;
+        assert_eq!(body, "900", "everyone's total leaves out luke's 6000");
+
+        let uri = "/api/v1/programs/users/stats?usernames=luke,ada,ghost";
+        let (code, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(code, StatusCode::OK);
+        let luke = &v["users"][0];
+        assert_eq!(luke["username"], "luke");
+        assert_eq!(luke["suspended"], true);
+        assert_eq!(luke["total_seconds"], 0);
+        assert_eq!(luke["verified_secs"], 0);
+        assert_eq!(luke["projects"], json!([]));
+        assert_eq!(v["users"][1]["suspended"], false);
+        assert_eq!(v["users"][1]["total_seconds"], 900);
+        assert_eq!(v["not_found"], json!(["ghost"]));
+
+        // Lifted: the time is back, nothing was lost.
+        let args = ["unsuspend".to_string(), "luke".to_string()];
+        crate::users::run(&db::lock(&state.conn), &args, now()).unwrap();
+        let (_, body) = get_as(&app, "/api/v1/stats?username=luke", Some(&key)).await;
+        assert_eq!(body, "6000");
     }
 
     #[tokio::test]
