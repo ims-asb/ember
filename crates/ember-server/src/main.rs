@@ -13,6 +13,7 @@
 mod api;
 mod auth;
 mod db;
+mod limit;
 
 #[tokio::main]
 async fn main() {
@@ -21,7 +22,14 @@ async fn main() {
     let open_signup = std::env::var("EMBER_OPEN_SIGNUP").as_deref() == Ok("1");
 
     let conn = db::open(&path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
-    let mut state = api::AppState::new(conn, open_signup);
+    if open_signup {
+        println!(
+            "WARNING: open sign-up is on. Anyone can make accounts. Never use this in production."
+        );
+    }
+    // Fly sets FLY_APP_NAME; behind its proxy the client address is in a header.
+    let on_fly = std::env::var_os("FLY_APP_NAME").is_some();
+    let mut state = api::AppState::new(conn, open_signup).behind_fly(on_fly);
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     match (
         env("EMBER_PUBLIC_URL"),
@@ -46,5 +54,10 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("cannot listen on {addr}: {e}"));
     println!("ember-server listening on http://{addr} (db: {path})");
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("server error");
 }

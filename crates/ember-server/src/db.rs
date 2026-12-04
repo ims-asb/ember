@@ -46,6 +46,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let has_hc: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'hc_id'")?
         .exists([])?;
+    let has_verified: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'verified_secs'")?
+        .exists([])?;
+    if !has_verified {
+        conn.execute_batch(
+            "ALTER TABLE submissions ADD COLUMN win_from INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE submissions ADD COLUMN win_to INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE submissions ADD COLUMN verified_secs INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     if !has_hc {
         conn.execute_batch(
             "ALTER TABLE users ADD COLUMN hc_id TEXT;
@@ -222,12 +232,16 @@ pub struct NewSubmission<'a> {
     pub claimed_secs: i64,
     pub receipt: &'a str,
     pub review: &'a str,
+    pub from: i64,
+    pub to: i64,
+    pub verified_secs: i64,
 }
 
 pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review,
+                                  win_from, win_to, verified_secs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             s.id,
             s.user,
@@ -235,7 +249,10 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
             now,
             s.claimed_secs,
             s.receipt,
-            s.review
+            s.review,
+            s.from,
+            s.to,
+            s.verified_secs
         ],
     )?;
     Ok(())
@@ -323,4 +340,66 @@ pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<
         params![hash_token(token), user],
     )?;
     Ok(())
+}
+
+pub fn user_created_at(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT created_at FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Credited seconds stored for `date`, leaving out `except` projects (the ones
+/// a sync is about to replace).
+pub fn credited_on(
+    conn: &Connection,
+    user: i64,
+    date: &str,
+    except: &[&str],
+) -> rusqlite::Result<i64> {
+    let mut stmt =
+        conn.prepare("SELECT project, credited_secs FROM days WHERE user_id = ?1 AND date = ?2")?;
+    let rows = stmt.query_map(params![user, date], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut total = 0;
+    for row in rows {
+        let (project, secs) = row?;
+        if !except.contains(&project.as_str()) {
+            total += secs;
+        }
+    }
+    Ok(total)
+}
+
+/// Time backed by clean receipts. Overlapping receipts for the same project
+/// count once: a later receipt whose window overlaps one already counted is
+/// skipped.
+pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT project, win_from, win_to, verified_secs FROM submissions
+         WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut counted: Vec<(String, i64, i64)> = Vec::new();
+    let mut total = 0;
+    for row in rows {
+        let (project, from, to, secs) = row?;
+        let overlaps = counted
+            .iter()
+            .any(|(p, f, t)| *p == project && from <= *t && *f <= to);
+        if !overlaps {
+            total += secs;
+            counted.push((project, from, to));
+        }
+    }
+    Ok(total)
 }

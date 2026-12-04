@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -15,6 +16,7 @@ use serde_json::json;
 
 use crate::auth;
 use crate::db::{self, DayRow};
+use crate::limit::{self, Rate};
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt};
 
@@ -27,6 +29,9 @@ pub struct AppState {
     states: Arc<auth::States>,
     /// This server's own address, shown in the `ember login` command.
     public_url: String,
+    limiter: Arc<limit::Limiter>,
+    /// Behind Fly's proxy, the client's address is in `Fly-Client-IP`.
+    trust_fly_ip: bool,
 }
 
 impl AppState {
@@ -37,7 +42,14 @@ impl AppState {
             hackclub: None,
             states: Arc::default(),
             public_url: String::new(),
+            limiter: Arc::default(),
+            trust_fly_ip: false,
         }
+    }
+
+    pub fn behind_fly(mut self, yes: bool) -> Self {
+        self.trust_fly_ip = yes;
+        self
     }
 
     pub fn with_hackclub(mut self, provider: Arc<dyn auth::Provider>, public_url: &str) -> Self {
@@ -49,18 +61,70 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
-        .route("/api/submissions", post(submit))
+        // Receipts carry log entries, so they can be bigger than other bodies.
+        .route(
+            "/api/submissions",
+            post(submit).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/api/submissions/{id}", get(submission_json))
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
-        // Receipts carry log entries, so they can be bigger than a sync.
-        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .with_state(state)
+}
+
+/// How fast a client address may call each kind of route, and (for routes that
+/// take a token) how fast one account may. Both must allow a request. The
+/// address limit always applies, so making up new tokens doesn't help.
+fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
+    match path {
+        "/api/signup" | "/auth/login" | "/auth/callback" => ("signin", Rate::per_minute(10), None),
+        // Hooks sync every 5 minutes at most. A school network can put many
+        // people behind one address, so the address limit is generous.
+        "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
+        _ => ("read", Rate::per_minute(240), None),
+    }
+}
+
+async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let (class, ip_rate, token_rate) = rates_for(req.uri().path());
+    let fly = s
+        .trust_fly_ip
+        .then(|| req.headers().get("fly-client-ip")?.to_str().ok())
+        .flatten()
+        .map(str::to_string);
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip().to_string());
+    let ip = fly.or(peer).unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let mut ok = s.limiter.allow(&format!("{class}|ip:{ip}"), ip_rate, now);
+    if let (true, Some(rate), Some(token)) = (ok, token_rate, bearer(req.headers())) {
+        let key = format!("{class}|t:{}", db::hash_token(token));
+        ok = s.limiter.allow(&key, rate, now);
+    }
+    if ok {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            "Too many requests. Try again in a minute.",
+        )
+            .into_response()
+    }
 }
 
 type ApiResult = Result<Response, (StatusCode, String)>;
@@ -219,6 +283,36 @@ async fn sync(
     // One day of slack for time zones.
     let today = ember_core::utc_date(now() + 86_400);
     check_rows(&body.days, &today).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    // Days from before the account existed (or over a month back) can't be
+    // added: the server only vouches for time it could have seen arrive.
+    let created = db::user_created_at(&conn, user).map_err(internal)?;
+    let earliest = ember_core::utc_date(created.max(now() - 31 * 86_400) - 86_400);
+    if let Some(r) = body.days.iter().find(|r| r.date < earliest) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{} is too far back: this server takes days from {earliest} on",
+                r.date
+            ),
+        ));
+    }
+    // The 24-hour cap holds across syncs too: rows replace the same project
+    // and day, so add what's already stored for the day's other projects.
+    let mut per_date: HashMap<&str, (i64, Vec<&str>)> = HashMap::new();
+    for r in &body.days {
+        let e = per_date.entry(r.date.as_str()).or_default();
+        e.0 += r.credited_secs;
+        e.1.push(r.project.as_str());
+    }
+    for (date, (secs, projects)) in per_date {
+        let others = db::credited_on(&conn, user, date, &projects).map_err(internal)?;
+        if secs + others > 86_400 {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("more than 24 hours on {date}"),
+            ));
+        }
+    }
 
     db::save_sync(
         &mut conn,
@@ -257,12 +351,14 @@ fn profile_data(
         .map(|d| d.credited_secs)
         .unwrap_or(0);
     let last_sync = db::last_sync_at(&conn, user).map_err(internal)?;
+    let verified = db::verified_secs(&conn, user).map_err(internal)?;
     Ok(json!({
         "username": username,
         "days": days,
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "last_sync_at": last_sync,
+        "verified_secs": verified,
         "projects": projects,
         "daily": daily,
     }))
@@ -400,9 +496,12 @@ async fn profile_html(
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
+         <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
+         backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
+        verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
     );
     Ok(Html(page).into_response())
 }
@@ -469,12 +568,20 @@ async fn submit(
             "receipt is empty or malformed",
         ));
     }
+    let (user, username) = {
+        let conn = s.conn.lock().map_err(internal)?;
+        db::user_for_token(&conn, token)
+            .map_err(internal)?
+            .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?
+    };
+    // The server never trusts the client's own review: it re-runs it, without
+    // holding the database, so a big receipt can't stall everyone else.
+    let r = Arc::new(r);
+    let rr = Arc::clone(&r);
+    let mut review = tokio::task::spawn_blocking(move || receipt::review(&rr))
+        .await
+        .map_err(internal)?;
     let conn = s.conn.lock().map_err(internal)?;
-    let (user, username) = db::user_for_token(&conn, token)
-        .map_err(internal)?
-        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
-    // The server never trusts the client's own review: it re-runs it.
-    let mut review = receipt::review(&r);
     let heads = db::sync_heads(&conn, user).map_err(internal)?;
     let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
     review.flags.append(&mut flags);
@@ -482,8 +589,15 @@ async fn submit(
     getrandom::fill(&mut bytes).map_err(internal)?;
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let review_json = json!({ "review": review, "anchored_heads": anchored });
-    let receipt_text = serde_json::to_string(&r).map_err(internal)?;
+    let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
+    // Only a receipt whose chain holds and that nothing flagged counts as
+    // verified time on the profile.
+    let verified = if review.chain_ok && review.flags.is_empty() {
+        review.recomputed_secs.min(r.claimed_secs)
+    } else {
+        0
+    };
     let new = db::NewSubmission {
         id: &id,
         user,
@@ -491,6 +605,9 @@ async fn submit(
         claimed_secs: r.claimed_secs,
         receipt: &receipt_text,
         review: &review_text,
+        from: r.from,
+        to: r.to,
+        verified_secs: verified,
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
     Ok((
@@ -1248,5 +1365,121 @@ mod tests {
     async fn sign_in_is_off_unless_configured() {
         let (code, _) = call(&app(), "GET", "/auth/login", None, json!(null)).await;
         assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn sign_in_and_sync_are_rate_limited() {
+        let app = app();
+        let mut codes = Vec::new();
+        for i in 0..12 {
+            let (code, _) = call(
+                &app,
+                "POST",
+                "/api/signup",
+                None,
+                json!({"username": format!("u{i}")}),
+            )
+            .await;
+            codes.push(code);
+        }
+        assert_eq!(
+            codes.iter().filter(|c| **c == StatusCode::CREATED).count(),
+            10
+        );
+        assert_eq!(codes[11], StatusCode::TOO_MANY_REQUESTS);
+
+        // Syncs count per account, so one busy account doesn't block another.
+        let app = super::tests::app();
+        let a = signup_token(&app, "aaa").await;
+        let b = signup_token(&app, "bbb").await;
+        let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": []});
+        for _ in 0..30 {
+            assert_eq!(
+                call(&app, "POST", "/api/sync", Some(&a), body.clone())
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            call(&app, "POST", "/api/sync", Some(&a), body.clone())
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/sync", Some(&b), body).await.0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn the_daily_cap_holds_across_syncs_and_old_days_are_refused() {
+        let app = app();
+        let t = signup_token(&app, "luke").await;
+        let sync = |days: serde_json::Value| json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days});
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&t),
+            sync(json!([day("a", 50_000)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        // A second sync for another project can't push the day past 24 h...
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&t),
+            sync(json!([day("b", 50_000)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        // ...but replacing the same project's row is fine.
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&t),
+            sync(json!([day("a", 60_000)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        // Days from before the account existed are refused.
+        let mut old = day("a", 600);
+        old["date"] = json!("2020-01-01");
+        let (code, body) = call(&app, "POST", "/api/sync", Some(&t), sync(json!([old]))).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert!(body.contains("too far back"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn only_clean_receipts_count_as_verified_and_overlaps_count_once() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let claimed = r["claimed_secs"].as_i64().unwrap();
+        for _ in 0..2 {
+            let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+            assert_eq!(code, StatusCode::CREATED);
+        }
+        let mut inflated = r.clone();
+        inflated["claimed_secs"] = json!(claimed + 7_200);
+        inflated["from"] = json!(5_000);
+        inflated["to"] = json!(6_000);
+        call(&app, "POST", "/api/submissions", Some(&token), inflated).await;
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["verified_secs"], claimed, "{v}");
+        let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(html.contains("backed by receipts"));
+    }
+
+    #[tokio::test]
+    async fn healthz_answers() {
+        let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
+        assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
     }
 }
