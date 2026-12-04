@@ -55,7 +55,7 @@ if ! fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"; then
   echo "ember: could not download SHA256SUMS; not installing" >&2
   exit 1
 fi
-want="$(grep " $name\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)"
+want="$(grep -E "^[0-9a-fA-F]{64} [ *]$name\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)"
 if [ -z "$want" ]; then
   echo "ember: SHA256SUMS has no line for $name; not installing" >&2
   exit 1
