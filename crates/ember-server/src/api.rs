@@ -94,6 +94,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
         .route("/healthz", get(|| async { "ok" }))
+        .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
         .route("/api/me", get(me))
@@ -147,6 +148,15 @@ const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'
     script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
     base-uri 'none'; frame-ancestors 'none'";
 
+/// The hand-written OpenAPI description of the read API and heartbeats.
+async fn openapi_yaml() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/yaml; charset=utf-8")],
+        include_str!("../../../docs/openapi.yaml"),
+    )
+        .into_response()
+}
+
 /// How fast a client address may call each kind of route, and (for routes that
 /// take a token) how fast one account may. Both must allow a request. The
 /// address limit always applies, so making up new tokens doesn't help.
@@ -175,11 +185,16 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         ),
         // The Hackatime-shaped API. A program key gets its own limit, so one
         // busy program can't use up everyone's.
-        p if p.starts_with("/api/v1/") || p == "/api/summary" => (
-            "hackatime",
-            Rate::per_minute(240),
-            Some(Rate::per_minute(120)),
-        ),
+        p if p.starts_with("/api/v1/")
+            || p.starts_with("/api/hackatime/v1/")
+            || p == "/api/summary" =>
+        {
+            (
+                "hackatime",
+                Rate::per_minute(240),
+                Some(Rate::per_minute(120)),
+            )
+        }
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
@@ -408,7 +423,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// `YYYY-MM-DD` and a real day: 2026-02-31 and 0000-00-00 are refused.
 /// The token a request carries: `Bearer`, or the `Basic` form WakaTime
 /// plugins use.
-fn api_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn api_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     crate::heartbeats::token_from_authorization(value)
 }
@@ -1675,16 +1690,28 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     let sub = load_submission(&s, &id)?;
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let private = {
+        let conn = db::lock(&s.conn);
+        db::is_private(&conn, sub.user, &sub.project).map_err(internal)?
+    };
+    // A private project's name, commit subjects and raw events (which carry the
+    // name) stay off the public JSON, like the HTML page. The review still shows.
+    let (project, receipt_json) = if private {
+        (PRIVATE_NAME.to_string(), serde_json::Value::Null)
+    } else {
+        (sub.project.clone(), json!(receipt))
+    };
     Ok(Json(json!({
         "id": id,
         "username": sub.username,
-        "project": sub.project,
+        "project": project,
+        "private": private,
         "created_at": sub.created_at,
         "review": review["review"],
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
-        "receipt": receipt,
+        "receipt": receipt_json,
     }))
     .into_response())
 }
@@ -1799,6 +1826,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     let commits: String = receipt
         .commits
         .iter()
+        .filter(|_| !private)
         .map(|c| {
             format!(
                 "<li>{} {}</li>",
@@ -1807,7 +1835,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             )
         })
         .collect();
-    let commits = if commits.is_empty() {
+    let commits = if private && !receipt.commits.is_empty() {
+        format!(
+            "<p>{} hidden: this is a private project.</p>",
+            receipt.commits.len()
+        )
+    } else if commits.is_empty() {
         "<p>None in this window.</p>".to_string()
     } else {
         format!("<ul>{commits}</ul>")
@@ -1943,6 +1976,7 @@ async fn callback(
     let (username, is_new) = match db::user_for_hc(&conn, &identity.id).map_err(internal)? {
         Some((user, username)) => {
             db::set_token(&conn, user, &token).map_err(internal)?;
+            db::set_slack_id(&conn, user, identity.slack_id.as_deref()).map_err(internal)?;
             (username, false)
         }
         None => {
@@ -1951,7 +1985,9 @@ async fn callback(
                 .chain((2..1000).map(|n| format!("{base}-{n}")))
                 .find(|u| matches!(db::user_id(&conn, u), Ok(None)))
                 .ok_or_else(|| internal("no free username"))?;
-            db::create_hc_user(&conn, &username, &identity.id, &token, now()).map_err(internal)?;
+            let slack = identity.slack_id.as_deref();
+            db::create_hc_user(&conn, &username, &identity.id, slack, &token, now())
+                .map_err(internal)?;
             (username, true)
         }
     };
@@ -2763,7 +2799,7 @@ mod tests {
                 _ => Ok(auth::Identity {
                     id: format!("ident!{code}"),
                     first_name: Some("Luke".into()),
-                    slack_id: None,
+                    slack_id: (code != "noslack").then(|| format!("U{}", code.to_uppercase())),
                 }),
             }
         }
@@ -2813,6 +2849,37 @@ mod tests {
 
     fn token_from(page: &str) -> String {
         page.split("--token ").nth(1).unwrap()[..64].to_string()
+    }
+
+    #[tokio::test]
+    async fn sign_in_stores_the_slack_id_and_keeps_it() {
+        let state = AppState::new(db::open(":memory:").unwrap(), false)
+            .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/");
+        let app = router(state.clone());
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        assert_eq!(finish_login(&app, &uri, &cookie).await.0, StatusCode::OK);
+        let found = {
+            let conn = db::lock(&state.conn);
+            db::user_by_identifier(&conn, "UC1").unwrap()
+        };
+        assert_eq!(found.map(|f| f.1).as_deref(), Some("luke"));
+
+        // An account made before Slack ids were stored gets one at its next sign-in.
+        {
+            let conn = db::lock(&state.conn);
+            conn.execute("UPDATE users SET slack_id = NULL", [])
+                .unwrap();
+            assert!(db::user_for_slack(&conn, "UC1").unwrap().is_none());
+        }
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        finish_login(&app, &uri, &cookie).await;
+        let conn = db::lock(&state.conn);
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
+        // A sign-in with no Slack id never erases the stored one.
+        db::set_slack_id(&conn, 1, None).unwrap();
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
     }
 
     #[tokio::test]
@@ -4084,7 +4151,7 @@ mod tests {
         let conn = state.conn.clone();
         let app = router(state);
         let plain = signup_token(&app, "plain").await;
-        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", None, "hc-token", now()).unwrap();
 
         // Plain sign-up account: refused with a clear 409, token still works.
         let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
@@ -4290,6 +4357,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_receipts_hide_name_commits_and_events() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let project = r["project"].as_str().unwrap().to_string();
+        let subjects: Vec<String> = r["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["subject"].as_str().map(String::from))
+            .collect();
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/projects/{}/visibility", ember_core::encode(&project));
+        let (code, _) = call(&app, "PUT", &uri, Some(&token), json!({"private": true})).await;
+        assert!(code.is_success());
+
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let j = reply(&body);
+        assert_eq!(j["project"], PRIVATE_NAME);
+        assert_eq!(j["private"], true);
+        assert!(j["receipt"].is_null());
+        assert!(!body.contains(&project), "{body}");
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains(&project));
+        for s in &subjects {
+            assert!(!html.contains(s.as_str()), "{s}");
+            assert!(!body.contains(s.as_str()), "{s}");
+        }
+    }
+
+    #[tokio::test]
     async fn receipt_page_says_commits_are_unchecked() {
         let app = app();
         let token = signup_token(&app, "luke").await;
@@ -4427,7 +4533,8 @@ mod tests {
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(html.contains("<h1>Private project</h1>"), "{html}");
         assert!(!html.contains("/commit/") && !html.contains("/u/luke/game"));
-        assert!(html.contains("<code>abc1234</code>"));
+        assert!(!html.contains("abc1234"), "commits are hidden too");
+        assert!(html.contains("hidden: this is a private project"));
 
         // Public again: the page is back.
         let uri = "/api/projects/secret-game/visibility";

@@ -19,6 +19,7 @@
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -31,6 +32,7 @@
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
 
+mod args;
 mod codex;
 mod commits;
 mod doctor;
@@ -41,6 +43,7 @@ mod setup;
 mod store;
 mod sync;
 mod tz;
+mod update;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -64,11 +67,17 @@ const USAGE: &str = "usage:
   ember token rotate
   ember logout [--revoke [--yes]]
   ember doctor
+  ember update [--check]
   ember import";
 
 fn main() -> ExitCode {
+    update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(msg) = args::check(&args) {
+        eprintln!("ember: {msg}");
+        return ExitCode::from(2);
+    }
     match args.as_slice() {
         ["hook", tool] => {
             // A hook must never break the AI tool, so errors are reported but never fatal.
@@ -87,6 +96,7 @@ fn main() -> ExitCode {
         ["link", rest @ ..] => result(link(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["update", rest @ ..] => result(update::run(rest)),
         ["doctor"] => doctor::run_cli(),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),

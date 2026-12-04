@@ -18,8 +18,9 @@ use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
-use crate::api::{bearer, now, AppState};
+use crate::api::{api_token, bearer, now, AppState};
 use crate::db;
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
@@ -47,10 +48,19 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/users/{username}/project/{project}",
             get(user_project),
         )
+        .route("/api/v1/users/{username}/trust_factor", get(user_trust))
         .route("/api/summary", get(summary))
-        // These two need a program key.
+        .route(
+            "/api/hackatime/v1/users/{id}/summaries",
+            get(daily_summaries),
+        )
+        // These need a program key.
         .route("/api/v1/stats", get(total_stats))
         .route("/api/v1/programs/users/stats", get(bulk_stats))
+        .route(
+            "/api/v1/users/lookup_slack_uid/{slack_uid}",
+            get(lookup_slack_uid),
+        )
 }
 
 /// The program a request's key belongs to, or a 401.
@@ -93,9 +103,9 @@ struct Range {
 }
 
 impl Range {
-    fn days(&self) -> i64 {
-        let (a, b) = (day_number(&self.from), day_number(&self.to));
-        (b.unwrap_or(0) - a.unwrap_or(0) + 1).max(1)
+    /// Hackatime divides by `(end - start) / 86400` with the end at 23:59:59.
+    fn total_days(&self) -> f64 {
+        (self.end_ts() - self.start_ts()) as f64 / 86_400.0
     }
     fn start_ts(&self) -> i64 {
         day_number(&self.from).unwrap_or(0) * 86_400
@@ -135,17 +145,49 @@ fn range_from(start: Option<&str>, end: Option<&str>) -> Result<Range, (StatusCo
 
 // ---- numbers and text ---------------------------------------------------------
 
-fn short_time(secs: i64) -> String {
-    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
-    let parts: Vec<String> = [(h, "h"), (m, "m"), (s, "s")]
+/// Hackatime's `digital_time`: `HH:MM:SS`.
+fn digital_time(secs: i64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// Hackatime's `short_time_simple`: `1h 30m`, or `0m`. No seconds.
+fn short_time_simple(secs: i64) -> String {
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    if h == 0 && m == 0 {
+        return "0m".into();
+    }
+    [(h, "h"), (m, "m")]
         .iter()
         .filter(|(n, _)| *n > 0)
         .map(|(n, u)| format!("{n}{u}"))
-        .collect();
-    if parts.is_empty() {
-        "0s".into()
-    } else {
-        parts.join(" ")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Hackatime's `short_time_detailed`: `5h 10m 10s`; empty for zero.
+fn short_time_detailed(secs: i64) -> String {
+    [
+        (secs / 3600, "h"),
+        (secs % 3600 / 60, "m"),
+        (secs % 60, "s"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, u)| format!("{n}{u}"))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// `duration_text` in Hackatime's service: detailed, but `0s` for zero.
+fn duration_text(secs: i64) -> String {
+    match short_time_detailed(secs) {
+        t if t.is_empty() => "0s".into(),
+        t => t,
     }
 }
 
@@ -157,17 +199,49 @@ fn percent(part: i64, whole: i64) -> f64 {
     }
 }
 
-/// One project row, with the fields Hackatime's `projects` list has.
-fn project_row(name: &str, secs: i64, total: i64) -> Value {
-    json!({
-        "name": name,
+/// A project's id and linked repo, shown for public projects only.
+type Extra = Option<(i64, Option<String>)>;
+
+/// A stable id for a project: a hash of the account and the name, so it never
+/// changes when the project is hidden or shown. 53 bits, so JSON clients keep it exact.
+fn project_id(user: i64, name: &str) -> i64 {
+    let hash = Sha256::digest(format!("{user}:{name}").as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&hash[..8]);
+    (u64::from_be_bytes(first) >> 11) as i64
+}
+
+/// The id and repo for a project, or `None` for a private one.
+fn extra(
+    conn: &Connection,
+    user: i64,
+    name: &str,
+    private: &HashSet<String>,
+) -> Result<Extra, (StatusCode, Json<Value>)> {
+    if private.contains(name) {
+        return Ok(None);
+    }
+    let repo = db::repo_for(conn, user, name).map_err(internal)?;
+    Ok(Some((project_id(user, name), repo)))
+}
+
+/// One project row, with the fields of Hackatime's `generate_summary_chunk`
+/// (plus `id` and `repo_url` for public projects).
+fn project_row(name: &str, secs: i64, total: i64, extra: &Extra) -> Value {
+    let mut row = json!({
+        "name": if name.is_empty() { "Other" } else { name },
         "total_seconds": secs,
-        "text": short_time(secs),
+        "text": short_time_simple(secs),
         "hours": secs / 3600,
         "minutes": secs % 3600 / 60,
         "percent": percent(secs, total),
-        "digital": format!("{}:{:02}", secs / 3600, secs % 3600 / 60),
-    })
+        "digital": digital_time(secs),
+    });
+    if let Some((id, repo)) = extra {
+        row["id"] = json!(id);
+        row["repo_url"] = json!(repo);
+    }
+    row
 }
 
 /// What public pages show instead of a private project's name.
@@ -226,10 +300,65 @@ fn streak(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     Ok(count)
 }
 
-fn user_or_404(conn: &Connection, username: &str) -> Result<i64, (StatusCode, Json<Value>)> {
-    db::user_id(conn, &username.to_lowercase())
+/// The account for a username (any case) and nothing else. Public routes use
+/// this, so a Slack id or Hack Club id can never unmask an account.
+fn user_or_404(conn: &Connection, name: &str) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+    let name = name.trim().to_lowercase();
+    db::user_id(conn, &name)
+        .map_err(internal)?
+        .map(|id| (id, name))
+        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
+}
+
+/// For program-key routes: a username, Slack id, Hack Club id or numeric id
+/// (like Hackatime's `lookup_by_identifier`), with the account's username.
+fn user_by_any_id(
+    conn: &Connection,
+    ident: &str,
+) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+    db::user_by_identifier(conn, ident.trim())
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
+}
+
+/// Hackatime's `trust_factor`: `{trust_level, trust_value}` with blue 0
+/// (unscored), red 1 (convicted), green 2 (trusted). Ember maps its receipts:
+///
+/// - red: a receipt's log chain is broken (the log was edited or has gaps);
+/// - green: a receipt with no flags that the server's own seals back (it has
+///   verified time and at least one valid seal);
+/// - blue: everything else, including no receipts yet and receipts with flags.
+///
+/// Hackatime's hidden fourth level, yellow, shows as blue there too.
+fn trust_of(reviews: &[(i64, String)]) -> (&'static str, i64) {
+    let parsed: Vec<(i64, Value)> = reviews
+        .iter()
+        .map(|(secs, text)| (*secs, serde_json::from_str(text).unwrap_or(Value::Null)))
+        .collect();
+    if parsed
+        .iter()
+        .any(|(_, r)| r["review"]["chain_ok"] == json!(false))
+    {
+        return ("red", 1);
+    }
+    let backed = |(secs, r): &(i64, Value)| *secs > 0 && r["sealed"].as_i64().unwrap_or(0) > 0;
+    if parsed.iter().any(backed) {
+        ("green", 2)
+    } else {
+        ("blue", 0)
+    }
+}
+
+fn trust_factor(conn: &Connection, user: i64) -> Result<Value, (StatusCode, Json<Value>)> {
+    let reviews = db::receipt_reviews(conn, user).map_err(internal)?;
+    let (level, value) = trust_of(&reviews);
+    Ok(json!({ "trust_level": level, "trust_value": value }))
+}
+
+async fn user_trust(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
+    let conn = db::lock(&s.conn);
+    let (user, _) = user_or_404(&conn, &username)?;
+    Ok(Json(trust_factor(&conn, user)?).into_response())
 }
 
 // ---- GET /api/v1/users/{username}/stats ------------------------------------------
@@ -244,6 +373,25 @@ struct StatsQuery {
     total_seconds: Option<String>,
 }
 
+/// The project rows of a stats answer, most time first. Private projects keep
+/// their hours but show as "Private project", with no id or repo.
+fn project_rows(
+    conn: &Connection,
+    user: i64,
+    rows: &[(String, i64)],
+    total: i64,
+    private: &HashSet<String>,
+    limit: usize,
+) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
+    rows.iter()
+        .take(limit)
+        .map(|(name, secs)| {
+            let more = extra(conn, user, name, private)?;
+            Ok(project_row(&shown(name, private), *secs, total, &more))
+        })
+        .collect()
+}
+
 async fn user_stats(
     State(s): State<AppState>,
     Path(username): Path<String>,
@@ -251,7 +399,7 @@ async fn user_stats(
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
-    let user = user_or_404(&conn, &username)?;
+    let (user, username) = user_or_404(&conn, &username)?;
     let private = private_of(&conn, user)?;
     let only = public_filter(split_list(q.filter_by_project.as_deref()), &private);
     let rows =
@@ -261,11 +409,23 @@ async fn user_stats(
         return Ok(Json(json!({ "total_seconds": total })).into_response());
     }
 
-    let average = total as f64 / range.days() as f64;
+    let days = range.total_days();
+    let average = if days == 0.0 {
+        0.0
+    } else {
+        total as f64 / days
+    };
+    // Like Hackatime, `languages` is what you get when you ask for nothing.
     let features = split_list(q.features.as_deref());
-    let has = |f: &str| features.iter().any(|x| x == f);
+    let has = |f: &str| {
+        if features.is_empty() {
+            f == "languages"
+        } else {
+            features.iter().any(|x| x == f)
+        }
+    };
     let mut data = json!({
-        "username": username.to_lowercase(),
+        "username": username,
         "user_id": user.to_string(),
         "is_coding_activity_visible": true,
         "is_other_usage_visible": true,
@@ -276,44 +436,49 @@ async fn user_stats(
         "human_readable_range": if range.open { "All Time" } else { "Custom" },
         "total_seconds": total,
         "daily_average": average,
-        "human_readable_total": short_time(total),
-        "human_readable_daily_average": short_time(average as i64),
+        "human_readable_total": short_time_detailed(total),
+        "human_readable_daily_average": short_time_detailed(average as i64),
         "streak": streak(&conn, user).map_err(internal)?,
         "verified_secs": db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?,
     });
     if has("projects") {
         let limit = q.limit.filter(|l| *l > 0).unwrap_or(usize::MAX);
-        let list: Vec<Value> = rows
-            .iter()
-            .take(limit)
-            .map(|(name, secs)| project_row(&shown(name, &private), *secs, total))
-            .collect();
-        data["projects"] = json!(list);
+        data["projects"] = json!(project_rows(&conn, user, &rows, total, &private, limit)?);
         if !only.is_empty() {
             // Ember has no overlapping heartbeats: its total is already unique.
             data["unique_total_seconds"] = json!(total);
         }
     }
-    // Ember doesn't see languages. An empty list keeps clients that ask for them working.
+    // Ember doesn't see languages; an empty list is the true answer.
     if has("languages") {
         data["languages"] = json!([]);
     }
-    Ok(Json(json!({ "data": data })).into_response())
+    let trust = trust_factor(&conn, user)?;
+    Ok(Json(json!({ "data": data, "trust_factor": trust })).into_response())
 }
 
 // ---- project lists --------------------------------------------------------------------
 
 async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
     let conn = db::lock(&s.conn);
-    let user = user_or_404(&conn, &username)?;
+    let (user, _) = user_or_404(&conn, &username)?;
     let private = private_of(&conn, user)?;
-    let names: Vec<String> = db::project_names(&conn, user)
-        .map_err(internal)?
+    let all = db::project_names(&conn, user).map_err(internal)?;
+    let names: Vec<String> = all.iter().map(|n| shown(n, &private)).collect();
+    // `projects` is Hackatime's plain list of names. `project_list` adds id and repo.
+    let list: Vec<Value> = all
         .iter()
-        .map(|n| shown(n, &private))
-        .collect();
-    Ok(Json(json!({ "projects": names })).into_response())
+        .map(|name| {
+            let mut one = json!({ "name": shown(name, &private) });
+            if let Some((id, repo)) = extra(&conn, user, name, &private)? {
+                one["id"] = json!(id);
+                one["repo_url"] = json!(repo);
+            }
+            Ok(one)
+        })
+        .collect::<Result<_, (StatusCode, Json<Value>)>>()?;
+    Ok(Json(json!({ "projects": names, "project_list": list })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -323,7 +488,8 @@ struct DetailsQuery {
     projects: Option<String>,
 }
 
-/// `{name, total_seconds, verified_secs}` for each project that has time in the range.
+/// `{name, total_seconds, verified_secs, id, repo_url}` for each project that
+/// has time in the range. A private project has no `id` or `repo_url`.
 fn details(
     conn: &Connection,
     user: i64,
@@ -344,8 +510,16 @@ fn details(
                 range.end_ts(),
             )
             .map_err(internal)?;
-            let name = shown(&name, &private);
-            Ok(json!({ "name": name, "total_seconds": secs, "verified_secs": verified }))
+            let mut one = json!({
+                "name": shown(&name, &private),
+                "total_seconds": secs,
+                "verified_secs": verified,
+            });
+            if let Some((id, repo)) = extra(conn, user, &name, &private)? {
+                one["id"] = json!(id);
+                one["repo_url"] = json!(repo);
+            }
+            Ok(one)
         })
         .collect()
 }
@@ -358,7 +532,7 @@ async fn user_projects_details(
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let only = split_list(q.projects.as_deref());
     let conn = db::lock(&s.conn);
-    let user = user_or_404(&conn, &username)?;
+    let (user, _) = user_or_404(&conn, &username)?;
     let list = details(&conn, user, &range, &only)?;
     Ok(Json(json!({ "projects": list })).into_response())
 }
@@ -370,7 +544,7 @@ async fn user_project(
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
-    let user = user_or_404(&conn, &username)?;
+    let (user, _) = user_or_404(&conn, &username)?;
     let mut list = details(&conn, user, &range, &[project])?;
     match list.pop() {
         Some(one) => Ok(Json(one).into_response()),
@@ -462,14 +636,22 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
         }
     };
     let conn = db::lock(&s.conn);
-    let user = user_or_404(&conn, who)?;
+    let (user, _) = user_or_404(&conn, who)?;
     let rows =
         db::project_secs_between(&conn, user, &range.from, &range.to, &[]).map_err(internal)?;
     let private = private_of(&conn, user)?;
+    // Hackatime's rows are `{key, total}`; `id` and `repo_url` are extras.
     let projects: Vec<Value> = rows
         .iter()
-        .map(|(name, secs)| json!({ "key": shown(name, &private), "total": secs }))
-        .collect();
+        .map(|(name, secs)| {
+            let mut one = json!({ "key": shown(name, &private), "total": secs });
+            if let Some((id, repo)) = extra(&conn, user, name, &private)? {
+                one["id"] = json!(id);
+                one["repo_url"] = json!(repo);
+            }
+            Ok(one)
+        })
+        .collect::<Result<_, (StatusCode, Json<Value>)>>()?;
     Ok(Json(json!({
         "user_id": who,
         "from": range.start_iso(),
@@ -487,7 +669,181 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
     .into_response())
 }
 
+// ---- GET /api/hackatime/v1/users/{id}/summaries (WakaTime daily summaries) ----------------------
+
+#[derive(Deserialize)]
+struct DailyQuery {
+    start: Option<String>,
+    end: Option<String>,
+    project: Option<String>,
+}
+
+const DAILY_MAX_DAYS: i64 = 366;
+
+/// Hackatime's `duration`: the same seven fields for every total.
+fn duration(secs: i64) -> Value {
+    json!({
+        "total_seconds": secs,
+        "hours": secs / 3600,
+        "minutes": secs % 3600 / 60,
+        "seconds": secs % 60,
+        "digital": digital_time(secs),
+        "decimal": format!("{:.2}", secs as f64 / 3600.0),
+        "text": duration_text(secs),
+    })
+}
+
+/// Hackatime's `summary_date_text`: Today, Yesterday, or `December 04, 2026`.
+fn date_text(day: i64, today: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    match today - day {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => {
+            let (y, m, d) = split_ymd(day);
+            format!("{} {d:02}, {y}", MONTHS[(m - 1) as usize])
+        }
+    }
+}
+
+/// One day of Hackatime's `build_daily_summary`. Fields Ember can't see are `[]`.
+fn daily_entry(
+    date: &str,
+    today: i64,
+    projects: &[(String, i64)],
+    private: &HashSet<String>,
+) -> Value {
+    let day = day_number(date).unwrap_or(0);
+    let total: i64 = projects.iter().map(|p| p.1).sum();
+    // Several private projects share one name, so add them up.
+    let mut shown_rows: Vec<(String, i64)> = Vec::new();
+    for (name, secs) in projects {
+        let name = shown(name, private);
+        match shown_rows.iter_mut().find(|r| r.0 == name) {
+            Some(row) => row.1 += secs,
+            None => shown_rows.push((name, *secs)),
+        }
+    }
+    shown_rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let rows: Vec<Value> = shown_rows
+        .iter()
+        .filter(|(_, secs)| *secs > 0)
+        .map(|(name, secs)| {
+            let mut one = duration(*secs);
+            one["name"] = json!(name);
+            one["percent"] = json!(percent(*secs, total));
+            one
+        })
+        .collect();
+    json!({
+        "grand_total": duration(total),
+        "branches": [], "categories": [], "dependencies": [], "editors": [],
+        "entities": [], "languages": [], "machines": [], "operating_systems": [],
+        "projects": rows,
+        "range": {
+            "date": date,
+            "start": format!("{date}T00:00:00Z"),
+            "end": format!("{date}T23:59:59Z"),
+            "text": date_text(day, today),
+            "timezone": "UTC",
+        },
+    })
+}
+
+async fn daily_summaries(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<DailyQuery>,
+) -> Reply {
+    let today = now().div_euclid(86_400);
+    let range = range_from(
+        q.start.as_deref().or(Some(&date_of(today))),
+        q.end.as_deref().or(Some(&date_of(today))),
+    )?;
+    let (first, last) = (
+        day_number(&range.from).unwrap_or(0),
+        day_number(&range.to).unwrap_or(0),
+    );
+    if last - first + 1 > DAILY_MAX_DAYS {
+        return Err(fail(StatusCode::BAD_REQUEST, "at most 366 days per call"));
+    }
+    let conn = db::lock(&s.conn);
+    // `current` is the account that owns the token; any other id is looked up like stats.
+    let user = if id == "current" {
+        let token = api_token(&headers).ok_or(fail(StatusCode::UNAUTHORIZED, "missing token"))?;
+        db::user_for_token(&conn, &token)
+            .map_err(internal)?
+            .ok_or(fail(StatusCode::UNAUTHORIZED, "unknown token"))?
+            .0
+    } else {
+        user_or_404(&conn, &id)?.0
+    };
+    let private = private_of(&conn, user)?;
+    let only = public_filter(split_list(q.project.as_deref()), &private);
+    let rows =
+        db::project_day_secs(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
+
+    let data: Vec<Value> = (first..=last)
+        .map(|day| {
+            let date = date_of(day);
+            let of_day: Vec<(String, i64)> = rows
+                .iter()
+                .filter(|r| r.0 == date)
+                .map(|r| (r.1.clone(), r.2))
+                .collect();
+            daily_entry(&date, today, &of_day, &private)
+        })
+        .collect();
+    let seconds_of = |d: &Value| d["grand_total"]["total_seconds"].as_i64().unwrap_or(0);
+    let total: i64 = data.iter().map(seconds_of).sum();
+    let active = data.iter().filter(|d| seconds_of(d) > 0).count() as i64;
+    let length = data.len() as i64;
+    let average = total / length;
+    let mut cumulative = duration(total);
+    cumulative["seconds"] = cumulative["total_seconds"].take();
+    cumulative
+        .as_object_mut()
+        .map(|o| o.remove("total_seconds"));
+    Ok(Json(json!({
+        "data": data,
+        "cumulative_total": cumulative,
+        "daily_average": {
+            "holidays": length - active,
+            "days_including_holidays": length,
+            "days_minus_holidays": active,
+            "seconds": average,
+            "seconds_including_other_language": average,
+            "text": duration_text(average),
+            "text_including_other_language": duration_text(average),
+        },
+        "start": range.from,
+        "end": range.to,
+    }))
+    .into_response())
+}
+
 // ---- program-key routes ------------------------------------------------------------------------
+
+/// The identity fields only program-key routes show: Hackatime's names for the
+/// Hack Club id (`hca_id`) and the Slack id (`slack_uid`).
+fn identity_fields(conn: &Connection, user: i64) -> Result<Value, (StatusCode, Json<Value>)> {
+    let (hca, slack) = db::identity_of(conn, user).map_err(internal)?;
+    Ok(json!({ "user_id": user, "hca_id": hca, "slack_uid": slack }))
+}
 
 #[derive(Deserialize)]
 struct TotalQuery {
@@ -495,10 +851,13 @@ struct TotalQuery {
     end_date: Option<String>,
     username: Option<String>,
     user_email: Option<String>,
+    format: Option<String>,
 }
 
 /// Hackatime's `GET /api/v1/stats`: the plain-text number of seconds, for one
-/// user or (without `username`) for everyone.
+/// user or (without `username`) for everyone. `username` may also be a Slack
+/// id, Hack Club id or numeric id. With `format=json` you get
+/// `{total_seconds}` plus, for one user, `username`, `user_id`, `hca_id` and `slack_uid`.
 async fn total_stats(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -513,16 +872,45 @@ async fn total_stats(
     }
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
+    let mut who = json!({});
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
-            let user = user_or_404(&conn, name)?;
+            let (user, username) = user_by_any_id(&conn, name)?;
+            who = identity_fields(&conn, user)?;
+            who["username"] = json!(username);
             let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
                 .map_err(internal)?;
             rows.iter().map(|r| r.1).sum()
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
     };
+    if q.format.as_deref() == Some("json") {
+        who["total_seconds"] = json!(total);
+        return Ok(Json(who).into_response());
+    }
     Ok(total.to_string().into_response())
+}
+
+/// Hackatime's `lookup_slack_uid`: `{user_id, slack_uid}` (plus `username` and
+/// `hca_id`), or 404 with `{error, slack_uid}`.
+async fn lookup_slack_uid(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(slack_uid): Path<String>,
+) -> Reply {
+    program(&s, &headers)?;
+    let conn = db::lock(&s.conn);
+    match db::user_for_slack(&conn, &slack_uid).map_err(internal)? {
+        Some((user, username)) => {
+            let mut one = identity_fields(&conn, user)?;
+            one["username"] = json!(username);
+            Ok(Json(one).into_response())
+        }
+        None => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "User not found", "slack_uid": slack_uid })),
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -536,7 +924,9 @@ struct BulkQuery {
 const BULK_MAX: usize = 200;
 
 /// Many users in one call (up to 200): each one's credited and verified time,
-/// with a per-project breakdown. Names that don't exist are listed in `not_found`.
+/// trust factor, identity and a per-project breakdown. Each name may be a
+/// username, Slack id, Hack Club id or numeric id. Ones that don't exist are
+/// listed, as given, in `not_found`.
 async fn bulk_stats(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -557,10 +947,10 @@ async fn bulk_stats(
     let only = split_list(q.filter_by_project.as_deref());
     let conn = db::lock(&s.conn);
     let (mut users, mut missing) = (Vec::new(), Vec::new());
-    for name in names {
-        let name = name.to_lowercase();
-        let Some(user) = db::user_id(&conn, &name).map_err(internal)? else {
-            missing.push(name);
+    for given in names {
+        let Some((user, username)) = db::user_by_identifier(&conn, &given).map_err(internal)?
+        else {
+            missing.push(given);
             continue;
         };
         let private = private_of(&conn, user)?;
@@ -570,16 +960,20 @@ async fn bulk_stats(
         let total: i64 = rows.iter().map(|r| r.1).sum();
         let verified = db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?;
-        let projects: Vec<Value> = rows
-            .iter()
-            .map(|(p, secs)| json!({ "name": shown(p, &private), "total_seconds": secs }))
-            .collect();
-        users.push(json!({
-            "username": name,
-            "total_seconds": total,
-            "verified_secs": verified,
-            "projects": projects,
-        }));
+        let mut one = identity_fields(&conn, user)?;
+        one["username"] = json!(username);
+        one["total_seconds"] = json!(total);
+        one["verified_secs"] = json!(verified);
+        one["trust_factor"] = trust_factor(&conn, user)?;
+        one["projects"] = json!(project_rows(
+            &conn,
+            user,
+            &rows,
+            total,
+            &private,
+            usize::MAX
+        )?);
+        users.push(one);
     }
     Ok(Json(json!({
         "start": range.start_iso(),
@@ -654,10 +1048,17 @@ mod tests {
     /// An app with a key for program "sleepover", and users luke (my-game 3600
     /// today + 1800 yesterday, site 600 today) and ada (lab 900 today).
     async fn setup() -> (Router, String) {
+        let (app, key, _) = setup_state().await;
+        (app, key)
+    }
+
+    /// `setup()`, also handing back the state so tests can reach the database.
+    async fn setup_state() -> (Router, String, AppState) {
         let conn = db::open(":memory:").unwrap();
         let key = "ember_pk_testkey";
         db::create_program_key(&conn, "sleepover", key, 0).unwrap();
-        let app = router(AppState::new(conn, true));
+        let state = AppState::new(conn, true);
+        let app = router(state.clone());
         for (name, rows) in [
             (
                 "luke",
@@ -684,7 +1085,7 @@ mod tests {
             .await;
             assert_eq!(code, StatusCode::OK, "{v}");
         }
-        (app, key.to_string())
+        (app, key.to_string(), state)
     }
 
     #[tokio::test]
@@ -734,7 +1135,9 @@ mod tests {
         assert_eq!(v["data"]["total_seconds"], 4200);
         assert_eq!(v["data"]["range"], "custom");
         assert_eq!(v["data"]["start"], format!("{today}T00:00:00Z"));
-        assert_eq!(v["data"]["daily_average"], 4200.0);
+        // Hackatime divides by (end - start) / 86400, with the end at 23:59:59.
+        let avg = v["data"]["daily_average"].as_f64().unwrap();
+        assert!((avg - 4200.0 * 86_400.0 / 86_399.0).abs() < 1e-6, "{avg}");
 
         let (_, v) = get_json(&app, "/api/v1/users/luke/stats?total_seconds=true", None).await;
         assert_eq!(v, json!({ "total_seconds": 6000 }));
@@ -811,7 +1214,9 @@ mod tests {
     async fn project_endpoints() {
         let (app, _) = setup().await;
         let (_, v) = get_json(&app, "/api/v1/users/luke/projects", None).await;
-        assert_eq!(v, json!({ "projects": ["my-game", "site"] }));
+        assert_eq!(v["projects"], json!(["my-game", "site"]));
+        assert_eq!(v["project_list"][0]["name"], "my-game");
+        assert!(v["project_list"][0]["id"].as_i64().unwrap() > 0);
 
         let (_, v) = get_json(&app, "/api/v1/users/luke/projects/details", None).await;
         assert_eq!(v["projects"][0]["name"], "my-game");
@@ -841,10 +1246,13 @@ mod tests {
         let (code, v) = get_json(&app, "/api/summary?user=luke&interval=today", None).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(v["user_id"], "luke");
-        assert_eq!(
-            v["projects"],
-            json!([{"key": "my-game", "total": 3600}, {"key": "site", "total": 600}])
-        );
+        let rows: Vec<(&str, i64)> = v["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["key"].as_str().unwrap(), r["total"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(rows, [("my-game", 3600), ("site", 600)]);
         assert_eq!(v["editors"], json!({}));
         assert_eq!(v["from"], format!("{}T00:00:00Z", day_ago(0)));
 
@@ -857,7 +1265,9 @@ mod tests {
             day_ago(1)
         );
         let (_, v) = get_json(&app, &uri, None).await;
-        assert_eq!(v["projects"], json!([{"key": "my-game", "total": 1800}]));
+        assert_eq!(v["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(v["projects"][0]["key"], "my-game");
+        assert_eq!(v["projects"][0]["total"], 1800);
 
         let (code, _) = get_json(&app, "/api/summary", None).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
@@ -978,6 +1388,400 @@ mod tests {
         assert_eq!(code, StatusCode::OK);
     }
 
+    #[test]
+    fn text_helpers_match_hackatime() {
+        assert_eq!(digital_time(3725), "01:02:05");
+        assert_eq!(digital_time(0), "00:00:00");
+        assert_eq!(digital_time(100 * 3600), "100:00:00");
+        assert_eq!(short_time_simple(0), "0m");
+        assert_eq!(short_time_simple(59), "0m");
+        assert_eq!(short_time_simple(3600), "1h");
+        assert_eq!(short_time_simple(5400), "1h 30m");
+        assert_eq!(short_time_simple(3725), "1h 2m");
+        assert_eq!(short_time_detailed(0), "");
+        assert_eq!(short_time_detailed(3725), "1h 2m 5s");
+        assert_eq!(short_time_detailed(610), "10m 10s");
+        assert_eq!(duration_text(0), "0s");
+        assert_eq!(duration_text(45), "45s");
+        assert_eq!(
+            duration(5400),
+            json!({"total_seconds": 5400, "hours": 1, "minutes": 30, "seconds": 0,
+                   "digital": "01:30:00", "decimal": "1.50", "text": "1h 30m"})
+        );
+        assert_eq!(percent(1, 3), 33.33);
+    }
+
+    #[tokio::test]
+    async fn project_rows_use_hackatime_text_and_digital() {
+        let (app, _) = setup().await;
+        let (_, v) = get_json(&app, "/api/v1/users/luke/stats?features=projects", None).await;
+        let p = &v["data"]["projects"][0];
+        assert_eq!(p["text"], "1h 30m");
+        assert_eq!(p["digital"], "01:30:00");
+        assert_eq!(v["data"]["human_readable_total"], "1h 40m");
+        assert!(v["data"]["human_readable_daily_average"].is_string());
+        // A user with no time in the range: Hackatime's detailed text is empty.
+        let uri = format!(
+            "/api/v1/users/ada/stats?start_date={0}&end_date={0}",
+            day_ago(5)
+        );
+        let (_, v) = get_json(&app, &uri, None).await;
+        assert_eq!(v["data"]["human_readable_total"], "");
+        assert_eq!(v["data"]["total_seconds"], 0);
+        // Default features are `languages`, like Hackatime.
+        assert_eq!(v["data"]["languages"], json!([]));
+        assert!(v["data"].get("projects").is_none());
+    }
+
+    #[tokio::test]
+    async fn project_ids_are_stable_and_repos_are_listed() {
+        let (app, _key, state) = setup_state().await;
+        let (_, v) = get_json(&app, "/api/v1/users/luke/stats?features=projects", None).await;
+        let id = v["data"]["projects"][0]["id"].as_i64().unwrap();
+        assert_eq!(v["data"]["projects"][0]["repo_url"], Value::Null);
+        assert_eq!(id, project_id(1, "my-game"));
+        assert_ne!(id, project_id(2, "my-game"), "ids are per account");
+        assert!(id < (1 << 53), "small enough for JSON clients");
+
+        {
+            let conn = db::lock(&state.conn);
+            db::set_repo(&conn, 1, "my-game", "https://github.com/luke/my-game").unwrap();
+        }
+        let url = "https://github.com/luke/my-game";
+        for uri in [
+            "/api/v1/users/luke/stats?features=projects",
+            "/api/v1/users/luke/projects/details",
+            "/api/v1/users/luke/project/my-game",
+            "/api/v1/users/luke/projects",
+            "/api/summary?user=luke&interval=last_7_days",
+        ] {
+            let (_, body) = get_as(&app, uri, None).await;
+            assert!(body.contains(url), "{uri}: {body}");
+            assert!(body.contains(&id.to_string()), "{uri}: {body}");
+        }
+
+        // Hiding the project, then showing it again, doesn't change its id.
+        let (_, v) = get_json(&app, "/api/v1/users/luke/project/my-game", None).await;
+        assert_eq!(v["id"], id);
+        {
+            let conn = db::lock(&state.conn);
+            db::set_private(&conn, 1, "my-game", true).unwrap();
+        }
+        let (_, body) = get_as(&app, "/api/v1/users/luke/stats?features=projects", None).await;
+        assert!(
+            !body.contains(url) && !body.contains(&id.to_string()),
+            "{body}"
+        );
+        {
+            let conn = db::lock(&state.conn);
+            db::set_private(&conn, 1, "my-game", false).unwrap();
+        }
+        let (_, v) = get_json(&app, "/api/v1/users/luke/project/my-game", None).await;
+        assert_eq!(v["id"], id);
+    }
+
+    /// luke gets a Hack Club id and a Slack id.
+    fn give_identity(state: &AppState) {
+        let conn = db::lock(&state.conn);
+        conn.execute(
+            "UPDATE users SET hc_id = 'ident!luke1' WHERE username = 'luke'",
+            [],
+        )
+        .unwrap();
+        db::set_slack_id(&conn, 1, Some("U0LUKE")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_is_only_on_program_key_routes() {
+        let (app, key, state) = setup_state().await;
+        give_identity(&state);
+        for uri in [
+            "/api/v1/users/luke/stats?features=projects",
+            "/api/v1/users/luke/projects",
+            "/api/v1/users/luke/projects/details",
+            "/api/v1/users/luke/trust_factor",
+            "/api/summary?user=luke&interval=all_time",
+            "/api/hackatime/v1/users/luke/summaries",
+        ] {
+            let (_, body) = get_as(&app, uri, None).await;
+            assert!(
+                !body.contains("U0LUKE") && !body.contains("ident!luke1"),
+                "{uri}"
+            );
+            assert!(
+                !body.contains("hca_id") && !body.contains("slack_uid"),
+                "{uri}"
+            );
+        }
+
+        let (_, v) = get_json(
+            &app,
+            "/api/v1/programs/users/stats?usernames=luke,ada",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(v["users"][0]["hca_id"], "ident!luke1");
+        assert_eq!(v["users"][0]["slack_uid"], "U0LUKE");
+        assert_eq!(v["users"][0]["user_id"], 1);
+        assert_eq!(
+            v["users"][1]["hca_id"],
+            Value::Null,
+            "ada never signed in with Hack Club"
+        );
+        assert_eq!(v["users"][1]["slack_uid"], Value::Null);
+        assert_eq!(v["users"][0]["trust_factor"]["trust_level"], "blue");
+
+        let (_, v) = get_json(&app, "/api/v1/stats?username=luke&format=json", Some(&key)).await;
+        assert_eq!(v["total_seconds"], 6000);
+        assert_eq!(v["hca_id"], "ident!luke1");
+        assert_eq!(v["slack_uid"], "U0LUKE");
+        assert_eq!(v["username"], "luke");
+        let (_, v) = get_json(&app, "/api/v1/stats?format=json", Some(&key)).await;
+        assert_eq!(
+            v,
+            json!({ "total_seconds": 6900 }),
+            "no identity for everyone"
+        );
+        // Plain text stays plain text.
+        let (_, body) = get_as(&app, "/api/v1/stats?username=U0LUKE", Some(&key)).await;
+        assert_eq!(body, "6000");
+    }
+
+    #[tokio::test]
+    async fn public_routes_take_usernames_only() {
+        let (app, key, state) = setup_state().await;
+        give_identity(&state);
+        for who in ["luke", "LUKE"] {
+            let (code, v) = get_json(&app, &format!("/api/v1/users/{who}/stats"), None).await;
+            assert_eq!(code, StatusCode::OK, "{who}");
+            assert_eq!(v["data"]["username"], "luke", "{who}");
+        }
+        // A Slack id, a Hack Club id or a number never finds an account here,
+        // on any public per-user route.
+        for who in ["U0LUKE", "ident%21luke1", "1"] {
+            for route in [
+                "stats",
+                "trust_factor",
+                "projects",
+                "projects/details",
+                "project/site",
+            ] {
+                let uri = format!("/api/v1/users/{who}/{route}");
+                let (code, body) = get_as(&app, &uri, None).await;
+                assert_eq!(code, StatusCode::NOT_FOUND, "{uri}");
+                assert!(!body.contains("luke"), "{uri}: {body}");
+            }
+            let uri = format!("/api/summary?user={who}");
+            assert_eq!(get_as(&app, &uri, None).await.0, StatusCode::NOT_FOUND);
+            let uri = format!("/api/hackatime/v1/users/{who}/summaries");
+            assert_eq!(get_as(&app, &uri, None).await.0, StatusCode::NOT_FOUND);
+        }
+        // The program-key routes do take every kind of id.
+        let uri = "/api/v1/programs/users/stats?usernames=U0LUKE,ident!luke1,1,nope";
+        let (_, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(v["users"].as_array().unwrap().len(), 3);
+        assert_eq!(v["users"][2]["username"], "luke");
+        assert_eq!(v["not_found"], json!(["nope"]));
+        let (_, body) = get_as(&app, "/api/v1/stats?username=ident!luke1", Some(&key)).await;
+        assert_eq!(body, "6000");
+        let (_, body) = get_as(&app, "/api/v1/stats?username=1", Some(&key)).await;
+        assert_eq!(body, "6000");
+    }
+
+    #[tokio::test]
+    async fn lookup_slack_uid_needs_a_key_and_matches_hackatime() {
+        let (app, key, state) = setup_state().await;
+        give_identity(&state);
+        let uri = "/api/v1/users/lookup_slack_uid/U0LUKE";
+        assert_eq!(get_as(&app, uri, None).await.0, StatusCode::UNAUTHORIZED);
+        let (code, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["user_id"], 1);
+        assert_eq!(v["slack_uid"], "U0LUKE");
+        assert_eq!(v["username"], "luke");
+        assert_eq!(v["hca_id"], "ident!luke1");
+        let (code, v) = get_json(&app, "/api/v1/users/lookup_slack_uid/UNKNOWN", Some(&key)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(
+            v,
+            json!({"error": "User not found", "slack_uid": "UNKNOWN"})
+        );
+        // The other `users/...` routes still work next to it.
+        let (code, _) = get_json(&app, "/api/v1/users/luke/stats", None).await;
+        assert_eq!(code, StatusCode::OK);
+    }
+
+    #[test]
+    fn trust_levels_follow_the_receipts() {
+        let review = |chain_ok: bool, sealed: i64| {
+            json!({"review": {"chain_ok": chain_ok, "flags": []}, "sealed": sealed}).to_string()
+        };
+        assert_eq!(trust_of(&[]), ("blue", 0), "no receipts: unscored");
+        assert_eq!(trust_of(&[(500, review(true, 2))]), ("green", 2));
+        assert_eq!(
+            trust_of(&[(500, review(true, 0))]),
+            ("blue", 0),
+            "clean but nothing sealed by the server"
+        );
+        assert_eq!(
+            trust_of(&[(0, review(true, 2))]),
+            ("blue", 0),
+            "flagged receipts have no verified time"
+        );
+        assert_eq!(trust_of(&[(500, review(false, 2))]), ("red", 1));
+        assert_eq!(
+            trust_of(&[(500, review(true, 1)), (0, review(false, 0))]),
+            ("red", 1),
+            "a broken chain outweighs a good receipt"
+        );
+        assert_eq!(trust_of(&[(9, "not json".into())]), ("blue", 0));
+    }
+
+    #[tokio::test]
+    async fn trust_factor_is_in_stats_and_has_its_own_route() {
+        let (app, _key, state) = setup_state().await;
+        let (_, v) = get_json(&app, "/api/v1/users/luke/stats", None).await;
+        assert_eq!(
+            v["trust_factor"],
+            json!({"trust_level": "blue", "trust_value": 0})
+        );
+        let sub = |id: &'static str, user: i64, verified: i64, review: &'static str| {
+            let conn = db::lock(&state.conn);
+            let s = db::NewSubmission {
+                id,
+                user,
+                project: "my-game",
+                claimed_secs: 100,
+                receipt: "{}",
+                review,
+                from: 100,
+                to: 200,
+                verified_secs: verified,
+                first_ts: 0,
+                last_ts: 0,
+            };
+            db::save_submission(&conn, &s, 0).unwrap();
+        };
+        sub(
+            "a",
+            1,
+            100,
+            r#"{"review":{"chain_ok":true,"flags":[]},"sealed":3}"#,
+        );
+        sub(
+            "b",
+            2,
+            0,
+            r#"{"review":{"chain_ok":false,"flags":["broken"]},"sealed":0}"#,
+        );
+        let (_, v) = get_json(&app, "/api/v1/users/luke/trust_factor", None).await;
+        assert_eq!(v, json!({"trust_level": "green", "trust_value": 2}));
+        let (_, v) = get_json(&app, "/api/v1/users/ada/stats", None).await;
+        assert_eq!(
+            v["trust_factor"],
+            json!({"trust_level": "red", "trust_value": 1})
+        );
+        let (code, _) = get_json(&app, "/api/v1/users/ghost/trust_factor", None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn daily_summaries_match_hackatime_shape() {
+        let (app, _) = setup().await;
+        let uri = format!(
+            "/api/hackatime/v1/users/luke/summaries?start={}&end={}",
+            day_ago(1),
+            day_ago(0)
+        );
+        let (code, v) = get_json(&app, &uri, None).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        let days = v["data"].as_array().unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0]["grand_total"]["total_seconds"], 1800);
+        assert_eq!(days[0]["range"]["text"], "Yesterday");
+        assert_eq!(days[1]["range"]["text"], "Today");
+        assert_eq!(days[1]["range"]["timezone"], "UTC");
+        assert_eq!(days[1]["grand_total"]["digital"], "01:10:00");
+        assert_eq!(days[1]["projects"][0]["name"], "my-game");
+        assert_eq!(days[1]["projects"][0]["percent"], 85.71);
+        assert_eq!(days[1]["languages"], json!([]));
+        assert_eq!(v["cumulative_total"]["seconds"], 6000);
+        assert_eq!(v["cumulative_total"]["text"], "1h 40m");
+        assert!(v["cumulative_total"].get("total_seconds").is_none());
+        assert_eq!(v["daily_average"]["days_including_holidays"], 2);
+        assert_eq!(v["daily_average"]["seconds"], 3000);
+        assert_eq!(v["start"], day_ago(1));
+
+        let uri = format!("{uri}&project=site");
+        let (_, v) = get_json(&app, &uri, None).await;
+        assert_eq!(v["cumulative_total"]["seconds"], 600);
+
+        let over = "/api/hackatime/v1/users/luke/summaries?start=2020-01-01&end=2026-01-01";
+        assert_eq!(get_as(&app, over, None).await.0, StatusCode::BAD_REQUEST);
+        let (code, _) = get_json(&app, "/api/hackatime/v1/users/ghost/summaries", None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn daily_summaries_for_current_need_the_token() {
+        let (app, _) = setup().await;
+        let uri = "/api/hackatime/v1/users/current/summaries";
+        assert_eq!(get_as(&app, uri, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            get_as(&app, uri, Some("nope")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (_, v) = post(&app, "/api/signup", None, json!({"username": "newbie"})).await;
+        let token = v["token"].as_str().unwrap();
+        let (code, v) = get_json(&app, uri, Some(token)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["data"].as_array().unwrap().len(), 1, "today only");
+        assert_eq!(v["data"][0]["grand_total"]["text"], "0s");
+    }
+
+    #[test]
+    fn dates_read_like_hackatime() {
+        let today = day_number("2026-12-04").unwrap();
+        assert_eq!(date_text(today, today), "Today");
+        assert_eq!(date_text(today - 1, today), "Yesterday");
+        assert_eq!(date_text(today - 30, today), "November 04, 2026");
+    }
+
+    #[tokio::test]
+    async fn the_openapi_file_is_served() {
+        let (app, _) = setup().await;
+        let res = app
+            .clone()
+            .oneshot(Request::get("/openapi.yaml").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/yaml"));
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("openapi: 3.1.0"));
+        // Every route this module serves is described.
+        for path in [
+            "/api/v1/users/{username}/stats",
+            "/api/v1/users/{username}/trust_factor",
+            "/api/v1/users/{username}/projects",
+            "/api/v1/users/{username}/projects/details",
+            "/api/v1/users/{username}/project/{project}",
+            "/api/summary",
+            "/api/hackatime/v1/users/{id}/summaries",
+            "/api/v1/stats",
+            "/api/v1/programs/users/stats",
+            "/api/v1/users/lookup_slack_uid/{slack_uid}",
+            "/api/hackatime/v1/users/{id}/heartbeats",
+            "/api/hackatime/v1/users/{id}/heartbeats.bulk",
+        ] {
+            assert!(text.contains(&format!("\n  {path}:")), "{path} missing");
+        }
+    }
+
     #[tokio::test]
     async fn a_revoked_key_stops_working() {
         let conn = db::open(":memory:").unwrap();
@@ -1052,7 +1856,16 @@ mod tests {
         assert_eq!(v["data"]["projects"][0]["name"], "Private project");
         assert_eq!(v["data"]["projects"][0]["total_seconds"], 3600);
         let (_, v) = get_json(&app, "/api/v1/users/luke/projects", None).await;
-        assert_eq!(v, json!({ "projects": ["Private project", "site"] }));
+        assert_eq!(v["projects"], json!(["Private project", "site"]));
+        // A private project has no id or repo; a public one has both keys.
+        assert!(v["project_list"][0].get("id").is_none());
+        assert!(v["project_list"][0].get("repo_url").is_none());
+        assert!(v["project_list"][1]["id"].is_i64());
+        let (_, v) = get_json(&app, "/api/v1/users/luke/projects/details", None).await;
+        assert!(v["projects"][0].get("id").is_none() && v["projects"][0].get("repo_url").is_none());
+        let (_, v) = get_json(&app, "/api/v1/users/luke/stats?features=projects", None).await;
+        assert!(v["data"]["projects"][0].get("id").is_none());
+        assert!(v["data"]["projects"][1]["id"].is_i64());
         let (_, v) = get_json(&app, "/api/summary?user=luke&interval=today", None).await;
         assert_eq!(v["projects"][0]["key"], "Private project");
 
