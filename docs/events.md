@@ -21,14 +21,33 @@ never part of an event.
 | --- | --- | --- | --- |
 | `prompt` | You sent a prompt | `chars`, `words`, `generic` | Yes |
 | `agent_stop` | The agent finished its turn | | No |
-| `agent_tool` | The agent used a tool | | No |
-| `human_edit` | You edited code yourself | | Yes |
+| `agent_tool` | The agent used a tool | `diff` (edits only) | No |
+| `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
-| `commit` | You made a git commit | | Yes |
+| `commit` | You made a git commit | `diff` (from the git hook) | Yes |
 
 `generic` is true for low-effort prompts such as "continue" or "fix it".
 If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
 `words` is counted as `chars / 5`.
+
+**Diffstat.** Edits and commits can carry `"diff": {"added": 3, "removed": 1,
+"bytes": 120}`: lines added, lines removed and bytes changed, and nothing else
+(no file name, no code). It is optional. Old ledgers and tools that can't
+measure a change leave it out, and an event without it is written exactly as
+before, so old logs still verify. Each source gives what it cheaply can:
+
+| Source | What it measures |
+| --- | --- |
+| Claude Code `PostToolUse` for `Edit`, `MultiEdit`, `Write` | lines in the old and new text, and the larger of the two sizes in bytes |
+| Cursor `afterFileEdit` | the same, from its `edits` list |
+| the git commit hook | `git diff-tree --numstat` against the first parent, and the size of the patch in bytes |
+| `ember event human_edit` | how the working tree changed since the last `human_edit` (`git diff HEAD` and untracked file sizes). The first time, outside a git repository, or if git fails, the size is unknown |
+
+For `ember event human_edit` the last-seen state is kept in
+`~/.ember/worktree.json`: line counts, sizes and a hash. It stays on your
+computer and is never synced. If the tree is exactly as it was, the diffstat is
+zero lines. If something changed but the counts didn't (one line edited in
+place), it counts as one line.
 
 A commit made by a git hook is not logged when it is empty (no change from its
 parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
@@ -60,7 +79,16 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    further prompt can claim at most 15 seconds. People steering an AI still do
    hand work now and then; a script that only sends prompts does not. Any edit,
    test or commit starts the count again.
-9. Time is never counted twice across projects.
+9. A hand edit whose diffstat says **0 lines changed** earns nothing, and is
+   ignored completely: it does not count as being there, so it can't bridge a
+   gap for the next event. A cron job that logs an edit every 2 minutes earns 0.
+10. A hand edit with **no diffstat** is capped at 15 seconds once it follows more
+    than 10 other edits with no diffstat, with no other human event between them
+    (a prompt, test run, commit, or an edit with a diffstat starts the count
+    again). A cron job on a machine where the size can't be measured earns the
+    first ten gaps and 15 seconds a time after that. Both limits are fields of
+    `Rules` (`blind_edit_limit`, `blind_edit_cap`).
+11. Time is never counted twice across projects.
 
 ## The local log
 
@@ -79,6 +107,8 @@ ember event commit --project my-game --tool git
 
 ## What a sync will send
 
+(Session blocks, which a sync also sends, have their own section below.)
+
 `ember export` prints exactly what a future sync to the server sends for logged
 hours: one row per project per day (your own day, see "Time zones" below) with
 credited, inferred and AI-alone seconds and prompt counts, plus the ledger's
@@ -89,6 +119,58 @@ No event details, no prompt text, no file names.
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
+
+## Session blocks
+
+Daily totals can't say *when* in the day you worked. So a sync also carries
+session blocks: the same credited time, as stretches with a start and an end.
+
+```json
+{"start": 1796360100, "end": 1796361300, "project": "my-game",
+ "tool": "claude-code", "kind": "human"}
+```
+
+- **Times** are unix seconds. A block holds a time, a project name, a tool name
+  and a kind, nothing else.
+- **Kind** is `human` (you were working), `inferred` (you were reading or
+  testing after the AI stopped) or `agent` (the AI ran on its own: shown, never
+  credited).
+- **Joining:** neighbours of the same kind and project that are at most 2
+  minutes apart become one block. The joined block names the tool of its longest
+  piece.
+- **No overlaps:** blocks never overlap. If the AI ran in one project while you
+  worked in another, your time wins and the agent block is cut short.
+- **Where they go:** the sync request gets two optional fields, `blocks` and
+  `blocks_from` (the unix time the window starts, your own midnight). Old
+  clients leave them out and everything still works. `ember export` prints them
+  too.
+- **The server** keeps them in a `blocks` table and replaces everything from
+  `blocks_from` on, so syncing the same window again never makes duplicates. A
+  block that was still running at `blocks_from` is replaced too. Blocks from
+  before `blocks_from` stay.
+- **Limits:** at most 5000 blocks per sync (the CLI drops the oldest and moves
+  `blocks_from` forward when there are more). A block is 1 second to 24 hours
+  long, ends no later than an hour from now, starts at or after `blocks_from`,
+  and does not start before the account existed (or more than 31 days ago), the
+  same limit the daily totals have. Blocks can't overlap, which also keeps any
+  day under 24 hours. A sync that breaks a rule is refused with a 400 and
+  nothing from it is stored.
+- **Reading:** `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`.
+  Days are the user's own days (their stored UTC offset), `to` is included, the
+  default is the last 7 days and the most is 31. It returns at most 5000 blocks,
+  oldest first, with `"truncated": true` if there were more. A block that
+  crosses midnight is returned whole. Private projects show as "Private
+  project".
+- **Who sees exact times:** exact start and end times show when someone is at
+  their computer, so the public gets a blurred version. Without a token (or with
+  someone else's), each start is rounded down and each end up to a 15-minute
+  boundary, blocks of the same kind and project that then touch or overlap are
+  merged, and `tool` is left out (`"precision": "15min"`). Blocks of different
+  kinds or projects may overlap after rounding. A request with the account's own
+  token, or with a program key, gets the exact times and `tool`
+  (`"precision": "exact"`).
+- **Saved together:** the blocks and the daily totals of one sync are written in
+  one database transaction, so a failure leaves neither or both.
 
 ## Time zones
 
@@ -117,6 +199,35 @@ follows on its own. The server keeps the last one on the account.
   dates. Days older than the window keep the dates they had.
 - **Summer time:** one offset is used for the whole window, so an event from the
   other side of a clock change can land up to an hour off its day edge.
+
+## What the server will not believe
+
+Day rows come from your computer, so the server limits what they can say:
+
+- **A date can't hold more time than has passed.** A row's date is your own day
+  (see "Time zones"). The seconds credited on a date, across all projects, can't
+  pass the time between that day's midnight and now. Today holds only the time
+  so far, and tomorrow holds nothing. Five minutes of slack covers a clock that
+  runs a little ahead.
+- **Nothing from before the account existed**, less one day, and nothing over a
+  month back. A new account can therefore claim at most about a day in total, in
+  one request or many. It can't store 72 hours.
+- **A date in the future** (past your own today, by your offset) is refused.
+- **A receipt's window can't start before the account existed** (less one day),
+  the same rule as for sync.
+- **Two computers.** One project can't hold more than the time that has passed
+  on a date, but all projects together can hold twice that, so a person using two
+  computers with their own logs isn't refused when the two overlap a little. A
+  new account still can't store more than about two days in one request.
+- **One log, one account.** The server remembers the hashes it has seen with
+  each account: synced heads and the entries of submitted receipts. If a receipt
+  carries a hash another account already presented, one of them is a copy. The
+  account whose sync covered the log first (with a matching hash, in the order
+  the server recorded them) owns it. Only the other account's submission gets the
+  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  someone's public receipt therefore can't hurt them. When no account's sync ever
+  covered the shared entries (two forged receipts), both are flagged. Two
+  separate logs share no hashes, so they never collide.
 
 ## Receipts: proof for submitted hours
 
@@ -155,7 +266,7 @@ know is shown as "unknown tool, reported by the client". Names are escaped and
 cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
 numbers as `tools: [{tool, secs, known}]`.
 
-Two notes help spot scripts. They are shown to the reviewer but do not stop the
+Three notes help spot scripts. They are shown to the reviewer but do not stop the
 hours counting as verified:
 
 - "Activity is unusually regular": over at least 20 gaps in a row between your
@@ -163,6 +274,11 @@ hours counting as verified:
   than 80% within 2 seconds of one value). People are not that steady. Gaps
   under 10 seconds are ignored, since quick bursts of edits are normal.
 - One UTC day claiming more than 16 hours of credit.
+- "Credited for N changed lines": the project has at least an hour of credit, at
+  least one edit or commit carried a diffstat, and the credit is more than 10
+  minutes per changed line. The lines are the larger of the total from hand edits
+  and the total from commits (they overlap, so they are not added). Nothing is
+  said when no diffstat was logged at all.
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own

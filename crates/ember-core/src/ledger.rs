@@ -26,8 +26,13 @@ pub struct Entry {
 impl Entry {
     /// Make the entry that follows `prev` (or the first entry when `prev` is `None`).
     pub fn next(prev: Option<&Entry>, event: Event) -> Entry {
+        Entry::after(prev.map(|p| (p.seq, p.hash.as_str())), event)
+    }
+
+    /// Like [`Entry::next`], when only the previous entry's `(seq, hash)` is known.
+    pub fn after(prev: Option<(u64, &str)>, event: Event) -> Entry {
         let (seq, prev_hash) = match prev {
-            Some(p) => (p.seq + 1, p.hash.clone()),
+            Some((seq, hash)) => (seq + 1, hash.to_string()),
             None => (0, GENESIS.to_string()),
         };
         let hash = entry_hash(seq, &prev_hash, &event);
@@ -83,27 +88,53 @@ impl std::fmt::Display for VerifyError {
     }
 }
 
-/// Parse ledger text (one entry per line) and check the whole chain.
-/// Returns the entries when the chain is intact.
-pub fn verify(text: &str) -> Result<Vec<Entry>, VerifyError> {
-    let mut entries: Vec<Entry> = Vec::new();
-    for (i, raw) in text.lines().enumerate() {
-        let line = i + 1;
+/// Checks a chain one line at a time, so a big log can be read as a stream
+/// instead of being held in memory as text first.
+#[derive(Default)]
+pub struct Verifier {
+    entries: Vec<Entry>,
+    line: usize,
+}
+
+impl Verifier {
+    pub fn new() -> Verifier {
+        Verifier::default()
+    }
+
+    /// Check the next line. Blank lines are skipped.
+    pub fn push(&mut self, raw: &str) -> Result<(), VerifyError> {
+        self.line += 1;
+        let line = self.line;
         if raw.trim().is_empty() {
-            continue;
+            return Ok(());
         }
         let entry: Entry =
             serde_json::from_str(raw).map_err(|_| VerifyError::Unreadable { line })?;
-        let expected = Entry::next(entries.last(), entry.event.clone());
+        let expected = Entry::next(self.entries.last(), entry.event.clone());
         if entry != expected {
             return Err(VerifyError::Broken {
                 line,
                 seq: entry.seq,
             });
         }
-        entries.push(entry);
+        self.entries.push(entry);
+        Ok(())
     }
-    Ok(entries)
+
+    /// The entries checked so far.
+    pub fn finish(self) -> Vec<Entry> {
+        self.entries
+    }
+}
+
+/// Parse ledger text (one entry per line) and check the whole chain.
+/// Returns the entries when the chain is intact.
+pub fn verify(text: &str) -> Result<Vec<Entry>, VerifyError> {
+    let mut v = Verifier::new();
+    for raw in text.lines() {
+        v.push(raw)?;
+    }
+    Ok(v.finish())
 }
 
 /// One entry in a receipt: either the whole entry, or (for events you keep
@@ -202,6 +233,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         }
     }
 

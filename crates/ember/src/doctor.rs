@@ -339,21 +339,20 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
 
 fn ledger_check(dir: &Path) -> Check {
     let label = "Log";
-    let text = match std::fs::read_to_string(dir.join("ledger.jsonl")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Check::skip(label, "empty so far (nothing has been logged yet)")
+    let path = dir.join("ledger.jsonl");
+    if let Err(e) = std::fs::metadata(&path) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Check::skip(label, "empty so far (nothing has been logged yet)");
         }
-        Err(e) => {
-            return Check::bad(
-                label,
-                format!("can't read it ({e})"),
-                "check the folder's permissions",
-            )
-            .essential()
-        }
-    };
-    match ember_core::ledger::verify(&text) {
+        return Check::bad(
+            label,
+            format!("can't read it ({e})"),
+            "check the folder's permissions",
+        )
+        .essential();
+    }
+    // Read as a stream, so a big log doesn't have to fit in memory as text.
+    match crate::store::load_path(&path) {
         Ok(entries) => Check::ok(label, format!("{} entries, chain intact", entries.len())),
         Err(e) => Check::bad(
             label,
@@ -714,6 +713,7 @@ mod tests {
                 project: "p".into(),
                 tool: "t".into(),
                 kind: ember_core::EventKind::HumanEdit,
+                diff: None,
             },
         );
         let line = serde_json::to_string(&e1).unwrap();
