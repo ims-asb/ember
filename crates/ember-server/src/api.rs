@@ -4821,7 +4821,16 @@ mod tests {
         let head = "c".repeat(64);
         let list = [good.clone()];
         let blocks = Some((t - 600, &list[..]));
-        let r = db::save_sync(&mut conn, user, &[day.clone()], 5, &head, t, None, blocks);
+        let r = db::save_sync(
+            &mut conn,
+            user,
+            std::slice::from_ref(&day),
+            5,
+            &head,
+            t,
+            None,
+            blocks,
+        );
         assert!(r.is_err());
         let days: i64 = conn
             .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))

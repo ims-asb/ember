@@ -280,6 +280,8 @@ pub fn reset_from(
     Ok(z.window_from.map(ember_core::utc_date))
 }
 
+// One transaction saves everything a sync carries, so it takes it all.
+#[allow(clippy::too_many_arguments)]
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
