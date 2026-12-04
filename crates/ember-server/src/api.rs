@@ -249,11 +249,22 @@ fn profile_data(
     let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
     let projects = db::projects(&conn, user, &since).map_err(internal)?;
     let total: i64 = projects.iter().map(|p| p.credited_secs).sum();
+    let daily = db::daily(&conn, user, &since).map_err(internal)?;
+    let today = ember_core::utc_date(now());
+    let today_secs = daily
+        .iter()
+        .find(|d| d.date == today)
+        .map(|d| d.credited_secs)
+        .unwrap_or(0);
+    let last_sync = db::last_sync_at(&conn, user).map_err(internal)?;
     Ok(json!({
         "username": username,
         "days": days,
         "total_credited_secs": total,
+        "today_credited_secs": today_secs,
+        "last_sync_at": last_sync,
         "projects": projects,
+        "daily": daily,
     }))
 }
 
@@ -282,6 +293,75 @@ fn hours(secs: i64) -> String {
     }
 }
 
+fn ago(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 90 => "just now".into(),
+        s if s < 5_400 => format!("{} min ago", s / 60),
+        s if s < 172_800 => format!("{} h ago", s / 3_600),
+        s => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// A bar per day for the last `days` days (UTC): your time in colour, the AI's
+/// time alone in grey behind it. Plain SVG, no scripts.
+fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
+    let mut by_date: HashMap<&str, (i64, i64)> = HashMap::new();
+    for d in data["daily"].as_array().into_iter().flatten() {
+        if let Some(date) = d["date"].as_str() {
+            by_date.insert(
+                date,
+                (
+                    d["credited_secs"].as_i64().unwrap_or(0),
+                    d["agent_alone_secs"].as_i64().unwrap_or(0),
+                ),
+            );
+        }
+    }
+    let dates: Vec<String> = (0..days)
+        .rev()
+        .map(|i| ember_core::utc_date(now - i * 86_400))
+        .collect();
+    let max = dates
+        .iter()
+        .map(|d| by_date.get(d.as_str()).map_or(0, |(c, a)| (*c).max(*a)))
+        .max()
+        .unwrap_or(0)
+        .max(3_600);
+    let (w, h) = (600.0, 120.0);
+    let slot = w / days as f64;
+    let mut bars = String::new();
+    for (i, date) in dates.iter().enumerate() {
+        let (credited, alone) = by_date.get(date.as_str()).copied().unwrap_or((0, 0));
+        let x = i as f64 * slot + slot * 0.15;
+        let bw = slot * 0.7;
+        // Label each day (MM-DD) when there's room for it.
+        if days <= 14 {
+            bars.push_str(&format!(
+                "<text class=lbl x='{:.1}' y='{}' text-anchor=middle>{}</text>",
+                x + bw / 2.0,
+                h + 16.0,
+                escape(date.get(5..).unwrap_or(date))
+            ));
+        }
+        for (secs, class) in [(alone, "alone"), (credited, "bar")] {
+            let bh = secs as f64 / max as f64 * h;
+            if bh > 0.0 {
+                bars.push_str(&format!(
+                    "<rect class={class} x='{x:.1}' y='{:.1}' width='{bw:.1}' height='{bh:.1}'><title>{} {}: {}</title></rect>",
+                    h - bh,
+                    escape(date),
+                    if class == "bar" { "you" } else { "AI alone" },
+                    hours(secs)
+                ));
+            }
+        }
+    }
+    format!(
+        "<svg viewBox='0 0 {w} {}' role=img aria-label='Time per day, last {days} days'>{bars}</svg>",
+        h + 22.0
+    )
+}
+
 async fn profile_html(
     State(s): State<AppState>,
     Path(username): Path<String>,
@@ -300,17 +380,29 @@ async fn profile_html(
         ));
     }
     let name = escape(&username);
+    let chart = day_chart(&data, days.clamp(1, 60), now());
+    let synced = match data["last_sync_at"].as_i64() {
+        Some(t) => format!("Last synced {}.", ago(now() - t)),
+        None => "Not synced yet.".to_string(),
+    };
     let page = format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <meta http-equiv=refresh content=60>\
          <title>{name} on Ember</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:6px;border-bottom:1px solid #ddd}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}td,th{{border-color:#333}}}}</style>\
-         <h1>{name}</h1><p><strong>{}</strong> of their own work in the last {days} days. \
-         Time the AI ran alone is shown but never counted.</p>\
+         .today{{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}}.muted{{color:#666;font-size:.9rem}}\
+         svg{{width:100%;height:auto;margin:1rem 0}}.lbl{{font-size:12px;fill:#666}}.bar{{fill:#e8590c}}.alone{{fill:#ccc}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}td,th{{border-color:#333}}.muted{{color:#999}}.alone{{fill:#444}}.lbl{{fill:#999}}}}</style>\
+         <h1>{name}</h1>\
+         <p class=today>{today}</p><p class=muted>of their own work today (UTC). {synced} This page refreshes every minute.</p>\
+         {chart}\
+         <p><strong>{}</strong> of their own work in the last {days} days. \
+         Time the AI ran alone (grey) is shown but never counted.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
+        today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
     );
     Ok(Html(page).into_response())
 }
@@ -956,6 +1048,42 @@ mod tests {
         assert!(flags.iter().any(|f| f.contains("future")), "{flags:?}");
         let (_, flags) = anchor_flags(&r.entries, &[], 10_000);
         assert!(flags.is_empty(), "{flags:?}");
+    }
+
+    #[tokio::test]
+    async fn profile_shows_today_and_a_chart() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("game", 5_400)]}),
+        )
+        .await;
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["today_credited_secs"], 5_400);
+        assert!(v["last_sync_at"].as_i64().is_some());
+        let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(html.contains("1h 30m"), "{html}");
+        assert!(html.contains("<svg"));
+        assert!(html.contains("http-equiv=refresh"));
+        assert!(html.contains("just now"));
+    }
+
+    #[test]
+    fn chart_has_one_slot_per_day() {
+        let now = 1_700_000_000;
+        let data = json!({"daily": [
+            {"date": ember_core::utc_date(now), "credited_secs": 3600, "agent_alone_secs": 7200},
+            {"date": "<script>", "credited_secs": 1, "agent_alone_secs": 0}
+        ]});
+        let svg = day_chart(&data, 7, now);
+        assert_eq!(svg.matches("class=bar").count(), 1);
+        assert_eq!(svg.matches("class=alone").count(), 1);
+        assert!(!svg.contains("<script>"));
     }
 
     struct FakeHackClub;

@@ -259,6 +259,39 @@ pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submis
     .optional()
 }
 
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct DayTotal {
+    pub date: String,
+    pub credited_secs: i64,
+    pub agent_alone_secs: i64,
+}
+
+/// A user's totals per day (all projects), oldest first.
+pub fn daily(conn: &Connection, user: i64, since: &str) -> rusqlite::Result<Vec<DayTotal>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, SUM(credited_secs), SUM(agent_alone_secs)
+         FROM days WHERE user_id = ?1 AND date >= ?2
+         GROUP BY date ORDER BY date",
+    )?;
+    let rows = stmt.query_map(params![user, since], |r| {
+        Ok(DayTotal {
+            date: r.get(0)?,
+            credited_secs: r.get(1)?,
+            agent_alone_secs: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// When this user last synced (server clock), if ever.
+pub fn last_sync_at(conn: &Connection, user: i64) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(at) FROM syncs WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
 /// The account linked to a Hack Club identity, if any.
 pub fn user_for_hc(conn: &Connection, hc_id: &str) -> rusqlite::Result<Option<(i64, String)>> {
     conn.query_row(
