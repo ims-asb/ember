@@ -188,15 +188,15 @@ fn day_start(d: &str) -> Option<i64> {
 }
 
 /// The range a request asks for, as unix seconds `[from, to)`. Days are
-/// `YYYY-MM-DD` and `to` is included. With neither: the last 7 days.
-///
-/// TODO: days are UTC. Once accounts have a UTC offset (PR #35,
-/// `users.utc_offset_minutes`), cut days at the user's midnight instead.
-fn range(q: &RangeQuery, today: i64) -> Result<(i64, i64), (StatusCode, String)> {
+/// `YYYY-MM-DD` on the user's own clock (`offset` minutes east of UTC) and
+/// `to` is included. With neither: the last 7 days.
+fn range(q: &RangeQuery, now: i64, offset: i32) -> Result<(i64, i64), (StatusCode, String)> {
+    let off = i64::from(offset) * 60;
+    let today = (now + off).div_euclid(86_400) * 86_400;
     let bad = |what: &str, v: &str| fail(StatusCode::BAD_REQUEST, format!("bad {what} date `{v}`"));
     let to_day = match &q.to {
         Some(t) => day_start(t).ok_or_else(|| bad("to", t))?,
-        None => today.div_euclid(86_400) * 86_400,
+        None => today,
     };
     let from_day = match &q.from {
         Some(f) => day_start(f).ok_or_else(|| bad("from", f))?,
@@ -211,7 +211,8 @@ fn range(q: &RangeQuery, today: i64) -> Result<(i64, i64), (StatusCode, String)>
             format!("ask for at most {MAX_RANGE_DAYS} days at a time"),
         ));
     }
-    Ok((from_day, to_day + 86_400))
+    // The days above are local midnights counted as if they were UTC.
+    Ok((from_day - off, to_day + 86_400 - off))
 }
 
 /// `GET /api/users/{username}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`
@@ -222,15 +223,17 @@ pub async fn list(
     Path(username): Path<String>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let (from, to) = range(&q, now())?;
     let conn = db::lock(&s.conn);
     let user = db::user_id(&conn, &username)
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "no such user"))?;
+    let offset = db::user_offset(&conn, user).map_err(internal)?;
+    let (from, to) = range(&q, now(), offset)?;
     // One extra row tells us whether the answer was cut short.
     let mut rows = between(&conn, user, from, to, MAX_BLOCKS + 1).map_err(internal)?;
     let truncated = rows.len() > MAX_BLOCKS;
     rows.truncate(MAX_BLOCKS);
+    let off = i64::from(offset) * 60;
     let private = db::private_projects(&conn, user).map_err(internal)?;
     let blocks: Vec<_> = rows
         .into_iter()
@@ -245,8 +248,9 @@ pub async fn list(
         .collect();
     Ok(Json(json!({
         "username": username,
-        "from": ember_core::utc_date(from),
-        "to": ember_core::utc_date(to - 1),
+        "from": ember_core::utc_date(from + off),
+        "to": ember_core::utc_date(to - 1 + off),
+        "utc_offset_minutes": offset,
         "truncated": truncated,
         "blocks": blocks,
     }))
@@ -352,15 +356,34 @@ mod tests {
             from: from.map(String::from),
             to: to.map(String::from),
         };
-        let (from, to) = range(&q(None, None), NOW).unwrap();
+        let (from, to) = range(&q(None, None), NOW, 0).unwrap();
         assert_eq!(ember_core::utc_date(from), "2026-11-28");
         assert_eq!(ember_core::utc_date(to - 1), "2026-12-04");
-        let (from, to) = range(&q(Some("2026-12-01"), Some("2026-12-01")), NOW).unwrap();
+        let (from, to) = range(&q(Some("2026-12-01"), Some("2026-12-01")), NOW, 0).unwrap();
         assert_eq!(to - from, 86_400);
-        assert!(range(&q(Some("2026-12-02"), Some("2026-12-01")), NOW).is_err());
-        assert!(range(&q(Some("2026-02-31"), None), NOW).is_err());
-        assert!(range(&q(Some("nope"), None), NOW).is_err());
-        assert!(range(&q(Some("2026-10-01"), Some("2026-12-01")), NOW).is_err());
-        assert!(range(&q(Some("2026-11-01"), Some("2026-12-01")), NOW).is_ok());
+        assert!(range(&q(Some("2026-12-02"), Some("2026-12-01")), NOW, 0).is_err());
+        assert!(range(&q(Some("2026-02-31"), None), NOW, 0).is_err());
+        assert!(range(&q(Some("nope"), None), NOW, 0).is_err());
+        assert!(range(&q(Some("2026-10-01"), Some("2026-12-01")), NOW, 0).is_err());
+        assert!(range(&q(Some("2026-11-01"), Some("2026-12-01")), NOW, 0).is_ok());
+    }
+
+    #[test]
+    fn days_are_cut_at_the_users_midnight() {
+        let q = RangeQuery {
+            from: Some("2026-12-01".into()),
+            to: Some("2026-12-01".into()),
+        };
+        let (from, to) = range(&q, NOW, 600).unwrap(); // UTC+10
+        assert_eq!(ember_core::utc_minute(from), "2026-11-30 14:00 UTC");
+        assert_eq!(to - from, 86_400);
+        // At 05:01 UTC it is 17:01 on the 3rd at UTC-12, so "today" ends
+        // at that clock's midnight: 12:00 UTC on the 4th.
+        let none = RangeQuery {
+            from: None,
+            to: None,
+        };
+        let (_, to) = range(&none, NOW, -720).unwrap();
+        assert_eq!(ember_core::utc_minute(to), "2026-12-04 12:00 UTC");
     }
 }

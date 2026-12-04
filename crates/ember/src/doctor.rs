@@ -100,6 +100,14 @@ fn system_env() -> Result<Env, String> {
 
 pub fn run(env: &Env) -> Vec<Check> {
     let mut checks = config_checks(env);
+    // Only look at the update note when the server check just ran.
+    let network_ran = checks.iter().any(|c| c.label == "Server");
+    checks.extend(update_check(
+        &env.data_dir,
+        env.now,
+        crate::update::current_version(),
+        network_ran,
+    ));
     let hooks = hook_checks(env);
     let codex = codex_check(env);
     checks.push(tracking_summary(&hooks, &codex));
@@ -179,6 +187,30 @@ fn config_checks(env: &Env) -> Vec<Check> {
         .essential(),
     });
     out
+}
+
+// ---- update ----
+
+/// A note when `ember update --check` last found a newer version. It reads the
+/// cached answer only (never the network) and ignores it once it's over a day old.
+fn update_check(dir: &Path, now: i64, current: &str, network_ran: bool) -> Option<Check> {
+    if !network_ran {
+        return None;
+    }
+    let text = std::fs::read_to_string(dir.join("update_check.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let checked_at = v["checked_at"].as_i64()?;
+    let latest = v["latest"].as_str()?;
+    if !(0..=86_400).contains(&(now - checked_at)) || !crate::update::is_newer(current, latest) {
+        return None;
+    }
+    Some(
+        Check::skip(
+            "Update",
+            format!("{latest} is available (you have {current})"),
+        )
+        .with_fix("run `ember update`"),
+    )
 }
 
 // ---- hooks ----
@@ -725,6 +757,28 @@ mod tests {
         assert!(find(&checks, "Token").essential);
         // Only Linux can tell the owner is gone; elsewhere age alone decides, which also says stale.
         assert_eq!(find(&checks, "Locks").mark, Mark::Bad);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn update_note_uses_a_fresh_cache_and_the_network_check() {
+        let root = temp("update");
+        let cache = |at: i64, latest: &str| {
+            std::fs::write(
+                root.join("update_check.json"),
+                format!(r#"{{"checked_at":{at},"latest":"{latest}"}}"#),
+            )
+            .unwrap();
+        };
+        assert!(update_check(&root, 1_000, "0.1.0", true).is_none());
+        cache(900, "v0.2.0");
+        let c = update_check(&root, 1_000, "0.1.0", true).unwrap();
+        assert_eq!(c.mark, Mark::Skip);
+        assert!(c.detail.contains("v0.2.0"));
+        assert!(!c.essential);
+        assert!(update_check(&root, 1_000, "0.1.0", false).is_none());
+        assert!(update_check(&root, 900 + 86_401, "0.1.0", true).is_none());
+        assert!(update_check(&root, 1_000, "0.2.0", true).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

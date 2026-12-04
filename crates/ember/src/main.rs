@@ -19,6 +19,7 @@
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -40,6 +41,8 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tz;
+mod update;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -63,9 +66,11 @@ const USAGE: &str = "usage:
   ember token rotate
   ember logout [--revoke [--yes]]
   ember doctor
+  ember update [--check]
   ember import";
 
 fn main() -> ExitCode {
+    update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -86,6 +91,7 @@ fn main() -> ExitCode {
         ["link", rest @ ..] => result(link(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["update", rest @ ..] => result(update::run(rest)),
         ["doctor"] => doctor::run_cli(),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
@@ -522,11 +528,12 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
     }
 }
 
-/// The start of the UTC day `days` days ago. Windows start at midnight so the
-/// oldest day is never a partial day (a partial day would overwrite the full
-/// one on the server).
-fn window_start(now: i64, days: i64) -> i64 {
-    (now - days * 86_400).div_euclid(86_400) * 86_400
+/// The start of the day `days` days ago, where days begin `offset_secs` ahead
+/// of UTC (your own midnight). Windows start at midnight so the oldest day is
+/// never a partial day (a partial day would overwrite the full one on the
+/// server).
+fn window_start(now: i64, days: i64, offset_secs: i64) -> i64 {
+    (now + offset_secs - days * 86_400).div_euclid(86_400) * 86_400 - offset_secs
 }
 
 fn export_payload(days: i64) -> Result<serde_json::Value, String> {
@@ -537,31 +544,35 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
-    let since = window_start(store::now(), days);
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let since = window_start(store::now(), days, offset);
     let events: Vec<Event> = entries
         .into_iter()
         .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
     let (blocks_from, blocks) = block_window(&events, since);
-    let rows: Vec<serde_json::Value> = ember_core::credit_by_day(&events, Rules::default())
-        .into_iter()
-        .map(|((date, project), t)| {
-            serde_json::json!({
-                "date": date,
-                "project": project,
-                "credited_secs": t.credited,
-                "inferred_secs": t.inferred,
-                "agent_alone_secs": t.agent_alone,
-                "prompts": t.prompts,
-                "generic_prompts": t.generic_prompts,
+    let rows: Vec<serde_json::Value> =
+        ember_core::credit_by_day_at(&events, Rules::default(), offset)
+            .into_iter()
+            .map(|((date, project), t)| {
+                serde_json::json!({
+                    "date": date,
+                    "project": project,
+                    "credited_secs": t.credited,
+                    "inferred_secs": t.inferred,
+                    "agent_alone_secs": t.agent_alone,
+                    "prompts": t.prompts,
+                    "generic_prompts": t.generic_prompts,
+                })
             })
-        })
-        .collect();
+            .collect();
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
         "ledger_head": head,
+        "utc_offset_minutes": offset / 60,
+        "window_from": since,
         "days": rows,
         "blocks_from": blocks_from,
         "blocks": blocks,
@@ -897,7 +908,7 @@ mod tests {
     #[test]
     fn windows_start_at_utc_midnight() {
         let now = 1_796_360_508; // 2026-12-04 05:01 UTC
-        let start = window_start(now, 1);
+        let start = window_start(now, 1, 0);
         assert_eq!(start % 86_400, 0);
         assert_eq!(ember_core::utc_date(start), "2026-12-03");
         assert!(start <= now - 86_400);
@@ -939,6 +950,23 @@ mod tests {
         assert_eq!(blocks.len(), MAX_BLOCKS);
         assert_eq!(from, blocks[0].start);
         assert!(from > 0);
+    }
+
+    #[test]
+    fn windows_start_at_your_own_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        for minutes in [840, -720, 330, 0] {
+            let offset = minutes * 60;
+            let start = window_start(now, 1, offset);
+            assert_eq!((start + offset) % 86_400, 0, "{minutes}");
+            assert!(
+                start <= now - 86_400 && start > now - 2 * 86_400,
+                "{minutes}"
+            );
+        }
+        // +14:00: it is 19:01 on the 4th there, so one day back starts the 3rd.
+        let start = window_start(now, 1, 14 * 3600);
+        assert_eq!(ember_core::utc_date(start + 14 * 3600), "2026-12-03");
     }
 
     #[test]
