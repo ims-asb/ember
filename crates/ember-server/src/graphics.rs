@@ -281,30 +281,30 @@ pub fn day_strip(bars: &[Bar], day: i64, offset: i32, caption: &str) -> String {
             _ => "middle",
         };
         labels.push_str(&format!(
-            "<text x='{}' y='{}' font-size='12' fill='currentColor' fill-opacity='.65' \
+            "<text x='{}' y='{}' font-size='22' fill='currentColor' fill-opacity='.65' \
              text-anchor='{anchor}' font-family=\"{FONT}\">{t}</text>",
             w * i as f64 / 4.0,
-            h + 20.0
+            h + 26.0
         ));
     }
     let mut legend = String::new();
     let mut lx = 0.0;
     for (c, name) in legend_entries(&today) {
         legend.push_str(&format!(
-            "<rect x='{lx}' y='{}' width='14' height='8' fill='{c}'/>\
-             <text x='{}' y='{}' font-size='12' fill='currentColor' font-family=\"{FONT}\">{name}</text>",
-            h + 32.0,
-            lx + 20.0,
-            h + 40.0
+            "<rect x='{lx}' y='{}' width='26' height='14' fill='{c}'/>\
+             <text x='{}' y='{}' font-size='22' fill='currentColor' font-family=\"{FONT}\">{name}</text>",
+            h + 42.0,
+            lx + 34.0,
+            h + 56.0
         ));
-        lx += 28.0 + name.len() as f64 * 7.0;
+        lx += 52.0 + name.len() as f64 * 12.0;
     }
     format!(
         "<figure class=daystrip style='margin:12px 0'>\
          <svg viewBox='0 0 {w} {vh}' width='100%' role='img' \
          aria-label='Credited work on {label}, by tool'>{body}{labels}{legend}</svg>\
          <figcaption class=muted>{cap}</figcaption></figure>",
-        vh = h + 48.0,
+        vh = h + 66.0,
         label = escape(&day_label(day)),
         cap = escape(caption),
     )
@@ -324,7 +324,7 @@ pub fn fingerprint_svg(
     let total = verified_secs;
 
     let mut s = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {cw} {ch}' width='{cw}' height='{ch}' \
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {cw} {ch}' \
          role='img' aria-label='{name}: {total} verified in the last {n} days. {tag}'>",
         name = escape(username),
         total = escape(&hours(total)),
@@ -415,6 +415,7 @@ fn visible_user(conn: &Connection, username: &str) -> rusqlite::Result<Option<i6
 }
 
 /// The card for a user, or `None` if there is no such (visible) account.
+#[cfg(test)]
 pub fn card_for(conn: &Connection, username: &str, at: i64) -> rusqlite::Result<Option<String>> {
     match visible_user(conn, username)? {
         Some(user) => card_svg(conn, user, username, at).map(Some),
