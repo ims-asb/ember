@@ -131,6 +131,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
+    let has_offset: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'utc_offset_minutes'")?
+        .exists([])?;
+    if !has_offset {
+        // Minutes east of UTC, from the CLI's last sync. 0 (UTC) until one is sent.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     if !has_hc {
         conn.execute_batch(
             "ALTER TABLE users ADD COLUMN hc_id TEXT;
@@ -217,6 +226,36 @@ pub struct DayRow {
     pub generic_prompts: i64,
 }
 
+/// The time zone a sync reports: minutes east of UTC, and where the window of
+/// days it sends begins (unix seconds).
+pub struct Zone {
+    pub offset_minutes: i32,
+    pub window_from: Option<i64>,
+}
+
+/// The user's UTC offset in minutes (0 until a sync has sent one).
+pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
+    conn.query_row(
+        "SELECT utc_offset_minutes FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Dates from this one on are about to be replaced by a sync that changes the
+/// user's offset (see `save_sync`). `None` when it doesn't.
+pub fn reset_from(
+    conn: &Connection,
+    user: i64,
+    zone: Option<&Zone>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(z) = zone else { return Ok(None) };
+    if user_offset(conn, user)? == z.offset_minutes {
+        return Ok(None);
+    }
+    Ok(z.window_from.map(ember_core::utc_date))
+}
+
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
@@ -224,8 +263,25 @@ pub fn save_sync(
     entries: i64,
     head: &str,
     now: i64,
+    zone: Option<&Zone>,
 ) -> rusqlite::Result<()> {
+    // Days are cut at the user's midnight, so a new offset moves the day lines.
+    // Rows already stored from the sync's window were cut the old way and would
+    // count the same time again, so they go; the sync carries the whole window.
+    let reset = reset_from(conn, user, zone)?;
     let tx = conn.transaction()?;
+    if let Some(z) = zone {
+        if let Some(from) = &reset {
+            tx.execute(
+                "DELETE FROM days WHERE user_id = ?1 AND date >= ?2",
+                params![user, from],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET utc_offset_minutes = ?1 WHERE id = ?2",
+            params![z.offset_minutes, user],
+        )?;
+    }
     for r in rows {
         tx.execute(
             "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
@@ -826,13 +882,30 @@ pub fn editor_projects(
     rows.collect()
 }
 
-/// Editor seconds on one UTC date, all projects.
-pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
-        params![user, date],
+/// Editor seconds between two times (unix milliseconds), worked out from the
+/// heartbeats themselves, so a day can start at the user's midnight. Only as
+/// far back as heartbeats are kept.
+pub fn editor_between(
+    conn: &Connection,
+    user: i64,
+    start_ms: i64,
+    end_ms: i64,
+) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start_ms, end_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end_ms],
         |r| r.get(0),
-    )
+    )?;
+    Ok(heartbeats::credit(&beats, next_after).values().sum())
 }
 
 /// A user's totals per day for one project, oldest first.
