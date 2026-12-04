@@ -59,7 +59,7 @@ fn program(s: &AppState, headers: &HeaderMap) -> Result<String, (StatusCode, Jso
         StatusCode::UNAUTHORIZED,
         "this route needs a program key: Authorization: Bearer <key>",
     ))?;
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     db::program_for_key(&conn, key)
         .map_err(internal)?
         .ok_or(fail(StatusCode::UNAUTHORIZED, "unknown or revoked key"))
@@ -220,7 +220,7 @@ async fn user_stats(
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let only = split_list(q.filter_by_project.as_deref());
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
     let rows =
         db::project_secs_between(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
@@ -273,7 +273,7 @@ async fn user_stats(
 // ---- project lists --------------------------------------------------------------------
 
 async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
     let names = db::project_names(&conn, user).map_err(internal)?;
     Ok(Json(json!({ "projects": names })).into_response())
@@ -317,7 +317,7 @@ async fn user_projects_details(
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let only = split_list(q.projects.as_deref());
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
     let list = details(&conn, user, &range, &only)?;
     Ok(Json(json!({ "projects": list })).into_response())
@@ -329,7 +329,7 @@ async fn user_project(
     Query(q): Query<DetailsQuery>,
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
     let mut list = details(&conn, user, &range, &[project])?;
     match list.pop() {
@@ -421,7 +421,7 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
             open: false,
         }
     };
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, who)?;
     let rows =
         db::project_secs_between(&conn, user, &range.from, &range.to, &[]).map_err(internal)?;
@@ -471,7 +471,7 @@ async fn total_stats(
         ));
     }
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
             let user = user_or_404(&conn, name)?;
@@ -514,7 +514,7 @@ async fn bulk_stats(
     }
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let only = split_list(q.filter_by_project.as_deref());
-    let conn = s.conn.lock().map_err(internal)?;
+    let conn = db::lock(&s.conn);
     let (mut users, mut missing) = (Vec::new(), Vec::new());
     for name in names {
         let name = name.to_lowercase();
