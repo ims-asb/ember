@@ -1,0 +1,167 @@
+//! Storage: one SQLite file. Small on purpose; the server only ever sees
+//! per-project, per-day totals.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+pub fn open(path: &str) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS users (
+             id          INTEGER PRIMARY KEY,
+             username    TEXT NOT NULL UNIQUE,
+             token_hash  TEXT NOT NULL UNIQUE,
+             created_at  INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS days (
+             user_id          INTEGER NOT NULL REFERENCES users(id),
+             project          TEXT NOT NULL,
+             date             TEXT NOT NULL,
+             credited_secs    INTEGER NOT NULL,
+             inferred_secs    INTEGER NOT NULL,
+             agent_alone_secs INTEGER NOT NULL,
+             prompts          INTEGER NOT NULL,
+             generic_prompts  INTEGER NOT NULL,
+             PRIMARY KEY (user_id, project, date)
+         );
+         CREATE TABLE IF NOT EXISTS syncs (
+             user_id        INTEGER NOT NULL REFERENCES users(id),
+             at             INTEGER NOT NULL,
+             ledger_entries INTEGER NOT NULL,
+             ledger_head    TEXT NOT NULL
+         );",
+    )?;
+    Ok(conn)
+}
+
+pub fn hash_token(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn create_user(
+    conn: &Connection,
+    username: &str,
+    token: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO users (username, token_hash, created_at) VALUES (?1, ?2, ?3)",
+        params![username, hash_token(token), now],
+    )?;
+    Ok(())
+}
+
+pub fn user_for_token(conn: &Connection, token: &str) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT id, username FROM users WHERE token_hash = ?1",
+        params![hash_token(token)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn user_id(conn: &Connection, username: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM users WHERE username = ?1",
+        params![username],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// The most entries any earlier sync reported. A log only ever grows, so a
+/// smaller count later means it was cut or replaced.
+pub fn last_ledger_entries(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(ledger_entries), 0) FROM syncs WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DayRow {
+    pub date: String,
+    pub project: String,
+    pub credited_secs: i64,
+    pub inferred_secs: i64,
+    pub agent_alone_secs: i64,
+    pub prompts: i64,
+    pub generic_prompts: i64,
+}
+
+pub fn save_sync(
+    conn: &mut Connection,
+    user: i64,
+    rows: &[DayRow],
+    entries: i64,
+    head: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for r in rows {
+        tx.execute(
+            "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
+                               agent_alone_secs, prompts, generic_prompts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (user_id, project, date) DO UPDATE SET
+               credited_secs = excluded.credited_secs,
+               inferred_secs = excluded.inferred_secs,
+               agent_alone_secs = excluded.agent_alone_secs,
+               prompts = excluded.prompts,
+               generic_prompts = excluded.generic_prompts",
+            params![
+                user,
+                r.project,
+                r.date,
+                r.credited_secs,
+                r.inferred_secs,
+                r.agent_alone_secs,
+                r.prompts,
+                r.generic_prompts
+            ],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
+        params![user, now, entries, head],
+    )?;
+    tx.commit()
+}
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct ProjectSummary {
+    pub project: String,
+    pub credited_secs: i64,
+    pub agent_alone_secs: i64,
+    pub prompts: i64,
+    pub last_active: String,
+}
+
+/// Per-project totals for a user, most time first. `since` is a `YYYY-MM-DD` date.
+pub fn projects(
+    conn: &Connection,
+    user: i64,
+    since: &str,
+) -> rusqlite::Result<Vec<ProjectSummary>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(credited_secs), SUM(agent_alone_secs), SUM(prompts), MAX(date)
+         FROM days WHERE user_id = ?1 AND date >= ?2
+         GROUP BY project ORDER BY SUM(credited_secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, since], |r| {
+        Ok(ProjectSummary {
+            project: r.get(0)?,
+            credited_secs: r.get(1)?,
+            agent_alone_secs: r.get(2)?,
+            prompts: r.get(3)?,
+            last_active: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
