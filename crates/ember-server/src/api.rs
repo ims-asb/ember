@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
+        .route("/api/me", get(me))
         .route("/api/projects/{project}/visibility", put(set_visibility))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
@@ -359,6 +360,16 @@ fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Who a token belongs to. `ember doctor` uses this to check a token is accepted.
+async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (_, username) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    Ok(Json(json!({ "username": username })).into_response())
 }
 
 async fn sync(
@@ -1703,6 +1714,19 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn me_says_who_a_token_belongs_to() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (code, body) = call(&app, "GET", "/api/me", Some(&token), json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert!(body.contains("\"username\":\"luke\""));
+        let (code, _) = call(&app, "GET", "/api/me", Some("nope"), json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/me", None, json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

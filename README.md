@@ -83,6 +83,23 @@ See [docs/events.md](docs/events.md). In short: your actions earn the time betwe
 them, reading the agent's answer counts for up to 5 minutes (less if you only send a short prompt next), and time the agent
 runs alone never counts.
 
+## Troubleshooting
+
+Run `ember doctor`. It prints one line per check, with a fix under anything that
+fails:
+
+- `✓` works, `✗` broken, `–` not applicable or not set up (fine if you don't use that tool).
+- It checks your login and token (asks the server, gives up after 5 seconds),
+  each tool's hook and whether it still points at this `ember`, Codex sessions,
+  that your log's chain is intact, the last sync, a stuck lock file, free disk
+  space, and (on Mac and Linux) that `~/.ember` is private.
+- It exits 0 when the essentials pass (logged in, token accepted, log intact,
+  at least one tool tracked, no stale hook paths) and 1 otherwise.
+
+Common fixes: "doesn't accept your token" means sign in again and run
+`ember login`; "points at an old ember location" means run the `ember setup ...
+--write` line it shows.
+
 ## Layout
 
 ```
