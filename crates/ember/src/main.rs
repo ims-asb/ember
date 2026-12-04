@@ -450,7 +450,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{json}");
         return Ok(());
     }
-    for f in &review.flags {
+    for f in review.flags.iter().chain(&review.notes) {
         println!("  note: {f}");
     }
     Ok(())
