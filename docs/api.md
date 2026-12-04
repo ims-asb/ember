@@ -36,6 +36,14 @@ Routes that write use `Authorization: Bearer <token>`. Tokens come from signing 
 (shown once, then only a hash is kept) or from `/api/signup` when open signup is on.
 Signing in again retires the old token.
 
+`POST /api/token/rotate` (bearer) returns `{"token": "..."}`, a new token, and the
+one used for the request stops working at once. `DELETE /api/token` (bearer) turns
+the token off with nothing to replace it. Hack Club sign-in makes a new one, but an
+account made with plain sign-up can't sign back in, so for those accounts the server
+answers `409` with an explanation unless the request has `?force=1`. Either way only hashes are
+stored, and a bad or old token gets `401`. The CLI wraps these as
+`ember token rotate` and `ember logout`.
+
 ## Routes
 
 | Method | Path | Auth | What |
@@ -44,6 +52,8 @@ Signing in again retires the old token.
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
+| POST | `/api/token/rotate` | token | new token; the old one stops working |
+| DELETE | `/api/token` | token | revoke the token |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
@@ -85,13 +95,16 @@ Body is the receipt `ember receipt --out FILE` writes. The server checks the cha
 recomputes the hours, compares with earlier sync heads and returns the review.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
+`GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
+per tool, most first. `known` is false for a tool name the server doesn't recognise.
+
 ## Limits
 
 Per minute, per client address (and per token where noted):
 
 | Routes | Address | Token |
 | --- | --- | --- |
-| signup, sign-in | 10 | |
+| signup, sign-in, token rotate and revoke | 10 | |
 | `/api/sync` | 300 | 30 |
 | `/api/submissions` | 30 | 10 |
 | everything else | 240 | |
