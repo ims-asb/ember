@@ -12,6 +12,7 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
+//!   ember login --server URL --browser   (sign in with Hack Club in your browser)
 //!   ember login --server URL [--token TOKEN]
 //!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
@@ -20,7 +21,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -29,6 +30,8 @@
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember wakatime [on|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
+//!   ember leaderboard [join|leave|status]
+//!                                 show up on the public daily and weekly boards (off by default)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex, Cline, Roo Code and Kilo Code sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -81,11 +84,12 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
+  ember login --server URL --browser
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -102,6 +106,7 @@ const USAGE: &str = "usage:
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
   ember import
+  ember leaderboard [join|leave|status]
   ember wakatime [on|off|status]";
 
 fn main() -> ExitCode {
@@ -144,8 +149,10 @@ fn main() -> ExitCode {
         ["account", "export", rest @ ..] => result(account_export(rest)),
         ["account", "delete", rest @ ..] => result(account_delete(rest)),
         ["import"] => result(import_cmd()),
+        ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["native-host", ..] => result(native_host::serve()),
+        ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -202,6 +209,68 @@ fn run_hook(tool: &str) -> Result<(), String> {
     if let Some(event) = event {
         store::append(event)?;
         sync::maybe_auto_sync();
+    }
+    Ok(())
+}
+
+/// Tools `ember setup all` looks for: the name, and the folder whose presence
+/// means it is installed. `git` is left out: it is per repository.
+const DETECTED_TOOLS: &[(&str, &[&str])] = &[
+    ("claude-code", &[".claude"]),
+    ("cursor", &[".cursor"]),
+    ("copilot", &[".copilot"]),
+    ("gemini", &[".gemini"]),
+    ("opencode", &[".config", "opencode"]),
+    ("qwen", &[".qwen"]),
+];
+
+/// `ember setup all`: set up every supported tool found in your home folder.
+fn setup_all(write: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let found: Vec<&str> = DETECTED_TOOLS
+        .iter()
+        .filter(|(_, dir)| dir.iter().fold(home.clone(), |p, d| p.join(d)).is_dir())
+        .map(|(name, _)| *name)
+        .collect();
+    if found.is_empty() {
+        println!("No supported tools found in your home folder. Codex needs no setup.");
+        return Ok(());
+    }
+    println!("Found: {}.", found.join(", "));
+    for tool in found {
+        println!("\n== {tool} ==");
+        run_setup(tool, write)?;
+    }
+    println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
+    Ok(())
+}
+
+/// `ember leaderboard [join|leave|status]`.
+fn leaderboard(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    match rest {
+        ["join"] => {
+            sync::set_leaderboard(&cfg, true)?;
+            println!(
+                "You are on the public daily and weekly boards at {}/leaderboard.",
+                cfg.server
+            );
+        }
+        ["leave"] => {
+            sync::set_leaderboard(&cfg, false)?;
+            println!("You are off the boards.");
+        }
+        [] | ["status"] => {
+            if sync::leaderboard_joined(&cfg)? {
+                println!(
+                    "on the boards ({}/leaderboard). `ember leaderboard leave` to go off.",
+                    cfg.server
+                );
+            } else {
+                println!("not on the boards. `ember leaderboard join` to show up.");
+            }
+        }
+        _ => return Err("usage: ember leaderboard [join|leave|status]".into()),
     }
     Ok(())
 }
@@ -833,6 +902,16 @@ fn ask_for_token() -> Result<String, String> {
 
 fn login(rest: &[&str]) -> Result<(), String> {
     let server = flag(rest, "--server")?.ok_or("--server is required")?;
+    if rest.contains(&"--browser") {
+        let server = server.trim_end_matches('/').to_string();
+        let token = sync::browser_login(&server)?;
+        sync::save_config(&sync::Config {
+            server: server.clone(),
+            token,
+        })?;
+        println!("Signed in. `ember sync` will send your daily totals to {server}.");
+        return Ok(());
+    }
     let env_token = std::env::var("EMBER_TOKEN").ok();
     let token = match token_for_login(flag(rest, "--token")?, env_token) {
         Some(t) => t,

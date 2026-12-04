@@ -49,7 +49,8 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 ## Use
 
 ```sh
-ember setup claude-code --write      # shows the change first without --write
+ember setup all --write              # every supported tool found in your home folder
+ember setup claude-code --write      # or one tool; shows the change first without --write
 ember setup cursor --write
 cd my-project && ember setup git --write
 ember report --days 7
@@ -74,10 +75,11 @@ Other commands:
 | --- | --- |
 | `ember verify` | checks your local log was not edited |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits `~/.wakatime.cfg`; `off` puts the old settings back) |
+| `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
-| `ember login`, `ember sync` | connect to a server and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
+| `ember login`, `ember sync` | connect to a server (`ember login --server URL --browser` signs in with Hack Club in your browser, no token to copy) and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
 | `ember goal` | shows progress; `ember goal set 2` sets 2 hours a day, `--weekly` and `--project NAME` change that, `ember goal clear` removes goals (kept on this computer) |
 | `ember private on\|off` | hide a project's name on your public profile |
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
