@@ -32,20 +32,34 @@ pub fn load_config() -> Result<Config, String> {
 }
 
 pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<(), String> {
+    post(cfg, "/api/sync", payload).map(|_| ())
+}
+
+/// Send a receipt for review. Returns the server's reply (id, url, review).
+pub fn submit(
+    cfg: &Config,
+    receipt: &ember_core::receipt::Receipt,
+) -> Result<serde_json::Value, String> {
+    let body = serde_json::to_value(receipt).expect("receipts serialize");
+    let text = post(cfg, "/api/submissions", &body)?;
+    serde_json::from_str(&text).map_err(|e| format!("odd reply from server: {e}"))
+}
+
+fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();
     let mut res = agent
-        .post(format!("{}/api/sync", cfg.server))
+        .post(format!("{}{path}", cfg.server))
         .header("Authorization", format!("Bearer {}", cfg.token))
         .send_json(payload)
         .map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
     let status = res.status();
     let body = res.body_mut().read_to_string().unwrap_or_default();
     if status.is_success() {
-        Ok(())
+        Ok(body)
     } else {
         Err(format!("server said {status}: {body}"))
     }

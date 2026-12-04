@@ -31,6 +31,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              at             INTEGER NOT NULL,
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS submissions (
+             id          TEXT PRIMARY KEY,
+             user_id     INTEGER NOT NULL REFERENCES users(id),
+             project     TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             claimed_secs INTEGER NOT NULL,
+             receipt     TEXT NOT NULL,
+             review      TEXT NOT NULL
          );",
     )?;
     Ok(conn)
@@ -164,4 +173,65 @@ pub fn projects(
         })
     })?;
     rows.collect()
+}
+
+/// Every (entry count, head hash) this user has synced: the head is the hash of
+/// entry number `count - 1`. Receipts are checked against these.
+pub fn sync_heads(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT ledger_entries, ledger_head FROM syncs WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+pub struct Submission {
+    pub username: String,
+    pub project: String,
+    pub created_at: i64,
+    pub receipt: String,
+    pub review: String,
+}
+
+pub struct NewSubmission<'a> {
+    pub id: &'a str,
+    pub user: i64,
+    pub project: &'a str,
+    pub claimed_secs: i64,
+    pub receipt: &'a str,
+    pub review: &'a str,
+}
+
+pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            s.id,
+            s.user,
+            s.project,
+            now,
+            s.claimed_secs,
+            s.receipt,
+            s.review
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submission>> {
+    conn.query_row(
+        "SELECT u.username, s.project, s.created_at, s.receipt, s.review
+         FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1",
+        params![id],
+        |r| {
+            Ok(Submission {
+                username: r.get(0)?,
+                project: r.get(1)?,
+                created_at: r.get(2)?,
+                receipt: r.get(3)?,
+                review: r.get(4)?,
+            })
+        },
+    )
+    .optional()
 }

@@ -7,8 +7,9 @@ pub mod credit;
 pub mod day;
 pub mod event;
 pub mod ledger;
+pub mod receipt;
 
 pub use credit::{credit, ProjectTotals, Rules};
 pub use day::{credit_by_day, utc_date};
 pub use event::{Event, EventKind, PromptStats};
-pub use ledger::{verify, Entry, VerifyError};
+pub use ledger::{verify, verify_segment, Entry, SegmentEntry, VerifyError};
