@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use ember_core::encode;
 use serde::Deserialize;
 
 pub const BASE_URL: &str = "https://auth.hackclub.com";
@@ -92,19 +93,6 @@ impl Provider for HackClub {
     }
 }
 
-/// Percent-encode everything but unreserved characters (RFC 3986).
-pub fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// Sign-in attempts in flight: state -> when it was made. Each state is used
 /// once and lasts 10 minutes, which stops forged or replayed callbacks.
 #[derive(Default)]
@@ -114,20 +102,52 @@ const STATE_TTL: i64 = 600;
 
 impl States {
     pub fn add(&self, state: String, now: i64) {
-        let mut m = self.0.lock().expect("states lock");
+        let mut m = crate::db::lock(&self.0);
         m.retain(|_, at| now - *at < STATE_TTL);
         m.insert(state, now);
     }
 
     /// True (and forgets it) if `state` was issued in the last 10 minutes.
     pub fn take(&self, state: &str, now: i64) -> bool {
-        let mut m = self.0.lock().expect("states lock");
+        let mut m = crate::db::lock(&self.0);
         matches!(m.remove(state), Some(at) if now - at < STATE_TTL)
     }
 }
 
 /// A username for a new account: from the first name, else "hacker".
 /// Lowercase a-z, 0-9, - and _, 2 to 24 characters.
+/// Names nobody can take from a first name, so no one looks like staff.
+const RESERVED: &[&str] = &[
+    "ember",
+    "admin",
+    "staff",
+    "hackclub",
+    "hack-club",
+    "kairos",
+    "hackatime",
+    "root",
+    "api",
+    "support",
+    "help",
+    "system",
+    "moderator",
+    "mod",
+    "official",
+];
+
+fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name) || name.starts_with("hc-") || name.starts_with("hackclub")
+}
+
+/// A reserved base gets four random hex characters: `admin` becomes `admin-3fa9`.
+fn unreserve(name: String, random: [u8; 2]) -> String {
+    if is_reserved(&name) {
+        format!("{name}-{:02x}{:02x}", random[0], random[1])
+    } else {
+        name
+    }
+}
+
 pub fn base_username(identity: &Identity) -> String {
     let raw = identity.first_name.as_deref().unwrap_or("");
     let mut name: String = raw
@@ -139,7 +159,16 @@ pub fn base_username(identity: &Identity) -> String {
     if name.len() < 2 {
         name = "hacker".into();
     }
-    name
+    let mut random = [0u8; 2];
+    if getrandom::fill(&mut random).is_err() {
+        // Practically never happens; the clock still varies the suffix.
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        random = [(t >> 8) as u8, t as u8];
+    }
+    unreserve(name, random)
 }
 
 #[cfg(test)]
@@ -184,6 +213,39 @@ mod tests {
         assert_eq!(base_username(&id(Some("Zoë Ann"))), "zo--ann");
         assert_eq!(base_username(&id(Some("李"))), "hacker");
         assert_eq!(base_username(&id(None)), "hacker");
+    }
+
+    #[test]
+    fn reserved_names_get_a_random_suffix() {
+        let r = [0x3f, 0xa9];
+        for name in [
+            "admin",
+            "ember",
+            "hackclub",
+            "hack-club",
+            "hc-team",
+            "hackclubber",
+            "mod",
+            "kairos",
+        ] {
+            assert_eq!(unreserve(name.into(), r), format!("{name}-3fa9"));
+        }
+        // Ordinary names, and names that only contain a reserved word, are fine.
+        assert_eq!(unreserve("luke".into(), r), "luke");
+        assert_eq!(unreserve("modesto".into(), r), "modesto");
+        assert_eq!(unreserve("hcl".into(), r), "hcl");
+    }
+
+    #[test]
+    fn a_first_name_of_admin_never_becomes_admin() {
+        let id = Identity {
+            id: "ident!x".into(),
+            first_name: Some("Admin".into()),
+            slack_id: None,
+        };
+        let name = base_username(&id);
+        assert!(name.starts_with("admin-") && name.len() == "admin-".len() + 4);
+        assert!(name[6..].chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
