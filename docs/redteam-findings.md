@@ -49,3 +49,31 @@ Root cause behind ranks 1-4, 9, 10: the chain is a plain SHA-256 with no secret 
 - Sybil accounts with Hack Club Auth: depends on how many accounts one HC identity can have. Unverified here.
 - `ember event` CLI lets any local process log any kind. Consider an allowlist of `tool` values per event kind.
 - Receipt size is unbounded (DoS, not a time-farming issue).
+
+---
+
+## Round 2: re-run against `main` (seals, witness rule, dedup, prompt rules, diffstat)
+
+Merged `origin/main` (includes PR #44 and #47). Result of the 15 core + 14 server attack tests plus controls:
+
+**Closed (tests pass, no longer `#[ignore]`):** RT-01 (fake edits with no diffstat), RT-02 (prompt loop), RT-05 (commit spam), RT-07 (cross-project double count), RT-09 (sync with no evidence), RT-10 (forged / backdated receipt), RT-11 (before account existed), RT-12 (copied receipt), RT-13 (project-name multiplier), RT-14 (unsealed tail).
+
+**Still beats it (run `cargo test -p ember-core --test redteam -- --ignored`):**
+
+| ID | Attack | Result on main |
+|---|---|---|
+| RT-15 | Fake `human_edit` every 119 s **with a fabricated diffstat** (6+/2-, plausible lines per hour), live, in real time so seals are honest | ~19 h credited of 20 h wall, no flag. Only notes: "looks scripted", "over 16 h in a day" |
+| RT-16 | Two fresh prompts + one fabricated measured edit, repeat (resets the prompt-streak cap) | 17 h of 20 h, no flag |
+| RT-17 | Same as RT-15 shows the regularity note fires, but notes don't hold back verified time | 20 h verified |
+| RT-06 / RT-08 | Steady unbroken log with diffstat: no plausibility *flag* (24/7 for days) | 71 h of 72 h, zero flags |
+| RT-03 | "keep going please", "yes do that" aren't generic (phrase list) | open |
+| RT-04 | No prompt fingerprint, repeats invisible | open |
+
+Why: seals and the witness rule now stop **forging time after the fact**, but a script running live is honest about *when* and can make up *what* (the diffstat is client-reported). Everything left is "is a human there", which the server can't see.
+
+**Next fixes, in order**
+1. Promote the existing regularity and over-16 h signals from notes to **flags**, and let any flag hold verified time at 0 (or cap it) until a reviewer clears it. This closes RT-15/16/17/06/08 for the cheap cron attacker in one change.
+2. Cap credit per day (say 14 h) and per hour of continuous unbroken activity; require a 20+ min gap per 5 h.
+3. Make the diffstat checkable: the receipt's commits carry real commit hashes and diffstats, and edit diffstat totals must roughly match them (`git diff --numstat` reproducible by a reviewer). A fabricated edit stat with no commit that contains it earns less.
+4. Prompt side (RT-03/04): length-based generic rule, per-ledger salted SimHash of prompts so repeats are visible.
+5. Still untestable server-side: headless `claude -p` loops (real hooks, honest timing). Record non-interactive / no-TTY on the event.

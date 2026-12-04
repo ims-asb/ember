@@ -21,12 +21,41 @@ never part of an event.
 | --- | --- | --- | --- |
 | `prompt` | You sent a prompt | `chars`, `words`, `generic` | Yes |
 | `agent_stop` | The agent finished its turn | | No |
-| `agent_tool` | The agent used a tool | | No |
-| `human_edit` | You edited code yourself | | Yes |
+| `agent_tool` | The agent used a tool | `diff` (edits only) | No |
+| `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
-| `commit` | You made a git commit | | Yes |
+| `commit` | You made a git commit | `diff` (from the git hook) | Yes |
 
 `generic` is true for low-effort prompts such as "continue" or "fix it".
+If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
+`words` is counted as `chars / 5`.
+
+**Diffstat.** Edits and commits can carry `"diff": {"added": 3, "removed": 1,
+"bytes": 120}`: lines added, lines removed and bytes changed, and nothing else
+(no file name, no code). It is optional. Old ledgers and tools that can't
+measure a change leave it out, and an event without it is written exactly as
+before, so old logs still verify. Each source gives what it cheaply can:
+
+| Source | What it measures |
+| --- | --- |
+| Claude Code `PostToolUse` for `Edit`, `MultiEdit`, `Write` | lines in the old and new text, and the larger of the two sizes in bytes |
+| Cursor `afterFileEdit` | the same, from its `edits` list |
+| the git commit hook | `git diff-tree --numstat` against the first parent, and the size of the patch in bytes |
+| `ember event human_edit` | how the working tree changed since the last `human_edit` (`git diff HEAD` and untracked file sizes). The first time, outside a git repository, or if git fails, the size is unknown |
+
+For `ember event human_edit` the last-seen state is kept in
+`~/.ember/worktree.json`: line counts, sizes and a hash. It stays on your
+computer and is never synced. If the tree is exactly as it was, the diffstat is
+zero lines. If something changed but the counts didn't (one line edited in
+place), it counts as one line.
+
+A commit made by a git hook is not logged when it is empty (no change from its
+parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
+Copilot, Cursor, Codex, Devin, Gemini and similar), it is logged as `agent_tool`.
+
+The log is trusted by the machine's owner: `ember event ...` is a plain command,
+so these checks make cheating harder, not impossible. The server-side checks on
+receipts are what reviewers should rely on.
 
 ## How time is credited
 
@@ -35,10 +64,31 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
 1. Only the gap before a human event can earn credit. A lone event earns nothing.
 2. Two human events in the same project at most 2 minutes apart: the gap counts.
 3. After the agent finishes, acting again within 5 minutes counts as reading,
-   testing and deciding. This time is marked *inferred*.
+   testing and deciding. This time is marked *inferred*. If the next thing you
+   do is only another prompt (no edit, test or commit), the reading time counted
+   scales with that prompt: 1 minute plus 3 seconds per word, up to the full 5
+   minutes. A quick "ok now do X" earns about a minute; a long, considered reply
+   earns more.
 4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
 5. A generic prompt can claim at most 1 minute.
-6. Time is never counted twice across projects.
+6. A prompt sent while the agent is still running, straight after another prompt,
+   can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
+   run keeps full credit.
+7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
+8. After 3 prompts in a row with no edit, test or commit between them, each
+   further prompt can claim at most 15 seconds. People steering an AI still do
+   hand work now and then; a script that only sends prompts does not. Any edit,
+   test or commit starts the count again.
+9. A hand edit whose diffstat says **0 lines changed** earns nothing, and is
+   ignored completely: it does not count as being there, so it can't bridge a
+   gap for the next event. A cron job that logs an edit every 2 minutes earns 0.
+10. A hand edit with **no diffstat** is capped at 15 seconds once it follows more
+    than 10 other edits with no diffstat, with no other human event between them
+    (a prompt, test run, commit, or an edit with a diffstat starts the count
+    again). A cron job on a machine where the size can't be measured earns the
+    first ten gaps and 15 seconds a time after that. Both limits are fields of
+    `Rules` (`blind_edit_limit`, `blind_edit_cap`).
+11. Time is never counted twice across projects.
 
 ## The local log
 
@@ -58,36 +108,309 @@ ember event commit --project my-game --tool git
 ## What a sync will send
 
 `ember export` prints exactly what a future sync to the server sends for logged
-hours: one row per project per UTC day with credited, inferred and AI-alone
-seconds and prompt counts, plus the ledger's entry count and head hash. No event
-details, no prompt text, no file names.
+hours: one row per project per day (your own day, see "Time zones" below) with
+credited, inferred and AI-alone seconds and prompt counts, plus the ledger's
+entry count and head hash, your UTC offset and where the window of days begins.
+No event details, no prompt text, no file names.
 
 ```json
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
 
+## Time zones
+
+"Today" means the person's own day. The CLI asks the computer for its UTC offset
+(`date +%z` on macOS and Linux, PowerShell on Windows; set
+`EMBER_UTC_OFFSET_MINUTES` to override it) and sends it with every sync as
+`utc_offset_minutes`, from -720 to +840 (UTC-12 to UTC+14). Only the offset is
+sent, never a place name, and it is asked for fresh each time, so summer time
+follows on its own. The server keeps the last one on the account.
+
+- **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
+  `date` is a local date. The window it sends starts at the person's midnight
+  too (`window_from`).
+- **Pages and JSON:** "today", the chart's last bar and the status bar use the
+  stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
+  pages say which zone "today" is in, like "today (UTC+14)".
+- **No offset sent** (an older CLI, or nothing synced yet): UTC.
+- **Editor time:** the per-day totals in `editor_days` stay on UTC days, and the
+  project list and totals use them. "Editor time today" (the profile's
+  `editor_today_secs` and the status bar) is worked out from the heartbeats
+  themselves, so it follows the person's midnight, as far back as heartbeats are
+  kept.
+- **When the offset changes** (a move, or the first sync from a newer CLI), days
+  are cut at a different midnight. The sync that brings the new offset replaces
+  every stored day from its window on, so the same time isn't counted under two
+  dates. Days older than the window keep the dates they had.
+- **Summer time:** one offset is used for the whole window, so an event from the
+  other side of a clock change can land up to an hour off its day edge.
+
+## What the server will not believe
+
+Day rows come from your computer, so the server limits what they can say:
+
+- **A date can't hold more time than has passed.** A row's date is your own day
+  (see "Time zones"). The seconds credited on a date, across all projects, can't
+  pass the time between that day's midnight and now. Today holds only the time
+  so far, and tomorrow holds nothing. Five minutes of slack covers a clock that
+  runs a little ahead.
+- **Nothing from before the account existed**, less one day, and nothing over a
+  month back. A new account can therefore claim at most about a day in total, in
+  one request or many. It can't store 72 hours.
+- **A date in the future** (past your own today, by your offset) is refused.
+- **A receipt's window can't start before the account existed** (less one day),
+  the same rule as for sync.
+- **Two computers.** One project can't hold more than the time that has passed
+  on a date, but all projects together can hold twice that, so a person using two
+  computers with their own logs isn't refused when the two overlap a little. A
+  new account still can't store more than about two days in one request.
+- **One log, one account.** The server remembers the hashes it has seen with
+  each account: synced heads and the entries of submitted receipts. If a receipt
+  carries a hash another account already presented, one of them is a copy. The
+  account whose sync covered the log first (with a matching hash, in the order
+  the server recorded them) owns it. Only the other account's submission gets the
+  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  someone's public receipt therefore can't hurt them. When no account's sync ever
+  covered the shared entries (two forged receipts), both are flagged. Two
+  separate logs share no hashes, so they never collide.
+
 ## Receipts: proof for submitted hours
 
 `ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
 the unbroken run of ledger entries in the window, plus the git commits made in
 it. Entries for that project are included whole. Every other entry is cut down
-to its `seq`, `prev`, `hash` and `event_sha256`, so the chain still verifies but
-your other projects stay private. (This is why an entry's hash covers the
-event's SHA-256 rather than the event itself.)
+to its `seq`, `prev` and `hash`, so the chain still links up but your other
+projects stay private. (Receipt version 2 no longer includes a digest of the
+hidden event, because a digest of a small, guessable event can be tested
+against guesses.) Events outside the receipt's time window are shown but never
+counted.
 
-`--out FILE` saves it; `--submit` sends it to your server, which:
+`--out FILE` saves it; `--submit` sends it to your server. Before it sends
+anything, `--submit` prints what will become public: the project, the window,
+the claimed time and every commit subject, then asks `Submit? [y/N]` on stdin.
+Only `y` or `yes` goes ahead. `--yes` skips the question. With no terminal and
+no `--yes`, it refuses instead of guessing. The server:
 
 1. checks the chain,
 2. re-runs the credit rules itself and compares with the claim,
 3. checks the entries against every ledger head you synced earlier (a log
-   rebuilt after the fact won't match), and
-4. lists anything a human reviewer should look at: generic-prompt spam, long
+   rebuilt after the fact won't match),
+4. counts only entries it saw in time (below), and
+5. lists anything a human reviewer should look at: generic-prompt spam, long
    stretches with no commits, the AI running alone far longer than you worked,
    no hand edits at all.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+The page also has a small table of credited time per tool (`claude-code`,
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`). Each credited gap goes to the tool
+of the event that ended it, so the rows add up to the credited total. The tool
+name is whatever the client wrote in the event, so any name the server doesn't
+know is shown as "unknown tool, reported by the client". Names are escaped and
+cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
+numbers as `tools: [{tool, secs, known}]`.
+
+Three notes help spot scripts. They are shown to the reviewer but do not stop the
+hours counting as verified:
+
+- "Activity is unusually regular": over at least 20 gaps in a row between your
+  actions, the gaps are almost the same length (spread under 3 seconds, or more
+  than 80% within 2 seconds of one value). People are not that steady. Gaps
+  under 10 seconds are ignored, since quick bursts of edits are normal.
+- One UTC day claiming more than 16 hours of credit.
+- "Credited for N changed lines": the project has at least an hour of credit, at
+  least one edit or commit carried a diffstat, and the credit is more than 10
+  minutes per changed line. The lines are the larger of the total from hand edits
+  and the total from commits (they overlap, so they are not added). Nothing is
+  said when no diffstat was logged at all.
+
+An entry counts toward verified time only if it was **witnessed**: the first
+sync (or seal) that covered it arrived within 6 hours of the entry's own
+timestamp. Later ones, and entries no sync had covered yet, are listed as
+unwitnessed and left out of the verified total (`ember receipt --submit` syncs
+first so your newest entries are covered). Codex events get their own softer
+wording ("N Codex events were imported more than 6 hours after they
+happened"), because Ember reads Codex's logs after the fact; they are still
+unwitnessed if they were over 6 hours late.
+
+Other checks: timestamps that go backwards by more than 2 minutes as entries go
+up (Codex excepted), before 2020 or in the future; and a receipt whose hours
+overlap an earlier submission for a different project from the same account.
+Receipts older than version 2 are refused.
+
+## Server seals
+
+Each time the server accepts a sync it returns a seal: an HMAC-SHA256 over
+`user id | ledger_entries | ledger_head | server_time`, keyed by a secret that
+only the server knows (`EMBER_SEAL_KEY`; if unset, a random key is made on first
+start and kept in the database). `ember sync` appends each seal to
+`seals.jsonl` in the data folder, and `ember receipt` includes the seals that
+fall inside the receipt's run of entries. The server checks each seal's HMAC
+and shows the number of sealed checkpoints on `/s/<id>`; a seal that fails
+raises a flag.
+
+A seal proves the server saw this exact log state at this time, so a log can't
+be rebuilt or backdated around it. It can't stop someone from faking activity
+live on their own machine: a fake event written now looks the same as a real
+one. Old receipts without seals still work.
+
+## For YSWS programs: reading hours
+
+Programs that read hours from [Hackatime](https://github.com/hackclub/hackatime)
+can read Ember hours with the same field names. Every number is **human-credited
+time** (`credited_secs`). The AI's time alone is never counted as work.
+`verified_secs` is an extra field: time backed by clean receipts, counting only
+receipts whose whole window falls inside the date range.
+
+Ember keeps time per day (a person's own day, UTC if they never sent an offset), so ranges are whole days, both ends included.
+`start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
+UTC day is used). With no start the range reaches back 10 years; with no end it
+stops today.
+
+**Public, no key** (public profiles are already public; Hackatime's stats
+lookups are public too). Public routes take a **username only**
+(case-insensitive). A Slack id, Hack Club id or number never finds an account
+there, so knowing someone's Slack id can't unmask their Ember account, and public
+routes never show those ids. Errors are `{"error": "..."}`.
+
+| Route | Like Hackatime's |
+|---|---|
+| `GET /api/v1/users/{user}/stats` | `Api::V1::StatsController#user_stats` |
+| `GET /api/v1/users/{user}/trust_factor` | `#trust_factor` |
+| `GET /api/v1/users/{user}/projects` | `#user_projects` |
+| `GET /api/v1/users/{user}/projects/details?projects=a,b` | `#user_projects_details` |
+| `GET /api/v1/users/{user}/project/{name}` | `#user_project` |
+| `GET /api/summary?user=NAME&interval=last_7_days` | `Api::SummaryController#index` (WakaTime style) |
+| `GET /api/hackatime/v1/users/{user}/summaries?start=&end=` | `WakatimeService#generate_daily_summaries` (WakaTime daily summaries, up to 366 days; `current` needs the user's own token) |
+
+The stats route takes `start_date`, `end_date`, `features=projects,languages`
+(default `languages`, as in Hackatime), `filter_by_project=a,b`, `limit` and
+`total_seconds=true`:
+
+```
+GET /api/v1/users/luke/stats?features=projects&filter_by_project=my-game&start_date=2026-12-01
+```
+```json
+{"data": {"username": "luke", "user_id": "1", "is_coding_activity_visible": true,
+  "is_other_usage_visible": true, "status": "ok",
+  "start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+  "range": "custom", "human_readable_range": "Custom",
+  "total_seconds": 5400, "daily_average": 1350.0,
+  "human_readable_total": "1h 30m", "human_readable_daily_average": "22m 30s",
+  "streak": 2, "verified_secs": 3000, "unique_total_seconds": 5400,
+  "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
+                "hours": 1, "minutes": 30, "percent": 100.0, "digital": "01:30:00",
+                "id": 2468222420549400, "repo_url": "https://github.com/luke/my-game"}]},
+ "trust_factor": {"trust_level": "green", "trust_value": 2}}
+```
+
+The `text`, `digital`, `human_readable_*` and `duration` fields use the same
+rules as Hackatime's helpers (`short_time_simple`, `short_time_detailed`,
+`digital_time`, `duration_text`), so `digital` is `HH:MM:SS` and a total of
+zero has an empty `human_readable_total`. `daily_average` divides by
+`(end - start) / 86400` with the end at 23:59:59, as Hackatime does.
+
+**Projects.** Every public project has a stable `id` (a hash of the account and
+the project name, so it does not change when the project is hidden or shown
+again) and a `repo_url` (the linked GitHub repo, or `null`). They appear in
+`stats` project rows, `projects/details`, `project/{name}`, the summary's
+`projects` rows and, as `project_list`, next to the plain name list that
+`projects` keeps for Hackatime clients. A **private** project keeps its hours
+but shows as "Private project" with no `id` and no `repo_url`, on every route.
+
+**Trust factor.** Hackatime's `trust_factor` is `{trust_level, trust_value}` with
+blue 0 (unscored), red 1 (convicted) and green 2 (trusted). Ember has no human
+convictions, so it derives the level from a user's receipts:
+
+| Level | When |
+|---|---|
+| green 2 | a receipt with no flags that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
+| blue 0 | everything else: no receipts yet, flagged receipts, or clean receipts nothing sealed |
+
+Red wins over green. It is a read of the receipts, not a verdict, and any program
+should still look at the receipt page.
+
+**Needs a program key** (`Authorization: Bearer <key>`; a user's own token does
+not work here). These read many users at once and are the only routes that show
+identity fields: `user_id`, `hca_id` (the Hack Club identity id) and `slack_uid`,
+both `null` for an account that never signed in with Hack Club. Ember stores the
+Slack id Hack Club reports at sign-in (accounts made earlier get it the next
+time their owner signs in).
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
+| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
+
+```
+GET /api/v1/programs/users/stats?usernames=luke,U0ADA,ghost&start_date=2026-12-01
+Authorization: Bearer ember_pk_...
+```
+```json
+{"start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+ "users": [{"user_id": 1, "username": "luke", "hca_id": "ident!abc", "slack_uid": "U0LUKE",
+            "total_seconds": 6000, "verified_secs": 3000,
+            "trust_factor": {"trust_level": "green", "trust_value": 2},
+            "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
+                          "hours": 1, "minutes": 30, "percent": 90.0, "digital": "01:30:00",
+                          "id": 2468222420549400, "repo_url": null},
+                         {"name": "Private project", "total_seconds": 600, "text": "10m",
+                          "hours": 0, "minutes": 10, "percent": 10.0, "digital": "00:10:00"}]},
+           {"user_id": 2, "username": "ada", "hca_id": null, "slack_uid": "U0ADA",
+            "total_seconds": 900, "verified_secs": 0,
+            "trust_factor": {"trust_level": "blue", "trust_value": 0},
+            "projects": []}],
+ "not_found": ["ghost"]}
+```
+
+Whoever runs the server makes keys on the server's machine:
+
+```
+ember-server keys create <program-name>   # prints the key once; only its sha256 is stored
+ember-server keys list
+ember-server keys revoke <program-name>   # the key stops working at once
+```
+
+Limits: 240 requests a minute per address, and 120 a minute per program key.
+Over that, you get `429` with a `Retry-After` header.
+
+**The spec.** `GET /openapi.yaml` serves [openapi.yaml](openapi.yaml), a
+hand-written OpenAPI 3.1 description of every route above and of the WakaTime
+heartbeat routes (`/api/hackatime/v1/users/{id}/heartbeats` and `.bulk`).
+
+**Switching Hackatime-reading code.** Change the host to your Ember server. If your
+code names users by Slack id or Hack Club id (Hackatime accepts those on its
+public routes), first turn each id into a username with the program-key routes
+(`lookup_slack_uid`, or the bulk route, which returns `username`), then call the
+public routes with the username. `data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
+daily summaries and `lookup_slack_uid`. If you check a whole cohort, call the
+bulk route instead of one request per person. What Ember leaves empty because
+it can't know it:
+
+- `languages`, `editors`, `operating_systems`, `machines`, `categories`,
+  `branches`, `entities`, `labels` (and the matching lists in daily
+  summaries): Ember never sees these, so they are `[]` or `{}`.
+- `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
+- `ai_input_tokens` and other AI fields in daily summaries: Ember never
+  counts the AI's work as time.
+- Times inside a day: ranges are whole days, the way each person's days are cut.
+
+Not supported, on purpose: Hackatime OAuth (`/api/v1/authenticated/*`, `users/my`),
+`GET /api/v1/users/{u}/heartbeats/spans`, and the other WakaTime plugin reads
+(`/users/:id`, `stats/last_7_days`; `statusbar/today` is supported, see
+"Editor time").
+
+Field names, formats and routes were copied from Hackatime's
+`config/routes.rb`, `app/controllers/api/v1/stats_controller.rb`,
+`app/controllers/api/v1/users_controller.rb`,
+`app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb` and
+`app/helpers/application_helper.rb` (the time helpers), and the trust levels
+from `app/models/user.rb`. Hackatime's `ProjectStatsQuery` could not be found, so
+the `projects/details` shape is Ember's own.
 
 ## Signing in
 
@@ -98,6 +421,26 @@ the first time (username from the first name), and shows a token to paste into
 Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
 `EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
 `<EMBER_PUBLIC_URL>/auth/callback`.
+
+## Rotating and revoking your token
+
+Tokens are stored on the server only as SHA-256 hashes.
+
+- `POST /api/token/rotate` (bearer token) returns `{"token": "..."}`, a new
+  token. The one used for the request stops working at once.
+- `DELETE /api/token` (bearer token) turns the token off with nothing to
+  replace it. Hack Club sign-in makes a new one; accounts made with plain
+  sign-up can't sign back in, so they get `409` and a clear message unless the
+  request has `?force=1`.
+
+Both count against the sign-in rate limit (10 a minute per address), and a bad
+or old token gets `401`. `ember token rotate` saves the new token to the config;
+`ember logout` only removes the token from this computer (it says the token
+still works on the server). `ember logout --revoke` also revokes it on the
+server; for an account with no Hack Club sign-in it warns that this locks you
+out for good and needs a typed `yes` (or `--yes`). If the server can't be
+reached, `--revoke` still removes the token locally and says so. Anything using the old token sees the usual "Your token
+was replaced or revoked" hint.
 
 ## Codex
 
@@ -114,5 +457,107 @@ counted as a prompt, and `codex exec` runs are skipped because a script, not you
 started them. Where each file was read up to is kept in `~/.ember/codex.json`, so
 nothing is logged twice.
 
+Imported lines are ignored if their time is more than 5 minutes in the future or
+more than 30 days old, and symlinks in the sessions folder are not followed.
+
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
+
+## Copilot, Gemini CLI and opencode
+
+`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+send the same three things as the Claude Code hooks: a prompt (as counts only),
+a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
+earn credit.
+
+| Tool | Where it installs | Prompt | Turn finished | Tool use |
+| --- | --- | --- | --- | --- |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
+| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+
+Existing settings are kept, a backup is saved, and installing twice changes
+nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
+"no opinion", so a hook can never block a prompt. The opencode plugin is a
+small JavaScript file you can read; it runs `ember hook opencode` and ignores
+any error. It will not overwrite an `ember.js` plugin that is not Ember's.
+
+## Editor time (WakaTime plugins)
+
+Work you type by hand in an editor leaves no trace in an agent's hooks. If your
+editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
+and that time is counted too. In `~/.wakatime.cfg` (on Windows,
+`%USERPROFILE%\.wakatime.cfg`) set:
+
+```ini
+[settings]
+api_url = https://YOUR-SERVER/api/hackatime/v1
+api_key = YOUR-EMBER-TOKEN
+```
+
+`api_key` is the same token `ember login` uses. The plugin sends it as
+`Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
+are accepted, with `/users/current/heartbeats` for one heartbeat and
+`/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
+catches up after being offline):
+
+- `/api/hackatime/v1/users/current/heartbeats[.bulk]`
+- `/api/v1/users/current/heartbeats[.bulk]`, so `api_url = https://YOUR-SERVER/api`
+  works as well.
+
+The answers follow Hackatime, which follows WakaTime: `202` for one heartbeat,
+`201` with a `[body, status]` pair for each heartbeat in a bulk request, `400`
+for bad data (the plugin drops it instead of retrying) and `401` for a wrong key.
+
+### What is stored
+
+Only four things per heartbeat: the time, the project name, the category and
+whether it was a save (`is_write`). The file path or URL (`entity`), the line
+number and the branch are read from the request and thrown away. They are never
+written to the database, a log or a response. Editor name, machine name, language
+and AI fields are not stored either.
+
+### How it turns into time
+
+- A heartbeat is worth the time until your next one, but at most 2 minutes
+  (the same timeout Hackatime uses). After a longer break, the last heartbeat
+  before it is worth 2 minutes. The newest heartbeat is worth nothing until the
+  next one arrives, so a total can grow a little after it was first shown.
+- The time goes to the heartbeat's project and to its UTC day (see "Time zones"). A day never counts
+  more than 24 hours.
+- The same time and project sent twice (plugins resend after errors) is stored
+  once.
+- Heartbeats in the category `ai coding`, anything else starting with `ai `, any
+  with an `ai_*` field, and browser heartbeats (`browsing`, or type `url` or
+  `domain`) are acknowledged but not stored: they are not hand work.
+- A heartbeat's time must be between one day before the account was made (and
+  no more than 31 days back, like sync) and 5 minutes from now. Others are
+  answered `400`. A bulk request holds at most 1000 heartbeats.
+- Each account may send 120 heartbeat requests a minute. Each address, 600.
+
+On the profile, editor time shows as its own line, "Editor time from WakaTime
+plugins", with its projects. It is never added to the logged time above it: you
+may have been typing while an agent ran, so the two overlap and are kept apart.
+It is also not backed by receipts, so it counts as logged, not verified.
+
+### Status bar
+
+WakaTime plugins ask the server for the text in the editor's status bar. Ember
+answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
+`/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
+
+```json
+{"data": {"grand_total": {"text": "1h 20m AI-assisted · 45m editor", "total_seconds": 4800}}}
+```
+
+`text` shows today's logged time and editor time side by side. "Today" is the
+user's own day (UTC until they have synced an offset). A part that
+is zero is left out, and `0m` shows when both are. They overlap, so
+`total_seconds` is the larger of the two, never their sum. Each account may ask 60
+times a minute, each address 600.
+
+### Clean-up
+
+Heartbeat rows are only needed to work out editor time, so rows older than 45
+days are deleted, at most once an hour, when a heartbeat request comes in. The
+per-day editor time that was already worked out stays.
