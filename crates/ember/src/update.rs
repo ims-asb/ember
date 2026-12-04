@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember update`: replace this binary with the latest GitHub release.
 //!
 //! Safety rules:

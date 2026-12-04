@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Turning AI tool hook payloads into Ember events.
 //!
 //! Prompt text is read only to count it, then dropped. It is never stored.

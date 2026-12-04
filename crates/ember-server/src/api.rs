@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! HTTP routes.
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +28,8 @@ use ember_core::receipt::{self, Receipt, Seal};
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Open live-dashboard streams, woken when an account syncs.
+    pub(crate) hub: Arc<crate::live::Hub>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
     hackclub: Option<Arc<dyn auth::Provider>>,
@@ -41,8 +46,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
+        crate::live::init(&conn).expect("goals table can be created");
         AppState {
             conn: Arc::new(Mutex::new(conn)),
+            hub: Arc::new(crate::live::Hub::new()),
             open_signup,
             hackclub: None,
             states: Arc::default(),
@@ -70,6 +77,24 @@ impl AppState {
     }
 }
 
+/// AGPL-3.0 section 13: every user of this server can reach its source.
+const SOURCE_FOOTER: &str =
+    "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
+     (AGPL-3.0)</p>";
+
+async fn landing() -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Ember</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         .muted{{color:#666;font-size:.9rem}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
+         <h1>Ember</h1><p>Open source time tracking for AI-assisted coding.</p>\
+         <p><a href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}"
+    ))
+}
+
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
 /// so the routes live under both the Hackatime and the plain WakaTime prefix.
 fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
@@ -93,7 +118,9 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
+        .route("/", get(landing))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
         .route("/api/me", get(me))
@@ -118,6 +145,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .merge(crate::program::routes())
+        .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))
@@ -147,6 +175,15 @@ const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'
     script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
     base-uri 'none'; frame-ancestors 'none'";
 
+/// The hand-written OpenAPI description of the read API and heartbeats.
+async fn openapi_yaml() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/yaml; charset=utf-8")],
+        include_str!("../../../docs/openapi.yaml"),
+    )
+        .into_response()
+}
+
 /// How fast a client address may call each kind of route, and (for routes that
 /// take a token) how fast one account may. Both must allow a request. The
 /// address limit always applies, so making up new tokens doesn't help.
@@ -158,6 +195,7 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
         // Plugins send a heartbeat every time you type after a pause, and
         // queue them up when offline, so this is looser than sync. One
@@ -175,11 +213,16 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         ),
         // The Hackatime-shaped API. A program key gets its own limit, so one
         // busy program can't use up everyone's.
-        p if p.starts_with("/api/v1/") || p == "/api/summary" => (
-            "hackatime",
-            Rate::per_minute(240),
-            Some(Rate::per_minute(120)),
-        ),
+        p if p.starts_with("/api/v1/")
+            || p.starts_with("/api/hackatime/v1/")
+            || p == "/api/summary" =>
+        {
+            (
+                "hackatime",
+                Rate::per_minute(240),
+                Some(Rate::per_minute(120)),
+            )
+        }
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
@@ -227,13 +270,13 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
     }
 }
 
-type ApiResult = Result<Response, (StatusCode, String)>;
+pub(crate) type ApiResult = Result<Response, (StatusCode, String)>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
     (code, msg.into())
 }
 
-fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("server error: {e}"),
@@ -405,7 +448,7 @@ fn local_day_ms(ts: i64, offset_minutes: i32) -> (i64, i64) {
 }
 
 /// "UTC", "UTC+10" or "UTC-3:30".
-fn zone_label(offset_minutes: i64) -> String {
+pub(crate) fn zone_label(offset_minutes: i64) -> String {
     if offset_minutes == 0 {
         return "UTC".into();
     }
@@ -430,7 +473,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// `YYYY-MM-DD` and a real day: 2026-02-31 and 0000-00-00 are refused.
 /// The token a request carries: `Bearer`, or the `Basic` form WakaTime
 /// plugins use.
-fn api_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn api_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     crate::heartbeats::token_from_authorization(value)
 }
@@ -605,6 +648,8 @@ async fn sync(
         zone.as_ref(),
     )
     .map_err(internal)?;
+    // Wake anyone watching this profile live.
+    s.hub.notify(user);
     // The seal says: this server saw exactly this log state at this time.
     let seal = seal::make(
         &s.seal_key,
@@ -857,7 +902,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn hours(secs: i64) -> String {
+pub(crate) fn hours(secs: i64) -> String {
     let m = secs / 60;
     if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
@@ -955,7 +1000,7 @@ const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2r
 const LIVE_JS: &str = "(function(){var b=document.body;\
 function hm(s){var m=Math.floor(s/60);return m>=60?Math.floor(m/60)+'h '+('0'+m%60).slice(-2)+'m':m+'m'}\
 function ago(s){s=Math.max(0,s);return s<90?'just now':s<5400?Math.floor(s/60)+' min ago':s<172800?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' days ago'}\
-setInterval(function(){fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
+setInterval(function(){if(b.dataset.live)return;fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
 document.getElementById('today').textContent=hm(d.today_credited_secs);\
 document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 }).catch(function(){})},30000)})()";
@@ -1048,19 +1093,22 @@ async fn profile_html(
     let body = format!(
         "<h1>{name}</h1>\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
-         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
+         <span id=synced>{synced}</span> Updates as they sync.</p>\
+         {live}\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}",
+         {editor}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
+        script = crate::live::SCRIPT,
     );
     let json_url = escape(&format!(
         "/api/users/{}?days={days}",
@@ -1814,7 +1862,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
          <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
          {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
-         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
+         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         tools = tools_html(&receipt),
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -1923,6 +1971,7 @@ async fn callback(
     let (username, is_new) = match db::user_for_hc(&conn, &identity.id).map_err(internal)? {
         Some((user, username)) => {
             db::set_token(&conn, user, &token).map_err(internal)?;
+            db::set_slack_id(&conn, user, identity.slack_id.as_deref()).map_err(internal)?;
             (username, false)
         }
         None => {
@@ -1931,7 +1980,9 @@ async fn callback(
                 .chain((2..1000).map(|n| format!("{base}-{n}")))
                 .find(|u| matches!(db::user_id(&conn, u), Ok(None)))
                 .ok_or_else(|| internal("no free username"))?;
-            db::create_hc_user(&conn, &username, &identity.id, &token, now()).map_err(internal)?;
+            let slack = identity.slack_id.as_deref();
+            db::create_hc_user(&conn, &username, &identity.id, slack, &token, now())
+                .map_err(internal)?;
             (username, true)
         }
     };
@@ -1959,7 +2010,7 @@ async fn callback(
          <h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
-         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>"
+         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((
         [
@@ -2905,7 +2956,7 @@ mod tests {
                 _ => Ok(auth::Identity {
                     id: format!("ident!{code}"),
                     first_name: Some("Luke".into()),
-                    slack_id: None,
+                    slack_id: (code != "noslack").then(|| format!("U{}", code.to_uppercase())),
                 }),
             }
         }
@@ -2955,6 +3006,37 @@ mod tests {
 
     fn token_from(page: &str) -> String {
         page.split("--token ").nth(1).unwrap()[..64].to_string()
+    }
+
+    #[tokio::test]
+    async fn sign_in_stores_the_slack_id_and_keeps_it() {
+        let state = AppState::new(db::open(":memory:").unwrap(), false)
+            .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/");
+        let app = router(state.clone());
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        assert_eq!(finish_login(&app, &uri, &cookie).await.0, StatusCode::OK);
+        let found = {
+            let conn = db::lock(&state.conn);
+            db::user_by_identifier(&conn, "UC1").unwrap()
+        };
+        assert_eq!(found.map(|f| f.1).as_deref(), Some("luke"));
+
+        // An account made before Slack ids were stored gets one at its next sign-in.
+        {
+            let conn = db::lock(&state.conn);
+            conn.execute("UPDATE users SET slack_id = NULL", [])
+                .unwrap();
+            assert!(db::user_for_slack(&conn, "UC1").unwrap().is_none());
+        }
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        finish_login(&app, &uri, &cookie).await;
+        let conn = db::lock(&state.conn);
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
+        // A sign-in with no Slack id never erases the stored one.
+        db::set_slack_id(&conn, 1, None).unwrap();
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
     }
 
     #[tokio::test]
@@ -3820,6 +3902,13 @@ mod tests {
         assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
     }
 
+    #[tokio::test]
+    async fn landing_page_links_to_source() {
+        let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(body.contains("https://github.com/ims-asb/ember"));
+    }
+
     const ODD: &str = "my game <script>alert(1)</script> & co";
 
     async fn synced_odd_project() -> (Router, String) {
@@ -4089,7 +4178,7 @@ mod tests {
         let conn = state.conn.clone();
         let app = router(state);
         let plain = signup_token(&app, "plain").await;
-        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", None, "hc-token", now()).unwrap();
 
         // Plain sign-up account: refused with a clear 409, token still works.
         let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
