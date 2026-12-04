@@ -109,6 +109,8 @@ ember event commit --project my-game --tool git
 
 ## What a sync will send
 
+(Session blocks, which a sync also sends, have their own section below.)
+
 `ember export` prints exactly what a future sync to the server sends for logged
 hours: one row per project per day (your own day, see "Time zones" below) with
 credited, inferred and AI-alone seconds and prompt counts, plus the ledger's
@@ -119,6 +121,58 @@ No event details, no prompt text, no file names.
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
+
+## Session blocks
+
+Daily totals can't say *when* in the day you worked. So a sync also carries
+session blocks: the same credited time, as stretches with a start and an end.
+
+```json
+{"start": 1796360100, "end": 1796361300, "project": "my-game",
+ "tool": "claude-code", "kind": "human"}
+```
+
+- **Times** are unix seconds. A block holds a time, a project name, a tool name
+  and a kind, nothing else.
+- **Kind** is `human` (you were working), `inferred` (you were reading or
+  testing after the AI stopped) or `agent` (the AI ran on its own: shown, never
+  credited).
+- **Joining:** neighbours of the same kind and project that are at most 2
+  minutes apart become one block. The joined block names the tool of its longest
+  piece.
+- **No overlaps:** blocks never overlap. If the AI ran in one project while you
+  worked in another, your time wins and the agent block is cut short.
+- **Where they go:** the sync request gets two optional fields, `blocks` and
+  `blocks_from` (the unix time the window starts, your own midnight). Old
+  clients leave them out and everything still works. `ember export` prints them
+  too.
+- **The server** keeps them in a `blocks` table and replaces everything from
+  `blocks_from` on, so syncing the same window again never makes duplicates. A
+  block that was still running at `blocks_from` is replaced too. Blocks from
+  before `blocks_from` stay.
+- **Limits:** at most 5000 blocks per sync (the CLI drops the oldest and moves
+  `blocks_from` forward when there are more). A block is 1 second to 24 hours
+  long, ends no later than an hour from now, starts at or after `blocks_from`,
+  and does not start before the account existed (or more than 31 days ago), the
+  same limit the daily totals have. Blocks can't overlap, which also keeps any
+  day under 24 hours. A sync that breaks a rule is refused with a 400 and
+  nothing from it is stored.
+- **Reading:** `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`.
+  Days are the user's own days (their stored UTC offset), `to` is included, the
+  default is the last 7 days and the most is 31. It returns at most 5000 blocks,
+  oldest first, with `"truncated": true` if there were more. A block that
+  crosses midnight is returned whole. Private projects show as "Private
+  project".
+- **Who sees exact times:** exact start and end times show when someone is at
+  their computer, so the public gets a blurred version. Without a token (or with
+  someone else's), each start is rounded down and each end up to a 15-minute
+  boundary, blocks of the same kind and project that then touch or overlap are
+  merged, and `tool` is left out (`"precision": "15min"`). Blocks of different
+  kinds or projects may overlap after rounding. A request with the account's own
+  token, or with a program key, gets the exact times and `tool`
+  (`"precision": "exact"`).
+- **Saved together:** the blocks and the daily totals of one sync are written in
+  one database transaction, so a failure leaves neither or both.
 
 ## Time zones
 
@@ -147,6 +201,35 @@ follows on its own. The server keeps the last one on the account.
   dates. Days older than the window keep the dates they had.
 - **Summer time:** one offset is used for the whole window, so an event from the
   other side of a clock change can land up to an hour off its day edge.
+
+## What the server will not believe
+
+Day rows come from your computer, so the server limits what they can say:
+
+- **A date can't hold more time than has passed.** A row's date is your own day
+  (see "Time zones"). The seconds credited on a date, across all projects, can't
+  pass the time between that day's midnight and now. Today holds only the time
+  so far, and tomorrow holds nothing. Five minutes of slack covers a clock that
+  runs a little ahead.
+- **Nothing from before the account existed**, less one day, and nothing over a
+  month back. A new account can therefore claim at most about a day in total, in
+  one request or many. It can't store 72 hours.
+- **A date in the future** (past your own today, by your offset) is refused.
+- **A receipt's window can't start before the account existed** (less one day),
+  the same rule as for sync.
+- **Two computers.** One project can't hold more than the time that has passed
+  on a date, but all projects together can hold twice that, so a person using two
+  computers with their own logs isn't refused when the two overlap a little. A
+  new account still can't store more than about two days in one request.
+- **One log, one account.** The server remembers the hashes it has seen with
+  each account: synced heads and the entries of submitted receipts. If a receipt
+  carries a hash another account already presented, one of them is a copy. The
+  account whose sync covered the log first (with a matching hash, in the order
+  the server recorded them) owns it. Only the other account's submission gets the
+  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  someone's public receipt therefore can't hurt them. When no account's sync ever
+  covered the shared entries (two forged receipts), both are flagged. Two
+  separate logs share no hashes, so they never collide.
 
 ## Receipts: proof for submitted hours
 
@@ -184,7 +267,7 @@ The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -356,6 +439,7 @@ time their owner signs in).
 | Route | What it does |
 |---|---|
 | `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/users/lookup_email/{email}` | Exists so programs get a clear answer: always 404 `{error, email}`, because Ember keeps no email addresses |
 | `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
 | `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
@@ -388,6 +472,9 @@ ember-server keys list
 ember-server keys revoke <program-name>   # the key stops working at once
 ```
 
+To deal with cheaters or abuse (suspend, rename, a log of what you did), see
+[Moderation in api.md](api.md#moderation-for-whoever-runs-the-server).
+
 Limits: 240 requests a minute per address, and 120 a minute per program key.
 Over that, you get `429` with a `Retry-After` header.
 
@@ -407,7 +494,7 @@ it can't know it:
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
   `branches`, `entities`, `labels` (and the matching lists in daily
   summaries): Ember never sees these, so they are `[]` or `{}`.
-- `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
+- `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Ember stores no email.
 - `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
 - Times inside a day: ranges are whole days, the way each person's days are cut.
@@ -476,9 +563,9 @@ more than 30 days old, and symlinks in the sessions folder are not followed.
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
 
-## Copilot, Gemini CLI and opencode
+## Copilot, Gemini CLI, opencode, Qwen Code, Amp and Antigravity
 
-`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+`ember setup copilot|gemini|opencode|qwen|amp|antigravity --write` installs each tool's hooks. They
 send the same three things as the Claude Code hooks: a prompt (as counts only),
 a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
 earn credit.
@@ -488,6 +575,13 @@ earn credit.
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
 | opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
+| Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |
+
+Antigravity has no "prompt submitted" hook, so Ember reads the latest user
+prompt (`lastUserInput`) on the first model call of a turn. Its hooks live under
+one entry named `ember`; your other hooks are untouched.
 
 Existing settings are kept, a backup is saved, and installing twice changes
 nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as

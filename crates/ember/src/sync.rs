@@ -192,6 +192,17 @@ pub fn revoke_token(cfg: &Config, force: bool) -> Result<(), String> {
     request(cfg, "DELETE", path, &serde_json::Value::Null).map(|_| ())
 }
 
+/// Everything the server holds about this account, as JSON text.
+pub fn export_account(cfg: &Config) -> Result<String, String> {
+    request(cfg, "GET", "/api/me/export", &serde_json::Value::Null)
+}
+
+/// Delete the account on the server. `confirm` must be the exact username.
+pub fn delete_account(cfg: &Config, confirm: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "confirm": confirm });
+    request(cfg, "DELETE", "/api/me", &body).map(|_| ())
+}
+
 /// Whether a `revoke_token` error is the server asking for `force`.
 pub fn needs_force(error: &str) -> bool {
     error.starts_with("server said 409")
@@ -249,6 +260,13 @@ fn request(
         "PUT" => agent
             .put(url)
             .header("Authorization", auth)
+            .send_json(payload),
+        "GET" => agent.get(url).header("Authorization", auth).call(),
+        // A DELETE with a JSON body (account deletion) needs the body forced on.
+        "DELETE" if !payload.is_null() => agent
+            .delete(url)
+            .header("Authorization", auth)
+            .force_send_body()
             .send_json(payload),
         "DELETE" => agent.delete(url).header("Authorization", auth).call(),
         _ => agent
@@ -354,6 +372,70 @@ pub(crate) mod tests {
     fn project_names_are_escaped_for_the_url() {
         assert_eq!(path_escape("my-game_2.0"), "my-game_2.0");
         assert_eq!(path_escape("a b/c?"), "a%20b%2Fc%3F");
+    }
+
+    /// A fake server that records each request (head and body) and answers 200.
+    fn recording_server(reply: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                // Read the head, then as much body as Content-Length promises.
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    got.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&got).to_lowercase();
+                    let Some(head_end) = text.find("\r\n\r\n") else {
+                        if n == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let want = text
+                        .split("content-length: ")
+                        .nth(1)
+                        .and_then(|t| t.split("\r\n").next())
+                        .and_then(|t| t.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if n == 0 || got.len() >= head_end + 4 + want {
+                        break;
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+                let out = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = s.write_all(out.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[test]
+    fn export_and_delete_send_the_right_requests() {
+        let (server, rx) = recording_server(r#"{"account":{"username":"luke"}}"#);
+        let cfg = Config {
+            server,
+            token: "tok".into(),
+        };
+        let text = export_account(&cfg).unwrap();
+        assert!(text.contains("luke"));
+        let req = rx.recv().unwrap();
+        assert!(req.starts_with("GET /api/me/export "), "{req}");
+        assert!(req.to_lowercase().contains("authorization: bearer tok"));
+
+        delete_account(&cfg, "luke").unwrap();
+        let req = rx.recv().unwrap();
+        assert!(req.starts_with("DELETE /api/me "), "{req}");
+        let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["confirm"], "luke");
     }
 
     #[test]

@@ -364,6 +364,11 @@ pub fn installed_tools(home: &Path) -> Vec<&'static str> {
         ("cursor", home.join(".cursor").join("hooks.json")),
         ("copilot", copilot.join("hooks").join("ember.json")),
         ("gemini", home.join(".gemini").join("settings.json")),
+        ("qwen", home.join(".qwen").join("settings.json")),
+        (
+            "antigravity",
+            home.join(".gemini").join("config").join("hooks.json"),
+        ),
     ];
     files
         .into_iter()

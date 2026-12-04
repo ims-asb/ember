@@ -17,22 +17,32 @@
 
 mod api;
 mod auth;
+mod blocks;
 mod db;
 mod heartbeats;
 mod keys;
+mod leaderboard;
 mod limit;
 mod live;
 mod program;
+mod program_ui;
+mod programs;
 mod seal;
+mod users;
 
-/// `ember-server keys ...` is an admin command: run it and exit, no server.
-fn run_keys_command(path: &str, args: &[String]) -> ! {
+/// `ember-server keys ...` and `users ...` are admin commands: run one and
+/// exit, no server.
+fn run_admin_command(
+    path: &str,
+    run: fn(&rusqlite::Connection, &[String], i64) -> Result<String, String>,
+    args: &[String],
+) -> ! {
     let conn = db::open(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    match keys::run(&conn, args, now) {
+    match run(&conn, args, now) {
         Ok(text) => {
             println!("{text}");
             std::process::exit(0)
@@ -47,12 +57,14 @@ fn run_keys_command(path: &str, args: &[String]) -> ! {
 
 const USAGE: &str = "usage:
   ember-server                      run the server (settings come from EMBER_* environment variables)
-  ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)";
+  ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
+  ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
+  ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)";
 
-/// The server takes no flags: anything but `keys ...` is a mistake.
+/// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys") => Ok(()),
+        None | Some("keys" | "users" | "programs") => Ok(()),
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -67,8 +79,11 @@ async fn main() {
         eprintln!("{msg}");
         std::process::exit(2);
     }
-    if args.first().map(String::as_str) == Some("keys") {
-        run_keys_command(&path, &args[1..]);
+    match args.first().map(String::as_str) {
+        Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
+        Some("users") => run_admin_command(&path, users::run, &args[1..]),
+        Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
+        _ => {}
     }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let open_signup = std::env::var("EMBER_OPEN_SIGNUP").as_deref() == Ok("1");
@@ -130,6 +145,8 @@ mod tests {
     fn the_server_rejects_flags_and_stray_arguments() {
         assert!(check_args(&args(&[])).is_ok());
         assert!(check_args(&args(&["keys", "list"])).is_ok());
+        assert!(check_args(&args(&["users", "log"])).is_ok());
+        assert!(check_args(&args(&["programs", "list"])).is_ok());
         let err = check_args(&args(&["--port", "9000"])).unwrap_err();
         assert!(
             err.contains("unexpected argument `--port`") && err.contains("usage"),

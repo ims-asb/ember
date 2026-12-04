@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 ember-core = { path = "../ember-core" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 getrandom = "0.4.3"

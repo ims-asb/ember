@@ -123,25 +123,17 @@ pub fn credit_with_tools(
     events: &[Event],
     rules: Rules,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
-    let d = credit_detail(events, rules);
-    (d.totals, d.by_tool)
+    credit_spans(events, rules, &mut Vec::new())
 }
 
-/// Everything the credit rules work out.
-pub struct Detail {
-    pub totals: BTreeMap<String, ProjectTotals>,
-    /// Credited seconds per tool, over every project.
-    pub by_tool: BTreeMap<String, i64>,
-    /// The wall-clock time each project's credit covers, as `(start, end)`
-    /// pairs (not merged). Each credited gap ends at the event that earned it,
-    /// so the lengths add up to the project's `credited`.
-    pub intervals: BTreeMap<String, Vec<(i64, i64)>>,
-}
-
-/// Like [`credit_with_tools`], and also says which stretches of the clock the
-/// credit covers, so the same real time can be counted once across receipts.
-pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
-    let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+/// [`credit_with_tools`] that also pushes every stretch of time it counted
+/// (or saw the agent run alone) into `spans`, for `blocks`.
+pub(crate) fn credit_spans(
+    events: &[Event],
+    rules: Rules,
+    spans: &mut Vec<crate::blocks::Span>,
+) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    use crate::blocks::{BlockKind, Span};
     let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.ts);
@@ -163,6 +155,15 @@ pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
                     total.agent_alone = total
                         .agent_alone
                         .saturating_add(e.ts.saturating_sub(from).max(0));
+                    if e.ts > from {
+                        spans.push(Span {
+                            start: from,
+                            end: e.ts,
+                            project: e.project.clone(),
+                            tool: e.tool.clone(),
+                            kind: BlockKind::Agent,
+                        });
+                    }
                 }
                 state.last_stop = Some(e.ts);
                 continue;
@@ -258,12 +259,19 @@ pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
 
         total.credited = total.credited.saturating_add(earned);
         if earned > 0 {
-            intervals
-                .entry(e.project.clone())
-                .or_default()
-                .push((e.ts.saturating_sub(earned), e.ts));
             let tool = by_tool.entry(e.tool.clone()).or_default();
             *tool = tool.saturating_add(earned);
+            spans.push(Span {
+                start: e.ts.saturating_sub(earned),
+                end: e.ts,
+                project: e.project.clone(),
+                tool: e.tool.clone(),
+                kind: if inferred {
+                    BlockKind::Inferred
+                } else {
+                    BlockKind::Human
+                },
+            });
         }
         if inferred {
             total.inferred = total.inferred.saturating_add(earned);
@@ -274,6 +282,35 @@ pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
     }
 
     totals.retain(|_, t| *t != ProjectTotals::default());
+    (totals, by_tool)
+}
+
+/// Everything the credit rules work out.
+pub struct Detail {
+    pub totals: BTreeMap<String, ProjectTotals>,
+    /// Credited seconds per tool, over every project.
+    pub by_tool: BTreeMap<String, i64>,
+    /// The wall-clock time each project's credit covers, as `(start, end)`
+    /// pairs (not merged). Each credited gap ends at the event that earned it,
+    /// so the lengths add up to the project's `credited`.
+    pub intervals: BTreeMap<String, Vec<(i64, i64)>>,
+}
+
+/// Like [`credit_with_tools`], and also says which stretches of the clock the
+/// credit covers, so the same real time can be counted once across receipts.
+/// These are the credited (not agent-alone) spans that `blocks` also uses.
+pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
+    let mut spans = Vec::new();
+    let (totals, by_tool) = credit_spans(events, rules, &mut spans);
+    let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+    for sp in spans {
+        if !matches!(sp.kind, crate::blocks::BlockKind::Agent) {
+            intervals
+                .entry(sp.project)
+                .or_default()
+                .push((sp.start, sp.end));
+        }
+    }
     Detail {
         totals,
         by_tool,

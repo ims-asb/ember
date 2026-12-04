@@ -45,13 +45,23 @@ impl DiffStat {
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
+    "browser",
     "claude-code",
+    "cline",
     "codex",
     "copilot",
     "cursor",
     "gemini",
     "git",
+    "kilo-code",
     "opencode",
+    "roo-code",
+    "qwen",
+    "amp",
+    "antigravity",
+    "pi",
+    "hermes",
+    "freebuff",
     "vscode",
     "cli",
 ];
@@ -339,13 +349,23 @@ mod tests {
     #[test]
     fn only_tools_ember_writes_are_known() {
         let all = [
+            "browser",
             "claude-code",
+            "cline",
             "codex",
             "copilot",
             "cursor",
             "gemini",
             "git",
+            "kilo-code",
             "opencode",
+            "roo-code",
+            "qwen",
+            "amp",
+            "antigravity",
+            "pi",
+            "hermes",
+            "freebuff",
             "vscode",
             "cli",
         ];

@@ -225,6 +225,9 @@ fn hook_checks(env: &Env) -> Vec<Check> {
         ("copilot", "Copilot"),
         ("gemini", "Gemini CLI"),
         ("opencode", "opencode"),
+        ("qwen", "Qwen Code"),
+        ("amp", "Amp"),
+        ("antigravity", "Antigravity"),
     ];
     let mut out = Vec::new();
     for (tool, name) in tools {
@@ -234,7 +237,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             &format!("ember setup {tool} --write"),
             &path,
             |text| match tool {
-                "opencode" => setup::opencode_state(text, &env.exe),
+                "opencode" | "amp" => setup::opencode_state(text, &env.exe),
                 _ => setup::json_hook_state(text, tool, &env.exe),
             },
         ));
@@ -256,6 +259,15 @@ fn hook_file(env: &Env, tool: &str) -> PathBuf {
         .join("hooks")
         .join("ember.json"),
         "gemini" => h.join(".gemini").join("settings.json"),
+        "qwen" => h.join(".qwen").join("settings.json"),
+        "antigravity" => h.join(".gemini").join("config").join("hooks.json"),
+        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            Some(x) => PathBuf::from(x),
+            None => h.join(".config"),
+        }
+        .join("amp")
+        .join("plugins")
+        .join("ember.js"),
         _ => h
             .join(".config")
             .join("opencode")
@@ -328,7 +340,7 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
         Check::bad(
             label,
             "no tool is hooked up yet, so nothing is being logged",
-            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode), \
+            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity), \
              or just use Codex",
         )
         .essential()
@@ -339,21 +351,20 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
 
 fn ledger_check(dir: &Path) -> Check {
     let label = "Log";
-    let text = match std::fs::read_to_string(dir.join("ledger.jsonl")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Check::skip(label, "empty so far (nothing has been logged yet)")
+    let path = dir.join("ledger.jsonl");
+    if let Err(e) = std::fs::metadata(&path) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Check::skip(label, "empty so far (nothing has been logged yet)");
         }
-        Err(e) => {
-            return Check::bad(
-                label,
-                format!("can't read it ({e})"),
-                "check the folder's permissions",
-            )
-            .essential()
-        }
-    };
-    match ember_core::ledger::verify(&text) {
+        return Check::bad(
+            label,
+            format!("can't read it ({e})"),
+            "check the folder's permissions",
+        )
+        .essential();
+    }
+    // Read as a stream, so a big log doesn't have to fit in memory as text.
+    match crate::store::load_path(&path) {
         Ok(entries) => Check::ok(label, format!("{} entries, chain intact", entries.len())),
         Err(e) => Check::bad(
             label,
