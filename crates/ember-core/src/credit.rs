@@ -119,11 +119,9 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
                 total.generic_prompts += 1;
                 earned = earned.min(rules.generic_cap); // Rule 5
             }
-            // A new prompt while the agent still runs ends that run's agent-alone time.
-            if let Some(start) = state.agent_started.take() {
-                let from = start.max(state.last_human.unwrap_or(start));
-                total.agent_alone += (e.ts - from - earned).max(0);
-            }
+            // A new prompt while the agent still "runs" means its stop was never seen
+            // (for example you interrupted it). We don't know how long it really ran,
+            // so that run adds no agent-alone time rather than a guess.
             state.agent_started = Some(e.ts);
         }
 
@@ -277,6 +275,14 @@ mod tests {
         let forward = run(events.clone());
         events.reverse();
         assert_eq!(run(events), forward);
+    }
+
+    #[test]
+    fn an_interrupted_run_adds_no_made_up_agent_time() {
+        // Prompt, no Stop ever arrives, next prompt an hour later.
+        let t = run(vec![prompt(0, "a"), prompt(3600, "a"), stop(3700, "a")]);
+        assert_eq!(t["a"].agent_alone, 100);
+        assert_eq!(t["a"].credited, 0);
     }
 
     #[test]
