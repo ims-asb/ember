@@ -947,6 +947,8 @@ mod tests {
                     verified_secs: verified,
                     first_ts: WED - 3_600,
                     last_ts: WED,
+                    intervals: None,
+                    verified_intervals: None,
                 },
                 WED,
             )

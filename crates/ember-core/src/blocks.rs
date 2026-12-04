@@ -161,6 +161,7 @@ mod tests {
             chars: 40,
             words: 8,
             generic: false,
+            sim: None,
         };
         ev(ts, project, "claude-code", EventKind::Prompt(stats))
     }

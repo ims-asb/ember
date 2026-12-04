@@ -247,7 +247,7 @@ fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
             if !refused {
                 let text = typed(s(m, "content").unwrap_or(""));
                 // Only counts are kept; the text itself is dropped here.
-                prompts.push((at, PromptStats::from_text(&text)));
+                prompts.push((at, crate::store::prompt_stats(&text)));
                 fresh = Some(at);
             }
         } else if let Some(shell) = shell_at(m) {

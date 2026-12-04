@@ -10,6 +10,7 @@ pub mod blocks;
 pub mod credit;
 pub mod day;
 pub mod event;
+pub mod intervals;
 pub mod ledger;
 pub mod link;
 pub mod receipt;
