@@ -139,6 +139,7 @@ fn ev(ts: i64, project: &str) -> Event {
         project: project.into(),
         tool: "claude-code".into(),
         kind: EventKind::HumanEdit,
+        diff: None,
     }
 }
 fn chain(events: Vec<Event>) -> Vec<Entry> {
