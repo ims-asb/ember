@@ -13,7 +13,8 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 ureq = { version = "3.5.2", features = ["json"] }
 
 [dev-dependencies]

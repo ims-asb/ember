@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Small helpers for URLs: percent-encoding and GitHub repo links. Shared by
 //! the server (which checks links) and the CLI (which builds them).
 

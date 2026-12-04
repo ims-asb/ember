@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! The auto-journal: a devlog draft written from what Ember already knows.
 //!
 //! The draft is built only from local data (credited time, prompt counts and your
