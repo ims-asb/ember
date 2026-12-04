@@ -479,6 +479,16 @@ pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<
     Ok(())
 }
 
+/// Whether the account is linked to a Hack Club identity, so signing in again
+/// can always give it a new token.
+pub fn has_hc(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT hc_id IS NOT NULL FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
 /// Make a user's token stop working, with nothing to replace it. The stored
 /// value isn't a hash, so no token can ever match it.
 pub fn revoke_token(conn: &Connection, user: i64) -> rusqlite::Result<()> {

@@ -38,8 +38,9 @@ Signing in again retires the old token.
 
 `POST /api/token/rotate` (bearer) returns `{"token": "..."}`, a new token, and the
 one used for the request stops working at once. `DELETE /api/token` (bearer) turns
-the token off with nothing to replace it; Hack Club sign-in makes a new one, but an
-account made with plain sign-up can't sign back in. Either way only hashes are
+the token off with nothing to replace it. Hack Club sign-in makes a new one, but an
+account made with plain sign-up can't sign back in, so for those accounts the server
+answers `409` with an explanation unless the request has `?force=1`. Either way only hashes are
 stored, and a bad or old token gets `401`. The CLI wraps these as
 `ember token rotate` and `ember logout`.
 

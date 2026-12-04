@@ -72,7 +72,7 @@ Other commands:
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
 | `ember receipt` | builds proof for submitted hours (`--submit` shows what will be public and asks first) |
 | `ember token rotate` | get a new token; the old one stops working |
-| `ember logout` | revoke your token on the server and forget it here |
+| `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
 
 ## Docs
 

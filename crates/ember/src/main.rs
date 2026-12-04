@@ -27,7 +27,8 @@
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
 //!   ember token rotate            get a new token (the old one stops working)
-//!   ember logout                  revoke the token on the server and forget it here
+//!   ember logout [--revoke [--yes]]
+//!                                 forget the token here; --revoke also turns it off on the server
 
 mod codex;
 mod commits;
@@ -58,7 +59,7 @@ const USAGE: &str = "usage:
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
   ember token rotate
-  ember logout
+  ember logout [--revoke [--yes]]
   ember import";
 
 fn main() -> ExitCode {
@@ -83,7 +84,7 @@ fn main() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
-        ["logout"] => result(logout()),
+        ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
@@ -710,19 +711,78 @@ fn rotate_cmd() -> Result<(), String> {
     Ok(())
 }
 
-/// `ember logout`: revoke the token on the server, then forget it here. If
-/// the server can't be reached, it is still forgotten here.
-fn logout() -> Result<(), String> {
+/// `ember logout`: forget the token on this computer. It never revokes by
+/// itself, so it can't lock you out by accident. `--revoke` also turns the
+/// token off on the server.
+fn logout(rest: &[&str]) -> Result<(), String> {
     let Ok(cfg) = sync::load_config() else {
         println!("Not logged in.");
         return Ok(());
     };
-    let revoked = sync::revoke_token(&cfg);
-    sync::remove_config()?;
-    println!("{}", logout_message(&revoked, &cfg.server));
-    Ok(())
+    if !rest.contains(&"--revoke") {
+        sync::remove_config()?;
+        println!("{LOGOUT_LOCAL}");
+        return Ok(());
+    }
+    let yes = rest.contains(&"--yes");
+    match revoke_on_server(&cfg, yes, std::io::stdin().is_terminal()) {
+        // The person said no: change nothing, keep the token here.
+        Revoke::Refused(msg) => Err(msg),
+        Revoke::Done(result) => {
+            sync::remove_config()?;
+            println!("{}", logout_message(&result, &cfg.server));
+            Ok(())
+        }
+    }
 }
 
+const LOGOUT_LOCAL: &str = "Logged out here. Your token still works on the server (anyone who has it can use it).\n\
+     To turn it off, run `ember logout --revoke` while you are logged in, or sign in again for a new one.";
+
+enum Revoke {
+    /// The attempt is over (it worked, or the server couldn't be asked).
+    Done(Result<(), String>),
+    /// Nothing was changed because the person said no or couldn't be asked.
+    Refused(String),
+}
+
+/// Revoke on the server. An account with no Hack Club sign-in gets a warning
+/// first and needs a typed "yes" (or `--yes`), because it can't sign back in.
+fn revoke_on_server(cfg: &sync::Config, yes: bool, stdin_is_terminal: bool) -> Revoke {
+    match sync::revoke_token(cfg, false) {
+        Err(e) if sync::needs_force(&e) => {
+            eprintln!(
+                "Warning: this account has no Hack Club sign-in, so revoking locks you out for good."
+            );
+            if !yes && !stdin_is_terminal {
+                return Revoke::Refused(
+                    "not revoking: there is no terminal to ask you, and --yes was not given."
+                        .into(),
+                );
+            }
+            if !yes && !typed_yes() {
+                return Revoke::Refused("cancelled: the token was not revoked.".into());
+            }
+            Revoke::Done(sync::revoke_token(cfg, true))
+        }
+        other => Revoke::Done(other),
+    }
+}
+
+/// Ask for a typed "yes". Only the whole word counts (not "y").
+fn typed_yes() -> bool {
+    use std::io::{BufRead, Write};
+    eprint!("Type yes to revoke it anyway: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).is_ok() && is_typed_yes(&answer)
+}
+
+fn is_typed_yes(answer: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case("yes")
+}
+
+/// What `ember logout --revoke` reports once the server has been asked.
 fn logout_message(revoked: &Result<(), String>, server: &str) -> String {
     match revoked {
         Ok(()) => "Logged out. The token was revoked on the server and removed from this computer."
@@ -909,6 +969,52 @@ mod tests {
         assert!(check_can_confirm(true, true).is_ok());
         let e = check_can_confirm(false, false).unwrap_err();
         assert!(e.contains("--yes") && e.contains("no terminal"), "{e}");
+    }
+
+    #[test]
+    fn revoking_a_non_hack_club_account_needs_a_yes() {
+        use sync::tests::{cfg, fake_server_seq};
+        let conflict = ("409 Conflict", "no Hack Club sign-in");
+        // No terminal and no --yes: refused, and the server is asked only once.
+        let (url, seen) = fake_server_seq(vec![conflict]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), false, false),
+            Revoke::Refused(m) if m.contains("--yes")
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+        // --yes: asks again with force and goes through.
+        let (url, seen) = fake_server_seq(vec![conflict, ("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), true, false),
+            Revoke::Done(Ok(()))
+        ));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("DELETE /api/token "));
+        assert!(seen[1].starts_with("DELETE /api/token?force=1 "));
+    }
+
+    #[test]
+    fn revoking_a_hack_club_account_needs_no_question() {
+        let (url, seen) = sync::tests::fake_server_seq(vec![("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&sync::tests::cfg(&url), false, false),
+            Revoke::Done(Ok(()))
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unreachable_server_still_logs_you_out_locally() {
+        let r = revoke_on_server(&sync::tests::cfg("http://127.0.0.1:1"), false, false);
+        assert!(matches!(r, Revoke::Done(Err(_))));
+    }
+
+    #[test]
+    fn only_the_whole_word_yes_revokes() {
+        assert!(is_typed_yes("yes\n") && is_typed_yes(" YES "));
+        for no in ["", "y", "no", "yes please", "yep"] {
+            assert!(!is_typed_yes(no), "{no:?}");
+        }
     }
 
     #[test]

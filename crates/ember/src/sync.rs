@@ -126,9 +126,21 @@ pub fn rotate_token(cfg: &Config) -> Result<String, String> {
         .ok_or_else(|| "the server sent no new token".to_string())
 }
 
-/// Ask the server to turn this token off for good.
-pub fn revoke_token(cfg: &Config) -> Result<(), String> {
-    request(cfg, "DELETE", "/api/token", &serde_json::Value::Null).map(|_| ())
+/// Ask the server to turn this token off for good. Accounts without a Hack
+/// Club sign-in are refused (409, see [`needs_force`]) unless `force` is set,
+/// because revoking would lock them out.
+pub fn revoke_token(cfg: &Config, force: bool) -> Result<(), String> {
+    let path = if force {
+        "/api/token?force=1"
+    } else {
+        "/api/token"
+    };
+    request(cfg, "DELETE", path, &serde_json::Value::Null).map(|_| ())
+}
+
+/// Whether a `revoke_token` error is the server asking for `force`.
+pub fn needs_force(error: &str) -> bool {
+    error.starts_with("server said 409")
 }
 
 /// Forget the saved login. Returns false if there was none.
@@ -256,7 +268,7 @@ pub fn maybe_auto_sync() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn seal(entries: i64) -> Seal {
@@ -316,30 +328,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A one-request server. Returns its address and a handle that gives back
-    /// the request line and headers it received.
-    fn fake_server(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, std::thread::JoinHandle<String>) {
+    /// A server that answers the given (status, body) pairs, one request each,
+    /// then stops. The handle gives back the request texts it received.
+    pub(crate) fn fake_server_seq(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = conn.read(&mut buf).unwrap();
-            let reply = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            conn.write_all(reply.as_bytes()).unwrap();
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            let mut seen = Vec::new();
+            for (status, body) in replies {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = conn.read(&mut buf).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                conn.write_all(reply.as_bytes()).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            seen
         });
         (url, handle)
     }
 
-    fn cfg(server: &str) -> Config {
+    /// One reply. The handle gives back the request it received.
+    fn fake_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let (url, handle) = fake_server_seq(vec![(status, body)]);
+        let first = std::thread::spawn(move || handle.join().unwrap().remove(0));
+        (url, first)
+    }
+
+    pub(crate) fn cfg(server: &str) -> Config {
         Config {
             server: server.into(),
             token: "oldtoken".into(),
@@ -368,18 +393,33 @@ mod tests {
     #[test]
     fn revoking_sends_a_delete_with_the_token() {
         let (url, seen) = fake_server("200 OK", r#"{"revoked":true}"#);
-        revoke_token(&cfg(&url)).unwrap();
+        revoke_token(&cfg(&url), false).unwrap();
         let req = seen.join().unwrap();
         assert!(req.starts_with("DELETE /api/token "), "{req}");
         assert!(req.contains("Bearer oldtoken"));
+        let (url, seen) = fake_server("200 OK", "{}");
+        revoke_token(&cfg(&url), true).unwrap();
+        assert!(seen
+            .join()
+            .unwrap()
+            .starts_with("DELETE /api/token?force=1 "));
         let (url, _) = fake_server("401 Unauthorized", "unknown token");
-        assert_eq!(revoke_token(&cfg(&url)).unwrap_err(), REVOKED_HINT);
+        assert_eq!(revoke_token(&cfg(&url), false).unwrap_err(), REVOKED_HINT);
+    }
+
+    #[test]
+    fn a_409_means_the_server_wants_force() {
+        let (url, _) = fake_server("409 Conflict", "no Hack Club sign-in");
+        let e = revoke_token(&cfg(&url), false).unwrap_err();
+        assert!(needs_force(&e), "{e}");
+        assert!(!needs_force(REVOKED_HINT));
+        assert!(!needs_force("could not reach http://x: down"));
     }
 
     #[test]
     fn an_unreachable_server_is_an_error_not_a_hang() {
         // Port 1 on localhost refuses connections.
-        let err = revoke_token(&cfg("http://127.0.0.1:1")).unwrap_err();
+        let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
         assert!(err.contains("could not reach"), "{err}");
     }
 

@@ -299,10 +299,29 @@ async fn rotate_token(State(s): State<AppState>, headers: HeaderMap) -> ApiResul
         .into_response())
 }
 
-/// Turn the token off. Signing in with Hack Club makes a new one.
-async fn revoke_token(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+#[derive(Deserialize)]
+struct RevokeQuery {
+    force: Option<String>,
+}
+
+/// Turn the token off. Signing in with Hack Club makes a new one, so an
+/// account without a Hack Club identity is only revoked with `?force=1`:
+/// otherwise it would be locked out for good.
+async fn revoke_token(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RevokeQuery>,
+) -> ApiResult {
     let user = bearer_user(&s, &headers)?;
-    db::revoke_token(&db::lock(&s.conn), user).map_err(internal)?;
+    let conn = db::lock(&s.conn);
+    if !db::has_hc(&conn, user).map_err(internal)? && q.force.as_deref() != Some("1") {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "this account has no Hack Club sign-in, so revoking its token locks you out for good. \
+             Add ?force=1 to do it anyway, or rotate the token instead.",
+        ));
+    }
+    db::revoke_token(&conn, user).map_err(internal)?;
     Ok(Json(json!({ "revoked": true })).into_response())
 }
 
@@ -3237,7 +3256,14 @@ mod tests {
     async fn revoking_a_token_ends_it_for_good() {
         let app = app();
         let token = signup_token(&app, "luke").await;
-        let (code, _) = call(&app, "DELETE", "/api/token", Some(&token), json!(null)).await;
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=1",
+            Some(&token),
+            json!(null),
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
         for (method, uri) in [("DELETE", "/api/token"), ("POST", "/api/token/rotate")] {
             let (code, _) = call(&app, method, uri, Some(&token), json!(null)).await;
@@ -3275,12 +3301,50 @@ mod tests {
             .unwrap();
         assert_eq!(stored, db::hash_token(&new));
         assert_ne!(stored, new);
-        let (code, _) = call(&app, "DELETE", "/api/token", Some(&new), json!(null)).await;
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=1",
+            Some(&new),
+            json!(null),
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
         let stored: String = db::lock(&conn)
             .query_row("SELECT token_hash FROM users", [], |r| r.get(0))
             .unwrap();
         assert!(stored.starts_with("revoked:"));
+    }
+
+    #[tokio::test]
+    async fn revoking_needs_force_unless_hack_club_can_sign_you_back_in() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let plain = signup_token(&app, "plain").await;
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+
+        // Plain sign-up account: refused with a clear 409, token still works.
+        let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(body.contains("locks you out for good") && body.contains("force=1"));
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/token?force=0",
+            Some(&plain),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        let (code, _) = call(&app, "POST", "/api/token/rotate", Some(&plain), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "rotate is always allowed");
+
+        // Hack Club account: revoked without force.
+        let (code, _) = call(&app, "DELETE", "/api/token", Some("hc-token"), json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _) = call(&app, "DELETE", "/api/token", Some("hc-token"), json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
     }
 
     #[test]

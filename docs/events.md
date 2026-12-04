@@ -266,12 +266,16 @@ Tokens are stored on the server only as SHA-256 hashes.
   token. The one used for the request stops working at once.
 - `DELETE /api/token` (bearer token) turns the token off with nothing to
   replace it. Hack Club sign-in makes a new one; accounts made with plain
-  sign-up can't sign back in.
+  sign-up can't sign back in, so they get `409` and a clear message unless the
+  request has `?force=1`.
 
 Both count against the sign-in rate limit (10 a minute per address), and a bad
 or old token gets `401`. `ember token rotate` saves the new token to the config;
-`ember logout` revokes it, then removes it locally, even if the server can't be
-reached (it says so). Anything using the old token sees the usual "Your token
+`ember logout` only removes the token from this computer (it says the token
+still works on the server). `ember logout --revoke` also revokes it on the
+server; for an account with no Hack Club sign-in it warns that this locks you
+out for good and needs a typed `yes` (or `--yes`). If the server can't be
+reached, `--revoke` still removes the token locally and says so. Anything using the old token sees the usual "Your token
 was replaced or revoked" hint.
 
 ## Codex
