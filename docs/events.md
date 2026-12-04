@@ -27,6 +27,16 @@ never part of an event.
 | `commit` | You made a git commit | | Yes |
 
 `generic` is true for low-effort prompts such as "continue" or "fix it".
+If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
+`words` is counted as `chars / 5`.
+
+A commit made by a git hook is not logged when it is empty (no change from its
+parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
+Copilot, Cursor, Codex, Devin, Gemini and similar), it is logged as `agent_tool`.
+
+The log is trusted by the machine's owner: `ember event ...` is a plain command,
+so these checks make cheating harder, not impossible. The server-side checks on
+receipts are what reviewers should rely on.
 
 ## How time is credited
 
@@ -35,10 +45,18 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
 1. Only the gap before a human event can earn credit. A lone event earns nothing.
 2. Two human events in the same project at most 2 minutes apart: the gap counts.
 3. After the agent finishes, acting again within 5 minutes counts as reading,
-   testing and deciding. This time is marked *inferred*.
+   testing and deciding. This time is marked *inferred*. If the next thing you
+   do is only another prompt (no edit, test or commit), the reading time counted
+   scales with that prompt: 1 minute plus 3 seconds per word, up to the full 5
+   minutes. A quick "ok now do X" earns about a minute; a long, considered reply
+   earns more.
 4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
 5. A generic prompt can claim at most 1 minute.
-6. Time is never counted twice across projects.
+6. A prompt sent while the agent is still running, straight after another prompt,
+   can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
+   run keeps full credit.
+7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
+8. Time is never counted twice across projects.
 
 ## The local log
 
@@ -72,22 +90,151 @@ details, no prompt text, no file names.
 `ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
 the unbroken run of ledger entries in the window, plus the git commits made in
 it. Entries for that project are included whole. Every other entry is cut down
-to its `seq`, `prev`, `hash` and `event_sha256`, so the chain still verifies but
-your other projects stay private. (This is why an entry's hash covers the
-event's SHA-256 rather than the event itself.)
+to its `seq`, `prev` and `hash`, so the chain still links up but your other
+projects stay private. (Receipt version 2 no longer includes a digest of the
+hidden event, because a digest of a small, guessable event can be tested
+against guesses.) Events outside the receipt's time window are shown but never
+counted.
 
 `--out FILE` saves it; `--submit` sends it to your server, which:
 
 1. checks the chain,
 2. re-runs the credit rules itself and compares with the claim,
 3. checks the entries against every ledger head you synced earlier (a log
-   rebuilt after the fact won't match), and
-4. lists anything a human reviewer should look at: generic-prompt spam, long
+   rebuilt after the fact won't match),
+4. counts only entries it saw in time (below), and
+5. lists anything a human reviewer should look at: generic-prompt spam, long
    stretches with no commits, the AI running alone far longer than you worked,
    no hand edits at all.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+An entry counts toward verified time only if it was **witnessed**: the first
+sync (or seal) that covered it arrived within 6 hours of the entry's own
+timestamp. Later ones, and entries no sync had covered yet, are listed as
+unwitnessed and left out of the verified total (`ember receipt --submit` syncs
+first so your newest entries are covered). Codex events get their own softer
+wording ("N Codex events were imported more than 6 hours after they
+happened"), because Ember reads Codex's logs after the fact; they are still
+unwitnessed if they were over 6 hours late.
+
+Other checks: timestamps that go backwards by more than 2 minutes as entries go
+up (Codex excepted), before 2020 or in the future; and a receipt whose hours
+overlap an earlier submission for a different project from the same account.
+Receipts older than version 2 are refused.
+
+## Server seals
+
+Each time the server accepts a sync it returns a seal: an HMAC-SHA256 over
+`user id | ledger_entries | ledger_head | server_time`, keyed by a secret that
+only the server knows (`EMBER_SEAL_KEY`; if unset, a random key is made on first
+start and kept in the database). `ember sync` appends each seal to
+`seals.jsonl` in the data folder, and `ember receipt` includes the seals that
+fall inside the receipt's run of entries. The server checks each seal's HMAC
+and shows the number of sealed checkpoints on `/s/<id>`; a seal that fails
+raises a flag.
+
+A seal proves the server saw this exact log state at this time, so a log can't
+be rebuilt or backdated around it. It can't stop someone from faking activity
+live on their own machine: a fake event written now looks the same as a real
+one. Old receipts without seals still work.
+
+## For YSWS programs: reading hours
+
+Programs that read hours from [Hackatime](https://github.com/hackclub/hackatime)
+can read Ember hours with the same field names. Every number is **human-credited
+time** (`credited_secs`). The AI's time alone is never counted as work.
+`verified_secs` is an extra field: time backed by clean receipts, counting only
+receipts whose whole window falls inside the date range.
+
+Ember keeps time per UTC day, so ranges are whole days, both ends included.
+`start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
+UTC day is used). With no start the range reaches back 10 years; with no end it
+stops today.
+
+**Public, no key** (public profiles are already public; Hackatime's stats
+lookups are public too). Usernames are case-insensitive. Errors are
+`{"error": "..."}`.
+
+| Route | Like Hackatime's |
+|---|---|
+| `GET /api/v1/users/{username}/stats` | `Api::V1::StatsController#user_stats` |
+| `GET /api/v1/users/{username}/projects` | `#user_projects` |
+| `GET /api/v1/users/{username}/projects/details?projects=a,b` | `#user_projects_details` |
+| `GET /api/v1/users/{username}/project/{name}` | `#user_project` |
+| `GET /api/summary?user=NAME&interval=last_7_days` | `Api::SummaryController#index` (WakaTime style) |
+
+The stats route takes `start_date`, `end_date`, `features=projects`,
+`filter_by_project=a,b`, `limit` and `total_seconds=true`:
+
+```
+GET /api/v1/users/luke/stats?features=projects&filter_by_project=my-game&start_date=2026-12-01
+```
+```json
+{"data": {"username": "luke", "user_id": "1", "status": "ok",
+  "start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+  "range": "custom", "human_readable_range": "Custom",
+  "total_seconds": 5400, "daily_average": 1350.0,
+  "human_readable_total": "1h 30m", "human_readable_daily_average": "22m 30s",
+  "streak": 2, "verified_secs": 3000, "unique_total_seconds": 5400,
+  "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
+                "hours": 1, "minutes": 30, "percent": 100.0, "digital": "1:30"}]}}
+```
+
+**Needs a program key** (`Authorization: Bearer <key>`; a user's own token does
+not work here). These read many users at once:
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username` |
+| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call, each with `total_seconds`, `verified_secs` and a project list. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back in `not_found` |
+
+```
+GET /api/v1/programs/users/stats?usernames=luke,ada,ghost&start_date=2026-12-01
+Authorization: Bearer ember_pk_...
+```
+```json
+{"start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+ "users": [{"username": "luke", "total_seconds": 6000, "verified_secs": 3000,
+            "projects": [{"name": "my-game", "total_seconds": 5400},
+                         {"name": "site", "total_seconds": 600}]},
+           {"username": "ada", "total_seconds": 900, "verified_secs": 0,
+            "projects": [{"name": "lab", "total_seconds": 900}]}],
+ "not_found": ["ghost"]}
+```
+
+Whoever runs the server makes keys on the server's machine:
+
+```
+ember-server keys create <program-name>   # prints the key once; only its sha256 is stored
+ember-server keys list
+ember-server keys revoke <program-name>   # the key stops working at once
+```
+
+Limits: 240 requests a minute per address, and 120 a minute per program key.
+Over that, you get `429` with a `Retry-After` header.
+
+**Switching Hackatime-reading code.** Change the host to your Ember server and
+the user lookup to Ember usernames. `data.total_seconds`, `data.projects[].name`,
+`data.projects[].total_seconds` and `GET /api/summary` read the same. Then,
+if you check hours for a whole cohort, call the bulk route instead of one
+request per person. What Ember can't fill in:
+
+- `languages`, `editors`, `operating_systems`, `machines`, `categories`,
+  `branches`, `entities`, `labels`: Ember never sees these. `features=languages`
+  gives `[]`, and the summary route gives empty objects.
+- `user_email` and `lookup_email`, `lookup_slack_uid`: Ember stores no email.
+- `trust_factor`: Ember has no trust levels; use `verified_secs` instead.
+- `users/current` and `users/my`: Ember has no per-request user login on these
+  routes. Name the user.
+- Times inside a day: ranges are whole UTC days.
+- `GET /api/v1/users/{u}/heartbeats/spans` and `/api/hackatime/v1/*`
+  (WakaTime plugin endpoints): Ember doesn't keep heartbeats.
+
+Field names were copied from Hackatime's `app/controllers/api/v1/stats_controller.rb`,
+`app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb`
+(`build_summary`, `generate_summary_chunk`) and `config/routes.rb`.
 
 ## Signing in
 
@@ -114,5 +261,85 @@ counted as a prompt, and `codex exec` runs are skipped because a script, not you
 started them. Where each file was read up to is kept in `~/.ember/codex.json`, so
 nothing is logged twice.
 
+Imported lines are ignored if their time is more than 5 minutes in the future or
+more than 30 days old, and symlinks in the sessions folder are not followed.
+
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
+
+## Copilot, Gemini CLI and opencode
+
+`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+send the same three things as the Claude Code hooks: a prompt (as counts only),
+a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
+earn credit.
+
+| Tool | Where it installs | Prompt | Turn finished | Tool use |
+| --- | --- | --- | --- | --- |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
+| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+
+Existing settings are kept, a backup is saved, and installing twice changes
+nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
+"no opinion", so a hook can never block a prompt. The opencode plugin is a
+small JavaScript file you can read; it runs `ember hook opencode` and ignores
+any error. It will not overwrite an `ember.js` plugin that is not Ember's.
+
+## Editor time (WakaTime plugins)
+
+Work you type by hand in an editor leaves no trace in an agent's hooks. If your
+editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
+and that time is counted too. In `~/.wakatime.cfg` (on Windows,
+`%USERPROFILE%\.wakatime.cfg`) set:
+
+```ini
+[settings]
+api_url = https://YOUR-SERVER/api/hackatime/v1
+api_key = YOUR-EMBER-TOKEN
+```
+
+`api_key` is the same token `ember login` uses. The plugin sends it as
+`Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
+are accepted, with `/users/current/heartbeats` for one heartbeat and
+`/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
+catches up after being offline):
+
+- `/api/hackatime/v1/users/current/heartbeats[.bulk]`
+- `/api/v1/users/current/heartbeats[.bulk]`, so `api_url = https://YOUR-SERVER/api`
+  works as well.
+
+The answers follow Hackatime, which follows WakaTime: `202` for one heartbeat,
+`201` with a `[body, status]` pair for each heartbeat in a bulk request, `400`
+for bad data (the plugin drops it instead of retrying) and `401` for a wrong key.
+
+### What is stored
+
+Only four things per heartbeat: the time, the project name, the category and
+whether it was a save (`is_write`). The file path or URL (`entity`), the line
+number and the branch are read from the request and thrown away. They are never
+written to the database, a log or a response. Editor name, machine name, language
+and AI fields are not stored either.
+
+### How it turns into time
+
+- A heartbeat is worth the time until your next one, but at most 2 minutes
+  (the same timeout Hackatime uses). After a longer break, the last heartbeat
+  before it is worth 2 minutes. The newest heartbeat is worth nothing until the
+  next one arrives, so a total can grow a little after it was first shown.
+- The time goes to the heartbeat's project and to its UTC day. A day never counts
+  more than 24 hours.
+- The same time and project sent twice (plugins resend after errors) is stored
+  once.
+- Heartbeats in the category `ai coding`, anything else starting with `ai `, any
+  with an `ai_*` field, and browser heartbeats (`browsing`, or type `url` or
+  `domain`) are acknowledged but not stored: they are not hand work.
+- A heartbeat's time must be between one day before the account was made (and
+  no more than 31 days back, like sync) and 5 minutes from now. Others are
+  answered `400`. A bulk request holds at most 1000 heartbeats.
+- Each account may send 120 heartbeat requests a minute. Each address, 600.
+
+On the profile, editor time shows as its own line, "Editor time from WakaTime
+plugins", with its projects. It is never added to the logged time above it: you
+may have been typing while an agent ran, so the two overlap and are kept apart.
+It is also not backed by receipts, so it counts as logged, not verified.
