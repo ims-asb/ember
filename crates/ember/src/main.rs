@@ -11,6 +11,9 @@
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
 //!   ember login --server URL --token TOKEN
 //!   ember sync [--days N]          send daily totals (the export) to the server
+//!                                 (hooks also do this on their own, at most every
+//!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
+//!                                 turns that off)
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
@@ -99,6 +102,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
     };
     if let Some(event) = event {
         store::append(event)?;
+        sync::maybe_auto_sync();
     }
     Ok(())
 }
@@ -172,7 +176,9 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         project,
         tool,
         kind,
-    })
+    })?;
+    sync::maybe_auto_sync();
+    Ok(())
 }
 
 fn report(rest: &[&str]) -> Result<(), String> {
@@ -460,7 +466,9 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
     let payload = export_payload(days_flag(rest, 7)?)?;
     let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
     sync::send(&cfg, &payload)?;
-    println!("Synced {rows} project-days to {}.", cfg.server);
+    if !rest.contains(&"--quiet") {
+        println!("Synced {rows} project-days to {}.", cfg.server);
+    }
     Ok(())
 }
 

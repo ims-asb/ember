@@ -3,10 +3,15 @@
 //! Environment:
 //!   EMBER_DB           SQLite file (default `ember.db`)
 //!   EMBER_ADDR         listen address (default `127.0.0.1:8787`)
-//!   EMBER_OPEN_SIGNUP  set to `1` to allow `POST /api/signup` (for testing until
-//!                      Hack Club sign-in is added)
+//!   EMBER_OPEN_SIGNUP  set to `1` to allow `POST /api/signup` (local testing only)
+//!   EMBER_PUBLIC_URL   this server's public address, e.g. `https://ember.example`
+//!   EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET
+//!                      a Hack Club Auth app (auth.hackclub.com/developer/apps)
+//!                      whose redirect URI is `$EMBER_PUBLIC_URL/auth/callback`.
+//!                      With all three set, people sign in at `/auth/login`.
 
 mod api;
+mod auth;
 mod db;
 
 #[tokio::main]
@@ -16,7 +21,27 @@ async fn main() {
     let open_signup = std::env::var("EMBER_OPEN_SIGNUP").as_deref() == Ok("1");
 
     let conn = db::open(&path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
-    let app = api::router(api::AppState::new(conn, open_signup));
+    let mut state = api::AppState::new(conn, open_signup);
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    match (
+        env("EMBER_PUBLIC_URL"),
+        env("EMBER_HC_CLIENT_ID"),
+        env("EMBER_HC_CLIENT_SECRET"),
+    ) {
+        (Some(url), Some(client_id), Some(client_secret)) => {
+            let redirect_uri = format!("{}/auth/callback", url.trim_end_matches('/'));
+            println!("Hack Club sign-in on; redirect URI {redirect_uri}");
+            let hc = auth::HackClub {
+                client_id,
+                client_secret,
+                redirect_uri,
+                base_url: env("EMBER_HC_BASE_URL").unwrap_or_else(|| auth::BASE_URL.into()),
+            };
+            state = state.with_hackclub(std::sync::Arc::new(hc), &url);
+        }
+        _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
+    }
+    let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|e| panic!("cannot listen on {addr}: {e}"));
