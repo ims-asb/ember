@@ -156,6 +156,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login/device", post(login_device))
         .route("/auth/callback", get(callback))
         .merge(crate::device::routes())
+        .merge(crate::graphics::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
@@ -252,6 +253,10 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         ),
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
+        }
+        // Drawing the card reads a week of blocks, so it is held tighter.
+        p if p.starts_with("/u/") && p.ends_with("/fingerprint.svg") => {
+            ("fingerprint", Rate::per_minute(60), None)
         }
         // Project pages and their JSON are polled every 30 seconds by open tabs.
         p if p.starts_with("/u/") && p[3..].contains('/') => {
@@ -1270,13 +1275,20 @@ async fn profile_html(
     let editor = editor_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
+    let strip = {
+        let conn = db::lock(&s.conn);
+        match db::user_id(&conn, &username).map_err(internal)? {
+            Some(user) => crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+            None => String::new(),
+        }
+    };
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
     let body = format!(
         "<h1>{name}</h1>\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
          <span id=synced>{synced}</span> Updates as they sync.</p>\
          {live}\
-         {chart}\
+         {chart}{strip}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
@@ -1288,6 +1300,7 @@ async fn profile_html(
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        strip = strip,
         live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
         script = crate::live::SCRIPT,
     );
@@ -1295,7 +1308,17 @@ async fn profile_html(
         "/api/users/{}?days={days}",
         ember_core::encode(&username)
     ));
-    Ok(Html(live_page(&format!("{name} on Ember"), &json_url, &body)).into_response())
+    let page = live_page(&format!("{name} on Ember"), &json_url, &body);
+    // Link previews show the fingerprint card.
+    let page = page.replacen(
+        "<title>",
+        &format!(
+            "{}<title>",
+            crate::graphics::og_tags(&s.public_url, &username)
+        ),
+        1,
+    );
+    Ok(Html(page).into_response())
 }
 
 fn project_data(
@@ -2115,6 +2138,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         };
         (private, repo)
     };
+    // When in the day the work happened (grey, with no name, if private).
+    let strip = {
+        let conn = db::lock(&s.conn);
+        crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
+            .map_err(internal)?
+    };
     let heading = if private {
         escape(PRIVATE_NAME)
     } else {
@@ -2161,7 +2190,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.muted{{color:#999}}.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
          <h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
-         <dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
+         {strip}<dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
          <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
          <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
          <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd>\
@@ -2170,6 +2199,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         tools = tools_html(&receipt),
+        strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
         claimed = hours(n("claimed_secs")),
