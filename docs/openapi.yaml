@@ -165,6 +165,40 @@ components:
         decimal: { type: string }
         text: { type: string }
 paths:
+  /api/leaderboard:
+    get:
+      tags: [Stats]
+      summary: Daily or weekly leaderboard
+      description: |
+        Only people who joined (`PUT /api/leaderboard/me`) are listed. Time is
+        credited human time as synced, at most 14 hours per person per UTC day,
+        not reviewed. Weeks run Monday to Sunday (UTC). Equal time shares a rank.
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [day, week], default: day } }
+        - { name: date, in: query, description: Any day inside the period; default today., schema: { type: string, examples: ["2026-12-04"] } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 100 } }
+      responses:
+        "200":
+          description: The board.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  period: { type: string }
+                  from: { type: string }
+                  to: { type: string }
+                  day_cap_secs: { type: integer }
+                  people: { type: integer }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        rank: { type: integer }
+                        username: { type: string }
+                        credited_secs: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
   /api/v1/users/{username}/stats:
     get:
       tags: [Stats]

@@ -93,6 +93,9 @@ available as JSON.
   pages and in the Hackatime-style API. The hours still count toward your
   totals. **It does not fully hide the name yet:** a receipt's JSON still
   shows the project name (see the data map).
+- Leaderboards are opt-in. Until you join (`PUT /api/leaderboard/me`), you
+  are on no board. A board shows your username, rank and credited time, at most
+  14 hours per day. It never shows project names. You can leave any time.
 - A reviewer opening a receipt sees the project name, claimed and recomputed
   hours, prompt counts, commit subjects, and flags. A YSWS program with a key
   can read per-user totals and project names (private ones hidden).

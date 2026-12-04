@@ -185,6 +185,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              PRIMARY KEY (user_id, project, date)
          );",
     )?;
+    conn.execute_batch(crate::leaderboard::SCHEMA)?;
     // Every sync reads this user's highest entry count; without the index that
     // is a full scan, and a month of syncs at scale slows the server ~100x.
     conn.execute(
@@ -1707,6 +1708,7 @@ mod prune_tests {
                  INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
+                 INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
                  INSERT INTO blocks VALUES ({id}, 'p', 10, 20, 'agent', 'claude');
                  INSERT INTO approvals (program, submission_id, user_id, week, decision,
                      approved_secs, verified_secs, note, reviewer, at)
@@ -1748,7 +1750,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 11);
+        assert_eq!(gone, 12);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
