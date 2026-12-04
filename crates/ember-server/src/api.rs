@@ -1239,6 +1239,10 @@ fn check_receipt(
     review.flags.append(&mut seal_flags);
     review.flags.append(&mut overlap);
     let clean = review.chain_ok && review.flags.is_empty();
+    // Notes from the review (scripted-looking rhythm, a very long day) are for
+    // a person to judge: shown with the other notes, they don't block.
+    let review_notes = std::mem::take(&mut review.notes);
+    review.flags.extend(review_notes);
     review.flags.extend(anchors.notes);
     review.flags.extend(overlap_notes);
     if anchors.matched == 0 && valid.is_empty() {
@@ -2220,6 +2224,32 @@ mod tests {
             .flags
             .iter()
             .any(|f| f.contains("Nothing in this")));
+    }
+
+    #[test]
+    fn a_scripted_looking_receipt_gets_a_note_but_is_not_blocked() {
+        use ember_core::{Entry, Event, EventKind};
+        let mut ledger: Vec<Entry> = Vec::new();
+        for i in 0..25 {
+            let event = Event {
+                ts: BASE + i * 119,
+                project: "game".into(),
+                tool: "t".into(),
+                kind: EventKind::HumanEdit,
+            };
+            let next = Entry::next(ledger.last(), event);
+            ledger.push(next);
+        }
+        let r = receipt::build(&ledger, "game", BASE, BASE + 3_100, vec![]);
+        let head = ledger.last().unwrap().hash.clone();
+        let heads = [point(25, &head, BASE + 3_000)];
+        let c = check_receipt(&r, 1, b"k", &heads, &[], BASE + 3_100);
+        assert!(
+            c.review.flags.iter().any(|f| f.contains("looks scripted")),
+            "{:?}",
+            c.review.flags
+        );
+        assert!(c.verified_secs > 0, "a note doesn't block");
     }
 
     #[test]

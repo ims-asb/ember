@@ -56,7 +56,11 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
    run keeps full credit.
 7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
-8. Time is never counted twice across projects.
+8. After 3 prompts in a row with no edit, test or commit between them, each
+   further prompt can claim at most 15 seconds. People steering an AI still do
+   hand work now and then; a script that only sends prompts does not. Any edit,
+   test or commit starts the count again.
+9. Time is never counted twice across projects.
 
 ## The local log
 
@@ -109,6 +113,15 @@ counted.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+Two notes help spot scripts. They are shown to the reviewer but do not stop the
+hours counting as verified:
+
+- "Activity is unusually regular": over at least 20 gaps in a row between your
+  actions, the gaps are almost the same length (spread under 3 seconds, or more
+  than 80% within 2 seconds of one value). People are not that steady. Gaps
+  under 10 seconds are ignored, since quick bursts of edits are normal.
+- One UTC day claiming more than 16 hours of credit.
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
