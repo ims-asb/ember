@@ -8,7 +8,7 @@ Not legal advice.
 
 | Data | Where | Notes |
 |---|---|---|
-| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash (no text). |
+| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |

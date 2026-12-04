@@ -282,6 +282,22 @@ pub fn review(r: &Receipt) -> Review {
             "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
     }
+    let (reworded, with_bag) = reworded_prompts(&events);
+    if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
+        flags.push(format!(
+            "{reworded} of {with_bag} prompts chain together by reusing each other's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
+        ));
+    }
+    if let Some((n, spread)) = uniform_lengths(&events) {
+        flags.push(format!(
+            "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time until a reviewer clears it."
+        ));
+    }
+    if let Some((n, of)) = repeated_diffstat(&events) {
+        flags.push(format!(
+            "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time until a reviewer clears it."
+        ));
+    }
     if t.credited >= 3_600 && r.commits.is_empty() {
         flags.push("Over an hour of time with no commits in the window.".into());
     }
@@ -361,6 +377,104 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
         }
     }
     (similar.iter().filter(|s| **s).count(), sims.len())
+}
+
+/// Two prompts whose MinHash bags agree in at least this many of their 16
+/// slots share roughly 40% or more of their subject words.
+const BAG_MATCH: usize = 6;
+
+/// How many prompts (with a bag) a receipt needs before rewording is flagged.
+const MIN_PROMPTS_FOR_REWORDS: usize = 10;
+
+/// Most prompts compared pairwise for rewording.
+const MAX_PROMPTS_FOR_REWORDS: usize = 3_000;
+
+/// The biggest group of prompts that chain together by shared subject words
+/// (each one close to another in the group), and how many prompts have a bag
+/// at all (up to a limit). One group holding most of a receipt's prompts
+/// means one request, reworded. Habitual phrasing ("can you look at ...")
+/// pairs up some prompts, but not most of a receipt in a single group.
+fn reworded_prompts(events: &[Event]) -> (usize, usize) {
+    let bags: Vec<&[u16; crate::event::BAG_SLOTS]> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Prompt(p) => p.bag.as_ref(),
+            _ => None,
+        })
+        .take(MAX_PROMPTS_FOR_REWORDS)
+        .collect();
+    let mut parent: Vec<usize> = (0..bags.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..bags.len() {
+        for j in i + 1..bags.len() {
+            if crate::event::bag_matches(bags[i], bags[j]) >= BAG_MATCH {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                parent[a] = b;
+            }
+        }
+    }
+    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+    for i in 0..bags.len() {
+        *sizes.entry(find(&mut parent, i)).or_default() += 1;
+    }
+    (sizes.values().copied().max().unwrap_or(0), bags.len())
+}
+
+/// Prompts needed before their lengths are compared.
+const MIN_PROMPTS_FOR_LENGTHS: usize = 15;
+
+/// Prompt lengths this close together (standard deviation as a share of the
+/// mean) are too even for a person typing.
+const UNIFORM_LENGTH_SPREAD: f64 = 0.2;
+
+/// When every prompt is about as long as the others: how many prompts and
+/// the spread as a whole percent. People write "continue" then three
+/// paragraphs; a script that rewords one request does not.
+fn uniform_lengths(events: &[Event]) -> Option<(usize, u32)> {
+    let lens: Vec<f64> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Prompt(p) if p.chars > 0 => Some(f64::from(p.chars)),
+            _ => None,
+        })
+        .collect();
+    if lens.len() < MIN_PROMPTS_FOR_LENGTHS {
+        return None;
+    }
+    let n = lens.len() as f64;
+    let mean = lens.iter().sum::<f64>() / n;
+    let var = lens.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / n;
+    let spread = var.sqrt() / mean;
+    (spread < UNIFORM_LENGTH_SPREAD).then_some((lens.len(), (spread * 100.0).round() as u32))
+}
+
+/// Edits with a diffstat needed before repeats are looked for.
+const MIN_EDITS_FOR_DIFFSTATS: usize = 12;
+
+/// When over 40% of measured edits share one exact diffstat (lines added,
+/// lines removed and bytes): how many edits share it, out of how many.
+fn repeated_diffstat(events: &[Event]) -> Option<(usize, usize)> {
+    let mut counts: BTreeMap<(u32, u32, u64), usize> = BTreeMap::new();
+    let mut total = 0;
+    for e in events {
+        if let (EventKind::HumanEdit, Some(d)) = (&e.kind, e.diff) {
+            // An edit that changed nothing earns nothing (rule 9), and an
+            // honest editor can log many of them (saving an unchanged file).
+            if d.lines() == 0 {
+                continue;
+            }
+            *counts.entry((d.added, d.removed, d.bytes)).or_default() += 1;
+            total += 1;
+        }
+    }
+    let most = counts.values().copied().max()?;
+    (total >= MIN_EDITS_FOR_DIFFSTATS && most * 10 > total * 4).then_some((most, total))
 }
 
 /// A day claiming more than this much credit is held for a reviewer.
@@ -586,6 +700,7 @@ mod tests {
                 words: 6,
                 generic,
                 sim: None,
+                bag: None,
             }),
         )
     }
@@ -976,6 +1091,21 @@ mod tests {
         let last = events.last().map_or(0, |e| e.ts);
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
         hold_flags(&r)
+    }
+
+    #[test]
+    fn edits_that_changed_nothing_are_not_a_repeated_diffstat() {
+        let mut events = Vec::new();
+        for i in 0..20 {
+            let mut e = ev(DAY + i * 97, "game", EventKind::HumanEdit);
+            e.diff = Some(crate::event::DiffStat {
+                added: 0,
+                removed: 0,
+                bytes: 0,
+            });
+            events.push(e);
+        }
+        assert_eq!(repeated_diffstat(&events), None);
     }
 
     #[test]

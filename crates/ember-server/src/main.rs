@@ -21,6 +21,7 @@ mod blocks;
 mod db;
 mod dev;
 mod device;
+mod graphics;
 mod heartbeats;
 mod keys;
 mod leaderboard;

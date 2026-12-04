@@ -346,6 +346,28 @@ more than 30% of its prompts (at least 6 with a hash) have a near-duplicate:
 another prompt whose SimHash differs in 3 bits or fewer. Events from before
 this existed have no `sim` and are skipped.
 
+The SimHash only matches prompts that share nearly every word, so a loop that
+rewords its request each time slips past it. Each prompt therefore also carries
+`bag`: 16 numbers, a salted MinHash of its content words (words of four letters
+or more, with a trailing "s", "ed" or "ing" trimmed). It is made with the same
+salt, holds no text and can't be turned back into words without the salt. Two
+prompts about the same subject agree in many slots even when reworded. These
+checks are flags, and a flagged receipt's time is held out of verified time until
+a reviewer clears it:
+
+- Over half of a receipt's prompts (at least 10 with a `bag`) chain together
+  into one group, each agreeing with another in 6 or more of 16 slots: one request,
+  reworded.
+- 15 or more prompts whose lengths are all within 20% (standard deviation over
+  the mean) of each other: people don't write that evenly, and swapping every
+  word for a synonym doesn't change the length.
+- Over 40% of at least 12 measured edits report exactly the same added lines,
+  removed lines and bytes.
+
+The prompt streak (rule 8 in `how-time-is-counted.md`) is no longer reset by an
+edit of fewer than 3 lines or by an edit whose diffstat is exactly the previous
+edit's.
+
 ## Server seals
 
 Each time the server accepts a sync it returns a seal: an HMAC-SHA256 over

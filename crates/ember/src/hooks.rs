@@ -380,6 +380,7 @@ mod tests {
                 words: 5,
                 generic: false,
                 sim: stats.sim,
+                bag: stats.bag,
             })
         );
         assert!(stats.sim.is_some(), "prompts get a salted SimHash");
