@@ -134,6 +134,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "native-host",
+        positional: &["[ORIGIN]", "[EXTENSION]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "update",
         positional: &[],
         valued: &[],

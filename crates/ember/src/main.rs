@@ -20,7 +20,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -56,6 +56,7 @@ mod hermes;
 mod hooks;
 mod journal;
 mod logread;
+mod native_host;
 mod pi;
 mod preview;
 mod setup;
@@ -82,7 +83,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -133,6 +134,7 @@ fn main() -> ExitCode {
         ["account", "delete", rest @ ..] => result(account_delete(rest)),
         ["import"] => result(import_cmd()),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["native-host", ..] => result(native_host::serve()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -194,6 +196,9 @@ fn run_hook(tool: &str) -> Result<(), String> {
 }
 
 fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        return native_host::setup(write);
+    }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {

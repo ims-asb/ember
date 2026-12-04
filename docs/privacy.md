@@ -180,3 +180,13 @@ Off by default. `ember tokens on` lets `ember tokens` read the token counts that
 Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
 nothing, and never uploads or syncs them. `ember tokens off` turns it off.
+
+## Browser extension (opt-in, local only)
+
+The extension in `extension/` counts time on `localhost` pages. It does nothing
+until you run `ember setup browser --write`, load it, and tick the box in its
+popup. Every 30 seconds, if the focused tab is a localhost page and you were
+active in the last minute, it sends one tick to your local `ember` program
+(through native messaging). The tick holds no URL, page title, page text or
+port, and the extension never contacts a server. Ember logs it as a `test_run`
+event from the tool `browser`, at most once every 25 seconds.
