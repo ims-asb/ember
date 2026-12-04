@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -66,6 +66,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sync", post(sync))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
+        .route(
+            "/api/users/{username}/projects/{project}",
+            get(project_json),
+        )
+        .route("/u/{username}/{project}", get(project_html))
+        .route("/api/projects/{project}", put(link_repo))
         // Receipts carry log entries, so they can be bigger than other bodies.
         .route(
             "/api/submissions",
@@ -90,6 +96,16 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
+        p if p.starts_with("/api/projects/") => {
+            ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
+        }
+        // Project pages and their JSON are polled every 30 seconds by open tabs.
+        p if p.starts_with("/u/") && p[3..].contains('/') => {
+            ("project", Rate::per_minute(240), None)
+        }
+        p if p.starts_with("/api/users/") && p.contains("/projects/") => {
+            ("project", Rate::per_minute(240), None)
+        }
         _ => ("read", Rate::per_minute(240), None),
     }
 }
@@ -458,6 +474,53 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     )
 }
 
+const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}\
+    table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd;overflow-wrap:anywhere}\
+    td+td,th+th{white-space:nowrap}h1{overflow-wrap:anywhere}a{color:#c2410c}.today{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}.muted{color:#666;font-size:.9rem}\
+    svg{width:100%;height:auto;margin:1rem 0}.lbl{font-size:12px;fill:#666}.bar{fill:#e8590c}.alone{fill:#ccc}\
+    ul.list{padding-left:1.2rem}ul.list li{margin:.3rem 0;overflow-wrap:anywhere}\
+    @media(prefers-color-scheme:dark){body{color:#eee;background:#111}td,th{border-color:#333}a{color:#ffa94d}.muted{color:#999}.alone{fill:#444}.lbl{fill:#999}}";
+
+/// Every 30 seconds, ask the JSON route for fresh numbers and update the
+/// "today" total and the "last synced" text. The page's own address for the
+/// JSON is in `data-json` on the body. Without scripts, the page falls back to
+/// a meta refresh (inside <noscript>, so it never fires when this runs).
+const LIVE_JS: &str = "(function(){var b=document.body;\
+function hm(s){var m=Math.floor(s/60);return m>=60?Math.floor(m/60)+'h '+('0'+m%60).slice(-2)+'m':m+'m'}\
+function ago(s){s=Math.max(0,s);return s<90?'just now':s<5400?Math.floor(s/60)+' min ago':s<172800?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' days ago'}\
+setInterval(function(){fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
+document.getElementById('today').textContent=hm(d.today_credited_secs);\
+document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
+}).catch(function(){})},30000)})()";
+
+/// One page: shared style, the no-JS refresh fallback and the live script.
+/// `title` and `json_url` must already be escaped.
+fn live_page(title: &str, json_url: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <noscript><meta http-equiv=refresh content=60></noscript>\
+         <title>{title}</title><style>{CSS}</style>\
+         <body data-json='{json_url}'>{body}<script>{LIVE_JS}</script>"
+    )
+}
+
+fn synced_text(last_sync_at: Option<i64>) -> String {
+    match last_sync_at {
+        Some(t) => format!("Last synced {}.", ago(now() - t)),
+        None => "Not synced yet.".to_string(),
+    }
+}
+
+/// `/u/{user}/{project}` with both parts percent-encoded.
+fn project_path(username: &str, project: &str) -> String {
+    format!(
+        "/u/{}/{}",
+        ember_core::encode(username),
+        ember_core::encode(project)
+    )
+}
+
 async fn profile_html(
     State(s): State<AppState>,
     Path(username): Path<String>,
@@ -467,9 +530,11 @@ async fn profile_html(
     let data = profile_data(&s, &username, days)?;
     let mut rows = String::new();
     for p in data["projects"].as_array().into_iter().flatten() {
+        let name = p["project"].as_str().unwrap_or("");
         rows.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            escape(p["project"].as_str().unwrap_or("")),
+            "<tr><td><a href='{}'>{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape(&project_path(&username, name)),
+            escape(name),
             hours(p["credited_secs"].as_i64().unwrap_or(0)),
             hours(p["agent_alone_secs"].as_i64().unwrap_or(0)),
             escape(p["last_active"].as_str().unwrap_or("")),
@@ -477,22 +542,10 @@ async fn profile_html(
     }
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), now());
-    let synced = match data["last_sync_at"].as_i64() {
-        Some(t) => format!("Last synced {}.", ago(now() - t)),
-        None => "Not synced yet.".to_string(),
-    };
-    let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <meta http-equiv=refresh content=60>\
-         <title>{name} on Ember</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:6px;border-bottom:1px solid #ddd}}\
-         .today{{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}}.muted{{color:#666;font-size:.9rem}}\
-         svg{{width:100%;height:auto;margin:1rem 0}}.lbl{{font-size:12px;fill:#666}}.bar{{fill:#e8590c}}.alone{{fill:#ccc}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}td,th{{border-color:#333}}.muted{{color:#999}}.alone{{fill:#444}}.lbl{{fill:#999}}}}</style>\
-         <h1>{name}</h1>\
-         <p class=today>{today}</p><p class=muted>of their own work today (UTC). {synced} This page refreshes every minute.</p>\
+    let body = format!(
+        "<h1>{name}</h1>\
+         <p class=today id=today>{today}</p><p class=muted>of their own work today (UTC). \
+         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
@@ -501,9 +554,178 @@ async fn profile_html(
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
+        synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
     );
-    Ok(Html(page).into_response())
+    let json_url = escape(&format!(
+        "/api/users/{}?days={days}",
+        ember_core::encode(&username)
+    ));
+    Ok(Html(live_page(&format!("{name} on Ember"), &json_url, &body)).into_response())
+}
+
+fn project_data(
+    s: &AppState,
+    username: &str,
+    project: &str,
+    days: i64,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let conn = s.conn.lock().map_err(internal)?;
+    let user = db::user_id(&conn, username)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::NOT_FOUND, "no such user"))?;
+    let total = db::project_total(&conn, user, project)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::NOT_FOUND, "no such project"))?;
+    let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
+    let daily = db::project_daily(&conn, user, project, &since).map_err(internal)?;
+    let today = ember_core::utc_date(now());
+    let today_secs = daily
+        .iter()
+        .find(|d| d.date == today)
+        .map_or(0, |d| d.credited_secs);
+    let receipts: Vec<serde_json::Value> = db::project_receipts(&conn, user, project)
+        .map_err(internal)?
+        .into_iter()
+        .map(|r| {
+            let review: serde_json::Value = serde_json::from_str(&r.review).unwrap_or_default();
+            json!({
+                "id": r.id,
+                "url": format!("/s/{}", r.id),
+                "created_at": r.created_at,
+                "claimed_secs": r.claimed_secs,
+                "supported_secs": review["review"]["recomputed_secs"].as_i64().unwrap_or(0),
+                "verified_secs": r.verified_secs,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "username": username,
+        "project": project,
+        "days": days,
+        "total_credited_secs": total,
+        "today_credited_secs": today_secs,
+        "verified_secs": db::project_verified_secs(&conn, user, project).map_err(internal)?,
+        "last_sync_at": db::last_sync_at(&conn, user).map_err(internal)?,
+        "repo_url": db::repo_for(&conn, user, project).map_err(internal)?,
+        "daily": daily,
+        "receipts": receipts,
+    }))
+}
+
+async fn project_json(
+    State(s): State<AppState>,
+    Path((username, project)): Path<(String, String)>,
+    Query(q): Query<ProfileQuery>,
+) -> ApiResult {
+    Ok(Json(project_data(&s, &username, &project, q.days.unwrap_or(7))?).into_response())
+}
+
+fn receipt_list(data: &serde_json::Value) -> String {
+    let items: String = data["receipts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            format!(
+                "<li><a href='{}'>{}</a>: claimed {}, log supports {}{}</li>",
+                escape(r["url"].as_str().unwrap_or("")),
+                escape(&ember_core::utc_date(r["created_at"].as_i64().unwrap_or(0))),
+                hours(r["claimed_secs"].as_i64().unwrap_or(0)),
+                hours(r["supported_secs"].as_i64().unwrap_or(0)),
+                if r["verified_secs"].as_i64().unwrap_or(0) > 0 {
+                    ", verified"
+                } else {
+                    ""
+                },
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        "<p class=muted>No receipts submitted for this project yet.</p>".to_string()
+    } else {
+        format!("<ul class=list>{items}</ul>")
+    }
+}
+
+async fn project_html(
+    State(s): State<AppState>,
+    Path((username, project)): Path<(String, String)>,
+    Query(q): Query<ProfileQuery>,
+) -> ApiResult {
+    let days = q.days.unwrap_or(7);
+    let data = project_data(&s, &username, &project, days)?;
+    let secs = |k: &str| hours(data[k].as_i64().unwrap_or(0));
+    let repo = match data["repo_url"].as_str() {
+        Some(url) => format!(
+            "<p>Code: <a href='{u}' rel=noopener>{}</a></p>",
+            escape(url.trim_start_matches("https://github.com/")),
+            u = escape(url)
+        ),
+        None => {
+            "<p class=muted>No GitHub repo linked. Run <code>ember link</code> in the project.</p>"
+                .to_string()
+        }
+    };
+    let body = format!(
+        "<p class=muted><a href='/u/{user_enc}'>{user}</a> / project</p><h1>{name}</h1>{repo}\
+         <p class=today id=today>{today}</p><p class=muted>of their own work today (UTC). \
+         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
+         {chart}\
+         <p><strong>{total}</strong> of their own work on this project, all time. \
+         Time the AI ran alone (grey) is shown but never counted.</p>\
+         <p class=muted><strong>{verified}</strong> of it is backed by receipts the server checked.</p>\
+         <h2>Receipts</h2>{receipts}",
+        user_enc = escape(&ember_core::encode(&username)),
+        user = escape(&username),
+        name = escape(&project),
+        today = secs("today_credited_secs"),
+        synced = synced_text(data["last_sync_at"].as_i64()),
+        chart = day_chart(&data, days.clamp(1, 60), now()),
+        total = secs("total_credited_secs"),
+        verified = secs("verified_secs"),
+        receipts = receipt_list(&data),
+    );
+    let json_url = escape(&format!(
+        "/api/users/{}/projects/{}?days={days}",
+        ember_core::encode(&username),
+        ember_core::encode(&project)
+    ));
+    let title = format!("{} on Ember", escape(&project));
+    Ok(Html(live_page(&title, &json_url, &body)).into_response())
+}
+
+#[derive(Deserialize)]
+struct RepoBody {
+    repo_url: String,
+}
+
+/// Link one of your projects to its GitHub repo.
+async fn link_repo(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(body): Json<RepoBody>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    if project.is_empty() || project.len() > 100 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "project names must be 1-100 bytes",
+        ));
+    }
+    let Some(url) = ember_core::valid_repo_url(&body.repo_url) else {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "repo_url must look like https://github.com/owner/name",
+        ));
+    };
+    let conn = s.conn.lock().map_err(internal)?;
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    db::set_repo(&conn, user, &project, url).map_err(internal)?;
+    Ok(Json(json!({ "project": project, "repo_url": url })).into_response())
 }
 
 /// Check a receipt against what this account synced before, using the
@@ -649,6 +871,20 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     .into_response())
 }
 
+/// A short commit hash, linked to the commit on GitHub when the project has a
+/// linked repo and the hash is really hex.
+fn commit_hash(repo: Option<&str>, hash: &str) -> String {
+    let short = escape(&hash.chars().take(8).collect::<String>());
+    match repo {
+        Some(repo) if !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()) => format!(
+            "<a href='{}/commit/{}' rel=noopener><code>{short}</code></a>",
+            escape(repo),
+            escape(hash)
+        ),
+        _ => format!("<code>{short}</code>"),
+    }
+}
+
 async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
@@ -670,13 +906,17 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             .collect();
         format!("<ul class=flags>{items}</ul>")
     };
+    let repo = {
+        let conn = s.conn.lock().map_err(internal)?;
+        db::repo_for(&conn, sub.user, &sub.project).map_err(internal)?
+    };
     let commits: String = receipt
         .commits
         .iter()
         .map(|c| {
             format!(
-                "<li><code>{}</code> {}</li>",
-                escape(&c.hash.chars().take(8).collect::<String>()),
+                "<li>{} {}</li>",
+                commit_hash(repo.as_deref(), &c.hash),
                 escape(&c.subject)
             )
         })
@@ -697,9 +937,9 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <title>Ember receipt</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
-         .flags li{{color:#a40}}.ok{{color:#070}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}.flags li{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
-         <h1>{project}</h1><p>Submitted by <a href='/u/{user}'>{user}</a>. \
+         .flags li{{color:#a40}}.ok{{color:#070}}a{{color:#c2410c}}h1{{overflow-wrap:anywhere}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.flags li{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
+         <h1><a href='{project_href}'>{project}</a></h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
          <dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
          <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
@@ -707,6 +947,8 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd></dl>\
          <h2>For the reviewer</h2>{flag_html}<h2>Commits</h2>{commits}",
         project = escape(&sub.project),
+        project_href = escape(&project_path(&sub.username, &sub.project)),
+        user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
         claimed = hours(n("claimed_secs")),
         credited = hours(n("recomputed_secs")),
@@ -1481,5 +1723,201 @@ mod tests {
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
         assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
+    }
+
+    const ODD: &str = "my game <script>alert(1)</script> & co";
+
+    async fn synced_odd_project() -> (Router, String) {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let body = json!({"ledger_entries": 3, "ledger_head": HEAD, "days": [day(ODD, 1800), day("site", 600)]});
+        let (code, text) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        (app, token)
+    }
+
+    async fn get_json(app: &Router, uri: &str) -> serde_json::Value {
+        let (code, text) = call(app, "GET", uri, None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn project_page_json_and_html() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let body = json!({"ledger_entries": 3, "ledger_head": HEAD, "days": [day("game", 1800), day("site", 600)]});
+        call(&app, "POST", "/api/sync", Some(&token), body).await;
+        let (mut r, _) = receipt_json();
+        r["claimed_secs"] = json!(r["claimed_secs"].as_i64().unwrap() + 7_200);
+        let (code, text) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{text}");
+        let id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let v = get_json(&app, "/api/users/luke/projects/game").await;
+        assert_eq!(v["total_credited_secs"], 1800, "other projects stay out");
+        assert_eq!(v["today_credited_secs"], 1800);
+        assert_eq!(v["daily"].as_array().unwrap().len(), 1);
+        assert_eq!(v["repo_url"], json!(null));
+        assert_eq!(v["receipts"][0]["id"], id.as_str());
+        assert!(
+            v["receipts"][0]["claimed_secs"].as_i64() > v["receipts"][0]["supported_secs"].as_i64()
+        );
+        assert_eq!(v["verified_secs"], 0, "an inflated claim is not verified");
+
+        let (code, html) = call(&app, "GET", "/u/luke/game", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(html.contains("<h1>game</h1>"));
+        assert!(html.contains(&format!("href='/s/{id}'")));
+        assert!(html.contains("claimed") && html.contains("log supports"));
+        assert!(html.contains("id=today") && html.contains("id=synced"));
+        assert!(html.contains("<svg"));
+        assert!(html.contains("data-json='/api/users/luke/projects/game?days=7'"));
+        assert!(html.contains("<noscript><meta http-equiv=refresh"));
+        assert!(html.contains("setInterval") && html.contains("30000"));
+
+        let (code, _) = call(&app, "GET", "/u/luke/nothing", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        let (code, _) = call(&app, "GET", "/u/nobody/game", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn verified_time_is_counted_per_project() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED);
+        let mine = get_json(&app, "/api/users/luke").await["verified_secs"].clone();
+        assert!(mine.as_i64().unwrap() > 0, "an honest receipt is verified");
+        let v = get_json(&app, "/api/users/luke/projects/game").await;
+        assert_eq!(v["verified_secs"], mine);
+        assert_eq!(v["receipts"][0]["verified_secs"], mine);
+    }
+
+    #[tokio::test]
+    async fn project_names_with_spaces_and_html_are_safe() {
+        let (app, _) = synced_odd_project().await;
+        let enc = ember_core::encode(ODD);
+        let (code, html) = call(&app, "GET", &format!("/u/luke/{enc}"), None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{html}");
+        assert!(!html.contains("<script>alert"), "name must be escaped");
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co"));
+        assert!(html.contains(&format!(
+            "data-json='/api/users/luke/projects/{enc}?days=7'"
+        )));
+
+        let v = get_json(&app, &format!("/api/users/luke/projects/{enc}")).await;
+        assert_eq!(v["project"], ODD);
+
+        // The profile links to it with an encoded address and an escaped name.
+        let (_, profile) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(profile.contains(&format!("<a href='/u/luke/{enc}'>")));
+        assert!(!profile.contains("<script>alert"));
+        assert!(profile.contains("<a href='/u/luke/site'>site</a>"));
+    }
+
+    #[tokio::test]
+    async fn linking_a_repo_needs_a_token_and_a_github_url() {
+        let (app, token) = synced_odd_project().await;
+        let enc = ember_core::encode(ODD);
+        let uri = format!("/api/projects/{enc}");
+        let json_uri = format!("/api/users/luke/projects/{enc}");
+        let url = json!({"repo_url": "https://github.com/hackclub/ember"});
+        let (code, _) = call(&app, "PUT", &uri, None, url.clone()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "PUT", &uri, Some("wrong"), url.clone()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+        for bad in [
+            "https://gitlab.com/o/r",
+            "http://github.com/o/r",
+            "https://github.com/o/r?x=1",
+            "https://github.com/o/r/tree/main",
+            "https://github.com/o",
+            "javascript:alert(1)",
+            "https://github.com/o/r'onmouseover='x",
+        ] {
+            let (code, _) = call(&app, "PUT", &uri, Some(&token), json!({"repo_url": bad})).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let v = get_json(&app, &json_uri).await;
+        assert_eq!(v["repo_url"], json!(null), "nothing was stored");
+
+        let (code, text) = call(&app, "PUT", &uri, Some(&token), url).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        let v = get_json(&app, &json_uri).await;
+        assert_eq!(v["repo_url"], "https://github.com/hackclub/ember");
+        let (_, html) = call(&app, "GET", &format!("/u/luke/{enc}"), None, json!(null)).await;
+        assert!(html.contains("href='https://github.com/hackclub/ember'"));
+
+        // Links are per user: someone else's project of the same name is untouched.
+        let other = signup_token(&app, "ana").await;
+        let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day(ODD, 60)]});
+        call(&app, "POST", "/api/sync", Some(&other), body).await;
+        let v = get_json(&app, &format!("/api/users/ana/projects/{enc}")).await;
+        assert_eq!(v["repo_url"], json!(null));
+    }
+
+    #[tokio::test]
+    async fn commits_link_to_the_repo_only_when_linked_and_hex() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        let good = "0123456789abcdef0123456789abcdef01234567";
+        r["commits"] = json!([
+            {"hash": good, "time": 1_100, "subject": "add jumping"},
+            {"hash": "zz'><script>x</script>", "time": 1_200, "subject": "sneaky"},
+        ]);
+        let (_, text) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains("/commit/"), "no repo linked yet");
+        assert!(html.contains("<code>01234567</code>"));
+
+        let url = json!({"repo_url": "https://github.com/hackclub/ember"});
+        let (code, _) = call(&app, "PUT", "/api/projects/game", Some(&token), url).await;
+        assert_eq!(code, StatusCode::OK);
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains(&format!(
+            "<a href='https://github.com/hackclub/ember/commit/{good}' rel=noopener><code>01234567</code></a>"
+        )));
+        assert_eq!(
+            html.matches("/commit/").count(),
+            1,
+            "non-hex hash is not linked"
+        );
+        assert!(!html.contains("<script>x"));
+        assert!(html.contains("href='/u/luke/game'"));
+    }
+
+    #[test]
+    fn new_routes_are_rate_limited() {
+        assert_eq!(rates_for("/api/projects/game").0, "link");
+        assert!(rates_for("/api/projects/game").2.is_some());
+        assert_eq!(rates_for("/u/luke/game").0, "project");
+        assert_eq!(rates_for("/api/users/luke/projects/game").0, "project");
+        assert_eq!(rates_for("/u/luke").0, "read");
+    }
+
+    #[tokio::test]
+    async fn linking_is_throttled_per_account() {
+        let (app, token) = synced_odd_project().await;
+        let url = json!({"repo_url": "https://github.com/o/r"});
+        let mut codes = Vec::new();
+        for _ in 0..12 {
+            let (code, _) = call(&app, "PUT", "/api/projects/x", Some(&token), url.clone()).await;
+            codes.push(code);
+        }
+        assert_eq!(codes[0], StatusCode::OK);
+        assert_eq!(codes[11], StatusCode::TOO_MANY_REQUESTS);
     }
 }

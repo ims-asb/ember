@@ -45,17 +45,33 @@ pub fn submit(
     serde_json::from_str(&text).map_err(|e| format!("odd reply from server: {e}"))
 }
 
-fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+/// Tell the server which GitHub repo a project lives in.
+pub fn link_repo(cfg: &Config, project: &str, repo_url: &str) -> Result<(), String> {
+    let path = format!("/api/projects/{}", ember_core::encode(project));
+    let agent = agent();
+    let req = agent
+        .put(format!("{}{path}", cfg.server))
+        .header("Authorization", format!("Bearer {}", cfg.token));
+    finish(
+        cfg,
+        req.send_json(serde_json::json!({ "repo_url": repo_url })),
+    )
+    .map(|_| ())
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
-        .into();
-    let mut res = agent
-        .post(format!("{}{path}", cfg.server))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .send_json(payload)
-        .map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
+        .into()
+}
+
+fn finish(
+    cfg: &Config,
+    res: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<String, String> {
+    let mut res = res.map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
     let status = res.status();
     let body = res.body_mut().read_to_string().unwrap_or_default();
     if status.is_success() {
@@ -63,6 +79,13 @@ fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String,
     } else {
         Err(format!("server said {status}: {body}"))
     }
+}
+
+fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    let req = agent()
+        .post(format!("{}{path}", cfg.server))
+        .header("Authorization", format!("Bearer {}", cfg.token));
+    finish(cfg, req.send_json(payload))
 }
 
 /// Seconds between automatic syncs started by hooks.

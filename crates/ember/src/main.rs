@@ -14,6 +14,8 @@
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
+//!   ember link [GITHUB_URL] [--project NAME]
+//!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
@@ -42,6 +44,7 @@ const USAGE: &str = "usage:
   ember export [--days N]
   ember login --server URL --token TOKEN
   ember sync [--days N]
+  ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|git> [--write]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
   ember import";
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["link", rest @ ..] => result(link(rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
@@ -461,6 +465,61 @@ fn login(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ember link`: tell the server which GitHub repo a project lives in, so
+/// receipt pages can link commits. The repo comes from the argument or, if
+/// there is none, from this folder's `origin` remote.
+fn link(rest: &[&str]) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let project = flag(rest, "--project")?
+        .map(str::to_string)
+        .unwrap_or_else(|| hooks::project_name(&cwd));
+    let repo = match link_target(rest)? {
+        Some(url) => ember_core::github_https(url).ok_or(format!(
+            "`{url}` is not a GitHub repo address (use https://github.com/owner/name)"
+        ))?,
+        None => origin_repo(&cwd)?,
+    };
+    let cfg = sync::load_config()?;
+    sync::link_repo(&cfg, &project, &repo)?;
+    println!("Linked `{project}` to {repo}.");
+    Ok(())
+}
+
+/// The one address given to `ember link`, if any: the first argument that is
+/// neither a flag nor a flag's value.
+fn link_target<'a>(rest: &[&'a str]) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        if *a == "--project" {
+            args.next();
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else if found.replace(*a).is_some() {
+            return Err("give only one GitHub address".into());
+        }
+    }
+    Ok(found)
+}
+
+/// The GitHub address of this folder's `origin` remote.
+fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|_| "git is not available: pass the GitHub address instead".to_string())?;
+    if !out.status.success() {
+        return Err("no `origin` remote here: pass the GitHub address instead".into());
+    }
+    let remote = String::from_utf8_lossy(&out.stdout);
+    ember_core::github_https(&remote).ok_or(format!(
+        "the origin remote `{}` is not on GitHub: pass the GitHub address instead",
+        remote.trim()
+    ))
+}
+
 fn run_sync(rest: &[&str]) -> Result<(), String> {
     let cfg = sync::load_config()?;
     let payload = export_payload(days_flag(rest, 7)?)?;
@@ -534,6 +593,61 @@ mod tests {
         assert_eq!(duration(59), "0m");
         assert_eq!(duration(125), "2m");
         assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn link_takes_at_most_one_address() {
+        assert_eq!(link_target(&[]).unwrap(), None);
+        assert_eq!(
+            link_target(&["--project", "x", "https://github.com/o/r"]).unwrap(),
+            Some("https://github.com/o/r")
+        );
+        assert_eq!(link_target(&["a", "--project", "x"]).unwrap(), Some("a"));
+        assert!(link_target(&["a", "b"]).is_err());
+        assert!(link_target(&["--oops"]).is_err());
+    }
+
+    #[test]
+    fn origin_remotes_become_https_links() {
+        let git = |args: &[&str], dir: &std::path::Path| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let dir = std::env::temp_dir().join(format!("ember-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&["init", "-q"], &dir);
+        assert!(origin_repo(&dir).is_err(), "no remote yet");
+        for (remote, want) in [
+            (
+                "git@github.com:ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "https://github.com/ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "ssh://git@github.com/ims-asb/ember",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            ("git@gitlab.com:ims-asb/ember.git", None),
+        ] {
+            // Fails the first time (no origin yet), which is fine.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["remote", "remove", "origin"])
+                .output();
+            git(&["remote", "add", "origin", remote], &dir);
+            assert_eq!(origin_repo(&dir).ok().as_deref(), want, "{remote}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
