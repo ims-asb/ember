@@ -96,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
+        .route("/api/me", get(me))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -462,6 +463,16 @@ fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Who a token belongs to. `ember doctor` uses this to check a token is accepted.
+async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (_, username) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    Ok(Json(json!({ "username": username })).into_response())
 }
 
 async fn sync(
@@ -1574,16 +1585,28 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     let sub = load_submission(&s, &id)?;
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let private = {
+        let conn = db::lock(&s.conn);
+        db::is_private(&conn, sub.user, &sub.project).map_err(internal)?
+    };
+    // A private project's name, commit subjects and raw events (which carry the
+    // name) stay off the public JSON, like the HTML page. The review still shows.
+    let (project, receipt_json) = if private {
+        (PRIVATE_NAME.to_string(), serde_json::Value::Null)
+    } else {
+        (sub.project.clone(), json!(receipt))
+    };
     Ok(Json(json!({
         "id": id,
         "username": sub.username,
-        "project": sub.project,
+        "project": project,
+        "private": private,
         "created_at": sub.created_at,
         "review": review["review"],
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
-        "receipt": receipt,
+        "receipt": receipt_json,
     }))
     .into_response())
 }
@@ -1698,6 +1721,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     let commits: String = receipt
         .commits
         .iter()
+        .filter(|_| !private)
         .map(|c| {
             format!(
                 "<li>{} {}</li>",
@@ -1706,7 +1730,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             )
         })
         .collect();
-    let commits = if commits.is_empty() {
+    let commits = if private && !receipt.commits.is_empty() {
+        format!(
+            "<p>{} hidden: this is a private project.</p>",
+            receipt.commits.len()
+        )
+    } else if commits.is_empty() {
         "<p>None in this window.</p>".to_string()
     } else {
         format!("<ul>{commits}</ul>")
@@ -1948,6 +1977,19 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn me_says_who_a_token_belongs_to() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (code, body) = call(&app, "GET", "/api/me", Some(&token), json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert!(body.contains("\"username\":\"luke\""));
+        let (code, _) = call(&app, "GET", "/api/me", Some("nope"), json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/me", None, json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -4034,6 +4076,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_receipts_hide_name_commits_and_events() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let project = r["project"].as_str().unwrap().to_string();
+        let subjects: Vec<String> = r["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["subject"].as_str().map(String::from))
+            .collect();
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/projects/{}/visibility", ember_core::encode(&project));
+        let (code, _) = call(&app, "PUT", &uri, Some(&token), json!({"private": true})).await;
+        assert!(code.is_success());
+
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let j = reply(&body);
+        assert_eq!(j["project"], PRIVATE_NAME);
+        assert_eq!(j["private"], true);
+        assert!(j["receipt"].is_null());
+        assert!(!body.contains(&project), "{body}");
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains(&project));
+        for s in &subjects {
+            assert!(!html.contains(s.as_str()), "{s}");
+            assert!(!body.contains(s.as_str()), "{s}");
+        }
+    }
+
+    #[tokio::test]
     async fn receipt_page_says_commits_are_unchecked() {
         let app = app();
         let token = signup_token(&app, "luke").await;
@@ -4171,7 +4252,8 @@ mod tests {
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(html.contains("<h1>Private project</h1>"), "{html}");
         assert!(!html.contains("/commit/") && !html.contains("/u/luke/game"));
-        assert!(html.contains("<code>abc1234</code>"));
+        assert!(!html.contains("abc1234"), "commits are hidden too");
+        assert!(html.contains("hidden: this is a private project"));
 
         // Public again: the page is back.
         let uri = "/api/projects/secret-game/visibility";
