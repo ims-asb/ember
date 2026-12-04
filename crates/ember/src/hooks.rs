@@ -100,6 +100,92 @@ pub fn cursor_reply(input: &str) -> Option<&'static str> {
     }
 }
 
+/// Map one GitHub Copilot hook payload (VS Code agent hooks, Copilot CLI) to an event.
+///
+/// Ember installs the PascalCase event names (`UserPromptSubmit`, `Stop`,
+/// `PostToolUse`), whose payloads carry `hook_event_name`, `cwd` and `prompt`.
+/// The camelCase `userPromptSubmitted` payload has no event name, so it is
+/// recognised only by its `prompt` field; its other events are ignored.
+pub fn from_copilot(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let kind = match v.get("hook_event_name").and_then(Value::as_str) {
+        Some("UserPromptSubmit") => prompt_kind(&v),
+        Some("Stop") => EventKind::AgentStop,
+        Some("PostToolUse") => EventKind::AgentTool,
+        Some(_) => return Ok(None),
+        None if v.get("prompt").is_some() => prompt_kind(&v),
+        None => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project: project_from_cwd(&v),
+        tool: "copilot".into(),
+        kind,
+    }))
+}
+
+/// Map one Gemini CLI hook payload to an event.
+///
+/// `BeforeAgent` carries the `prompt`; `AfterAgent` means the turn is over;
+/// `AfterTool` is the agent working.
+pub fn from_gemini(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let kind = match v
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "BeforeAgent" => prompt_kind(&v),
+        "AfterAgent" => EventKind::AgentStop,
+        "AfterTool" => EventKind::AgentTool,
+        _ => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project: project_from_cwd(&v),
+        tool: "gemini".into(),
+        kind,
+    }))
+}
+
+/// Gemini CLI wants JSON and nothing else on stdout from a hook.
+pub fn gemini_reply() -> &'static str {
+    "{}"
+}
+
+/// Copilot hooks read stdout as one JSON object; `{}` means "no opinion".
+pub fn copilot_reply() -> &'static str {
+    "{}"
+}
+
+/// Map one event from Ember's opencode plugin. The plugin sends
+/// `{"event":"prompt"|"stop"|"tool","cwd":...,"prompt":...}`.
+pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
+        "prompt" => prompt_kind(&v),
+        "stop" => EventKind::AgentStop,
+        "tool" => EventKind::AgentTool,
+        _ => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project: project_from_cwd(&v),
+        tool: "opencode".into(),
+        kind,
+    }))
+}
+
+fn prompt_kind(v: &Value) -> EventKind {
+    let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
+    EventKind::Prompt(PromptStats::from_text(text))
+}
+
+fn project_from_cwd(v: &Value) -> String {
+    let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or(".");
+    project_name(Path::new(cwd))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +271,97 @@ mod tests {
         .unwrap();
         assert_eq!(edit.kind, EventKind::AgentTool);
         assert_eq!(cursor_reply(r#"{"hook_event_name":"stop"}"#), None);
+    }
+
+    fn prompt_of(e: &Event) -> PromptStats {
+        match e.kind {
+            EventKind::Prompt(p) => p,
+            ref k => panic!("expected a prompt, got {k:?}"),
+        }
+    }
+
+    #[test]
+    fn copilot_vscode_events_map() {
+        let p = r#"{"hook_event_name":"UserPromptSubmit","cwd":"/tmp/nowhere/shop","prompt":"add a cart page please","timestamp":"2026-12-04T00:00:00Z"}"#;
+        let e = from_copilot(p, 9).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("shop", "copilot"));
+        assert_eq!(prompt_of(&e).words, 5);
+        assert!(!serde_json::to_string(&e).unwrap().contains("cart"));
+        let stop = from_copilot(r#"{"hook_event_name":"Stop","cwd":"/x"}"#, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.kind, EventKind::AgentStop);
+        let tool = from_copilot(r#"{"hook_event_name":"PostToolUse","cwd":"/x"}"#, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tool.kind, EventKind::AgentTool);
+        assert!(
+            from_copilot(r#"{"hook_event_name":"SessionStart","cwd":"/x"}"#, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn copilot_camel_case_prompt_has_no_event_name() {
+        let e = from_copilot(
+            r#"{"timestamp":1,"cwd":"/a/site","prompt":"make it blue"}"#,
+            1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(prompt_of(&e).words, 3);
+        // A camelCase tool payload cannot be told apart, so it is ignored.
+        assert!(
+            from_copilot(r#"{"timestamp":1,"cwd":"/a","toolName":"edit"}"#, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(from_copilot("nope", 1).is_err());
+    }
+
+    #[test]
+    fn gemini_events_map() {
+        let p = r#"{"hook_event_name":"BeforeAgent","cwd":"/tmp/nowhere/robot","prompt":"fix the arm joint code","session_id":"s"}"#;
+        let e = from_gemini(p, 3).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("robot", "gemini"));
+        assert_eq!(prompt_of(&e).words, 5);
+        let after = r#"{"hook_event_name":"AfterAgent","cwd":"/x","prompt":"secret words","prompt_response":"more secret"}"#;
+        let e = from_gemini(after, 1).unwrap().unwrap();
+        assert_eq!(e.kind, EventKind::AgentStop);
+        assert!(!serde_json::to_string(&e).unwrap().contains("secret"));
+        let tool = from_gemini(r#"{"hook_event_name":"AfterTool","cwd":"/x"}"#, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tool.kind, EventKind::AgentTool);
+        assert!(
+            from_gemini(r#"{"hook_event_name":"BeforeTool","cwd":"/x"}"#, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(gemini_reply(), "{}");
+    }
+
+    #[test]
+    fn opencode_events_map() {
+        let p = r#"{"event":"prompt","cwd":"/tmp/nowhere/bot","prompt":"add a slash command"}"#;
+        let e = from_opencode(p, 4).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("bot", "opencode"));
+        assert_eq!(prompt_of(&e).words, 4);
+        assert_eq!(
+            from_opencode(r#"{"event":"stop","cwd":"/x"}"#, 1)
+                .unwrap()
+                .unwrap()
+                .kind,
+            EventKind::AgentStop
+        );
+        assert_eq!(
+            from_opencode(r#"{"event":"tool","cwd":"/x"}"#, 1)
+                .unwrap()
+                .unwrap()
+                .kind,
+            EventKind::AgentTool
+        );
+        assert!(from_opencode(r#"{"event":"other"}"#, 1).unwrap().is_none());
     }
 }

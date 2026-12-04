@@ -1,13 +1,18 @@
 name: Release
 
-# Builds binaries for Linux, macOS and Windows when a version tag is pushed.
-# Nothing here runs until someone pushes a tag like v0.1.0.
+# Builds the `ember` agent for every platform on each pull request (so a broken
+# build shows up before merge) and publishes the binaries when a `v*` tag is
+# pushed.
 on:
+  pull_request:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
+# Build jobs compile PR code, so they only get a read token. Only `publish`
+# (tags only) can write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -15,50 +20,65 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          # Intel Mac is cross-compiled on the Apple-silicon runner; macOS
-          # minutes cost 10x, and macos-13 would be a second macOS build.
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
+          # musl gives one static binary that runs on old and new distros alike.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: ember-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: ember-linux-arm64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: ember-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: ember-macos-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: ember-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p ember -p ember-server
-      - name: Package
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p ember --target ${{ matrix.target }}
+      - name: Name the binary
         shell: bash
         run: |
-          name="ember-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          ext=""; [ "${{ matrix.archive }}" = zip ] && ext=".exe"
-          cp "target/${{ matrix.target }}/release/ember$ext" "target/${{ matrix.target }}/release/ember-server$ext" LICENSE README.md "$name/"
-          if [ "${{ matrix.archive }}" = zip ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
-          echo "ASSET=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+          mkdir dist
+          src=target/${{ matrix.target }}/release/ember
+          [ -f "$src.exe" ] && src="$src.exe"
+          cp "$src" "dist/${{ matrix.name }}"
+          ls -l dist
+      - name: Smoke test
+        if: "!contains(matrix.target, 'x86_64-apple')"
+        shell: bash
+        env:
+          EMBER_DIR: ${{ runner.temp }}/ember-smoke
+        run: |
+          bin="dist/${{ matrix.name }}"
+          chmod +x "$bin" || true
+          "$bin" event human_edit --project smoke
+          "$bin" verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ env.ASSET }}
-          path: ${{ env.ASSET }}
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}
 
   publish:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the build provenance
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      # Anyone can check a binary came from this workflow with
+      # `gh attestation verify <file> --repo ims-asb/ember`.
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/ember-*
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
-          generate_release_notes: true

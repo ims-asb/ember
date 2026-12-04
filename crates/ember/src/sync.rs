@@ -3,6 +3,9 @@
 
 //! Sending daily totals to an Ember server. Only what `ember export` prints is sent.
 
+use std::path::{Path, PathBuf};
+
+use ember_core::receipt::Seal;
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -18,12 +21,39 @@ fn config_path() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn save_config(cfg: &Config) -> Result<(), String> {
-    let path = config_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
+    let path = store::ensure_dir()?.join("config.json");
     let text = serde_json::to_string_pretty(cfg).expect("json");
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    store::write_private(&path, &text)?;
+    clear_revoked_marker();
+    Ok(())
+}
+
+/// What to tell someone whose token the server no longer accepts.
+pub const REVOKED_HINT: &str =
+    "Your token was replaced or revoked. Sign in again and run `ember login`.";
+
+const REVOKED_MARKER: &str = "token_revoked";
+
+/// Remember that the server said 401, so the next command you run yourself can say so.
+pub fn mark_revoked() {
+    if let Ok(dir) = store::ensure_dir() {
+        let _ = std::fs::write(dir.join(REVOKED_MARKER), store::now().to_string());
+    }
+}
+
+pub fn clear_revoked_marker() {
+    if let Ok(dir) = store::data_dir() {
+        let _ = std::fs::remove_file(dir.join(REVOKED_MARKER));
+    }
+}
+
+/// Print the hint if a quiet background sync found the token revoked.
+pub fn print_revoked_hint() {
+    if let Ok(dir) = store::data_dir() {
+        if dir.join(REVOKED_MARKER).exists() {
+            eprintln!("ember: {REVOKED_HINT}");
+        }
+    }
 }
 
 pub fn load_config() -> Result<Config, String> {
@@ -34,8 +64,91 @@ pub fn load_config() -> Result<Config, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
-pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<(), String> {
-    post(cfg, "/api/sync", payload).map(|_| ())
+/// What the server said when asked who this token belongs to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The token works; this is the account's username.
+    User(String),
+    /// The server doesn't accept the token (401).
+    Rejected,
+    /// Couldn't reach the server, or it answered oddly.
+    Failed(String),
+}
+
+/// Ask `GET /api/me` who the token belongs to. Gives up after `timeout`.
+pub fn whoami(cfg: &Config, timeout: std::time::Duration) -> Who {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    let url = format!("{}/api/me", cfg.server.trim_end_matches('/'));
+    let mut res = match agent
+        .get(url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => return Who::Failed(e.to_string()),
+    };
+    let status = res.status();
+    if status.as_u16() == 401 {
+        return Who::Rejected;
+    }
+    if !status.is_success() {
+        return Who::Failed(format!("the server answered {status}"));
+    }
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    match serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["username"].as_str().map(String::from))
+    {
+        Some(name) => Who::User(name),
+        None => Who::Failed("the server's reply was not understood".into()),
+    }
+}
+
+/// Remember when a sync last worked, for `ember doctor`.
+pub fn record_last_sync() {
+    if let Ok(dir) = store::ensure_dir() {
+        let _ = std::fs::write(dir.join("last_sync"), store::now().to_string());
+    }
+}
+
+/// Send daily totals. Returns the server's seal for this log state, if it
+/// sent one (older servers don't).
+pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<Option<Seal>, String> {
+    let text = post(cfg, "/api/sync", payload)?;
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(serde_json::from_value(reply["seal"].clone()).ok())
+}
+
+fn seals_path(dir: &Path) -> PathBuf {
+    dir.join("seals.jsonl")
+}
+
+/// Add a seal to `<data dir>/seals.jsonl`, one JSON line each. Receipts pick
+/// the ones that fall inside their run of entries.
+pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = seals_path(dir);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let line = serde_json::to_string(seal).expect("seals serialize");
+    writeln!(file, "{line}").map_err(|e| e.to_string())
+}
+
+/// Every seal saved so far. Damaged lines are skipped.
+pub fn load_seals(dir: &Path) -> Vec<Seal> {
+    std::fs::read_to_string(seals_path(dir))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// Send a receipt for review. Returns the server's reply (id, url, review).
@@ -49,20 +162,107 @@ pub fn submit(
 }
 
 fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "POST", path, payload)
+}
+
+fn put(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "PUT", path, payload)
+}
+
+/// Ask the server for a new token. The one in `cfg` stops working.
+pub fn rotate_token(cfg: &Config) -> Result<String, String> {
+    let text = post(cfg, "/api/token/rotate", &serde_json::json!(null))?;
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    reply["token"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "the server sent no new token".to_string())
+}
+
+/// Ask the server to turn this token off for good. Accounts without a Hack
+/// Club sign-in are refused (409, see [`needs_force`]) unless `force` is set,
+/// because revoking would lock them out.
+pub fn revoke_token(cfg: &Config, force: bool) -> Result<(), String> {
+    let path = if force {
+        "/api/token?force=1"
+    } else {
+        "/api/token"
+    };
+    request(cfg, "DELETE", path, &serde_json::Value::Null).map(|_| ())
+}
+
+/// Whether a `revoke_token` error is the server asking for `force`.
+pub fn needs_force(error: &str) -> bool {
+    error.starts_with("server said 409")
+}
+
+/// Forget the saved login. Returns false if there was none.
+pub fn remove_config() -> Result<bool, String> {
+    let path = config_path()?;
+    clear_revoked_marker();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+    }
+}
+
+/// Tell the server which GitHub repo a project lives in.
+pub fn link_repo(cfg: &Config, project: &str, repo_url: &str) -> Result<(), String> {
+    let path = format!("/api/projects/{}", ember_core::encode(project));
+    put(cfg, &path, &serde_json::json!({ "repo_url": repo_url })).map(|_| ())
+}
+
+/// Make a project's name private (or public again) on the server's public pages.
+pub fn set_private(cfg: &Config, project: &str, private: bool) -> Result<(), String> {
+    let path = format!("/api/projects/{}/visibility", path_escape(project));
+    put(cfg, &path, &serde_json::json!({ "private": private })).map(|_| ())
+}
+
+/// Percent-encode a value for use as one URL path piece.
+fn path_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn request(
+    cfg: &Config,
+    method: &str,
+    path: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();
-    let mut res = agent
-        .post(format!("{}{path}", cfg.server))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .send_json(payload)
-        .map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
+    let url = format!("{}{path}", cfg.server);
+    let auth = format!("Bearer {}", cfg.token);
+    let sent = match method {
+        "PUT" => agent
+            .put(url)
+            .header("Authorization", auth)
+            .send_json(payload),
+        "DELETE" => agent.delete(url).header("Authorization", auth).call(),
+        _ => agent
+            .post(url)
+            .header("Authorization", auth)
+            .send_json(payload),
+    };
+    let mut res = sent.map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
     let status = res.status();
     let body = res.body_mut().read_to_string().unwrap_or_default();
     if status.is_success() {
         Ok(body)
+    } else if status.as_u16() == 401 {
+        Err(REVOKED_HINT.to_string())
     } else {
         Err(format!("server said {status}: {body}"))
     }
@@ -122,8 +322,160 @@ pub fn maybe_auto_sync() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    fn seal(entries: i64) -> Seal {
+        Seal {
+            user: 3,
+            entries,
+            head: "a".repeat(64),
+            time: 1_000 + entries,
+            mac: "b".repeat(64),
+        }
+    }
+
+    #[test]
+    fn seals_are_kept_one_per_line() {
+        let dir = std::env::temp_dir().join(format!("ember-seals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_seals(&dir).is_empty());
+        append_seal(&dir, &seal(4)).unwrap();
+        append_seal(&dir, &seal(9)).unwrap();
+        let text = std::fs::read_to_string(dir.join("seals.jsonl")).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        // A damaged line doesn't hide the rest.
+        std::fs::write(dir.join("seals.jsonl"), format!("not json\n{text}")).unwrap();
+        assert_eq!(load_seals(&dir), vec![seal(4), seal(9)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_names_are_escaped_for_the_url() {
+        assert_eq!(path_escape("my-game_2.0"), "my-game_2.0");
+        assert_eq!(path_escape("a b/c?"), "a%20b%2Fc%3F");
+    }
+
+    #[test]
+    fn revoked_marker_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ember-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("EMBER_DIR", &dir);
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        mark_revoked();
+        assert!(dir.join(REVOKED_MARKER).exists());
+        clear_revoked_marker();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        // Saving a new login also clears an old marker.
+        mark_revoked();
+        save_config(&Config {
+            server: "http://x".into(),
+            token: "t".into(),
+        })
+        .unwrap();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        // Forgetting the login removes the file, once.
+        assert!(dir.join("config.json").exists());
+        assert!(remove_config().unwrap());
+        assert!(!dir.join("config.json").exists());
+        assert!(!remove_config().unwrap(), "nothing left to remove");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A server that answers the given (status, body) pairs, one request each,
+    /// then stops. The handle gives back the request texts it received.
+    pub(crate) fn fake_server_seq(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in replies {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = conn.read(&mut buf).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                conn.write_all(reply.as_bytes()).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    /// One reply. The handle gives back the request it received.
+    fn fake_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let (url, handle) = fake_server_seq(vec![(status, body)]);
+        let first = std::thread::spawn(move || handle.join().unwrap().remove(0));
+        (url, first)
+    }
+
+    pub(crate) fn cfg(server: &str) -> Config {
+        Config {
+            server: server.into(),
+            token: "oldtoken".into(),
+        }
+    }
+
+    #[test]
+    fn rotating_asks_the_server_and_returns_the_new_token() {
+        let (url, seen) = fake_server("200 OK", r#"{"token":"newtoken"}"#);
+        assert_eq!(rotate_token(&cfg(&url)).unwrap(), "newtoken");
+        let req = seen.join().unwrap();
+        assert!(req.starts_with("POST /api/token/rotate "), "{req}");
+        assert!(req.contains("Bearer oldtoken"));
+    }
+
+    #[test]
+    fn rotating_fails_clearly_on_401_and_on_a_reply_without_a_token() {
+        let (url, _) = fake_server("401 Unauthorized", "unknown token");
+        assert_eq!(rotate_token(&cfg(&url)).unwrap_err(), REVOKED_HINT);
+        let (url, _) = fake_server("200 OK", "{}");
+        assert!(rotate_token(&cfg(&url))
+            .unwrap_err()
+            .contains("no new token"));
+    }
+
+    #[test]
+    fn revoking_sends_a_delete_with_the_token() {
+        let (url, seen) = fake_server("200 OK", r#"{"revoked":true}"#);
+        revoke_token(&cfg(&url), false).unwrap();
+        let req = seen.join().unwrap();
+        assert!(req.starts_with("DELETE /api/token "), "{req}");
+        assert!(req.contains("Bearer oldtoken"));
+        let (url, seen) = fake_server("200 OK", "{}");
+        revoke_token(&cfg(&url), true).unwrap();
+        assert!(seen
+            .join()
+            .unwrap()
+            .starts_with("DELETE /api/token?force=1 "));
+        let (url, _) = fake_server("401 Unauthorized", "unknown token");
+        assert_eq!(revoke_token(&cfg(&url), false).unwrap_err(), REVOKED_HINT);
+    }
+
+    #[test]
+    fn a_409_means_the_server_wants_force() {
+        let (url, _) = fake_server("409 Conflict", "no Hack Club sign-in");
+        let e = revoke_token(&cfg(&url), false).unwrap_err();
+        assert!(needs_force(&e), "{e}");
+        assert!(!needs_force(REVOKED_HINT));
+        assert!(!needs_force("could not reach http://x: down"));
+    }
+
+    #[test]
+    fn an_unreachable_server_is_an_error_not_a_hang() {
+        // Port 1 on localhost refuses connections.
+        let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
+        assert!(err.contains("could not reach"), "{err}");
+    }
 
     #[test]
     fn auto_sync_is_throttled() {

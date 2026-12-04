@@ -1,0 +1,114 @@
+# Data map
+
+Every piece of data Ember touches, where it lives, and who can see it. Written
+from the code on the `deploy` branch. Plain-language summary: [privacy.md](privacy.md).
+Not legal advice.
+
+## Local (your computer)
+
+| Data | Where | Notes |
+|---|---|---|
+| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag. |
+| Server address and token | `~/.ember/config.json` | Private file mode. |
+| Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
+| Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
+| Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
+| Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
+
+Read but not kept: the prompt text in hook payloads (counted, dropped), Codex
+session files (`~/.codex/sessions`: prompt counts, finished turns and folder
+name only), commit message trailers (checked for an AI co-author, not stored).
+
+## Sent on sync (`ember login` first, then automatic every 5 min or `ember sync`)
+
+| Field | Example |
+|---|---|
+| date (UTC), project | `2026-12-04`, `my-game` |
+| credited, inferred and AI-alone seconds | numbers |
+| prompt count, generic prompt count | numbers |
+| log entry count, latest log hash | number, hash |
+
+The server rejects days from before the account existed or over a month back.
+Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
+
+## Sent on receipt submit (`ember receipt --submit` only)
+
+- Chosen project: every event with timestamp, kind and prompt counts.
+- Same project, git commits in the window: hash, time, subject line.
+- Other projects in that stretch: hash links only (no names, kinds or counts).
+- Seals from earlier syncs.
+
+Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
+
+## Server tables
+
+| Table | Holds |
+|---|---|
+| `users` | username, token hash, created time, last sync time, Hack Club id |
+| `days` | per project per day totals from sync |
+| `syncs` | time, entry count, head hash of each sync |
+| `private_projects` | project names you marked private |
+| `project_repos` | repo URL you linked |
+| `submissions` | the full receipt and the server's review of it |
+| `heartbeats` | editor plugin only: time, project, category, is_write |
+| `editor_days` | rolled-up editor seconds |
+| `program_keys` | name and key hash for YSWS programs (operators, not users) |
+| `settings` | server settings, including the seal key |
+
+Never stored from heartbeats: file path or URL, line number, branch.
+Hack Club sign-in: scopes `name slack_id`. Only the Hack Club id and a username
+made from the first name are kept; the name and Slack id are not.
+
+## Who can see what
+
+| Who | Sees |
+|---|---|
+| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions |
+| A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, flags |
+| A program with a key | Per-user stats, project names (private ones show "Private project") |
+| The server operator | The database above |
+| Nobody | Prompt text, code, files (never sent) |
+
+## Retention and deletion
+
+- Local: until you delete `~/.ember`.
+- Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
+  the totals). Nothing else expires: no code deletes `days`, `syncs` or
+  `submissions`.
+- Token controls exist (`ember logout --revoke`, `ember token rotate`, which
+  call `/api/token` and `/api/token/rotate`). They don't delete data.
+- Account deletion, data export from the server: **not built.** Operator task.
+
+## Open items
+
+Things the code does that the docs and landing page should not claim yet, plus
+questions for a Hack Club adult or lawyer.
+
+1. **Private projects leak on the JSON receipt.** `GET /api/submissions/<id>`
+   returns `project` and every commit subject even when the project is private.
+   Only the HTML page hides it. Fix before saying "private" without a caveat.
+2. **Hours stay public for private projects.** Only the name is hidden; the
+   hours and daily chart still count. A very small number of projects can be
+   guessed from context.
+3. **Receipts are listed on public project pages**, so they are not "only if
+   you have the link". (They are for private projects.)
+4. **No account deletion or export, no retention limit.** "Delete my data"
+   currently means emailing an operator.
+5. **Username comes from the user's first name** and the profile is public by
+   default. Minors: needs a notice at sign-in and possibly a different default.
+6. **Project name is the folder name**, or the home folder name outside a git
+   repo (can be someone's real name or username). It is uploaded and public.
+7. **Commit subjects and the repo URL are public** once submitted or linked.
+8. **Landing page loaded Google Fonts**, which tells Google a visitor's IP.
+   Fixed in the site PR (font is served from the site).
+9. **Request logs** at the host (Fly.io) are not documented here.
+10. **The old landing copy listed "tool names" and "commit times" as sent on
+    sync.** Neither is in the sync payload; both only go out in a receipt.
+    Fixed in the site PR.
+11. **Auto-sync is on by default after login.** Say so at login.
+12. **Minors and consent:** COPPA (under 13) and GDPR (under 16 in some
+    countries) may apply, and Hack Club's own rules on youth data should be
+    checked. Someone at Hack Club should confirm who is the data controller and
+    who handles deletion requests.
+13. **Licence/AGPL and hosting:** if other hosts run Ember servers, each one
+    keeps its own copy of this data and needs its own policy.

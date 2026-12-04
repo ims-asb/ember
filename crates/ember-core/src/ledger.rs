@@ -107,7 +107,8 @@ pub fn verify(text: &str) -> Result<Vec<Entry>, VerifyError> {
 }
 
 /// One entry in a receipt: either the whole entry, or (for events you keep
-/// private, like another project's) just its links and the event's digest.
+/// private, like another project's) just its links. The event's digest is left
+/// out on purpose: for a small, guessable event it would let anyone test a guess.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SegmentEntry {
@@ -116,30 +117,23 @@ pub enum SegmentEntry {
         seq: u64,
         prev: String,
         hash: String,
-        event_sha256: String,
     },
 }
 
 impl SegmentEntry {
-    fn parts(&self) -> (u64, &str, &str, String) {
+    fn links(&self) -> (u64, &str, &str) {
         match self {
-            SegmentEntry::Full(e) => (e.seq, &e.prev, &e.hash, event_digest(&e.event)),
-            SegmentEntry::Redacted {
-                seq,
-                prev,
-                hash,
-                event_sha256,
-            } => (*seq, prev, hash, event_sha256.clone()),
+            SegmentEntry::Full(e) => (e.seq, &e.prev, &e.hash),
+            SegmentEntry::Redacted { seq, prev, hash } => (*seq, prev, hash),
         }
     }
 
-    /// Keep only the links and digest.
+    /// Keep only the links.
     pub fn redact(entry: &Entry) -> SegmentEntry {
         SegmentEntry::Redacted {
             seq: entry.seq,
             prev: entry.prev.clone(),
             hash: entry.hash.clone(),
-            event_sha256: event_digest(&entry.event),
         }
     }
 
@@ -166,14 +160,26 @@ impl SegmentEntry {
 }
 
 /// Check a run of consecutive entries cut from a ledger (for example, the part
-/// you submit for review). Every entry's hash must match its contents, and each
-/// must link to the one before it. Returns the first bad entry's position.
+/// you submit for review). A full entry's hash must match its contents, and
+/// every entry must link to the one before it. Returns the first bad entry's
+/// position.
+///
+/// A redacted entry has no event to re-hash, so it is checked only through its
+/// links: its `prev` must equal the previous entry's hash, and the next entry's
+/// `prev` must equal its hash. That is still sound for everything that counts.
+/// A full entry's hash covers its own `prev`, so the hash of a redacted entry
+/// next to a full one is pinned: changing it breaks the full entry's hash.
+/// A redacted entry at the very edge of a run is pinned by nothing, but its
+/// contents are never used for credit, and the server compares hashes at the
+/// synced heads separately.
 pub fn verify_segment(entries: &[SegmentEntry]) -> Result<(), usize> {
     let mut before: Option<(u64, &str)> = None;
     for (i, e) in entries.iter().enumerate() {
-        let (seq, prev, hash, digest) = e.parts();
-        if link_hash(seq, prev, &digest) != hash {
-            return Err(i);
+        let (seq, prev, hash) = e.links();
+        if let SegmentEntry::Full(full) = e {
+            if link_hash(seq, prev, &event_digest(&full.event)) != hash {
+                return Err(i);
+            }
         }
         if let Some((b_seq, b_hash)) = before {
             if prev != b_hash || seq != b_seq + 1 {
@@ -276,12 +282,28 @@ mod tests {
         let back: Vec<SegmentEntry> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, mixed);
         assert!(back[1].event().is_none());
-        // A redacted entry with a made-up digest breaks the chain.
+        // A redacted entry with a made-up hash breaks the next link.
         let mut fake = mixed.clone();
-        if let SegmentEntry::Redacted { event_sha256, .. } = &mut fake[1] {
-            *event_sha256 = "0".repeat(64);
+        if let SegmentEntry::Redacted { hash, .. } = &mut fake[1] {
+            *hash = "0".repeat(64);
+        }
+        assert_eq!(verify_segment(&fake), Err(2));
+        // So does one with a made-up prev, and one that skips a number.
+        let mut fake = mixed.clone();
+        if let SegmentEntry::Redacted { prev, .. } = &mut fake[1] {
+            *prev = "0".repeat(64);
         }
         assert_eq!(verify_segment(&fake), Err(1));
+        let gap = vec![mixed[0].clone(), mixed[2].clone()];
+        assert_eq!(verify_segment(&gap), Err(1));
+    }
+
+    #[test]
+    fn redacted_entries_leak_no_digest() {
+        let entries = verify(&build(3)).unwrap();
+        let json = serde_json::to_string(&SegmentEntry::redact(&entries[1])).unwrap();
+        assert!(!json.contains("event_sha256"), "{json}");
+        assert!(!json.contains(&event_digest(&entries[1].event)), "{json}");
     }
 
     #[test]
