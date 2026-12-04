@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Calendar days and per-day totals, without a date library.
 
 use std::collections::BTreeMap;
@@ -18,6 +21,17 @@ pub fn utc_date(ts: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `YYYY-MM-DD HH:MM UTC` for a unix time.
+pub fn utc_minute(ts: i64) -> String {
+    let secs = ts.rem_euclid(86_400);
+    format!(
+        "{} {:02}:{:02} UTC",
+        utc_date(ts),
+        secs / 3_600,
+        secs % 3_600 / 60
+    )
 }
 
 /// Unix seconds for an RFC 3339 time like `2026-11-19T10:00:01.123Z` or
@@ -77,9 +91,21 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 /// Each day is credited on its own, so a stretch running past midnight is split
 /// at the first event after midnight. That loses at most a couple of minutes.
 pub fn credit_by_day(events: &[Event], rules: Rules) -> BTreeMap<(String, String), ProjectTotals> {
+    credit_by_day_at(events, rules, 0)
+}
+
+/// Like `credit_by_day`, but days are the person's own days: midnight comes
+/// `offset_secs` ahead of UTC (positive east of Greenwich).
+pub fn credit_by_day_at(
+    events: &[Event],
+    rules: Rules,
+    offset_secs: i64,
+) -> BTreeMap<(String, String), ProjectTotals> {
     let mut days: BTreeMap<String, Vec<Event>> = BTreeMap::new();
     for e in events {
-        days.entry(utc_date(e.ts)).or_default().push(e.clone());
+        days.entry(utc_date(e.ts + offset_secs))
+            .or_default()
+            .push(e.clone());
     }
     let mut out = BTreeMap::new();
     for (date, evs) in days {
@@ -96,6 +122,13 @@ mod tests {
     use crate::event::EventKind;
 
     #[test]
+    fn utc_minutes() {
+        assert_eq!(utc_minute(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_minute(1_796_360_508), "2026-12-04 05:01 UTC");
+        assert_eq!(utc_minute(-1), "1969-12-31 23:59 UTC");
+    }
+
+    #[test]
     fn utc_dates() {
         assert_eq!(utc_date(0), "1970-01-01");
         assert_eq!(utc_date(951_782_400), "2000-02-29");
@@ -110,6 +143,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![
@@ -127,6 +161,26 @@ mod tests {
             by_day[&("2026-12-04".to_string(), "p".to_string())].credited,
             60
         );
+    }
+
+    #[test]
+    fn days_follow_the_offset() {
+        let ev = |ts| Event {
+            ts,
+            project: "p".into(),
+            tool: "t".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        };
+        let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
+        let events = vec![ev(midnight + 60), ev(midnight + 120)];
+        let key = |d: &str| (d.to_string(), "p".to_string());
+        // At +14:00 it is already the 4th afternoon; at -12:00 it is still the 3rd.
+        let east = credit_by_day_at(&events, Rules::default(), 14 * 3600);
+        assert!(east.contains_key(&key("2026-12-04")));
+        let west = credit_by_day_at(&events, Rules::default(), -12 * 3600);
+        assert!(west.contains_key(&key("2026-12-03")));
+        assert!(!west.contains_key(&key("2026-12-04")));
     }
 
     #[test]

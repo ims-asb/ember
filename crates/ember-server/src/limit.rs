@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! A small in-memory rate limiter (token buckets), so one client can't flood
 //! sign-in, sync or submissions. One server, one SQLite file: no need for
 //! anything shared.
@@ -33,7 +36,7 @@ const MAX_BUCKETS: usize = 100_000;
 impl Limiter {
     /// True if `key` may make one more request at time `now` (seconds).
     pub fn allow(&self, key: &str, rate: Rate, now: f64) -> bool {
-        let mut b = self.buckets.lock().expect("limiter lock");
+        let mut b = crate::db::lock(&self.buckets);
         if b.len() >= MAX_BUCKETS {
             // A full bucket after an hour idle is the same as no bucket.
             b.retain(|_, (_, last)| now - *last < 3_600.0);
