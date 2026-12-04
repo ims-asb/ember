@@ -124,7 +124,8 @@ pub fn commits_between(repo: &Path, from: i64, to: i64) -> Vec<ember_core::recei
             "log",
             "--reverse",
             "--no-merges",
-            "--pretty=%H%x09%ct%x09%s",
+            "--numstat",
+            "--pretty=%x01%H%x09%ct%x09%s",
         ])
         .arg(format!("--since=@{from}"))
         .arg(format!("--until=@{to}"))
@@ -135,20 +136,59 @@ pub fn commits_between(repo: &Path, from: i64, to: i64) -> Vec<ember_core::recei
     }
 }
 
+/// Parse `git log --numstat --pretty=%x01%H%x09%ct%x09%s`: a header line
+/// per commit (marked with \x01), then one numstat line per changed file.
+/// Only counts are kept from the numstat lines (file names are dropped).
+/// Output without numstat lines gives commits with no stat.
 fn parse_commits(text: &str) -> Vec<ember_core::receipt::Commit> {
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            let hash = parts.next()?.trim();
-            let time = parts.next()?.trim().parse().ok()?;
-            let subject = parts.next().unwrap_or("").trim();
-            (hash.len() >= 7).then(|| ember_core::receipt::Commit {
+    use ember_core::receipt::{Commit, CommitStat};
+    let mut out: Vec<Commit> = Vec::new();
+    let mut counted: Vec<bool> = Vec::new();
+    for line in text.lines() {
+        let header = line.strip_prefix('\x01').unwrap_or(line);
+        let mut parts = header.splitn(3, '\t');
+        let hash = parts.next().map(str::trim).unwrap_or("");
+        let marked = line.starts_with('\x01');
+        let time = parts.next().and_then(|t| t.trim().parse().ok());
+        if let (true, Some(time)) = (
+            hash.len() >= 7
+                && (marked || !hash.starts_with(|c: char| c.is_ascii_digit() || c == '-')),
+            time,
+        ) {
+            out.push(Commit {
                 hash: hash.to_string(),
                 time,
-                subject: subject.to_string(),
-            })
-        })
-        .collect()
+                subject: parts.next().unwrap_or("").trim().to_string(),
+                stat: None,
+            });
+            counted.push(false);
+            continue;
+        }
+        // A numstat line: added, removed, path.
+        let mut cols = line.split('\t');
+        let (Some(a), Some(r), Some(_path)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        let (Some(last), Some(seen)) = (out.last_mut(), counted.last_mut()) else {
+            continue;
+        };
+        // Binary files show `-`: a file changed, no lines counted.
+        let (na, nr) = (a.parse::<u32>().ok(), r.parse::<u32>().ok());
+        if na.is_none() && a != "-" {
+            continue; // not a numstat line
+        }
+        let (a, r) = (na, nr);
+        let stat = last.stat.get_or_insert(CommitStat {
+            added: 0,
+            removed: 0,
+            files: 0,
+        });
+        stat.added = stat.added.saturating_add(a.unwrap_or(0));
+        stat.removed = stat.removed.saturating_add(r.unwrap_or(0));
+        stat.files += 1;
+        *seen = true;
+    }
+    out
 }
 
 /// A free file name for today's draft: `<dir>/<date>.md`, then `<date>-2.md`, ...
@@ -245,9 +285,26 @@ mod tests {
 
     #[test]
     fn commit_lines_parse() {
-        let c = parse_commits("abc1234def\t1700000000\tAdd jump\tand tabs\nbad line\n");
+        let c = parse_commits("\x01abc1234def\t1700000000\tAdd jump\tand tabs\nbad line\n");
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].time, 1_700_000_000);
         assert_eq!(c[0].subject, "Add jump\tand tabs");
+        assert_eq!(c[0].stat, None);
+    }
+
+    #[test]
+    fn commit_sizes_are_counts_without_file_names() {
+        let c = parse_commits(
+            "\x01abc1234def\t1700000000\tAdd jump\n\n3\t1\tsrc/a.rs\n10\t0\tb.txt\n-\t-\timg.png\n\x01fff9999aaa\t1700000100\tEmpty one\n",
+        );
+        assert_eq!(c.len(), 2);
+        let s = c[0].stat.unwrap();
+        assert_eq!((s.added, s.removed, s.files), (13, 1, 3));
+        assert_eq!(c[1].stat, None);
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(
+            !json.contains("a.rs") && !json.contains("img.png"),
+            "{json}"
+        );
     }
 }

@@ -33,6 +33,19 @@ pub struct DiffStat {
     pub added: u32,
     pub removed: u32,
     pub bytes: u64,
+    /// How many files changed, when the source could count them. For a
+    /// `test_run` this (or `secs`) is the evidence that someone really ran
+    /// something.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub files: u32,
+    /// How long the thing ran, in seconds (a test run's duration). 0 when
+    /// unknown.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub secs: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 impl DiffStat {
@@ -118,6 +131,11 @@ pub struct PromptStats {
     /// salt, same rules as `sim`: hashes only, no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bag: Option<[u16; BAG_SLOTS]>,
+    /// The prompt came from a non-interactive run (`claude -p`, `codex exec`
+    /// and the like: no person at a keyboard). Only a yes/no; false is not
+    /// stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
 }
 
 impl PromptStats {
@@ -138,6 +156,7 @@ impl PromptStats {
             generic: is_generic(trimmed, words),
             sim: None,
             bag: None,
+            headless: false,
         }
     }
 
@@ -724,6 +743,7 @@ mod tests {
                 generic: false,
                 sim: Some(u64::MAX),
                 bag: None,
+                headless: false,
             }),
             diff: None,
         };
@@ -753,6 +773,7 @@ mod tests {
                 added: 3,
                 removed: 1,
                 bytes: 120,
+                ..Default::default()
             }),
         };
         let json = serde_json::to_string(&e).unwrap();

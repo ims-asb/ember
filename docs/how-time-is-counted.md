@@ -12,7 +12,7 @@ Only actions by you start a stretch of credit:
 | --- | --- |
 | prompt | Claude Code, Cursor, Codex |
 | hand edit | `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
-| test or app run | `ember event test_run` |
+| test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
 
 Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:

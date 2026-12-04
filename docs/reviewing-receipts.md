@@ -44,6 +44,8 @@ A flag is a question, not a verdict.
 | N prompts are all of similar length | 15 or more prompts within 20% of one length. Hand-written prompts vary far more. Time is held until cleared. |
 | N of M edits report the same diffstat down to the byte | Over 40% of 12 or more measured edits share one exact (added, removed, bytes). Real edits don't repeat. Time is held until cleared. |
 | N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
+| The N commits show only X changed lines | Measured edits claim 400+ lines (over 8x the commits) or 3+ hours of credit with over 10 minutes per committed line. Commit sizes are counts from the client; check a hash against the repo. Time is held until cleared. |
+| N of M prompts came from non-interactive runs | Most prompts were logged under `claude -p`, `codex exec` or `CI`: a script, not someone at a keyboard. Time is held until cleared. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. |
 | No hand edits at all | 20+ actions and every change came through the AI. Fine for some work, worth asking about. |

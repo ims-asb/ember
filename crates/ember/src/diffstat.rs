@@ -59,11 +59,26 @@ pub fn commit_diff(dir: &Path) -> Option<DiffStat> {
     let (added, removed) = sum_numstat(&String::from_utf8_lossy(&numstat));
     // The patch's size stands for the bytes changed. Its text is never read.
     let bytes = git(dir, &args("-p")).map_or(0, |p| p.len() as u64);
+    let files = numstat
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .count() as u32;
     Some(DiffStat {
         added,
         removed,
         bytes,
+        files,
+        ..Default::default()
     })
+}
+
+/// How many files differ from HEAD (changed or untracked) in the repository
+/// around `dir`. Only the count; `None` outside a repository.
+pub fn changed_files(dir: &Path) -> Option<u32> {
+    let changed = git(dir, &["diff", "HEAD", "--name-only"])?;
+    let untracked = git(dir, &["ls-files", "-o", "--exclude-standard"])?;
+    let count = |b: &[u8]| b.split(|c| *c == b'\n').filter(|l| !l.is_empty()).count();
+    Some((count(&changed) + count(&untracked)) as u32)
 }
 
 /// How the working tree looked at one moment.
@@ -117,6 +132,7 @@ fn delta(before: &Snapshot, now: &Snapshot) -> DiffStat {
         added: if added + removed == 0 { 1 } else { added },
         removed,
         bytes: now.bytes.abs_diff(before.bytes).max(1),
+        ..Default::default()
     }
 }
 
@@ -179,7 +195,8 @@ mod tests {
             DiffStat {
                 added: 1,
                 removed: 0,
-                bytes: 1
+                bytes: 1,
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -187,7 +204,8 @@ mod tests {
             DiffStat {
                 added: 4,
                 removed: 0,
-                bytes: 80
+                bytes: 80,
+                ..Default::default()
             }
         );
     }

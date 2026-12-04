@@ -55,6 +55,34 @@ A commit made by a git hook is not logged when it is empty (no change from its
 parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
 Copilot, Cursor, Codex, Devin, Gemini and similar), it is logged as `agent_tool`.
 
+**Test-run evidence.** A `test_run` can carry `"diff": {"files": 3, "secs": 42}`:
+how many files differ from HEAD and how long the run took (`ember event test_run
+--secs 42`). Counts only. A `test_run` with neither does not start the prompt
+streak again (rule 8), so a script can't reset the streak by logging bare test
+runs. The git hook's commit diffstat also carries the number of files changed,
+and a commit that reports nothing changed doesn't reset the streak either.
+
+**Commit sizes.** Each commit in a receipt carries `"stat": {"added": 12,
+"removed": 3, "files": 2}` from `git log --numstat`: counts only, no file names or
+content, so private projects reveal nothing. When the receipt's measured edits
+claim at least 400 lines and more than 8 times as many as its commits show, or it
+credits 3 hours or more while its commits show over 10 minutes of credit per
+changed line, it is flagged and the time is held. (Only commits that report a
+size count; a receipt with none is never flagged for this, so a session with
+few commits is not held for that alone. The numbers are the client's word, but
+each commit has its hash, so a reviewer can check one against the repository.)
+The limits are `commit_ratio`, `commit_min_edit_lines`, `commit_min_secs` and
+`commit_secs_per_line` in `Rules`.
+
+**Non-interactive runs.** A prompt carries `"headless": true` when the hook that
+logged it was started by a non-interactive run: an ancestor process that is
+`claude -p`, `claude --print`, `codex exec`, `opencode run`, `gemini --prompt`
+and the like, or `CI` set in the environment (a person driving Claude Code through
+an IDE extension with `--input-format stream-json` is not counted). Only a yes
+or no is kept, never the command line. If more than half of a receipt's prompts
+(at least 10) are headless, the receipt is flagged and held. `codex exec` runs
+read from Codex's own session logs are still skipped entirely, as before.
+
 The log is trusted by the machine's owner: `ember event ...` is a plain command,
 so these checks make cheating harder, not impossible. The server-side checks on
 receipts are what reviewers should rely on.

@@ -56,6 +56,7 @@ mod diffstat;
 mod doctor;
 mod freebuff;
 mod goals;
+mod headless;
 mod hermes;
 mod hooks;
 mod journal;
@@ -77,11 +78,11 @@ mod wakatime;
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
-use ember_core::{credit, Event, EventKind, Rules};
+use ember_core::{credit, DiffStat, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
-  ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
+  ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
@@ -402,7 +403,25 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
     let mut kind = kind;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut diff = None;
-    if kind == EventKind::Commit && tool == "git" {
+    if kind == EventKind::TestRun {
+        // Evidence that something was run: how long it took (`--secs`, given
+        // by whatever ran it) and how many files differ from HEAD. Neither
+        // holds any content. A bare test_run carries neither.
+        let secs = match flag(rest, "--secs")? {
+            Some(s) => s
+                .parse::<u32>()
+                .map_err(|_| format!("--secs needs a number, got `{s}`"))?,
+            None => 0,
+        };
+        let files = diffstat::changed_files(&cwd).unwrap_or(0);
+        if secs > 0 || files > 0 {
+            diff = Some(DiffStat {
+                files,
+                secs,
+                ..Default::default()
+            });
+        }
+    } else if kind == EventKind::Commit && tool == "git" {
         // From the commit hook: look at the commit itself before trusting it.
         match commits::judge_head(&cwd) {
             commits::Verdict::Empty => return Ok(()),

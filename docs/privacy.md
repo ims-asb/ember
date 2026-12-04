@@ -29,7 +29,9 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   whether it was generic (4 words or fewer, naming nothing specific) and a salted
   SimHash and MinHash of its words (the salt stays on your computer, so it holds no text and can't
   be reversed into words; within your own account they do show which prompts share words), and for edits and commits the
-  number of lines added, lines removed and bytes changed (no file names or code). Lines are hash-chained, so edits
+  number of lines added, lines removed, bytes changed and files changed (no file names or code),
+  for test runs how long they took, and for prompts a yes/no for whether the run was non-interactive
+  (like `claude -p`). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.

@@ -28,7 +28,10 @@
 //!    an edit, unless the edit is a token one: one with no diffstat (nothing says
 //!    it changed anything), a measured edit of fewer than
 //!    [`Rules::streak_reset_lines`] lines, or one whose diffstat is exactly the
-//!    previous edit's (a script logging the same fake edit every time).
+//!    previous edit's (a script logging the same fake edit every time). A test run
+//!    only counts if it carries evidence, a duration or a changed-files count in its
+//!    diffstat; a bare one does nothing. A commit whose diffstat says nothing
+//!    changed does nothing either.
 //! 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
 //!    completely: it is not a sign of presence. (A cron job that logs an edit every
 //!    two minutes is the case this is for.)
@@ -67,6 +70,15 @@ pub struct Rules {
     /// changed at least this many lines, and not if its diffstat is exactly
     /// the previous edit's.
     pub streak_reset_lines: u64,
+    /// A receipt is flagged when its measured edits claim at least
+    /// `commit_min_edit_lines` lines and more than `commit_ratio` times as
+    /// many lines as the commits (that report a size) show...
+    pub commit_ratio: u64,
+    pub commit_min_edit_lines: u64,
+    /// ...or when it credits at least `commit_min_secs` and those commits
+    /// show more than `commit_secs_per_line` seconds of credit per changed line.
+    pub commit_min_secs: i64,
+    pub commit_secs_per_line: i64,
     /// More than this many edits in a row with no diffstat (and no other human
     /// event between) and each further one is capped at `blind_edit_cap`.
     pub blind_edit_limit: u32,
@@ -86,6 +98,10 @@ impl Default for Rules {
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
             streak_reset_lines: 2,
+            commit_ratio: 8,
+            commit_min_edit_lines: 400,
+            commit_min_secs: 3 * 3_600,
+            commit_secs_per_line: 600,
             blind_edit_limit: 10,
             blind_edit_cap: 15,
         }
@@ -243,12 +259,18 @@ pub(crate) fn credit_spans(
         }
 
         if !matches!(e.kind, EventKind::Prompt(_)) {
-            // An edit, test or commit is hand work, unless the edit is a
-            // token one: too small to count, or the same fake diffstat again.
-            let token = matches!(e.kind, EventKind::HumanEdit)
-                && e.diff.is_none_or(|d| {
+            // An edit, test or commit is hand work, unless it is a token one:
+            // an edit with no diffstat, too small to count or repeating the
+            // last diffstat, a test run with no duration and no changed
+            // files, or a commit that reports nothing changed.
+            let token = match e.kind {
+                EventKind::HumanEdit => e.diff.is_none_or(|d| {
                     d.lines() < rules.streak_reset_lines || state.last_edit_diff == Some(d)
-                });
+                }),
+                EventKind::TestRun => !e.diff.is_some_and(|d| d.secs > 0 || d.files > 0),
+                EventKind::Commit => e.diff.is_some_and(|d| d.lines() == 0 && d.files == 0),
+                _ => false,
+            };
             if !token {
                 state.prompt_streak = 0;
             }
@@ -371,6 +393,7 @@ mod tests {
                 generic: false,
                 sim: None,
                 bag: None,
+                headless: false,
             }),
         )
     }
@@ -384,6 +407,7 @@ mod tests {
                 generic: true,
                 sim: None,
                 bag: None,
+                headless: false,
             }),
         )
     }
@@ -445,6 +469,7 @@ mod tests {
                     generic: false,
                     sim: None,
                     bag: None,
+                    headless: false,
                 }),
             )
         };
@@ -474,6 +499,7 @@ mod tests {
                 added,
                 removed: 0,
                 bytes,
+                ..Default::default()
             }),
             ..ev(ts, "game", EventKind::HumanEdit)
         }
@@ -511,6 +537,7 @@ mod tests {
                 added: 1,
                 removed: 1,
                 bytes: 30 + i as u64,
+                ..Default::default()
             }),
             ..ev(t, "game", EventKind::HumanEdit)
         });
@@ -538,6 +565,7 @@ mod tests {
                     added: 5,
                     removed: 1,
                     bytes: 100 + ts as u64,
+                    ..Default::default()
                 }),
                 ..edit(ts, "a")
             });
@@ -615,6 +643,7 @@ mod tests {
                     generic: false,
                     sim: None,
                     bag: None,
+                    headless: false,
                 }),
             )
         };
@@ -764,6 +793,7 @@ mod tests {
             added,
             removed,
             bytes: u64::from(added + removed) * 40,
+            ..Default::default()
         });
         e
     }

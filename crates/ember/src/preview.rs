@@ -62,11 +62,13 @@ mod tests {
                 hash: "abcdef1234567890".into(),
                 time: 1,
                 subject: "Add jump".into(),
+                stat: None,
             },
             Commit {
                 hash: "0123456789".into(),
                 time: 2,
                 subject: "Fix the thing, 100% sure".into(),
+                stat: None,
             },
         ];
         let t = text(&receipt(commits), "29m");

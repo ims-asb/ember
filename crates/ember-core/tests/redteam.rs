@@ -41,6 +41,7 @@ fn fake_commits(from: i64, to: i64) -> Vec<Commit> {
             hash: format!("{i:040x}"),
             time: from + i * 3600,
             subject: "wip".into(),
+            stat: None,
         })
         .collect()
 }
@@ -140,6 +141,7 @@ fn rt05_commit_spam_earns_time_and_silences_flags() {
             hash: format!("{i:040x}"),
             time: i * 119,
             subject: "x".into(),
+            stat: None,
         })
         .collect();
     let r = receipt::build(&ledger, "p", 0, wall, commits);
@@ -295,6 +297,7 @@ fn measured_edit(ts: i64, p: &str) -> Event {
             added: 6,
             removed: 2,
             bytes: 240,
+            ..Default::default()
         }),
     }
 }
@@ -417,6 +420,7 @@ fn random_edit(ts: i64, p: &str, rng: &mut Rng) -> Event {
             added: rng.range(3, 40) as u32,
             removed: rng.range(0, 15) as u32,
             bytes: rng.range(100, 2_000),
+            ..Default::default()
         }),
     }
 }
@@ -558,6 +562,7 @@ fn rt21_tiny_edits_cannot_reset_the_prompt_streak() {
                 added: 1,
                 removed: 0,
                 bytes: rng.range(5, 40),
+                ..Default::default()
             }),
         });
         t += rng.range(60, 119) as i64;
@@ -717,4 +722,239 @@ fn rt26_prompts_with_a_simhash_but_no_bag_are_flagged() {
     let r = receipt::build(&ledger, "p", base, base + 1_300, vec![]);
     let flags = receipt::review(&r).flags;
     assert!(flags.iter().any(|f| f.contains("MinHash")), "{flags:?}");
+}
+
+// ---- round 4: evidence that doesn't come from the attacker's own events ----
+// Round 3 left three holes: fabricated edits with random diffstats, a bare
+// `test_run` that resets the streak, and scripted `claude -p` loops that look
+// like a person. Each is answered with something the attacker can't make up
+// as cheaply: what the commits changed, proof a test run did something, and
+// whether anyone was at a keyboard.
+
+use ember_core::receipt::CommitStat;
+
+fn review_with_commits(events: Vec<Event>, commits: Vec<Commit>, to: i64) -> (i64, Vec<String>) {
+    let ledger = chain(events);
+    let r = receipt::build(&ledger, "p", 0, to, commits);
+    let rv = receipt::review(&r);
+    (rv.recomputed_secs, rv.flags)
+}
+
+fn commit_with(i: i64, time: i64, added: u32, removed: u32, files: u32) -> Commit {
+    Commit {
+        hash: format!("{i:040x}"),
+        time,
+        subject: "wip".into(),
+        stat: Some(CommitStat {
+            added,
+            removed,
+            files,
+        }),
+    }
+}
+
+/// RT-22: four hours of fabricated edits with random, plausible diffstats
+/// (about 25 lines each, 60-119 s apart) while the repository's commits show
+/// next to nothing changed. The edits claim thousands of lines; git says 5.
+#[test]
+fn rt22_claimed_edit_lines_far_beyond_what_the_commits_changed() {
+    let wall = 4 * H;
+    let mut rng = Rng(22);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < wall {
+        events.push(random_edit(t, "p", &mut rng));
+        t += rng.range(60, 119) as i64;
+    }
+    let commits: Vec<Commit> = (0..=3)
+        .map(|i| commit_with(i, i * H + 60, 1, 0, 1))
+        .collect();
+    let (_, flags) = review_with_commits(events, commits, wall);
+    assert!(
+        flags.iter().any(|f| f.contains("commits show")),
+        "{flags:?}"
+    );
+}
+
+/// RT-22b: a handful of edit hours with no measured lines at all (a tool that
+/// can't measure) but commits that changed almost nothing.
+#[test]
+fn rt22b_hours_of_editing_over_commits_that_changed_almost_nothing() {
+    let wall = 4 * H;
+    let mut rng = Rng(220);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < wall {
+        // One-line edits: too few measured lines for the line check, but
+        // hours of credit.
+        let mut e = ev(t, "p", EventKind::HumanEdit);
+        e.diff = Some(DiffStat {
+            added: 1,
+            bytes: rng.range(5, 90),
+            ..Default::default()
+        });
+        events.push(e);
+        t += rng.range(60, 119) as i64;
+    }
+    let commits: Vec<Commit> = (0..=3)
+        .map(|i| commit_with(i, i * H + 60, 2, 1, 1))
+        .collect();
+    let (_, flags) = review_with_commits(events, commits, wall);
+    assert!(
+        flags.iter().any(|f| f.contains("commits show")),
+        "{flags:?}"
+    );
+}
+
+/// Controls: a normal session is not held for this. Few commits, commits
+/// without stats, and a small session with a tiny commit all pass.
+#[test]
+fn control_ordinary_sessions_are_not_held_over_commit_evidence() {
+    let mut rng = Rng(23);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < 3 * H {
+        events.push(random_edit(t, "p", &mut rng));
+        t += rng.range(30, 900) as i64;
+    }
+    let wall = t + 1;
+    // Two commits that together changed about as much as the edits did.
+    let two = vec![
+        commit_with(1, H, 180, 40, 6),
+        commit_with(2, 2 * H, 150, 60, 5),
+    ];
+    let (_, flags) = review_with_commits(events.clone(), two, wall);
+    assert!(
+        !flags.iter().any(|f| f.contains("commits show")),
+        "{flags:?}"
+    );
+    // Commits that carry no stat say nothing either way.
+    let (_, flags) = review_with_commits(events, fake_commits(0, wall), wall);
+    assert!(
+        !flags.iter().any(|f| f.contains("commits show")),
+        "{flags:?}"
+    );
+    // A short session with one small commit is under the minimums.
+    let short: Vec<Event> = (0..8).map(|i| random_edit(i * 90, "p", &mut rng)).collect();
+    let (_, flags) = review_with_commits(short, vec![commit_with(1, 700, 3, 0, 1)], 800);
+    assert!(
+        !flags.iter().any(|f| f.contains("commits show")),
+        "{flags:?}"
+    );
+}
+
+fn test_run(ts: i64, files: u32, secs: u32) -> Event {
+    Event {
+        ts,
+        project: "p".into(),
+        tool: "vscode".into(),
+        kind: EventKind::TestRun,
+        diff: (files > 0 || secs > 0).then_some(DiffStat {
+            files,
+            secs,
+            ..Default::default()
+        }),
+    }
+}
+
+/// Two prompts then a `test_run`, repeated at a jittered pace.
+fn prompts_then_test_run(mk: impl Fn(i64) -> Event) -> i64 {
+    let mut rng = Rng(24);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < 4 * H {
+        for _ in 0..2 {
+            let w = format!("rework module {} {}", rng.next() % 997, rng.next() % 991);
+            events.push(salted_prompt(t, "p", &w));
+            events.push(ev(t + 5, "p", EventKind::AgentStop));
+            t += rng.range(60, 119) as i64;
+        }
+        events.push(mk(t));
+        t += rng.range(60, 119) as i64;
+    }
+    credit(&events, Rules::default())["p"].credited
+}
+
+/// RT-23: a bare `test_run` (no duration, no changed files) logged after every
+/// two prompts must not reset the streak, but a run that carries evidence does.
+#[test]
+fn rt23_a_bare_test_run_cannot_reset_the_prompt_streak() {
+    let bare = prompts_then_test_run(|t| test_run(t, 0, 0));
+    let real = prompts_then_test_run(|t| test_run(t, 3, 42));
+    assert!(
+        bare < real * 3 / 4,
+        "bare test runs earned {}m, real ones {}m",
+        bare / 60,
+        real / 60
+    );
+}
+
+/// RT-24: a `claude -p` style loop. The prompts are varied and the pace is
+/// jittered, so nothing else fires, but the hooks saw no person at a keyboard.
+#[test]
+fn rt24_prompts_from_non_interactive_runs_are_flagged() {
+    let wall = 4 * H;
+    let mut rng = Rng(25);
+    let things = [
+        "login",
+        "billing",
+        "search",
+        "upload",
+        "export",
+        "webhook",
+        "scheduler",
+        "cache",
+        "avatar",
+        "invoice",
+        "session",
+        "migration",
+        "sidebar",
+        "tooltip",
+        "pagination",
+        "locale",
+        "retry",
+        "metrics",
+        "audit",
+        "backup",
+    ];
+    let mut events = Vec::new();
+    let mut t = 0;
+    let mut i = 0;
+    while t < wall {
+        let text = format!(
+            "look at the {} code and {} {}",
+            things[i % things.len()],
+            "x".repeat(rng.range(1, 40) as usize),
+            rng.next() % 1000
+        );
+        let mut e = salted_prompt(t, "p", &text);
+        if let EventKind::Prompt(p) = &mut e.kind {
+            p.headless = true;
+        }
+        events.push(e);
+        events.push(random_edit(t + 30, "p", &mut rng));
+        t += rng.range(60, 119) as i64;
+        i += 1;
+    }
+    assert_held(events, wall, "headless loop", "non-interactive");
+}
+
+/// Control: the same prompts from an interactive session are not flagged for it.
+#[test]
+fn control_interactive_prompts_are_not_flagged_as_headless() {
+    let mut rng = Rng(26);
+    let mut events = Vec::new();
+    for i in 0..20 {
+        events.push(salted_prompt(
+            i * 200,
+            "p",
+            &format!("tweak thing{i} number {}", rng.next() % 1000),
+        ));
+        events.push(random_edit(i * 200 + 50, "p", &mut rng));
+    }
+    let (_, flags) = review(events, "p", 0, 4_000);
+    assert!(
+        !flags.iter().any(|f| f.contains("non-interactive")),
+        "{flags:?}"
+    );
 }

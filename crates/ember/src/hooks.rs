@@ -23,7 +23,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
     let kind = match name {
         "UserPromptSubmit" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(crate::store::prompt_stats(text))
+            EventKind::Prompt(crate::store::live_prompt_stats(text))
         }
         "Stop" => EventKind::AgentStop,
         "PostToolUse" => EventKind::AgentTool,
@@ -49,6 +49,7 @@ fn size_of_change(old: &str, new: &str) -> DiffStat {
         added: new.lines().count() as u32,
         removed: old.lines().count() as u32,
         bytes: old.len().max(new.len()) as u64,
+        ..Default::default()
     }
 }
 
@@ -127,7 +128,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
     let kind = match name {
         "beforeSubmitPrompt" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(crate::store::prompt_stats(text))
+            EventKind::Prompt(crate::store::live_prompt_stats(text))
         }
         "stop" => EventKind::AgentStop,
         "afterFileEdit" => EventKind::AgentTool,
@@ -295,7 +296,7 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
                 .is_some_and(|n| n <= 1);
             let text = v.get("lastUserInput").and_then(Value::as_str);
             match text {
-                Some(t) if first => EventKind::Prompt(crate::store::prompt_stats(t)),
+                Some(t) if first => EventKind::Prompt(crate::store::live_prompt_stats(t)),
                 _ => EventKind::AgentTool,
             }
         }
@@ -351,7 +352,7 @@ pub fn from_amp(input: &str, now: i64) -> Result<Option<Event>, String> {
 
 fn prompt_kind(v: &Value) -> EventKind {
     let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-    EventKind::Prompt(crate::store::prompt_stats(text))
+    EventKind::Prompt(crate::store::live_prompt_stats(text))
 }
 
 fn project_from_cwd(v: &Value) -> String {
@@ -381,6 +382,7 @@ mod tests {
                 generic: false,
                 sim: stats.sim,
                 bag: stats.bag,
+                headless: stats.headless,
             })
         );
         assert!(stats.sim.is_some(), "prompts get a salted SimHash");

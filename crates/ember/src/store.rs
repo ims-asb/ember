@@ -111,6 +111,16 @@ pub fn prompt_stats(text: &str) -> ember_core::PromptStats {
     }
 }
 
+/// [`prompt_stats`] for a prompt a hook is reporting right now: also records
+/// whether this run is non-interactive (see `headless`). Log readers that
+/// replay old sessions use `prompt_stats`, since the process above them says
+/// nothing about how that session ran.
+pub fn live_prompt_stats(text: &str) -> ember_core::PromptStats {
+    let mut stats = prompt_stats(text);
+    stats.headless = crate::headless::detect();
+    stats
+}
+
 fn ledger_path() -> Result<PathBuf, String> {
     Ok(data_dir()?.join("ledger.jsonl"))
 }
