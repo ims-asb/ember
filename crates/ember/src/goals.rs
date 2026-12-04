@@ -181,6 +181,7 @@ mod tests {
             ts,
             project: project.into(),
             tool: "vscode".into(),
+            diff: None,
             kind: EventKind::HumanEdit,
         }
     }

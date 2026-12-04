@@ -150,6 +150,7 @@ mod tests {
             project: project.into(),
             tool: tool.into(),
             kind,
+            diff: None,
         }
     }
     fn edit(ts: i64, project: &str) -> Event {

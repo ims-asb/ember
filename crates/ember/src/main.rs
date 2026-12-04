@@ -1005,6 +1005,7 @@ mod tests {
             project: project.into(),
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         }
     }
 
