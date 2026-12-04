@@ -529,3 +529,45 @@ fn rt17_a_sealed_but_scripted_log_is_held_for_a_reviewer() {
     s.submit(&h, &synced_receipt(&s, &h, &ledger, from, 2 * 3600));
     assert!(s.verified("honest") > 0);
 }
+
+/// RT-18 over HTTP: a synced, sealed log of reworded prompts at a jittered
+/// pace, with a varied fabricated edit after every pair. The server holds it.
+#[test]
+fn rt18_a_sealed_reworded_prompt_loop_is_held_for_a_reviewer() {
+    use ember_core::event::{DiffStat, PromptStats};
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 3 * 3600;
+    let secs = 2 * 3600;
+    let verbs = ["repair", "resolve", "correct", "debug", "handle", "sort"];
+    let tails = ["please", "again", "today", "carefully", "quickly", "now"];
+    let mut events = Vec::new();
+    let (mut at, mut k) = (from, 0u64);
+    while at < from + secs {
+        let (v, w) = (verbs[(k * 5 % 6) as usize], tails[(k * 7 % 6) as usize]);
+        let text = match k % 3 {
+            0 => format!("{v} the failing parser tests {w}"),
+            1 => format!("{w} {v} failing tests in the parser"),
+            _ => format!("the parser tests are failing so {v} them {w}"),
+        };
+        let mut e = ev(at, "p");
+        if k % 3 == 2 {
+            e.tool = "vscode".into();
+            e.diff = Some(DiffStat {
+                added: 3 + (k % 17) as u32,
+                removed: (k % 5) as u32,
+                bytes: 100 + k * 37 % 900,
+            });
+        } else {
+            e.kind = EventKind::Prompt(PromptStats::from_text_salted(&text, b"salt"));
+        }
+        events.push(e);
+        at += (40 + (k * k * 7 + 3 * k) % 79) as i64;
+        k += 1;
+    }
+    let ledger = chain(events);
+    let (code, body) = s.submit(&t, &synced_receipt(&s, &t, &ledger, from, secs));
+    assert_eq!(code, 201);
+    assert!(body.to_string().contains("reworded"), "{body}");
+    assert_eq!(s.verified("mallory"), 0);
+}
