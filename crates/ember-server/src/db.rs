@@ -934,7 +934,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             continue;
         }
         let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\" WHERE user_id = ?1"))?;
-        let cols: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        let cols: Vec<String> = stmt.column_names().map(String::from).collect();
         let found = stmt.query_map(params![user], |r| {
             let mut row = serde_json::Map::new();
             for (i, c) in cols.iter().enumerate() {
@@ -1780,12 +1780,13 @@ mod prune_tests {
     #[test]
     fn delete_scrubs_the_admin_log_down_to_the_user_id() {
         let mut conn = two_accounts();
-        // The moderation tools may not have run yet: no table, no problem.
+        // Older databases may not have the table yet: no table, no problem.
+        conn.execute_batch("DROP TABLE admin_log").unwrap();
         delete_account(&mut conn, 2).unwrap();
 
         let mut conn = two_accounts();
         conn.execute_batch(
-            "CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+            "CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
                  action TEXT NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL);
              INSERT INTO admin_log (at, action, target, reason) VALUES
                  (1, 'suspend', 'luke', 'spam from luke'),

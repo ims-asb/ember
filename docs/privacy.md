@@ -123,6 +123,7 @@ and state how long.
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Private-project flags, linked repo URLs | until you delete the account | |
+| Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 
 Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
 90 days of log, so sync rows older than 400 days can no longer vouch for one. The
@@ -155,7 +156,7 @@ ember account delete
 
 It asks you to type your username (or pass `--yes-delete-<username>`). The server
 then deletes the account and every row tied to it, receipts included, in one
-transaction, and the command removes your saved login. Your local log is kept, so
+transaction (program payout records stay, see the table above), and the command removes your saved login. Your local log is kept, so
 you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
 
