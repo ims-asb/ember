@@ -300,9 +300,22 @@ fn streak(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     Ok(count)
 }
 
-/// The account for a username, Slack id, Hack Club id or numeric id (like
-/// Hackatime), with its username.
-fn user_or_404(conn: &Connection, ident: &str) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+/// The account for a username (any case) and nothing else. Public routes use
+/// this, so a Slack id or Hack Club id can never unmask an account.
+fn user_or_404(conn: &Connection, name: &str) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+    let name = name.trim().to_lowercase();
+    db::user_id(conn, &name)
+        .map_err(internal)?
+        .map(|id| (id, name))
+        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
+}
+
+/// For program-key routes: a username, Slack id, Hack Club id or numeric id
+/// (like Hackatime's `lookup_by_identifier`), with the account's username.
+fn user_by_any_id(
+    conn: &Connection,
+    ident: &str,
+) -> Result<(i64, String), (StatusCode, Json<Value>)> {
     db::user_by_identifier(conn, ident.trim())
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
@@ -862,7 +875,7 @@ async fn total_stats(
     let mut who = json!({});
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
-            let (user, username) = user_or_404(&conn, name)?;
+            let (user, username) = user_by_any_id(&conn, name)?;
             who = identity_fields(&conn, user)?;
             who["username"] = json!(username);
             let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
@@ -1535,23 +1548,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn users_can_be_named_by_slack_id_hc_id_or_number() {
+    async fn public_routes_take_usernames_only() {
         let (app, key, state) = setup_state().await;
         give_identity(&state);
-        for who in ["luke", "LUKE", "U0LUKE", "ident!luke1", "1"] {
-            let uri = format!("/api/v1/users/{}/stats", who.replace('!', "%21"));
-            let (code, v) = get_json(&app, &uri, None).await;
+        for who in ["luke", "LUKE"] {
+            let (code, v) = get_json(&app, &format!("/api/v1/users/{who}/stats"), None).await;
             assert_eq!(code, StatusCode::OK, "{who}");
             assert_eq!(v["data"]["username"], "luke", "{who}");
         }
-        let (_, v) = get_json(
-            &app,
-            "/api/v1/programs/users/stats?usernames=U0LUKE,1,nope",
-            Some(&key),
-        )
-        .await;
-        assert_eq!(v["users"].as_array().unwrap().len(), 2);
+        // A Slack id, a Hack Club id or a number never finds an account here,
+        // on any public per-user route.
+        for who in ["U0LUKE", "ident%21luke1", "1"] {
+            for route in [
+                "stats",
+                "trust_factor",
+                "projects",
+                "projects/details",
+                "project/site",
+            ] {
+                let uri = format!("/api/v1/users/{who}/{route}");
+                let (code, body) = get_as(&app, &uri, None).await;
+                assert_eq!(code, StatusCode::NOT_FOUND, "{uri}");
+                assert!(!body.contains("luke"), "{uri}: {body}");
+            }
+            let uri = format!("/api/summary?user={who}");
+            assert_eq!(get_as(&app, &uri, None).await.0, StatusCode::NOT_FOUND);
+            let uri = format!("/api/hackatime/v1/users/{who}/summaries");
+            assert_eq!(get_as(&app, &uri, None).await.0, StatusCode::NOT_FOUND);
+        }
+        // The program-key routes do take every kind of id.
+        let uri = "/api/v1/programs/users/stats?usernames=U0LUKE,ident!luke1,1,nope";
+        let (_, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(v["users"].as_array().unwrap().len(), 3);
+        assert_eq!(v["users"][2]["username"], "luke");
         assert_eq!(v["not_found"], json!(["nope"]));
+        let (_, body) = get_as(&app, "/api/v1/stats?username=ident!luke1", Some(&key)).await;
+        assert_eq!(body, "6000");
+        let (_, body) = get_as(&app, "/api/v1/stats?username=1", Some(&key)).await;
+        assert_eq!(body, "6000");
     }
 
     #[tokio::test]

@@ -12,9 +12,10 @@ info:
     full RFC 3339 time (only its UTC day is used). With no start the range reaches
     back 10 years; with no end it stops today.
 
-    Per-user routes are public. A user may be named by username, Slack id, Hack
-    Club id or numeric id. Routes marked with a program key read many users at
-    once and show identity fields (`hca_id`, `slack_uid`); make a key with
+    Per-user routes are public and take a username only; a Slack id, Hack Club
+    id or number finds nothing there. Routes marked with a program key read many
+    users at once, accept a username, Slack id, Hack Club id or numeric id, and
+    show identity fields (`hca_id`, `slack_uid`); make a key with
     `ember-server keys create <program-name>`.
 
     Not supported: Hackatime OAuth, `heartbeats/spans`, `user_email` lookups,
@@ -49,7 +50,7 @@ components:
       name: username
       in: path
       required: true
-      description: Username, Slack id, Hack Club id or numeric id.
+      description: Username (any case). Ids are not accepted on public routes.
       schema: { type: string }
     startDate:
       name: start_date

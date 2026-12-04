@@ -154,10 +154,10 @@ UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
-lookups are public too). A user can be named by username (case-insensitive),
-Slack id, Hack Club id or numeric id, in that order, like Hackatime's
-`lookup_by_identifier`. Public routes never show the Hack Club id or Slack id.
-Errors are `{"error": "..."}`.
+lookups are public too). Public routes take a **username only**
+(case-insensitive). A Slack id, Hack Club id or number never finds an account
+there, so knowing someone's Slack id can't unmask their Ember account, and public
+routes never show those ids. Errors are `{"error": "..."}`.
 
 | Route | Like Hackatime's |
 |---|---|
@@ -226,7 +226,7 @@ time their owner signs in).
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may be a Slack id or Hack Club id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
 | `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
 | `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
@@ -266,9 +266,11 @@ Over that, you get `429` with a `Retry-After` header.
 hand-written OpenAPI 3.1 description of every route above and of the WakaTime
 heartbeat routes (`/api/hackatime/v1/users/{id}/heartbeats` and `.bulk`).
 
-**Switching Hackatime-reading code.** Change the host to your Ember server. User
-lookups by username, Slack id or Hack Club id keep working, as do
-`data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
+**Switching Hackatime-reading code.** Change the host to your Ember server. If your
+code names users by Slack id or Hack Club id (Hackatime accepts those on its
+public routes), first turn each id into a username with the program-key routes
+(`lookup_slack_uid`, or the bulk route, which returns `username`), then call the
+public routes with the username. `data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
 daily summaries and `lookup_slack_uid`. If you check a whole cohort, call the
 bulk route instead of one request per person. What Ember leaves empty because
 it can't know it:
