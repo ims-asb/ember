@@ -128,6 +128,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "wakatime",
+        positional: &["[on|off|status]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "update",
         positional: &[],
         valued: &[],
@@ -283,6 +289,8 @@ mod tests {
             &["export", "--days", "1"],
             &["verify"],
             &["import"],
+            &["wakatime", "on"],
+            &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],
             &["link", "https://github.com/a/b", "--project", "p"],
             &["link"],
