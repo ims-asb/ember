@@ -23,9 +23,10 @@
 //!                                 and receipt also do this on their own)
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit] [--yes]
 //!                                 proof for submitted hours (other projects redacted)
 
+mod args;
 mod codex;
 mod commits;
 mod hooks;
@@ -52,12 +53,16 @@ const USAGE: &str = "usage:
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit] [--yes]
   ember import";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(msg) = args::check(&args) {
+        eprintln!("ember: {msg}");
+        return ExitCode::from(2);
+    }
     match args.as_slice() {
         ["hook", tool] => {
             // A hook must never break the AI tool, so errors are reported but never fatal.
