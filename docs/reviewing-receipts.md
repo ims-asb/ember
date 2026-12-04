@@ -39,7 +39,8 @@ A flag is a question, not a verdict.
 | Events outside the submitted window | Usually imported history. Check the dates. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). |
-| N of M prompts chain together by reusing each other's subject words | Over half the prompts form one group of reworded versions of the same request (salted MinHash). Time is held until cleared. |
+| N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. Time is held until cleared. |
+| N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. Time is held until cleared. |
 | N prompts are all of similar length | 15 or more prompts within 20% of one length. Hand-written prompts vary far more. Time is held until cleared. |
 | N of M edits report the same diffstat down to the byte | Over 40% of 12 or more measured edits share one exact (added, removed, bytes). Real edits don't repeat. Time is held until cleared. |
 | N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
