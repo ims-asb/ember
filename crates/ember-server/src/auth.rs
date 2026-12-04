@@ -135,7 +135,7 @@ const RESERVED: &[&str] = &[
     "official",
 ];
 
-fn is_reserved(name: &str) -> bool {
+pub(crate) fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name) || name.starts_with("hc-") || name.starts_with("hackclub")
 }
 

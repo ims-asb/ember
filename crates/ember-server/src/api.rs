@@ -247,7 +247,45 @@ pub(crate) fn now() -> i64 {
         .unwrap_or(0)
 }
 
-fn valid_username(name: &str) -> bool {
+/// What a suspended account's token is told when it tries to write.
+const SUSPENDED_WRITE: &str = "This account is suspended, so it can't send new data. \
+    Contact whoever runs this server.";
+
+/// The account behind a token, for routes that write. A suspended account gets 403.
+fn writer(conn: &Connection, token: &str) -> Result<(i64, String), (StatusCode, String)> {
+    let (user, name) = db::user_for_token(conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    if db::is_suspended(conn, user).map_err(internal)? {
+        return Err(err(StatusCode::FORBIDDEN, SUSPENDED_WRITE));
+    }
+    Ok((user, name))
+}
+
+/// The JSON that stands in for a suspended account's pages: no numbers.
+fn suspended_json(username: &str) -> serde_json::Value {
+    json!({ "username": username, "suspended": true, "message": SUSPENDED_PAGE })
+}
+
+const SUSPENDED_PAGE: &str = "This account is suspended";
+
+/// The page that stands in for a suspended account's pages: no numbers.
+fn suspended_html(username: &str) -> Response {
+    Html(format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Account suspended</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         .muted{{color:#666}}h1{{overflow-wrap:anywhere}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
+         <h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
+         <p class=muted>Its time, projects and receipts are hidden.</p>",
+        escape(username)
+    ))
+    .into_response()
+}
+
+pub(crate) fn valid_username(name: &str) -> bool {
     (2..=32).contains(&name.len())
         && name
             .chars()
@@ -445,9 +483,7 @@ async fn sync(
 ) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
     let mut conn = db::lock(&s.conn);
-    let (user, _) = db::user_for_token(&conn, token)
-        .map_err(internal)?
-        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let (user, _) = writer(&conn, token)?;
 
     let last = db::last_ledger_entries(&conn, user).map_err(internal)?;
     if body.ledger_entries < last {
@@ -543,9 +579,7 @@ async fn set_visibility(
         ));
     }
     let conn = db::lock(&s.conn);
-    let (user, _) = db::user_for_token(&conn, token)
-        .map_err(internal)?
-        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let (user, _) = writer(&conn, token)?;
     db::set_private(&conn, user, &project, body.private).map_err(internal)?;
     Ok(Json(json!({ "project": project, "private": body.private })).into_response())
 }
@@ -589,9 +623,7 @@ fn heartbeat_reply(v: &Verdict) -> serde_json::Value {
 fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -> ApiResult {
     let token = api_token(headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
     let mut conn = db::lock(&s.conn);
-    let (user, _) = db::user_for_token(&conn, &token)
-        .map_err(internal)?
-        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let (user, _) = writer(&conn, &token)?;
     let items = heartbeats::parse_body(body).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
 
     // Like sync: nothing from before the account existed (one day of slack) or
@@ -689,6 +721,9 @@ fn profile_data(
     let user = db::user_id(&conn, username)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such user"))?;
+    if db::is_suspended(&conn, user).map_err(internal)? {
+        return Ok(suspended_json(username));
+    }
     let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
     let mut projects = db::projects(&conn, user, &since).map_err(internal)?;
     // Private projects keep their hours (and count in the total) but not their name.
@@ -909,6 +944,9 @@ async fn profile_html(
 ) -> ApiResult {
     let days = q.days.unwrap_or(7);
     let data = profile_data(&s, &username, days)?;
+    if data["suspended"] == true {
+        return Ok(suspended_html(&username));
+    }
     let mut rows = String::new();
     for p in data["projects"].as_array().into_iter().flatten() {
         let name = p["project"].as_str().unwrap_or("");
@@ -965,6 +1003,9 @@ fn project_data(
     let user = db::user_id(&conn, username)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such user"))?;
+    if db::is_suspended(&conn, user).map_err(internal)? {
+        return Ok(suspended_json(username));
+    }
     // A private project looks the same as one that doesn't exist.
     if db::is_private(&conn, user, project).map_err(internal)? {
         return Err(err(StatusCode::NOT_FOUND, "no such project"));
@@ -1050,6 +1091,9 @@ async fn project_html(
 ) -> ApiResult {
     let days = q.days.unwrap_or(7);
     let data = project_data(&s, &username, &project, days)?;
+    if data["suspended"] == true {
+        return Ok(suspended_html(&username));
+    }
     let secs = |k: &str| hours(data[k].as_i64().unwrap_or(0));
     let repo = match data["repo_url"].as_str() {
         Some(url) => format!(
@@ -1116,9 +1160,7 @@ async fn link_repo(
         ));
     };
     let conn = db::lock(&s.conn);
-    let (user, _) = db::user_for_token(&conn, token)
-        .map_err(internal)?
-        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let (user, _) = writer(&conn, token)?;
     if db::is_private(&conn, user, &project).map_err(internal)? {
         return Err(err(
             StatusCode::NOT_FOUND,
@@ -1427,9 +1469,7 @@ async fn submit(
     let span = r.event_span();
     let (user, username, heads, earlier) = {
         let conn = db::lock(&s.conn);
-        let (user, username) = db::user_for_token(&conn, token)
-            .map_err(internal)?
-            .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+        let (user, username) = writer(&conn, token)?;
         let heads = db::sync_heads(&conn, user).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -1502,8 +1542,17 @@ fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode
         .ok_or(err(StatusCode::NOT_FOUND, "no such submission"))
 }
 
+fn owner_suspended(s: &AppState, sub: &db::Submission) -> Result<bool, (StatusCode, String)> {
+    db::is_suspended(&db::lock(&s.conn), sub.user).map_err(internal)
+}
+
 async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
+    if owner_suspended(&s, &sub)? {
+        let mut body = suspended_json(&sub.username);
+        body["id"] = json!(id);
+        return Ok(Json(body).into_response());
+    }
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
     Ok(Json(json!({
@@ -1588,6 +1637,9 @@ fn commit_hash(repo: Option<&str>, hash: &str) -> String {
 
 async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
+    if owner_suspended(&s, &sub)? {
+        return Ok(suspended_html(&sub.username));
+    }
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
     let r = &review["review"];
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
@@ -2195,6 +2247,168 @@ mod tests {
         assert_eq!(res.headers()["content-security-policy"], CSP);
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(!html.contains("<script"));
+    }
+
+    /// An app plus its database, so a test can act as the operator.
+    fn app_and_conn() -> (Router, Arc<Mutex<Connection>>) {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        (router(state), conn)
+    }
+
+    fn admin(conn: &Arc<Mutex<Connection>>, args: &[&str]) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        crate::users::run(&db::lock(conn), &args, now())
+    }
+
+    #[tokio::test]
+    async fn a_suspended_token_gets_403_on_every_write() {
+        let (app, conn) = app_and_conn();
+        let token = signup_token(&app, "luke").await;
+        admin(&conn, &["suspend", "luke", "--reason", "fake hours"]).unwrap();
+
+        let sync_body =
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("game", 600)]});
+        let hb = format!("Basic {}", base64_of(&token));
+        let writes = [
+            ("POST", "/api/sync", sync_body.clone()),
+            (
+                "PUT",
+                "/api/projects/game/visibility",
+                json!({"private": true}),
+            ),
+            (
+                "PUT",
+                "/api/projects/game",
+                json!({"repo_url": "https://github.com/a/b"}),
+            ),
+            ("POST", "/api/submissions", receipt_json().0),
+        ];
+        for (method, uri, body) in writes {
+            let (code, text) = call(&app, method, uri, Some(&token), body).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+            assert!(text.contains("suspended"), "{uri}: {text}");
+        }
+        let (code, v) = post_hb(
+            &app,
+            "/api/hackatime/v1/users/current/heartbeats",
+            Some(&hb),
+            beat(0.0, "game"),
+        )
+        .await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{v}");
+        let (code, _) = post_hb(
+            &app,
+            "/api/hackatime/v1/users/current/heartbeats.bulk",
+            Some(&hb),
+            json!([beat(0.0, "game")]),
+        )
+        .await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+
+        // A wrong token is still 401, not 403: nothing is revealed about accounts.
+        let (code, _) = call(&app, "POST", "/api/sync", Some("nope"), sync_body.clone()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+        // Lifting the suspension gives the same token its writes back.
+        admin(&conn, &["unsuspend", "luke"]).unwrap();
+        let (code, text) = call(&app, "POST", "/api/sync", Some(&token), sync_body).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+    }
+
+    fn base64_of(token: &str) -> String {
+        basic(token).trim_start_matches("Basic ").to_string()
+    }
+
+    #[tokio::test]
+    async fn suspended_pages_show_no_numbers_and_nothing_is_deleted() {
+        let (app, conn) = app_and_conn();
+        let token = signup_token(&app, "luke").await;
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("game", 5_400)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let (r, _) = receipt_json();
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+        let pages = [
+            "/u/luke".to_string(),
+            "/u/luke/game".to_string(),
+            "/api/users/luke".to_string(),
+            "/api/users/luke/projects/game".to_string(),
+            "/api/users/luke/projects/nonexistent".to_string(),
+            format!("/s/{id}"),
+            format!("/api/submissions/{id}"),
+        ];
+        // Before: numbers are there.
+        let (_, before) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(before.contains("1h 30m"), "{before}");
+        let counts = |c: &Arc<Mutex<Connection>>| -> (i64, i64) {
+            let c = db::lock(c);
+            let n = |t: &str| {
+                c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                    .unwrap()
+            };
+            (n("days"), n("submissions"))
+        };
+        let before_counts = counts(&conn);
+
+        admin(&conn, &["suspend", "luke"]).unwrap();
+        for uri in &pages {
+            let (code, text) = call(&app, "GET", uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK, "{uri}");
+            assert!(text.contains("This account is suspended"), "{uri}: {text}");
+            for number in [
+                "1h 30m", "5400", "credited", "claimed", "Claimed", "game", "verified",
+            ] {
+                assert!(!text.contains(number), "{uri} leaks `{number}`: {text}");
+            }
+        }
+        assert_eq!(counts(&conn), before_counts, "nothing is deleted");
+
+        admin(&conn, &["unsuspend", "luke"]).unwrap();
+        let (_, after) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(after.contains("1h 30m"));
+        let (_, after) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(after.contains("Claimed"));
+    }
+
+    #[tokio::test]
+    async fn a_renamed_account_keeps_its_token_and_data() {
+        let (app, conn) = app_and_conn();
+        let token = signup_token(&app, "squatter").await;
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("game", 600)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        admin(&conn, &["rename", "squatter", "luke-2"]).unwrap();
+        assert_eq!(
+            call(&app, "GET", "/u/squatter", None, json!(null)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (code, body) = call(&app, "GET", "/api/users/luke-2", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(body.contains("600"));
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/projects/game/visibility",
+            Some(&token),
+            json!({"private": false}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "the token still works");
     }
 
     #[tokio::test]
