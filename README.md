@@ -18,6 +18,7 @@ cargo build --release
 cd my-project && ember setup git --write           # your commits count as your own work
 # ...build something for a while...
 ./target/release/ember report --days 7
+ember journal                                      # drafts today's devlog from your work
 ./target/release/ember verify
 ```
 
@@ -30,6 +31,13 @@ my-game                     1h 12m       24m      2h 03m       41
 
 Without `--write`, `setup` only shows what it would change. With it, Ember merges into
 your existing settings, keeps a `.ember-backup` copy, and is safe to run twice.
+
+## Auto-journal
+
+`ember journal` drafts a devlog entry for the project you're in: your credited time,
+how long the AI ran on its own, your prompt count, and today's commit messages, plus
+a few questions to fill in (what broke, what you tried, what's next). It's saved to
+`~/.ember/journal/<project>/` for you to edit. Nothing is uploaded.
 
 ## Privacy
 
