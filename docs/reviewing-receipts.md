@@ -48,6 +48,15 @@ A flag is a question, not a verdict.
 | No hand edits at all | 20+ actions and every change came through the AI. Fine for some work, worth asking about. |
 | Entry N differs from the one this account synced earlier | The log was rewritten after a sync. Serious. |
 | Entries timestamped after the server had received them, or in the future | The computer's clock was changed. |
+| Activity is unusually regular, or repeats the same pattern every N s | Events on an even beat, or a loop of 2 to 4 actions. Looks scripted. |
+| A day claims over 16 hours of credit | Held until a reviewer clears it. Honest marathons can trip this. |
+| Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. Held. |
+| Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
+
+**Every flag holds.** While a receipt has any flag above, the server keeps its
+time out of verified time until a reviewer clears it. Flags are not accusations: an
+honest long day can trip the rhythm, 16-hour or no-break rows, and a person looks
+before anything is paid.
 
 ## Time claimed twice
 

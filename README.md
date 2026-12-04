@@ -116,6 +116,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 - [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)
+- [What's honest about Ember: known limits](docs/known-limits.md)
 
 ## Layout
 
