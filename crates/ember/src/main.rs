@@ -22,6 +22,7 @@
 //!                                 proof for submitted hours (other projects redacted)
 
 mod codex;
+mod commits;
 mod hooks;
 mod journal;
 mod setup;
@@ -171,6 +172,16 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         }
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    let mut kind = kind;
+    if kind == EventKind::Commit && tool == "git" {
+        // From the commit hook: look at the commit itself before trusting it.
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        match commits::judge_head(&cwd) {
+            commits::Verdict::Empty => return Ok(()),
+            commits::Verdict::Agent => kind = EventKind::AgentTool,
+            commits::Verdict::Human => {}
+        }
+    }
     store::append(Event {
         ts: store::now(),
         project,
