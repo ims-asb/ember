@@ -639,6 +639,44 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
     }))
 }
 
+/// Whether `text` names `name` as a whole word (names are letters, digits, `-` and `_`).
+fn mentions(text: &str, name: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .any(|word| word == name)
+}
+
+/// Operator log rows about this user keep only the user id: the name in
+/// `target` becomes `user <id>` and the free-text `reason` is dropped. The
+/// `admin_log` table comes from the moderation tools, so it may not exist.
+fn scrub_admin_log(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    let has_table: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'admin_log'")?
+        .exists([])?;
+    if !has_table {
+        return Ok(());
+    }
+    let name: String = conn.query_row(
+        "SELECT lower(username) FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )?;
+    let rows: Vec<(i64, String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, target, reason FROM admin_log")?;
+        let found = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        found.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, target, reason) in rows {
+        if mentions(&target, &name) || mentions(&reason, &name) {
+            conn.execute(
+                "UPDATE admin_log SET target = ?1, reason = '[removed]' WHERE id = ?2",
+                params![format!("user {user}"), id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete an account and every row tied to it, in one transaction. Tables are
 /// found by their `user_id` column, so a table added later is covered too.
 /// Returns how many rows went (the user row included).
@@ -653,6 +691,7 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
         let names = stmt.query_map([], |r| r.get(0))?;
         names.collect::<rusqlite::Result<_>>()?
     };
+    scrub_admin_log(&tx, user)?;
     let mut gone = 0;
     for table in tables {
         gone += tx.execute(
@@ -1262,6 +1301,45 @@ mod prune_tests {
         }
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 1"), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 2"), 1);
+    }
+
+    #[test]
+    fn delete_scrubs_the_admin_log_down_to_the_user_id() {
+        let mut conn = two_accounts();
+        // The moderation tools may not have run yet: no table, no problem.
+        delete_account(&mut conn, 2).unwrap();
+
+        let mut conn = two_accounts();
+        conn.execute_batch(
+            "CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+                 action TEXT NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL);
+             INSERT INTO admin_log (at, action, target, reason) VALUES
+                 (1, 'suspend', 'luke', 'spam from luke'),
+                 (2, 'rename', 'luke -> luke2', 'asked to'),
+                 (3, 'suspend', 'sam', 'cheating'),
+                 (4, 'unsuspend', 'lukewarm', 'luke is not this one');",
+        )
+        .unwrap();
+        delete_account(&mut conn, 1).unwrap();
+        let rows: Vec<(String, String, String)> = conn
+            .prepare("SELECT action, target, reason FROM admin_log ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 4, "the log rows stay, scrubbed");
+        assert_eq!(
+            rows[0],
+            ("suspend".into(), "user 1".into(), "[removed]".into())
+        );
+        assert_eq!(rows[1].1, "user 1");
+        // Other people's rows are untouched.
+        assert_eq!(rows[2], ("suspend".into(), "sam".into(), "cheating".into()));
+        // A row that only names someone else in `target` but mentions luke in the reason is scrubbed too.
+        assert_eq!(rows[3].1, "user 1");
+        let all = format!("{rows:?}");
+        assert!(!all.contains("spam from luke"));
     }
 
     #[test]

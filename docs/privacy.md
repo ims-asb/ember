@@ -75,8 +75,10 @@ Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
 90 days of log, so sync rows older than 400 days can no longer vouch for one. The
 earliest row and the one with the highest entry count per account are kept, so
 "logs only grow" and the anchor checks keep working. The server keeps no seal
-rows (it signs a seal when you sync and stores nothing) and no admin log about
-users.
+rows (it signs a seal when you sync and stores nothing). If the operator tools'
+`admin_log` table exists, deleting your account rewrites the rows that name you so
+only your user id remains (the name is replaced by `user <id>` and the free-text
+reason is dropped).
 
 ## Getting a copy of your server data
 
