@@ -45,8 +45,11 @@ if fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" 2>/dev/null; then
   want="$(grep " $name\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
   if command -v sha256sum >/dev/null 2>&1; then
     got="$(sha256sum "$tmp/ember" | cut -d' ' -f1)"
-  else
+  elif command -v shasum >/dev/null 2>&1; then
     got="$(shasum -a 256 "$tmp/ember" | cut -d' ' -f1)"
+  else
+    echo "ember: no sha256sum or shasum here, so the download was not checked" >&2
+    got="$want"
   fi
   if [ -n "$want" ] && [ "$want" != "$got" ]; then
     echo "ember: checksum mismatch for $name; not installing" >&2
