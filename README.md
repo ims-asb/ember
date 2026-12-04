@@ -16,6 +16,7 @@ Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 | Pi | reads `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR`), no setup |
 | Hermes Agent | reads `state.db` in `~/.hermes` (or `$HERMES_HOME`), no setup |
 | Freebuff / Codebuff | reads `~/.config/manicode` chats, no setup |
+| Cline, Roo Code, Kilo Code | reads their task files, no setup (run `ember import` or wait for `report`/`sync`) |
 | T3 Code | nothing extra: it runs Claude Code and Codex, which Ember already covers |
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
@@ -77,6 +78,12 @@ Other commands:
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits `~/.wakatime.cfg`; `off` puts the old settings back) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
+| `ember pause`, `ember resume` | stop recording your time, then start again |
+| `ember status` | shows whether Ember is recording and what it has seen today |
+| `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
+| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them |
+| `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
+| `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
 | `ember login`, `ember sync` | connect to a server (`ember login --server URL --browser` signs in with Hack Club in your browser, no token to copy) and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
