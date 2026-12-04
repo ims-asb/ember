@@ -42,8 +42,8 @@ struct Pairing {
 struct Inner {
     /// device_code -> pairing
     by_device: HashMap<String, Pairing>,
-    /// browser sign-in state -> device_code
-    by_state: HashMap<String, String>,
+    /// browser sign-in state -> (device_code, when it was bound)
+    by_state: HashMap<String, (String, i64)>,
 }
 
 #[derive(Default)]
@@ -72,10 +72,18 @@ impl Devices {
         Some(())
     }
 
+    /// Whether `user_code` has a pairing still waiting for a browser.
+    pub fn is_waiting(&self, user_code: &str, now: i64) -> bool {
+        self.lock().by_device.values().any(|p| {
+            p.user_code == user_code && now - p.made < TTL && matches!(p.slot, Slot::Waiting)
+        })
+    }
+
     /// The browser began a sign-in for `user_code`: remember which one.
     /// False if no such pairing is waiting.
     pub fn bind(&self, state: &str, user_code: &str, now: i64) -> bool {
         let mut m = self.lock();
+        m.by_state.retain(|_, (_, at)| now - *at < TTL);
         let found = m
             .by_device
             .iter()
@@ -85,7 +93,7 @@ impl Devices {
             .map(|(d, _)| d.clone());
         match found {
             Some(d) => {
-                m.by_state.insert(state.to_string(), d);
+                m.by_state.insert(state.to_string(), (d, now));
                 true
             }
             None => false,
@@ -96,9 +104,12 @@ impl Devices {
     /// pairing, hand the token over to it and return true.
     pub fn complete(&self, state: &str, token: &str, now: i64) -> bool {
         let mut m = self.lock();
-        let Some(d) = m.by_state.remove(state) else {
+        let Some((d, at)) = m.by_state.remove(state) else {
             return false;
         };
+        if now - at >= TTL {
+            return false;
+        }
         match m.by_device.get_mut(&d) {
             Some(p) if now - p.made < TTL => {
                 p.slot = Slot::Done(token.to_string());

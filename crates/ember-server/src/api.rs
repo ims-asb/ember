@@ -152,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/submissions/{id}", get(submission_json))
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
+        .route("/auth/login/device", post(login_device))
         .route("/auth/callback", get(callback))
         .merge(crate::device::routes())
         .merge(crate::program::routes())
@@ -203,7 +204,7 @@ async fn openapi_yaml() -> Response {
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
         "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
-        | "/api/me" | "/api/me/export" | "/api/device/start" => {
+        | "/api/me" | "/api/me/export" | "/api/device/start" | "/auth/login/device" => {
             ("signin", Rate::per_minute(10), None)
         }
         // Hooks sync every 5 minutes at most. A school network can put many
@@ -2164,18 +2165,97 @@ fn not_set_up() -> (StatusCode, String) {
     )
 }
 
-/// Send the browser to Hack Club to sign in.
 #[derive(Deserialize)]
 struct LoginQuery {
     /// The code `ember login --browser` shows, when the sign-in is for a terminal.
     device: Option<String>,
 }
 
+const DEVICE_COOKIE: &str = "ember_device";
+
+fn cookie_flags(s: &AppState) -> &'static str {
+    if s.public_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+/// Send the browser to Hack Club to sign in. For a terminal sign-in
+/// (`?device=CODE`) it first asks the person to check the code, so a link
+/// someone else made can't sign you in to their terminal without you looking.
 async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult {
+    let Some(code) = q.device.as_deref() else {
+        return begin_signin(&s, None);
+    };
+    if !s.devices.is_waiting(code, now()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "This terminal sign-in expired. Run `ember login --browser` again.",
+        ));
+    }
+    let nonce = random_hex(16)?;
+    let html = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Sign in to your terminal</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         .code{{font:600 2rem ui-monospace,monospace;letter-spacing:.1em;margin:1rem 0}}\
+         button{{font:inherit;padding:.5rem 1rem}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}}}</style>\
+         <h1>Sign in to Ember from your terminal</h1>\
+         <p>Your terminal should show this code:</p>\
+         <p class=code>{code}</p>\
+         <p>If it does, continue. If you didn't just run <code>ember login --browser</code>, \
+         or the code is different, close this tab.</p>\
+         <form method=post action='/auth/login/device'>\
+         <input type=hidden name=code value='{code}'>\
+         <input type=hidden name=nonce value='{nonce}'>\
+         <button>Continue with Hack Club</button></form>{SOURCE_FOOTER}",
+        code = escape(code),
+        nonce = nonce,
+    );
+    let cookie = format!(
+        "{DEVICE_COOKIE}={nonce}; Path=/auth; Max-Age=600; HttpOnly; SameSite=Strict{}",
+        cookie_flags(&s)
+    );
+    Ok((
+        [
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::SET_COOKIE, cookie),
+        ],
+        Html(html),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct DeviceConfirm {
+    code: String,
+    nonce: String,
+}
+
+/// The confirm page's button. The cookie and the hidden field must match, and
+/// the cookie is `SameSite=Strict`, so another site can't submit this for you.
+async fn login_device(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    axum::Form(f): axum::Form<DeviceConfirm>,
+) -> ApiResult {
+    if f.nonce.is_empty() || cookie(&headers, DEVICE_COOKIE) != Some(f.nonce.as_str()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Open the sign-in link from your terminal again.",
+        ));
+    }
+    begin_signin(&s, Some(&f.code))
+}
+
+fn begin_signin(s: &AppState, device: Option<&str>) -> ApiResult {
     let hc = s.hackclub.as_ref().ok_or_else(not_set_up)?;
     let state = random_hex(16)?;
     s.states.add(state.clone(), now());
-    if let Some(code) = q.device.as_deref() {
+    if let Some(code) = device {
         if !s.devices.bind(&state, code, now()) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -2183,11 +2263,7 @@ async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiRes
             ));
         }
     }
-    let secure = if s.public_url.starts_with("https://") {
-        "; Secure"
-    } else {
-        ""
-    };
+    let secure = cookie_flags(s);
     // The cookie ties the callback to this browser, so nobody can finish a
     // sign-in they started and land you in their account.
     let cookie =
@@ -3435,7 +3511,8 @@ mod tests {
             StatusCode::ACCEPTED
         );
 
-        // The browser signs in with the user code.
+        // The browser opens the link: it gets a page to check the code on,
+        // not a redirect to Hack Club.
         let res = app
             .clone()
             .oneshot(
@@ -3445,6 +3522,55 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let confirm_cookie = res.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec())
+            .unwrap();
+        assert!(html.contains(&uc));
+        let nonce = html
+            .split("name=nonce value='")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let post_confirm = |cookie: Option<String>, nonce: String| {
+            let app = app.clone();
+            let uc = uc.clone();
+            async move {
+                let mut req = Request::post("/auth/login/device")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+                if let Some(c) = cookie {
+                    req = req.header(header::COOKIE, c);
+                }
+                app.oneshot(
+                    req.body(Body::from(format!("code={uc}&nonce={nonce}")))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        // No cookie (a form posted from another site) or a wrong nonce: refused.
+        assert_eq!(
+            post_confirm(None, nonce.clone()).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_confirm(Some(confirm_cookie.clone()), "wrong".into())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let res = post_confirm(Some(confirm_cookie), nonce).await;
         assert_eq!(res.status(), StatusCode::FOUND);
         let loc = res.headers()[header::LOCATION]
             .to_str()

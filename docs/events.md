@@ -259,7 +259,7 @@ The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -521,9 +521,9 @@ more than 30 days old, and symlinks in the sessions folder are not followed.
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
 
-## Copilot, Gemini CLI and opencode
+## Copilot, Gemini CLI, opencode, Qwen Code, Amp and Antigravity
 
-`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+`ember setup copilot|gemini|opencode|qwen|amp|antigravity --write` installs each tool's hooks. They
 send the same three things as the Claude Code hooks: a prompt (as counts only),
 a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
 earn credit.
@@ -533,6 +533,13 @@ earn credit.
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
 | opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
+| Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |
+
+Antigravity has no "prompt submitted" hook, so Ember reads the latest user
+prompt (`lastUserInput`) on the first model call of a turn. Its hooks live under
+one entry named `ember`; your other hooks are untouched.
 
 Existing settings are kept, a backup is saved, and installing twice changes
 nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as

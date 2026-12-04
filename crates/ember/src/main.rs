@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -21,7 +21,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git|all> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -51,11 +51,17 @@
 mod args;
 mod codex;
 mod commits;
+mod control;
 mod diffstat;
 mod doctor;
+mod freebuff;
 mod goals;
+mod hermes;
 mod hooks;
 mod journal;
+mod logread;
+mod native_host;
+mod pi;
 mod preview;
 mod setup;
 mod store;
@@ -71,7 +77,7 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
@@ -82,7 +88,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|git|all> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -90,6 +96,10 @@ const USAGE: &str = "usage:
   ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
+  ember pause | resume
+  ember exclude [FOLDER] [--list]
+  ember include [FOLDER]
+  ember status
   ember doctor
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
@@ -126,6 +136,11 @@ fn main() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
+        ["pause"] => result(pause(true)),
+        ["resume"] => result(pause(false)),
+        ["exclude", rest @ ..] => result(exclude_cmd(rest)),
+        ["include", rest @ ..] => result(include_cmd(rest)),
+        ["status"] => result(status()),
         ["doctor"] => doctor::run_cli(),
         ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
@@ -135,6 +150,7 @@ fn main() -> ExitCode {
         ["import"] => result(import_cmd()),
         ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["native-host", ..] => result(native_host::serve()),
         ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
@@ -178,6 +194,15 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_gemini(&input, store::now())?
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
+        "qwen" => {
+            println!("{}", hooks::qwen_reply());
+            hooks::from_qwen(&input, store::now())?
+        }
+        "antigravity" => {
+            println!("{}", hooks::antigravity_reply(&input));
+            hooks::from_antigravity(&input, store::now())?
+        }
+        "amp" => hooks::from_amp(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -195,6 +220,7 @@ const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("copilot", &[".copilot"]),
     ("gemini", &[".gemini"]),
     ("opencode", &[".config", "opencode"]),
+    ("qwen", &[".qwen"]),
 ];
 
 /// `ember setup all`: set up every supported tool found in your home folder.
@@ -249,6 +275,9 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
 }
 
 fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        return native_host::setup(write);
+    }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
@@ -296,6 +325,28 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
+        }
+        "qwen" => {
+            let path = setup::home()?.join(".qwen").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Qwen Code to pick it up.")
+        }
+        "antigravity" => {
+            let path = setup::antigravity_hooks_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Antigravity to pick it up.")
+        }
+        "amp" => {
+            let path = setup::amp_plugin_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::amp_plugin(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Run `plugins: reload` in Amp (or restart it) to pick it up.",
+            )
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -565,6 +616,11 @@ fn import_quietly() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
     }
+    for (tool, result) in logread::import_all() {
+        if let Err(e) = result {
+            eprintln!("ember: couldn't read {tool} sessions: {e}");
+        }
+    }
 }
 
 fn import_cmd() -> Result<(), String> {
@@ -572,6 +628,12 @@ fn import_cmd() -> Result<(), String> {
     match codex::sessions_dir().filter(|d| d.is_dir()) {
         Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
         None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    for (tool, result) in logread::import_all() {
+        match result {
+            Ok(n) => println!("Read {n} new events from {tool}."),
+            Err(e) => eprintln!("ember: couldn't read {tool} sessions: {e}"),
+        }
     }
     Ok(())
 }
@@ -1101,6 +1163,103 @@ fn parse_on_off(mode: &str) -> Result<bool, String> {
         "off" => Ok(false),
         other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
     }
+}
+
+fn pause(on: bool) -> Result<(), String> {
+    let changed = control::set_paused(&store::data_dir()?, on)?;
+    match (on, changed) {
+        (true, true) => println!("Paused. Nothing is recorded until you run `ember resume`."),
+        (true, false) => println!("Already paused."),
+        (false, true) => println!("Resumed. Ember is recording again."),
+        (false, false) => println!("Not paused."),
+    }
+    Ok(())
+}
+
+fn folder_arg(rest: &[&str]) -> Result<std::path::PathBuf, String> {
+    match rest.iter().find(|a| !a.starts_with('-')) {
+        Some(p) => Ok(std::path::PathBuf::from(p)),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
+}
+
+fn exclude_cmd(rest: &[&str]) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    if rest.contains(&"--list") {
+        let c = control::load(&dir)?;
+        if c.excluded.is_empty() {
+            println!("No folders are excluded.");
+        }
+        for x in &c.excluded {
+            println!("{} (project `{}`)", x.path, x.project);
+        }
+        return Ok(());
+    }
+    let (added, x) = control::exclude(&dir, &folder_arg(rest)?)?;
+    if added {
+        println!(
+            "Excluded {}. Work in it (and any project named `{}`) is no longer recorded.\nUndo with `ember include`.",
+            x.path, x.project
+        );
+    } else {
+        println!("{} is already excluded.", x.path);
+    }
+    Ok(())
+}
+
+fn include_cmd(rest: &[&str]) -> Result<(), String> {
+    match control::include(&store::data_dir()?, &folder_arg(rest)?)? {
+        Some(x) => println!("{} is recorded again.", x.path),
+        None => println!("That folder wasn't excluded (see `ember exclude --list`)."),
+    }
+    Ok(())
+}
+
+/// `ember status`: is Ember recording right now, and what has it seen today.
+fn status() -> Result<(), String> {
+    let dir = store::data_dir()?;
+    let c = control::load(&dir)?;
+    if c.paused {
+        println!("Recording: PAUSED (run `ember resume`)");
+    } else {
+        println!("Recording: on");
+    }
+    if c.excluded.is_empty() {
+        println!("Excluded folders: none");
+    } else {
+        println!("Excluded folders:");
+        for x in &c.excluded {
+            println!("  {} (project `{}`)", x.path, x.project);
+        }
+    }
+    match sync::load_config() {
+        Ok(cfg) => println!("Signed in to: {}", cfg.server),
+        Err(_) => println!("Signed in: no (local only; `ember login` to sync)"),
+    }
+    import_quietly();
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    match events.last() {
+        None => println!("Events logged: 0"),
+        Some(last) => {
+            let now = store::now();
+            let ago = duration((now - last.ts).max(0));
+            println!(
+                "Events logged: {} (last {ago} ago, in `{}` via {})",
+                events.len(),
+                last.project,
+                last.tool
+            );
+            let offset = i64::from(tz::utc_offset_minutes()) * 60;
+            let today = window_start(now, 0, offset);
+            let todays: Vec<Event> = events.into_iter().filter(|e| e.ts >= today).collect();
+            let sum: i64 = credit(&todays, Rules::default())
+                .values()
+                .map(|t| t.credited)
+                .sum();
+            println!("Credited today: {}", duration(sum));
+        }
+    }
+    Ok(())
 }
 
 fn verify() -> Result<(), String> {

@@ -173,6 +173,53 @@ pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+/// Merge Ember's hooks into the text of `~/.qwen/settings.json`.
+pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Qwen Code settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Qwen Code settings is not an object")?;
+    let cmd = hook_cmd(exe, "qwen");
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Qwen Code hooks.{event} is not a list"))?;
+        let found = list
+            .iter_mut()
+            .fold(false, |found, v| refresh_commands(v, "qwen", &cmd) | found);
+        if !found {
+            list.push(json!({
+                "matcher": "*",
+                "hooks": [{ "name": "ember", "type": "command", "command": cmd, "timeout": 10 }]
+            }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Ember's hooks into the text of Antigravity's `~/.gemini/config/hooks.json`.
+/// Everything lives under one hook named `ember`; other hooks, and an
+/// `"enabled": false` the user set on ours, are left alone.
+pub fn merge_antigravity_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Antigravity hooks.json")?;
+    let ours = root.entry("ember").or_insert_with(|| json!({}));
+    let ours = ours
+        .as_object_mut()
+        .ok_or("the \"ember\" entry in Antigravity hooks.json is not an object; not touching it")?;
+    let cmd = hook_cmd(exe, "antigravity");
+    let handler = json!({ "type": "command", "command": cmd, "timeout": 10 });
+    // Events without a matcher take a flat list of handlers; PostToolUse nests.
+    ours.insert("PreInvocation".into(), json!([handler.clone()]));
+    ours.insert(
+        "PostToolUse".into(),
+        json!([{ "matcher": "*", "hooks": [handler.clone()] }]),
+    );
+    ours.insert("Stop".into(), json!([handler]));
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
 const OPENCODE_MARKER: &str = "// Added by Ember";
 
 /// The text of Ember's opencode plugin. `existing` is only checked so a
@@ -188,6 +235,34 @@ pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, Stri
     }
     let exe = serde_json::to_string(&portable(exe)).expect("json");
     Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
+}
+
+/// The text of Ember's Amp plugin. `existing` is only checked so a plugin file
+/// of the user's own is never overwritten.
+pub fn amp_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    if let Some(old) = existing {
+        if !old.trim().is_empty() && !old.starts_with(OPENCODE_MARKER) {
+            return Err(
+                "an Amp plugin named ember.js exists and is not Ember's; not touching it".into(),
+            );
+        }
+    }
+    let exe = serde_json::to_string(&portable(exe)).expect("json");
+    Ok(include_str!("amp_plugin.js").replace("__EMBER_EXE__", &exe))
+}
+
+/// Where Antigravity reads user-level hooks.
+pub fn antigravity_hooks_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".gemini").join("config").join("hooks.json"))
+}
+
+/// Where Amp loads user-level plugins: `$XDG_CONFIG_HOME/amp/plugins`, else `~/.config/amp/plugins`.
+pub fn amp_plugin_path() -> Result<PathBuf, String> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => home()?.join(".config"),
+    };
+    Ok(base.join("amp").join("plugins").join("ember.js"))
 }
 
 const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
@@ -559,6 +634,51 @@ mod tests {
             serde_json::from_str(&merge_copilot_hooks(Some(theirs), EXE).unwrap()).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert!(merge_copilot_hooks(Some("[1]"), EXE).is_err());
+    }
+
+    #[test]
+    fn qwen_settings_merge() {
+        let existing = r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}"#;
+        let out = merge_qwen_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+        assert_eq!(merge_qwen_settings(Some(&out), EXE).unwrap(), out);
+        let moved = merge_qwen_settings(Some(&out), "/new/ember").unwrap();
+        assert!(moved.contains("/new/ember") && !moved.contains(EXE));
+        assert_eq!(json_hook_state(&out, "qwen", EXE), Install::Current);
+        assert_eq!(json_hook_state(&moved, "qwen", EXE), Install::Stale);
+        assert!(merge_qwen_settings(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
+    fn antigravity_hooks_merge() {
+        let existing = r#"{"safety-gate":{"PreToolUse":[]},"ember":{"enabled":false}}"#;
+        let out = merge_antigravity_hooks(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(v["safety-gate"].is_object());
+        assert_eq!(v["ember"]["enabled"], false);
+        assert_eq!(v["ember"]["PreInvocation"][0]["type"], "command");
+        assert_eq!(v["ember"]["PostToolUse"][0]["matcher"], "*");
+        assert_eq!(merge_antigravity_hooks(Some(&out), EXE).unwrap(), out);
+        let moved = merge_antigravity_hooks(Some(&out), "/new/ember").unwrap();
+        assert!(!moved.contains(EXE));
+        assert_eq!(json_hook_state(&out, "antigravity", EXE), Install::Current);
+        assert_eq!(json_hook_state(&moved, "antigravity", EXE), Install::Stale);
+        assert!(merge_antigravity_hooks(Some(r#"{"ember":[]}"#), EXE).is_err());
+    }
+
+    #[test]
+    fn amp_plugin_bakes_in_the_path_and_protects_foreign_files() {
+        let out = amp_plugin(None, r"C:\Users\luke\ember.exe").unwrap();
+        assert!(out.contains("C:/Users/luke/ember.exe") && !out.contains("__EMBER_EXE__"));
+        assert_eq!(
+            opencode_state(&out, "C:/Users/luke/ember.exe"),
+            Install::Current
+        );
+        assert!(amp_plugin(Some(&out), EXE).unwrap().contains(EXE));
+        assert!(amp_plugin(Some("export default () => {}"), EXE).is_err());
     }
 
     #[test]
