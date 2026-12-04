@@ -1,6 +1,6 @@
 # ember
 
-**Show your work.**
+**Show you did it.**
 
 Ember tracks the time *you* spend building with AI: steering, reading, testing and
 fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
