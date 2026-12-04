@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::auth;
 use crate::db::{self, DayRow};
+use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt};
@@ -59,8 +60,25 @@ impl AppState {
     }
 }
 
+/// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
+/// so the routes live under both the Hackatime and the plain WakaTime prefix.
+fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
+    for prefix in ["/api/hackatime/v1", "/api/v1"] {
+        router = router
+            .route(
+                &format!("{prefix}/users/{{id}}/heartbeats"),
+                post(heartbeat_one).layer(DefaultBodyLimit::max(HEARTBEAT_BODY_LIMIT)),
+            )
+            .route(
+                &format!("{prefix}/users/{{id}}/heartbeats.bulk"),
+                post(heartbeat_bulk).layer(DefaultBodyLimit::max(HEARTBEAT_BODY_LIMIT)),
+            );
+    }
+    router
+}
+
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    heartbeat_routes(Router::new())
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
@@ -90,6 +108,14 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
+        // Plugins send a heartbeat every time you type after a pause, and
+        // queue them up when offline, so this is looser than sync. One
+        // account is still held to 120 requests a minute.
+        p if is_heartbeat_path(p) => (
+            "heartbeat",
+            Rate::per_minute(600),
+            Some(Rate::per_minute(120)),
+        ),
         _ => ("read", Rate::per_minute(240), None),
     }
 }
@@ -111,8 +137,8 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     let mut ok = s.limiter.allow(&format!("{class}|ip:{ip}"), ip_rate, now);
-    if let (true, Some(rate), Some(token)) = (ok, token_rate, bearer(req.headers())) {
-        let key = format!("{class}|t:{}", db::hash_token(token));
+    if let (true, Some(rate), Some(token)) = (ok, token_rate, api_token(req.headers())) {
+        let key = format!("{class}|t:{}", db::hash_token(&token));
         ok = s.limiter.allow(&key, rate, now);
     }
     if ok {
@@ -202,6 +228,18 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .strip_prefix("Bearer ")
         .map(str::trim)
+}
+
+/// The token a request carries: `Bearer`, or the `Basic` form WakaTime
+/// plugins use.
+fn api_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    crate::heartbeats::token_from_authorization(value)
+}
+
+fn is_heartbeat_path(path: &str) -> bool {
+    path.starts_with("/api/")
+        && (path.ends_with("/heartbeats") || path.ends_with("/heartbeats.bulk"))
 }
 
 fn valid_date(d: &str) -> bool {
@@ -326,6 +364,89 @@ async fn sync(
     Ok(Json(json!({ "saved": body.days.len() })).into_response())
 }
 
+/// A thousand heartbeats with long file paths can pass the default limit.
+const HEARTBEAT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+async fn heartbeat_one(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    take_heartbeats(&s, &headers, &body, false)
+}
+
+async fn heartbeat_bulk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    take_heartbeats(&s, &headers, &body, true)
+}
+
+/// What a plugin gets back for one stored (or skipped) heartbeat.
+fn heartbeat_reply(v: &Verdict) -> serde_json::Value {
+    match v {
+        Verdict::Keep(b) => json!({"data": {
+            "id": format!("{}-{}", b.time_ms, b.project),
+            "time": b.time_ms as f64 / 1000.0,
+            "project": b.project,
+            "category": b.category,
+        }}),
+        _ => json!({"data": {"id": "skipped"}}),
+    }
+}
+
+/// Answers like Hackatime: one heartbeat gets `202`; a bulk request gets `201`
+/// with a `[body, status]` pair per heartbeat, in order. wakatime-cli treats
+/// 201 and 202 as saved and 400 as "bad data, don't retry", so skipped (AI)
+/// heartbeats are answered as saved.
+fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -> ApiResult {
+    let token = api_token(headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let mut conn = s.conn.lock().map_err(internal)?;
+    let (user, _) = db::user_for_token(&conn, &token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let items = heartbeats::parse_body(body).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+
+    // Like sync: nothing from before the account existed (one day of slack) or
+    // from over a month back. A little slack for clocks running ahead.
+    let created = db::user_created_at(&conn, user).map_err(internal)?;
+    let earliest = created.max(now() - 31 * 86_400) - 86_400;
+    let latest = now() + 300;
+    let mut last_project = None;
+    let verdicts: Vec<Verdict> = items
+        .iter()
+        .map(|h| heartbeats::judge(h, earliest, latest, &mut last_project))
+        .collect();
+    let beats: Vec<_> = verdicts
+        .iter()
+        .filter_map(|v| match v {
+            Verdict::Keep(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    db::save_heartbeats(&mut conn, user, &beats).map_err(internal)?;
+
+    let answer = |v: &Verdict| match v {
+        Verdict::Refused(m) => (json!({"error": m}), 400),
+        v => (heartbeat_reply(v), 201),
+    };
+    if bulk {
+        let responses: Vec<_> = verdicts
+            .iter()
+            .map(|v| {
+                let (body, code) = answer(v);
+                json!([body, code])
+            })
+            .collect();
+        return Ok((StatusCode::CREATED, Json(json!({"responses": responses}))).into_response());
+    }
+    match &verdicts[0] {
+        Verdict::Refused(m) => Err(err(StatusCode::BAD_REQUEST, m.clone())),
+        v => Ok((StatusCode::ACCEPTED, Json(heartbeat_reply(v))).into_response()),
+    }
+}
+
 #[derive(Deserialize)]
 struct ProfileQuery {
     days: Option<i64>,
@@ -352,6 +473,14 @@ fn profile_data(
         .unwrap_or(0);
     let last_sync = db::last_sync_at(&conn, user).map_err(internal)?;
     let verified = db::verified_secs(&conn, user).map_err(internal)?;
+    // Editor time stays its own number. It is never added to the ledger time.
+    let editor = db::editor_projects(&conn, user, &since).map_err(internal)?;
+    let editor_secs: i64 = editor.iter().map(|(_, secs)| secs).sum();
+    let editor_projects: Vec<_> = editor
+        .iter()
+        .map(|(project, secs)| json!({"project": project, "secs": secs}))
+        .collect();
+    let editor_today = db::editor_on(&conn, user, &today).map_err(internal)?;
     Ok(json!({
         "username": username,
         "days": days,
@@ -359,6 +488,9 @@ fn profile_data(
         "today_credited_secs": today_secs,
         "last_sync_at": last_sync,
         "verified_secs": verified,
+        "editor_secs": editor_secs,
+        "editor_today_secs": editor_today,
+        "editor_projects": editor_projects,
         "projects": projects,
         "daily": daily,
     }))
@@ -458,6 +590,29 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     )
 }
 
+/// The editor time line and its projects. Empty when there is none. It is a
+/// separate count from the ledger time above, and the two are never added up.
+fn editor_html(data: &serde_json::Value, days: i64) -> String {
+    let total = data["editor_secs"].as_i64().unwrap_or(0);
+    if total == 0 {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for p in data["editor_projects"].as_array().into_iter().flatten() {
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td></tr>",
+            escape(p["project"].as_str().unwrap_or("")),
+            hours(p["secs"].as_i64().unwrap_or(0)),
+        ));
+    }
+    format!(
+        "<p><strong>Editor time from WakaTime plugins:</strong> {} in the last {days} days. \
+         Counted on its own: it is not part of the time above.</p>\
+         <table><tr><th>Project</th><th>Editor time</th></tr>{rows}</table>",
+        hours(total)
+    )
+}
+
 async fn profile_html(
     State(s): State<AppState>,
     Path(username): Path<String>,
@@ -475,6 +630,7 @@ async fn profile_html(
             escape(p["last_active"].as_str().unwrap_or("")),
         ));
     }
+    let editor = editor_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), now());
     let synced = match data["last_sync_at"].as_i64() {
@@ -498,7 +654,8 @@ async fn profile_html(
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
-         <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>",
+         <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
+         {editor}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
@@ -1475,6 +1632,308 @@ mod tests {
         assert_eq!(v["verified_secs"], claimed, "{v}");
         let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
         assert!(html.contains("backed by receipts"));
+    }
+
+    const HB: &str = "/api/hackatime/v1/users/current/heartbeats";
+    const HB_BULK: &str = "/api/hackatime/v1/users/current/heartbeats.bulk";
+
+    /// POST with an exact `Authorization` header value.
+    async fn post_hb(
+        app: &Router,
+        uri: &str,
+        auth: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(a) = auth {
+            req = req.header("authorization", a);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes)));
+        (status, v)
+    }
+
+    fn basic(token: &str) -> String {
+        format!("Basic {}", heartbeats::base64_encode(token.as_bytes()))
+    }
+
+    /// 23:00 UTC yesterday: after the account was made (with its day of
+    /// slack) and a long way from midnight for the next 50 minutes.
+    fn base_time() -> f64 {
+        ((now() / 86_400) * 86_400 - 3_600) as f64
+    }
+
+    fn beat(offset: f64, project: &str) -> serde_json::Value {
+        json!({"time": base_time() + offset, "project": project, "category": "coding",
+               "entity": "/home/luke/secret/main.rs", "type": "file", "is_write": true,
+               "lineno": 7, "branch": "feature-x"})
+    }
+
+    async fn editor_secs(app: &Router, name: &str) -> i64 {
+        let (_, body) = call(
+            app,
+            "GET",
+            &format!("/api/users/{name}?days=3"),
+            None,
+            json!(null),
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["editor_secs"].as_i64().unwrap()
+    }
+
+    #[tokio::test]
+    async fn heartbeats_take_basic_and_bearer_and_refuse_bad_keys() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (code, v) = post_hb(&app, HB, Some(&basic(&token)), beat(0.0, "game")).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{v}");
+        assert_eq!(v["data"]["project"], "game");
+        let (code, _) = post_hb(
+            &app,
+            HB,
+            Some(&format!("Bearer {token}")),
+            beat(30.0, "game"),
+        )
+        .await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        // The plain WakaTime path works too.
+        let (code, _) = post_hb(
+            &app,
+            "/api/v1/users/current/heartbeats",
+            Some(&basic(&token)),
+            beat(60.0, "game"),
+        )
+        .await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        for auth in [
+            Some(basic("wrong").as_str()),
+            Some("Bearer wrong"),
+            Some("Basic !!"),
+            None,
+        ] {
+            let (code, _) = post_hb(&app, HB, auth, beat(0.0, "game")).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED, "{auth:?}");
+        }
+        let (code, _) = post_hb(
+            &app,
+            HB_BULK,
+            Some(&basic("wrong")),
+            json!([beat(0.0, "game")]),
+        )
+        .await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn bulk_heartbeats_answer_one_pair_each_and_roll_up() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let beats = json!([beat(0.0, "game"), beat(60.0, "game"), beat(120.0, "site")]);
+        let (code, v) = post_hb(&app, HB_BULK, Some(&basic(&token)), beats).await;
+        assert_eq!(code, StatusCode::CREATED, "{v}");
+        let responses = v["responses"].as_array().unwrap();
+        assert_eq!(responses.len(), 3);
+        assert!(responses.iter().all(|r| r[1] == 201));
+        // game: 60 + 60. site is the newest beat, so it is worth nothing yet.
+        assert_eq!(editor_secs(&app, "luke").await, 120);
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["editor_projects"][0],
+            json!({"project": "game", "secs": 120})
+        );
+        assert_eq!(v["total_credited_secs"], 0, "ledger time is separate");
+    }
+
+    #[tokio::test]
+    async fn bulk_over_a_thousand_is_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let many: Vec<_> = (0..1001).map(|i| beat(i as f64, "game")).collect();
+        let (code, _) = post_hb(&app, HB_BULK, Some(&basic(&token)), json!(many)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let (code, _) = post_hb(&app, HB_BULK, Some(&basic(&token)), json!([])).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let many: Vec<_> = (0..1000).map(|i| beat(i as f64, "game")).collect();
+        let (code, _) = post_hb(&app, HB_BULK, Some(&basic(&token)), json!(many)).await;
+        assert_eq!(code, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn resent_heartbeats_are_not_counted_twice() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let beats = json!([beat(0.0, "game"), beat(60.0, "game"), beat(100.0, "game")]);
+        for _ in 0..3 {
+            let (code, _) = post_hb(&app, HB_BULK, Some(&basic(&token)), beats.clone()).await;
+            assert_eq!(code, StatusCode::CREATED);
+        }
+        assert_eq!(editor_secs(&app, "luke").await, 100);
+        // Same time in another project is a different heartbeat.
+        post_hb(&app, HB, Some(&basic(&token)), beat(100.0, "other")).await;
+        assert_eq!(editor_secs(&app, "luke").await, 100);
+    }
+
+    #[tokio::test]
+    async fn two_minute_rule_and_late_arrivals() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        // Offsets 0, 60, 120 are close together; 1000 is after a long break.
+        let beats = json!([
+            beat(0.0, "a"),
+            beat(60.0, "a"),
+            beat(120.0, "a"),
+            beat(1000.0, "a")
+        ]);
+        post_hb(&app, HB_BULK, Some(&basic(&token)), beats).await;
+        assert_eq!(editor_secs(&app, "luke").await, 60 + 60 + 120);
+        // A beat that arrives late, from the middle of the break, splits it.
+        post_hb(&app, HB, Some(&basic(&token)), beat(200.0, "a")).await;
+        assert_eq!(editor_secs(&app, "luke").await, 60 + 60 + 80 + 120);
+    }
+
+    #[tokio::test]
+    async fn ai_heartbeats_are_not_counted() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut ai = beat(0.0, "game");
+        ai["category"] = json!("ai coding");
+        let mut ai_two = beat(60.0, "game");
+        ai_two["category"] = json!("ai coding");
+        ai_two["ai_model"] = json!("claude");
+        let (code, v) = post_hb(
+            &app,
+            HB_BULK,
+            Some(&basic(&token)),
+            json!([ai, ai_two, beat(600.0, "game")]),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED);
+        // Answered as saved, so plugins don't retry.
+        assert!(v["responses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r[1] == 201));
+        assert_eq!(editor_secs(&app, "luke").await, 0);
+        let (code, _) = post_hb(&app, HB, Some(&basic(&token)), ai).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn entity_lineno_and_branch_are_never_stored() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        post_hb(
+            &app,
+            HB_BULK,
+            Some(&basic(&token)),
+            json!([beat(0.0, "game"), beat(60.0, "game")]),
+        )
+        .await;
+        let conn = state.conn.lock().unwrap();
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('heartbeats')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            columns,
+            ["user_id", "time_ms", "project", "category", "is_write"]
+        );
+        let rows: Vec<String> = conn
+            .prepare("SELECT project || category || time_ms || is_write FROM heartbeats")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let all = rows.join(" ");
+        for secret in ["secret", "main.rs", "feature-x", "/home"] {
+            assert!(!all.contains(secret), "{secret} was stored");
+        }
+    }
+
+    #[tokio::test]
+    async fn future_and_too_old_times_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let at = |t: i64| json!({"time": t, "project": "game", "category": "coding"});
+        let (new, old) = (now(), 0);
+        for t in [new + 3_600, new + 86_400, old, new - 10 * 86_400] {
+            let (code, _) = post_hb(&app, HB, Some(&basic(&token)), at(t)).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{t}");
+        }
+        // In bulk, the bad ones are answered 400 and the good one is kept.
+        let (code, v) = post_hb(
+            &app,
+            HB_BULK,
+            Some(&basic(&token)),
+            json!([at(new + 3_600), at(new - 60), at(new - 3 * 86_400)]),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED);
+        let codes: Vec<_> = v["responses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[1].clone())
+            .collect();
+        assert_eq!(codes, [400, 201, 400]);
+        // Five minutes ahead (clock drift) and just under a day before the
+        // account existed are fine.
+        let (code, _) = post_hb(&app, HB, Some(&basic(&token)), at(new + 240)).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        let (code, _) = post_hb(&app, HB, Some(&basic(&token)), at(new - 86_000)).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn heartbeats_have_their_own_rate_limit() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut codes = Vec::new();
+        for i in 0..125 {
+            let (code, _) = post_hb(&app, HB, Some(&basic(&token)), beat(i as f64, "game")).await;
+            codes.push(code);
+        }
+        assert_eq!(codes[119], StatusCode::ACCEPTED);
+        assert_eq!(codes[124], StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn profile_page_shows_editor_time_on_its_own_line() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(!html.contains("Editor time from WakaTime plugins"));
+        let beats = json!([
+            beat(0.0, "my<game>"),
+            beat(60.0, "my<game>"),
+            beat(100.0, "my<game>")
+        ]);
+        post_hb(&app, HB_BULK, Some(&basic(&token)), beats).await;
+        let (_, html) = call(&app, "GET", "/u/luke?days=3", None, json!(null)).await;
+        assert!(
+            html.contains("Editor time from WakaTime plugins:</strong> 1m"),
+            "{html}"
+        );
+        assert!(html.contains("my&lt;game&gt;"));
     }
 
     #[tokio::test]

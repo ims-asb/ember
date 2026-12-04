@@ -116,3 +116,61 @@ nothing is logged twice.
 
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
+
+## Editor time (WakaTime plugins)
+
+Work you type by hand in an editor leaves no trace in an agent's hooks. If your
+editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
+and that time is counted too. In `~/.wakatime.cfg` (on Windows,
+`%USERPROFILE%\.wakatime.cfg`) set:
+
+```ini
+[settings]
+api_url = https://YOUR-SERVER/api/hackatime/v1
+api_key = YOUR-EMBER-TOKEN
+```
+
+`api_key` is the same token `ember login` uses. The plugin sends it as
+`Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
+are accepted, with `/users/current/heartbeats` for one heartbeat and
+`/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
+catches up after being offline):
+
+- `/api/hackatime/v1/users/current/heartbeats[.bulk]`
+- `/api/v1/users/current/heartbeats[.bulk]`, so `api_url = https://YOUR-SERVER/api`
+  works as well.
+
+The answers follow Hackatime, which follows WakaTime: `202` for one heartbeat,
+`201` with a `[body, status]` pair for each heartbeat in a bulk request, `400`
+for bad data (the plugin drops it instead of retrying) and `401` for a wrong key.
+
+### What is stored
+
+Only four things per heartbeat: the time, the project name, the category and
+whether it was a save (`is_write`). The file path or URL (`entity`), the line
+number and the branch are read from the request and thrown away. They are never
+written to the database, a log or a response. Editor name, machine name, language
+and AI fields are not stored either.
+
+### How it turns into time
+
+- A heartbeat is worth the time until your next one, but at most 2 minutes
+  (the same timeout Hackatime uses). After a longer break, the last heartbeat
+  before it is worth 2 minutes. The newest heartbeat is worth nothing until the
+  next one arrives, so a total can grow a little after it was first shown.
+- The time goes to the heartbeat's project and to its UTC day. A day never counts
+  more than 24 hours.
+- The same time and project sent twice (plugins resend after errors) is stored
+  once.
+- Heartbeats in the category `ai coding`, anything else starting with `ai `, any
+  with an `ai_*` field, and browser heartbeats (`browsing`, or type `url` or
+  `domain`) are acknowledged but not stored: they are not hand work.
+- A heartbeat's time must be between one day before the account was made (and
+  no more than 31 days back, like sync) and 5 minutes from now. Others are
+  answered `400`. A bulk request holds at most 1000 heartbeats.
+- Each account may send 120 heartbeat requests a minute. Each address, 600.
+
+On the profile, editor time shows as its own line, "Editor time from WakaTime
+plugins", with its projects. It is never added to the logged time above it: you
+may have been typing while an agent ran, so the two overlap and are kept apart.
+It is also not backed by receipts, so it counts as logged, not verified.

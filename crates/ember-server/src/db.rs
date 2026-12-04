@@ -4,6 +4,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use crate::heartbeats::{self, Beat};
+
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
@@ -40,6 +42,25 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              claimed_secs INTEGER NOT NULL,
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
+         );
+         -- WakaTime heartbeats: only time, project, category and is_write.
+         -- Never a file path, line number or branch.
+         CREATE TABLE IF NOT EXISTS heartbeats (
+             user_id   INTEGER NOT NULL REFERENCES users(id),
+             time_ms   INTEGER NOT NULL,
+             project   TEXT NOT NULL,
+             category  TEXT NOT NULL,
+             is_write  INTEGER NOT NULL,
+             PRIMARY KEY (user_id, time_ms, project)
+         );
+         -- Editor time rolled up from heartbeats. Kept apart from `days`, which
+         -- holds ledger time, so the two are never added together.
+         CREATE TABLE IF NOT EXISTS editor_days (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT NOT NULL,
+             date     TEXT NOT NULL,
+             secs     INTEGER NOT NULL,
+             PRIMARY KEY (user_id, project, date)
          );",
     )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
@@ -402,4 +423,95 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
         }
     }
     Ok(total)
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Store new heartbeats and refresh the editor time of the days they touch.
+/// A heartbeat already stored (same time and project) is ignored. Returns how
+/// many were new.
+pub fn save_heartbeats(
+    conn: &mut Connection,
+    user: i64,
+    beats: &[Beat],
+) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let mut added = 0;
+    let mut days = std::collections::BTreeSet::new();
+    for b in beats {
+        let new = tx.execute(
+            "INSERT OR IGNORE INTO heartbeats (user_id, time_ms, project, category, is_write)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user, b.time_ms, b.project, b.category, b.is_write],
+        )?;
+        if new == 0 {
+            continue;
+        }
+        added += new;
+        days.insert(b.time_ms.div_euclid(DAY_MS));
+        // The beat before this one is now worth more, and may be on another day.
+        let before: Option<i64> = tx.query_row(
+            "SELECT MAX(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms < ?2",
+            params![user, b.time_ms],
+            |r| r.get(0),
+        )?;
+        days.extend(before.map(|t| t.div_euclid(DAY_MS)));
+    }
+    for day in days {
+        rollup_editor_day(&tx, user, day)?;
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
+/// Recompute one UTC day (counted from 1970) of a user's editor time.
+fn rollup_editor_day(conn: &Connection, user: i64, day: i64) -> rusqlite::Result<()> {
+    let (start, end) = (day * DAY_MS, (day + 1) * DAY_MS);
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start, end], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end],
+        |r| r.get(0),
+    )?;
+    let date = ember_core::utc_date(day * 86_400);
+    conn.execute(
+        "DELETE FROM editor_days WHERE user_id = ?1 AND date = ?2",
+        params![user, date],
+    )?;
+    for (project, secs) in heartbeats::credit(&beats, next_after) {
+        conn.execute(
+            "INSERT INTO editor_days (user_id, project, date, secs) VALUES (?1, ?2, ?3, ?4)",
+            params![user, project, date, secs],
+        )?;
+    }
+    Ok(())
+}
+
+/// Editor seconds per project since a `YYYY-MM-DD` date, most time first.
+pub fn editor_projects(
+    conn: &Connection,
+    user: i64,
+    since: &str,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(secs) FROM editor_days WHERE user_id = ?1 AND date >= ?2
+         GROUP BY project ORDER BY SUM(secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// Editor seconds on one UTC date, all projects.
+pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
+        params![user, date],
+        |r| r.get(0),
+    )
 }
