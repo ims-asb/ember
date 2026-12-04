@@ -24,6 +24,7 @@ mod keys;
 mod limit;
 mod live;
 mod program;
+mod program_ui;
 mod programs;
 mod seal;
 mod users;

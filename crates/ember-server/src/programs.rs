@@ -79,12 +79,12 @@ fn date_of(day: i64) -> String {
 }
 
 /// A week, from any `YYYY-MM-DD` date inside it (default: this week).
-struct Week {
+pub(crate) struct Week {
     monday: i64,
 }
 
 impl Week {
-    fn parse(raw: Option<&str>) -> Result<Week, (StatusCode, Json<Value>)> {
+    pub(crate) fn parse(raw: Option<&str>) -> Result<Week, (StatusCode, Json<Value>)> {
         let day = match raw.filter(|r| !r.is_empty()) {
             None => now().div_euclid(86_400),
             Some(r) => {
@@ -100,11 +100,15 @@ impl Week {
             monday: monday_of(day),
         })
     }
-    fn start_date(&self) -> String {
+    pub(crate) fn start_date(&self) -> String {
         date_of(self.monday)
     }
-    fn end_date(&self) -> String {
+    pub(crate) fn end_date(&self) -> String {
         date_of(self.monday + 6)
+    }
+    /// The Monday's date of the week `weeks` away from this one.
+    pub(crate) fn shifted(&self, weeks: i64) -> String {
+        date_of(self.monday + 7 * weeks)
     }
     fn start_ts(&self) -> i64 {
         self.monday * 86_400
@@ -120,8 +124,8 @@ impl Week {
 
 // ---- who is asking -----------------------------------------------------------
 
-struct Program {
-    weekly_cap_secs: Option<i64>,
+pub(crate) struct Program {
+    pub(crate) weekly_cap_secs: Option<i64>,
 }
 
 /// The program named in the path, if the request's key belongs to it.
@@ -134,6 +138,15 @@ fn authorize(
         StatusCode::UNAUTHORIZED,
         "this route needs a program key: Authorization: Bearer <key>",
     ))?;
+    authorize_key(conn, key, slug)
+}
+
+/// The same check for a key given some other way (the review pages' sign-in).
+pub(crate) fn authorize_key(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+) -> Result<Program, (StatusCode, Json<Value>)> {
     let key_slug = key_program(conn, key)
         .map_err(internal)?
         .ok_or(fail(StatusCode::UNAUTHORIZED, "unknown or revoked key"))?;
@@ -163,6 +176,18 @@ fn key_program(conn: &Connection, key: &str) -> rusqlite::Result<Option<Option<S
         |r| r.get::<_, Option<String>>(0),
     )
     .optional()
+}
+
+pub(crate) fn program_settings(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Program>> {
+    program(conn, slug)
+}
+
+/// Usernames on a program's roster (for the hardware-hours form).
+pub(crate) fn roster_usernames(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<String>> {
+    Ok(members(conn, slug)?
+        .into_iter()
+        .map(|m| m.username)
+        .collect())
 }
 
 fn program(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Program>> {
@@ -603,7 +628,21 @@ async fn list_submissions(
     Query(q): Query<WeekQuery>,
 ) -> Reply {
     let week = Week::parse(q.week.as_deref())?;
-    if let Some(st) = q.status.as_deref() {
+    let conn = db::lock(&s.conn);
+    authorize(&conn, &headers, &slug)?;
+    let v = queue(&conn, &slug, &week, q.crew, q.status.as_deref())?;
+    Ok(Json(v).into_response())
+}
+
+/// Submissions from roster members for their linked projects, in one week.
+pub(crate) fn queue(
+    conn: &Connection,
+    slug: &str,
+    week: &Week,
+    crew: Option<i64>,
+    status: Option<&str>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    if let Some(st) = status {
         if !["pending", "approved", "rejected"].contains(&st) {
             return Err(fail(
                 StatusCode::BAD_REQUEST,
@@ -611,25 +650,23 @@ async fn list_submissions(
             ));
         }
     }
-    let conn = db::lock(&s.conn);
-    authorize(&conn, &headers, &slug)?;
     let mut out = Vec::new();
-    for m in members(&conn, &slug).map_err(internal)? {
+    for m in members(conn, slug).map_err(internal)? {
         // Suspended people are out, and so is anyone with no linked project.
         let Some(project) = m.project.as_deref().filter(|_| !m.suspended) else {
             continue;
         };
-        if q.crew.is_some_and(|c| c != m.crew_id) {
+        if crew.is_some_and(|c| c != m.crew_id) {
             continue;
         }
-        for sub in submissions_for(&conn, m.user, project, &week).map_err(internal)? {
-            let dec = decision(&conn, &slug, &sub.id).map_err(internal)?;
+        for sub in submissions_for(conn, m.user, project, week).map_err(internal)? {
+            let dec = decision(conn, slug, &sub.id).map_err(internal)?;
             let state = match dec.as_ref().and_then(|d| d["decision"].as_str()) {
                 Some("approved") => "approved",
                 Some(_) => "rejected",
                 None => "pending",
             };
-            if q.status.as_deref().is_some_and(|st| st != state) {
+            if status.is_some_and(|st| st != state) {
                 continue;
             }
             let review: Value = serde_json::from_str(&sub.review).unwrap_or_default();
@@ -652,27 +689,26 @@ async fn list_submissions(
             }));
         }
     }
-    Ok(Json(json!({
+    Ok(json!({
         "program": slug,
         "week_start": week.start_date(),
         "week_end": week.end_date(),
         "submissions": out,
     }))
-    .into_response())
 }
 
 // ---- approving ---------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct ReviewBody {
+pub(crate) struct ReviewBody {
     /// `approve` or `reject`.
-    decision: String,
+    pub(crate) decision: String,
     /// Defaults to the submission's verified time.
-    approved_secs: Option<i64>,
-    note: String,
-    reviewer: String,
+    pub(crate) approved_secs: Option<i64>,
+    pub(crate) note: String,
+    pub(crate) reviewer: String,
     /// Needed to approve more than `verified_secs`.
-    override_reason: Option<String>,
+    pub(crate) override_reason: Option<String>,
 }
 
 /// A short piece of free text: trimmed, not empty, at most `max` characters.
@@ -711,6 +747,21 @@ async fn review_submission(
     Path((slug, id)): Path<(String, String)>,
     Json(body): Json<ReviewBody>,
 ) -> Reply {
+    let conn = db::lock(&s.conn);
+    let prog = authorize(&conn, &headers, &slug)?;
+    let v = decide(&conn, &slug, &prog, &id, &body)?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// Record a decision on a submission. The JSON API and the review pages both
+/// come through here, so they follow the same rules.
+pub(crate) fn decide(
+    conn: &Connection,
+    slug: &str,
+    prog: &Program,
+    id: &str,
+    body: &ReviewBody,
+) -> Result<Value, (StatusCode, Json<Value>)> {
     let note = text(&body.note, 1_000, "note")?;
     let reviewer = text(&body.reviewer, 60, "reviewer")?;
     let approve = match body.decision.as_str() {
@@ -723,8 +774,6 @@ async fn review_submission(
             ))
         }
     };
-    let conn = db::lock(&s.conn);
-    let prog = authorize(&conn, &headers, &slug)?;
     let sub = conn
         .query_row(
             "SELECT user_id, project, win_to, verified_secs FROM submissions WHERE id = ?1",
@@ -742,7 +791,7 @@ async fn review_submission(
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
     let (user, project, win_to, verified) = sub;
-    let member = members(&conn, &slug)
+    let member = members(conn, slug)
         .map_err(internal)?
         .into_iter()
         .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
@@ -784,8 +833,8 @@ async fn review_submission(
                 ));
             }
         }
-        let already = approved_in_week(&conn, &slug, user, &week, Some(&id)).map_err(internal)?
-            + manual_in_week(&conn, &slug, user, &week).map_err(internal)?;
+        let already = approved_in_week(conn, slug, user, &week, Some(id)).map_err(internal)?
+            + manual_in_week(conn, slug, user, &week).map_err(internal)?;
         check_cap(prog.weekly_cap_secs, already, secs)?;
         (secs, reason.filter(|_| secs > verified).map(str::to_string))
     } else {
@@ -811,9 +860,7 @@ async fn review_submission(
         ],
     )
     .map_err(internal)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
+    Ok(json!({
             "submission": id,
             "username": member.username,
             "week_start": week,
@@ -824,22 +871,20 @@ async fn review_submission(
             "note": note,
             "reviewer": reviewer,
             "at": at,
-        })),
-    )
-        .into_response())
+    }))
 }
 
 // ---- manual (hardware) hours -----------------------------------------------------------
 
 #[derive(Deserialize)]
-struct ManualBody {
-    username: String,
+pub(crate) struct ManualBody {
+    pub(crate) username: String,
     /// Any date in the week, `YYYY-MM-DD`.
-    week: String,
-    hours: f64,
-    evidence_url: String,
-    note: String,
-    reviewer: String,
+    pub(crate) week: String,
+    pub(crate) hours: f64,
+    pub(crate) evidence_url: String,
+    pub(crate) note: String,
+    pub(crate) reviewer: String,
 }
 
 /// An https link with a host and no spaces or control characters.
@@ -860,6 +905,19 @@ async fn add_manual(
     Path(slug): Path<String>,
     Json(body): Json<ManualBody>,
 ) -> Reply {
+    let conn = db::lock(&s.conn);
+    let prog = authorize(&conn, &headers, &slug)?;
+    let v = add_hours(&conn, &slug, &prog, &body)?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// Record manual (hardware) hours. Shared by the JSON API and the review pages.
+pub(crate) fn add_hours(
+    conn: &Connection,
+    slug: &str,
+    prog: &Program,
+    body: &ManualBody,
+) -> Result<Value, (StatusCode, Json<Value>)> {
     let note = text(&body.note, 1_000, "note")?;
     let reviewer = text(&body.reviewer, 60, "reviewer")?;
     let week = Week::parse(Some(&body.week))?;
@@ -877,9 +935,7 @@ async fn add_manual(
     }
     let secs = (body.hours * 3600.0).round() as i64;
     let username = body.username.trim().to_lowercase();
-    let conn = db::lock(&s.conn);
-    let prog = authorize(&conn, &headers, &slug)?;
-    let member = members(&conn, &slug)
+    let member = members(conn, slug)
         .map_err(internal)?
         .into_iter()
         .find(|m| m.username == username)
@@ -891,8 +947,8 @@ async fn add_manual(
         return Err(fail(StatusCode::CONFLICT, "that account is suspended"));
     }
     let start = week.start_date();
-    let already = approved_in_week(&conn, &slug, member.user, &start, None).map_err(internal)?
-        + manual_in_week(&conn, &slug, member.user, &start).map_err(internal)?;
+    let already = approved_in_week(conn, slug, member.user, &start, None).map_err(internal)?
+        + manual_in_week(conn, slug, member.user, &start).map_err(internal)?;
     check_cap(prog.weekly_cap_secs, already, secs)?;
     let at = now();
     conn.execute(
@@ -910,9 +966,7 @@ async fn add_manual(
         ],
     )
     .map_err(internal)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
+    Ok(json!({
             "id": conn.last_insert_rowid(),
             "label": MANUAL_LABEL,
             "username": username,
@@ -922,9 +976,7 @@ async fn add_manual(
             "note": note,
             "reviewer": reviewer,
             "at": at,
-        })),
-    )
-        .into_response())
+    }))
 }
 
 async fn list_manual(
@@ -1003,7 +1055,17 @@ async fn totals(
     let week = Week::parse(q.week.as_deref())?;
     let conn = db::lock(&s.conn);
     let prog = authorize(&conn, &headers, &slug)?;
-    let all = members(&conn, &slug).map_err(internal)?;
+    Ok(Json(week_totals(&conn, &slug, &prog, &week)?).into_response())
+}
+
+/// The week's numbers per member, crew and team.
+pub(crate) fn week_totals(
+    conn: &Connection,
+    slug: &str,
+    prog: &Program,
+    week: &Week,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let all = members(conn, slug).map_err(internal)?;
     let mut stmt = conn
         .prepare("SELECT id, name, team FROM crews WHERE program = ?1 ORDER BY team, name")
         .map_err(internal)?;
@@ -1027,7 +1089,7 @@ async fn totals(
                 suspended += 1;
                 continue;
             }
-            let n = member_nums(&conn, &slug, m, &week).map_err(internal)?;
+            let n = member_nums(conn, slug, m, week).map_err(internal)?;
             sum.add(&n);
             active += 1;
             let mut j = n.json();
@@ -1065,7 +1127,7 @@ async fn totals(
             tj
         })
         .collect();
-    Ok(Json(json!({
+    Ok(json!({
         "program": slug,
         "week_start": week.start_date(),
         "week_end": week.end_date(),
@@ -1080,7 +1142,6 @@ async fn totals(
         "teams": team_json,
         "crews": crew_json,
     }))
-    .into_response())
 }
 
 // ---- `ember-server programs ...` -------------------------------------------------------------

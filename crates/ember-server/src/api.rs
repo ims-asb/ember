@@ -151,6 +151,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/callback", get(callback))
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
+        .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
@@ -193,13 +194,16 @@ async fn openapi_yaml() -> Response {
 /// How fast a client address may call each kind of route, and (for routes that
 /// take a token) how fast one account may. Both must allow a request. The
 /// address limit always applies, so making up new tokens doesn't help.
-fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
+pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
         "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token" => {
             ("signin", Rate::per_minute(10), None)
         }
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
+        p if p.starts_with("/p/") && p.ends_with("/login") => {
+            ("signin", Rate::per_minute(10), None)
+        }
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
@@ -1013,7 +1017,7 @@ async fn profile_json(
     Ok(Json(profile_data(&s, &username, q.days.unwrap_or(7))?).into_response())
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1105,7 +1109,7 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     )
 }
 
-const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}\
+pub(crate) const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}\
     table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd;overflow-wrap:anywhere}\
     td+td,th+th{white-space:nowrap}h1{overflow-wrap:anywhere}a{color:#c2410c}.today{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}.muted{color:#666;font-size:.9rem}\
     svg{width:100%;height:auto;margin:1rem 0}.lbl{font-size:12px;fill:#666}.bar{fill:#e8590c}.alone{fill:#ccc}\
