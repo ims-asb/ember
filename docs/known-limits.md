@@ -18,16 +18,19 @@ not finished. Each line was checked against `main`.
   the receipt and the repository.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
-  one") is not generic under that rule. Repeats are caught by the near-duplicate
-  flag, which is a flag for a reviewer, not a cap on the time. This is the one
-  red-team test that is still open (`rt03_...`, ignored on purpose).
+  one") is not generic under that rule. Repeats and reworded loops are caught by
+  flags instead (near-duplicate prompts, prompts that keep reusing the same subject
+  words, prompts all of one length), which hold the time for a reviewer rather than
+  cap it. A script that changes both its words and its length each time gets past
+  them. `rt03_...` stays ignored on purpose for the 5-word case.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 
 ## What holds time, and the cost of it
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
-and a log another account synced first are *holds*. The receipt's time stays out of
+reworded or uniform prompts, repeated diffstats, and a log another account synced
+first are *holds*. The receipt's time stays out of
 verified time until a reviewer clears it. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
@@ -47,8 +50,9 @@ the price of not paying out on scripts automatically.
 
 - **No release is published.** The install scripts need a `v*` release, so today you
   build from source ([install.md](install.md)).
-- **CI is blocked by GitHub billing** until the owner fixes it. Tests are run by
-  hand: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
+- **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
+  and Windows). Run the same checks by hand before a pull request:
+  `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace`.
 - The browser extension works on macOS and Linux only.
 - Plain syncs are self-reported: they show on the public profile as logged time.

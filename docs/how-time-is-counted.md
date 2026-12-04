@@ -35,8 +35,9 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
    commits with an AI `Co-Authored-By` trailer are not logged as yours.
 8. After **3 prompts in a row** with no edit, test or commit between them, each
    further prompt can claim at most **15 seconds**. A person steering an AI still
-   works by hand now and then; a script that only sends prompts does not. Any edit,
-   test or commit starts the count again.
+   works by hand now and then; a script that only sends prompts does not. A test or
+   commit starts the count again, and so does an edit of 3 lines or more, unless its
+   diffstat is exactly the previous edit's.
 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
    completely: it is not a sign of presence. (A cron job that logs an edit every
    two minutes without changing anything is what this is for.)
