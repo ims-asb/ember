@@ -258,6 +258,80 @@ async fn the_card_route_serves_svg_and_hides_suspended_and_missing_users() {
 }
 
 #[tokio::test]
+async fn the_png_is_a_real_1200_by_630_picture_with_the_same_rules() {
+    let conn = db::open(":memory:").unwrap();
+    db::create_user(&conn, "luke", "tok", now()).unwrap();
+    db::create_user(&conn, "ada", "tok2", now()).unwrap();
+    let luke = db::user_id(&conn, "luke").unwrap().unwrap();
+    let ada = db::user_id(&conn, "ada").unwrap().unwrap();
+    block(&conn, luke, "web", "cursor", now() - 1800, now() - 900);
+    db::set_suspended(&conn, ada, Some((now(), "test"))).unwrap();
+    let app = crate::api::router(AppState::new(conn, true));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/u/luke/fingerprint.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert_eq!(res.headers()["cache-control"], "public, max-age=300");
+    let png = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    // The IHDR chunk holds the width and height.
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 1200);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 630);
+    assert!(png.len() > 5_000 && png.len() <= MAX_PNG_BYTES, "{}", png.len());
+
+    assert_eq!(
+        get(&app, "/u/ada/fingerprint.png").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&app, "/u/nobody/fingerprint.png").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[test]
+fn rendering_draws_text_with_the_bundled_font() {
+    let with = render_png(&fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)).unwrap();
+    let without = render_png(
+        &fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)
+            .replace("<text", "<text visibility='hidden'"),
+    )
+    .unwrap();
+    assert_ne!(with, without, "the words are drawn");
+    assert!(render_png("not svg").is_none());
+}
+
+#[test]
+#[ignore]
+fn write_the_sample_png() {
+    let day = MIDNIGHT / 86_400;
+    let svg = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/fingerprint-sample.svg"
+    ))
+    .unwrap();
+    let _ = day;
+    let png = render_png(&svg).unwrap();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/fingerprint-sample.png"
+        ),
+        png,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
 async fn the_profile_page_shows_a_strip_and_points_previews_at_the_card() {
     let conn = db::open(":memory:").unwrap();
     db::create_user(&conn, "luke", "tok", now()).unwrap();
@@ -267,7 +341,7 @@ async fn the_profile_page_shows_a_strip_and_points_previews_at_the_card() {
     let (code, headers, html) = get(&app, "/u/luke").await;
     assert_eq!(code, StatusCode::OK);
     assert!(html.contains("class=daystrip"), "{html}");
-    assert!(html.contains("property='og:image' content='/u/luke/fingerprint.svg'"));
+    assert!(html.contains("property='og:image' content='/u/luke/fingerprint.png'"));
     assert!(html.contains("twitter:card"));
     // The policy is unchanged.
     assert!(headers["content-security-policy"]

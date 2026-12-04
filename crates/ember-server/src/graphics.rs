@@ -47,7 +47,47 @@ pub struct Bar {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/u/{username}/fingerprint.svg", get(fingerprint))
+    Router::new()
+        .route("/u/{username}/fingerprint.svg", get(fingerprint))
+        .route("/u/{username}/fingerprint.png", get(fingerprint_png))
+}
+
+/// The font the PNG is drawn with: Inter Bold (SIL Open Font License, see
+/// `assets/Inter-LICENSE.txt`), cut down to printable ASCII so it is 17 KB.
+/// The server has no system fonts to rely on.
+const FONT_DATA: &[u8] = include_bytes!("../assets/Inter-Bold-ascii.otf");
+
+/// The largest PNG the server will send.
+const MAX_PNG_BYTES: usize = 512 * 1024;
+
+/// Draw an SVG made by [`fingerprint_svg`] as a PNG. `None` if it can't.
+pub fn render_png(svg: &str) -> Option<Vec<u8>> {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_font_data(FONT_DATA.to_vec());
+        db.set_sans_serif_family("Inter");
+        db.set_serif_family("Inter");
+        Arc::new(db)
+    });
+    let opt = resvg::usvg::Options {
+        fontdb: fonts.clone(),
+        font_family: "Inter".into(),
+        // The card makes no outside requests, whatever an SVG says.
+        resources_dir: None,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).ok()?;
+    let size = tree.size().to_int_size();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::default(),
+        &mut pixmap.as_mut(),
+    );
+    let png = pixmap.encode_png().ok()?;
+    (png.len() <= MAX_PNG_BYTES).then_some(png)
 }
 
 /// Colour bars by tool on public pages. The public blocks API leaves the tool
@@ -431,12 +471,14 @@ pub fn receipt_strip(
 /// The meta tags that make a link to the profile preview as the card.
 /// `base` is the server's public address (empty: a relative link).
 pub fn og_tags(base: &str, username: &str) -> String {
-    let image = format!("{base}/u/{}/fingerprint.svg", ember_core::encode(username));
+    // Link previews don't draw SVG, so they get the PNG.
+    let image = format!("{base}/u/{}/fingerprint.png", ember_core::encode(username));
     format!(
         "<meta property='og:type' content='profile'>\
          <meta property='og:title' content='{} on Ember'>\
          <meta property='og:description' content='{}'>\
          <meta property='og:image' content='{}'>\
+         <meta property='og:image:type' content='image/png'>\
          <meta property='og:image:width' content='1200'>\
          <meta property='og:image:height' content='630'>\
          <meta name='twitter:card' content='summary_large_image'>",
@@ -444,6 +486,39 @@ pub fn og_tags(base: &str, username: &str) -> String {
         escape(TAGLINE),
         escape(&image)
     )
+}
+
+/// Two renders at a time at most, so a burst of requests can't tie up the server.
+static RENDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn fingerprint_png(State(s): State<AppState>, Path(username): Path<String>) -> Response {
+    let svg = {
+        let conn = crate::db::lock(&s.conn);
+        card_for(&conn, &username.to_lowercase(), now())
+    };
+    let svg = match svg {
+        Ok(Some(svg)) => svg,
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such user").into_response(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
+    };
+    let Ok(_permit) = RENDERS.acquire().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
+    };
+    let png = tokio::task::spawn_blocking(move || render_png(&svg))
+        .await
+        .ok()
+        .flatten();
+    match png {
+        Some(png) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            png,
+        )
+            .into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "could not draw the card").into_response(),
+    }
 }
 
 async fn fingerprint(State(s): State<AppState>, Path(username): Path<String>) -> Response {
