@@ -94,6 +94,17 @@ struct ProjectState {
 
 /// Credit a set of events. They do not need to be sorted.
 pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals> {
+    credit_with_tools(events, rules).0
+}
+
+/// Like [`credit`], and also says how much credited time each tool earned
+/// (summed over every project in `events`). The time goes to the tool of the
+/// event that ended the gap, and the parts add up to the projects' total.
+pub fn credit_with_tools(
+    events: &[Event],
+    rules: Rules,
+) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.ts);
 
@@ -193,6 +204,10 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
         }
 
         total.credited = total.credited.saturating_add(earned);
+        if earned > 0 {
+            let tool = by_tool.entry(e.tool.clone()).or_default();
+            *tool = tool.saturating_add(earned);
+        }
         if inferred {
             total.inferred = total.inferred.saturating_add(earned);
         }
@@ -202,7 +217,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
     }
 
     totals.retain(|_, t| *t != ProjectTotals::default());
-    totals
+    (totals, by_tool)
 }
 
 fn clamp_from(anchor: i64, last_human_anywhere: Option<i64>) -> i64 {
@@ -260,6 +275,21 @@ mod tests {
 
     fn run(events: Vec<Event>) -> BTreeMap<String, ProjectTotals> {
         credit(&events, Rules::default())
+    }
+
+    #[test]
+    fn credited_time_is_split_by_tool() {
+        let mut events = vec![edit(0, "a"), edit(60, "a"), edit(100, "a")];
+        events[1].tool = "cursor".into();
+        events[2].tool = "git".into();
+        let (totals, by_tool) = credit_with_tools(&events, Rules::default());
+        assert_eq!(by_tool["cursor"], 60);
+        assert_eq!(by_tool["git"], 40);
+        assert!(
+            !by_tool.contains_key("test"),
+            "the first event earns nothing"
+        );
+        assert_eq!(by_tool.values().sum::<i64>(), totals["a"].credited);
     }
 
     #[test]
