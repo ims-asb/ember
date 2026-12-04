@@ -60,6 +60,12 @@ jobs:
           [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: bad download left behind"; exit 1; }
           # 2. A missing file must fail without leaving anything.
           if EMBER_DOWNLOAD_BASE=http://127.0.0.1:8099/nope sh scripts/install.sh; then echo "FAIL: installed from a 404"; exit 1; fi
+          # 2b. No SHA256SUMS must stop the install too (fail closed).
+          mkdir nosum && cp dist/${{ matrix.name }} nosum/
+          python3 -m http.server 8097 --bind 127.0.0.1 -d nosum >/dev/null 2>&1 &
+          sleep 1
+          if EMBER_DOWNLOAD_BASE=http://127.0.0.1:8097 sh scripts/install.sh; then echo "FAIL: installed without SHA256SUMS"; exit 1; fi
+          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: download left behind without SHA256SUMS"; exit 1; }
           # 3. The real thing, into the default folder (with a space in the home path).
           sh scripts/install.sh
           test -x "$HOME/.local/bin/ember"
@@ -103,17 +109,25 @@ jobs:
           # The folder must be on the user PATH for new terminals.
           if (-not ([Environment]::GetEnvironmentVariable('Path','User') -split ';' -contains $env:EMBER_INSTALL_DIR)) { throw 'not added to PATH' }
 
-      - name: Install with install.ps1 (PowerShell 7, default folder, missing checksum file)
+      - name: Install with install.ps1 (PowerShell 7, default folder, missing checksum file refused)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # No SHA256SUMS available: install should still work.
+          # No SHA256SUMS available: the install must stop (fail closed) and leave nothing.
           New-Item -ItemType Directory nosum | Out-Null
           Copy-Item "dist\${{ matrix.name }}" nosum\
           Start-Process python -ArgumentList '-m','http.server','8097','--bind','127.0.0.1','-d','nosum' -WindowStyle Hidden
           Start-Sleep 2
           Remove-Item Env:EMBER_INSTALL_DIR -ErrorAction SilentlyContinue
           $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8097'
+          $failed = $false
+          try { & .\scripts\install.ps1 } catch { $failed = $true }
+          if (-not $failed) { throw 'installed without a checksum file' }
+          if (Test-Path "$env:LOCALAPPDATA\Ember\bin\ember.exe") { throw 'download left behind without a checksum' }
+          # The real thing, into the default folder (8099 may still be up from the last step).
+          Start-Process python -ArgumentList '-m','http.server','8099','--bind','127.0.0.1','-d','dist' -WindowStyle Hidden
+          Start-Sleep 2
+          $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8099'
           & .\scripts\install.ps1
           & "$env:LOCALAPPDATA\Ember\bin\ember.exe" verify
           if ($LASTEXITCODE -ne 0) { throw 'verify failed' }

@@ -11,6 +11,15 @@ set -eu
 base="${EMBER_DOWNLOAD_BASE:-https://github.com/ims-asb/ember/releases/latest/download}"
 dir="${EMBER_INSTALL_DIR:-$HOME/.local/bin}"
 
+# https only. Plain http is allowed for this machine alone, so tests can serve
+# files locally.
+proto='=https'
+case "$base" in
+  https://*) ;;
+  http://127.0.0.1:* | http://127.0.0.1/* | http://localhost:* | http://localhost/*) proto='=http,https' ;;
+  *) echo "ember: EMBER_DOWNLOAD_BASE must start with https://" >&2; exit 1 ;;
+esac
+
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=macos ;;
@@ -25,9 +34,9 @@ name="ember-$os-$arch"
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2"
+    curl --proto "$proto" --tlsv1.2 -fsSL "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
+    if [ "$proto" = '=https' ]; then wget --https-only -qO "$2" "$1"; else wget -qO "$2" "$1"; fi
   else
     echo "ember: needs curl or wget" >&2
     exit 1
@@ -40,21 +49,28 @@ trap 'rm -rf "$tmp"' EXIT
 echo "Downloading $name..."
 fetch "$base/$name" "$tmp/ember"
 
-# Check the download against the published checksums when we can.
-if fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" 2>/dev/null; then
-  want="$(grep " $name\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
-  if command -v sha256sum >/dev/null 2>&1; then
-    got="$(sha256sum "$tmp/ember" | cut -d' ' -f1)"
-  elif command -v shasum >/dev/null 2>&1; then
-    got="$(shasum -a 256 "$tmp/ember" | cut -d' ' -f1)"
-  else
-    echo "ember: no sha256sum or shasum here, so the download was not checked" >&2
-    got="$want"
-  fi
-  if [ -n "$want" ] && [ "$want" != "$got" ]; then
-    echo "ember: checksum mismatch for $name; not installing" >&2
-    exit 1
-  fi
+# The download must match the release's published checksum. A missing
+# SHA256SUMS file or a missing line for this build stops the install.
+if ! fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"; then
+  echo "ember: could not download SHA256SUMS; not installing" >&2
+  exit 1
+fi
+want="$(grep " $name\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)"
+if [ -z "$want" ]; then
+  echo "ember: SHA256SUMS has no line for $name; not installing" >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$tmp/ember" | cut -d' ' -f1)"
+elif command -v shasum >/dev/null 2>&1; then
+  got="$(shasum -a 256 "$tmp/ember" | cut -d' ' -f1)"
+else
+  echo "ember: needs sha256sum or shasum to check the download" >&2
+  exit 1
+fi
+if [ "$want" != "$got" ]; then
+  echo "ember: checksum mismatch for $name; not installing" >&2
+  exit 1
 fi
 
 mkdir -p "$dir"
@@ -72,5 +88,8 @@ cat <<'NEXT'
 Next, connect your AI tools (each shows the change first; add --write to apply):
   ember setup claude-code
   ember setup cursor
+  ember setup copilot
+  ember setup gemini
+  ember setup opencode
   ember setup git        (run inside each project)
 NEXT

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Calendar days and per-day totals, without a date library.
 
 use std::collections::BTreeMap;
@@ -88,9 +91,21 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 /// Each day is credited on its own, so a stretch running past midnight is split
 /// at the first event after midnight. That loses at most a couple of minutes.
 pub fn credit_by_day(events: &[Event], rules: Rules) -> BTreeMap<(String, String), ProjectTotals> {
+    credit_by_day_at(events, rules, 0)
+}
+
+/// Like `credit_by_day`, but days are the person's own days: midnight comes
+/// `offset_secs` ahead of UTC (positive east of Greenwich).
+pub fn credit_by_day_at(
+    events: &[Event],
+    rules: Rules,
+    offset_secs: i64,
+) -> BTreeMap<(String, String), ProjectTotals> {
     let mut days: BTreeMap<String, Vec<Event>> = BTreeMap::new();
     for e in events {
-        days.entry(utc_date(e.ts)).or_default().push(e.clone());
+        days.entry(utc_date(e.ts + offset_secs))
+            .or_default()
+            .push(e.clone());
     }
     let mut out = BTreeMap::new();
     for (date, evs) in days {
@@ -128,6 +143,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![
@@ -145,6 +161,26 @@ mod tests {
             by_day[&("2026-12-04".to_string(), "p".to_string())].credited,
             60
         );
+    }
+
+    #[test]
+    fn days_follow_the_offset() {
+        let ev = |ts| Event {
+            ts,
+            project: "p".into(),
+            tool: "t".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        };
+        let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
+        let events = vec![ev(midnight + 60), ev(midnight + 120)];
+        let key = |d: &str| (d.to_string(), "p".to_string());
+        // At +14:00 it is already the 4th afternoon; at -12:00 it is still the 3rd.
+        let east = credit_by_day_at(&events, Rules::default(), 14 * 3600);
+        assert!(east.contains_key(&key("2026-12-04")));
+        let west = credit_by_day_at(&events, Rules::default(), -12 * 3600);
+        assert!(west.contains_key(&key("2026-12-03")));
+        assert!(!west.contains_key(&key("2026-12-04")));
     }
 
     #[test]

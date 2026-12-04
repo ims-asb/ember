@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember-server keys ...`: program keys for Hack Club YSWS programs.
 //!
 //! A program key lets a program read many users' hours at once. The key is
@@ -20,7 +23,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn new_key() -> Result<String, String> {
+pub fn new_key() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -126,6 +129,22 @@ mod tests {
             .unwrap();
         assert_eq!(stored, db::hash_token(&key));
         assert_ne!(stored, key);
+    }
+
+    #[test]
+    fn unknown_flags_and_extra_words_get_the_usage_text() {
+        let c = conn();
+        for bad in [
+            &["list", "--all"][..],
+            &["create", "p", "--force"],
+            &["create", "p", "extra"],
+            &["revoke", "p", "--now"],
+            &["--list"],
+            &[],
+        ] {
+            let err = run(&c, &args(bad), 0).unwrap_err();
+            assert!(err.starts_with("usage"), "{bad:?}: {err}");
+        }
     }
 
     #[test]

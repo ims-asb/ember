@@ -4,12 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ember. Show your work.</title>
-<meta name="description" content="Ember counts the hours you build with Claude Code, Cursor, Codex and git. Private, and every hour has a receipt.">
+<meta name="description" content="Ember counts the hours you build with Claude Code, Cursor, Codex and git. Your prompts stay on your computer, and every hour has a receipt.">
 <meta name="theme-color" content="#ff8c37">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -32,7 +29,7 @@
 <header class="field">
  <div class="wrap">
   <nav class="nav" aria-label="Main">
-   <a class="brand" href="#"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a>
+   <a class="brand" href="#" aria-label="ember, home"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a>
    <span class="links">
     <a class="hide-s" href="#privacy">Privacy</a>
     <a class="hide-s" href="#receipts">Receipts</a>
@@ -60,7 +57,7 @@
     <div class="sm">built this week by @sample</div>
    </div>
    <div>
-    <div class="strips" id="fp"></div>
+    <div class="strips" id="fp" role="img" aria-label="Sample week of build sessions, one 24-hour strip per day, Monday to Sunday. 18h 24m in total."></div>
     <div class="hours" aria-hidden="true"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
    </div>
   </div>
@@ -76,19 +73,20 @@
 
 <section class="band tight" id="privacy">
  <div class="wrap two">
-  <h2>Private.</h2>
+  <h2>Your prompts stay on your computer.</h2>
   <div>
-   <p class="lead">Ember sends per-day totals.</p>
+   <p class="lead">Ember sends hours per project per day.</p>
    <div class="split">
     <div>
      <h3>Sent</h3>
-     <ul><li>Hours per day</li><li>Tool names</li><li>Commit times</li></ul>
+     <ul><li>Hours per project, per day</li><li>Project name (your repo's folder name)</li><li>How many prompts, not what they said</li><li>With a receipt: commit titles and times</li></ul>
     </div>
     <div>
      <h3>Never sent</h3>
-     <ul><li>Your code</li><li>Your prompts</li><li>File paths</li></ul>
+     <ul><li>Prompts or AI replies</li><li>Your code</li><li>File names or paths</li><li>Screenshots or keystrokes</li></ul>
     </div>
    </div>
+   <p style="margin-top:22px">Your profile and receipts are public. <code>ember export</code> shows what a sync sends, <code>ember private on</code> hides a project's name, and <a href="https://github.com/ims-asb/ember/blob/main/docs/privacy.md">the privacy page</a> has the rest.</p>
   </div>
  </div>
 </section>
