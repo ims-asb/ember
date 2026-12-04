@@ -46,12 +46,15 @@ impl DiffStat {
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
     "claude-code",
+    "cline",
     "codex",
     "copilot",
     "cursor",
     "gemini",
     "git",
+    "kilo-code",
     "opencode",
+    "roo-code",
     "vscode",
     "cli",
 ];
@@ -184,12 +187,15 @@ mod tests {
     fn only_tools_ember_writes_are_known() {
         let all = [
             "claude-code",
+            "cline",
             "codex",
             "copilot",
             "cursor",
             "gemini",
             "git",
+            "kilo-code",
             "opencode",
+            "roo-code",
             "vscode",
             "cli",
         ];
