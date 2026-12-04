@@ -23,18 +23,22 @@
 //!                                 and receipt also do this on their own)
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
-//!                                 proof for submitted hours (other projects redacted)
+//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!                                 proof for submitted hours (other projects redacted);
+//!                                 --submit shows what will be public and asks first
+//!   ember token rotate            get a new token (the old one stops working)
+//!   ember logout                  revoke the token on the server and forget it here
 
 mod codex;
 mod commits;
 mod hooks;
 mod journal;
+mod preview;
 mod setup;
 mod store;
 mod sync;
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
 use ember_core::{credit, Event, EventKind, Rules};
@@ -52,7 +56,9 @@ const USAGE: &str = "usage:
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|git> [--write]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember token rotate
+  ember logout
   ember import";
 
 fn main() -> ExitCode {
@@ -76,6 +82,8 @@ fn main() -> ExitCode {
         ["link", rest @ ..] => result(link(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["token", "rotate"] => result(rotate_cmd()),
+        ["logout"] => result(logout()),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
@@ -351,7 +359,10 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     import_quietly();
     let hours = hours_flag(rest, 24)?;
     let submit = rest.contains(&"--submit");
+    let yes = rest.contains(&"--yes");
     if submit {
+        // Fail before doing anything if nobody can answer the question.
+        check_can_confirm(yes, std::io::stdin().is_terminal())?;
         // Let the server see the newest entries first, so they count as seen
         // in time and the receipt can carry the matching seal.
         sync::load_config()?;
@@ -380,6 +391,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
     if submit {
+        confirm_submit(&receipt, yes)?;
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
@@ -401,6 +413,43 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("  note: {f}");
     }
     Ok(())
+}
+
+/// Without `--yes`, a person has to be there to say yes.
+fn check_can_confirm(yes: bool, stdin_is_terminal: bool) -> Result<(), String> {
+    if yes || stdin_is_terminal {
+        Ok(())
+    } else {
+        Err(
+            "not submitting: there is no terminal to ask you, and --yes was not given.\n\
+             Run it in a terminal, or add --yes to submit without being asked."
+                .into(),
+        )
+    }
+}
+
+/// Show what will become public, then ask. `--yes` skips the question.
+fn confirm_submit(receipt: &ember_core::receipt::Receipt, yes: bool) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    println!(
+        "{}",
+        preview::text(receipt, &duration(receipt.claimed_secs))
+    );
+    if yes {
+        return Ok(());
+    }
+    eprint!("Submit? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if preview::is_yes(&answer) {
+        Ok(())
+    } else {
+        Err("cancelled: nothing was submitted.".into())
+    }
 }
 
 fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
@@ -604,6 +653,51 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ember token rotate`: get a new token from the server and save it. The
+/// old one stops working at once.
+fn rotate_cmd() -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let token = sync::rotate_token(&cfg)?;
+    let new = sync::Config {
+        server: cfg.server,
+        token,
+    };
+    sync::save_config(&new).map_err(|e| {
+        format!("the server issued a new token but it could not be saved ({e}). The old token no longer works: sign in again and run `ember login`.")
+    })?;
+    println!("Rotated. The new token is saved, and the old one no longer works.");
+    println!("On other computers, run `ember login` with a new token (sign in again to get one).");
+    Ok(())
+}
+
+/// `ember logout`: revoke the token on the server, then forget it here. If
+/// the server can't be reached, it is still forgotten here.
+fn logout() -> Result<(), String> {
+    let Ok(cfg) = sync::load_config() else {
+        println!("Not logged in.");
+        return Ok(());
+    };
+    let revoked = sync::revoke_token(&cfg);
+    sync::remove_config()?;
+    println!("{}", logout_message(&revoked, &cfg.server));
+    Ok(())
+}
+
+fn logout_message(revoked: &Result<(), String>, server: &str) -> String {
+    match revoked {
+        Ok(()) => "Logged out. The token was revoked on the server and removed from this computer."
+            .into(),
+        Err(e) if e == sync::REVOKED_HINT => {
+            "Logged out. The server had already stopped accepting that token; it is removed from this computer."
+                .into()
+        }
+        Err(e) => format!(
+            "Logged out here, but the token may still work on the server ({e}). \
+             It was removed from this computer. Sign in at {server} again to replace it."
+        ),
+    }
+}
+
 fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
     let private = parse_on_off(mode)?;
     let cfg = sync::load_config()?;
@@ -766,6 +860,25 @@ mod tests {
         );
         assert_eq!(token_for_login(None, Some("  ".into())), None);
         assert_eq!(token_for_login(None, None), None);
+    }
+
+    #[test]
+    fn submitting_without_a_terminal_needs_yes() {
+        assert!(check_can_confirm(false, true).is_ok());
+        assert!(check_can_confirm(true, false).is_ok());
+        assert!(check_can_confirm(true, true).is_ok());
+        let e = check_can_confirm(false, false).unwrap_err();
+        assert!(e.contains("--yes") && e.contains("no terminal"), "{e}");
+    }
+
+    #[test]
+    fn logout_says_what_happened() {
+        assert!(logout_message(&Ok(()), "http://s").contains("revoked on the server"));
+        assert!(
+            logout_message(&Err(sync::REVOKED_HINT.into()), "http://s").contains("already stopped")
+        );
+        let m = logout_message(&Err("could not reach http://s: down".into()), "http://s");
+        assert!(m.contains("may still work") && m.contains("removed from this computer"));
     }
 
     #[test]

@@ -92,7 +92,11 @@ hidden event, because a digest of a small, guessable event can be tested
 against guesses.) Events outside the receipt's time window are shown but never
 counted.
 
-`--out FILE` saves it; `--submit` sends it to your server, which:
+`--out FILE` saves it; `--submit` sends it to your server. Before it sends
+anything, `--submit` prints what will become public: the project, the window,
+the claimed time and every commit subject, then asks `Submit? [y/N]` on stdin.
+Only `y` or `yes` goes ahead. `--yes` skips the question. With no terminal and
+no `--yes`, it refuses instead of guessing. The server:
 
 1. checks the chain,
 2. re-runs the credit rules itself and compares with the claim,
@@ -105,6 +109,14 @@ counted.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+The page also has a small table of credited time per tool (`claude-code`,
+`codex`, `cursor`, `git`, `vscode`, `cli`). Each credited gap goes to the tool
+of the event that ended it, so the rows add up to the credited total. The tool
+name is whatever the client wrote in the event, so any name the server doesn't
+know is shown as "unknown tool, reported by the client". Names are escaped and
+cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
+numbers as `tools: [{tool, secs, known}]`.
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
@@ -241,6 +253,22 @@ the first time (username from the first name), and shows a token to paste into
 Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
 `EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
 `<EMBER_PUBLIC_URL>/auth/callback`.
+
+## Rotating and revoking your token
+
+Tokens are stored on the server only as SHA-256 hashes.
+
+- `POST /api/token/rotate` (bearer token) returns `{"token": "..."}`, a new
+  token. The one used for the request stops working at once.
+- `DELETE /api/token` (bearer token) turns the token off with nothing to
+  replace it. Hack Club sign-in makes a new one; accounts made with plain
+  sign-up can't sign back in.
+
+Both count against the sign-in rate limit (10 a minute per address), and a bad
+or old token gets `401`. `ember token rotate` saves the new token to the config;
+`ember logout` revokes it, then removes it locally, even if the server can't be
+reached (it says so). Anything using the old token sees the usual "Your token
+was replaced or revoked" hint.
 
 ## Codex
 

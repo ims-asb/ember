@@ -19,6 +19,15 @@ pub struct Event {
     pub kind: EventKind,
 }
 
+/// The tool names Ember itself writes. Anything else came from a client the
+/// server can't vouch for.
+pub const KNOWN_TOOLS: &[&str] = &["claude-code", "codex", "cursor", "git", "vscode", "cli"];
+
+/// Whether `tool` is one of [`KNOWN_TOOLS`].
+pub fn is_known_tool(tool: &str) -> bool {
+    KNOWN_TOOLS.contains(&tool)
+}
+
 /// What happened. Human events earn credit; agent events never do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -136,6 +145,16 @@ mod tests {
         assert_eq!(s.words, 23);
         // Normal text is untouched.
         assert_eq!(PromptStats::from_text("it is ok to go on now").words, 7);
+    }
+
+    #[test]
+    fn only_tools_ember_writes_are_known() {
+        for t in ["claude-code", "codex", "cursor", "git", "vscode", "cli"] {
+            assert!(is_known_tool(t), "{t}");
+        }
+        assert!(!is_known_tool("Claude-Code"));
+        assert!(!is_known_tool("<script>"));
+        assert!(!is_known_tool(""));
     }
 
     #[test]

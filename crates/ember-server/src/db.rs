@@ -473,6 +473,16 @@ pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<
     Ok(())
 }
 
+/// Make a user's token stop working, with nothing to replace it. The stored
+/// value isn't a hash, so no token can ever match it.
+pub fn revoke_token(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET token_hash = 'revoked:' || hex(randomblob(16)) WHERE id = ?1",
+        params![user],
+    )?;
+    Ok(())
+}
+
 pub fn user_created_at(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT created_at FROM users WHERE id = ?1",

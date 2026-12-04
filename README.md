@@ -64,6 +64,23 @@ ember link                      # uses this folder's `origin` remote if it is on
 ember link https://github.com/owner/name --project my-game
 ```
 
+Your token is your password for syncing. If it leaks, get a new one, or turn it off:
+
+```sh
+ember token rotate   # a new token is saved here; the old one stops working at once
+ember logout         # revokes the token on the server, then forgets it on this computer
+```
+
+If the server can't be reached, `ember logout` still forgets the token here and says
+so. Accounts made with Hack Club sign-in get a token again by signing in. An account
+made with plain sign-up has no way back in after `logout`, so use `rotate` there.
+
+Before `ember receipt --submit` sends anything, it prints what will become public (the
+project, the time window, the claimed time and every commit subject) and asks
+`Submit? [y/N]`. Only `y` or `yes` continues. `--yes` skips the question; without a
+terminal and without `--yes`, it refuses. The receipt page also shows credited time per
+tool, and marks any tool name the server doesn't recognise.
+
 Profile and project pages update on their own every 30 seconds (without JavaScript
 they reload every minute).
 
