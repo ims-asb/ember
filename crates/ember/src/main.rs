@@ -41,8 +41,8 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
-mod update;
 mod tz;
+mod update;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
