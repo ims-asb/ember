@@ -31,6 +31,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
+- `tokens_on`: an empty marker made by `ember tokens on` (see below).
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
@@ -136,3 +137,10 @@ delete anything.
 Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
+
+## Token stats (opt-in, local only)
+
+Off by default. `ember tokens on` lets `ember tokens` read the token counts that
+Claude Code and Codex already write in their own session logs and add them up
+per model. It reads only the model name, the time and the counts, stores
+nothing, and never uploads or syncs them. `ember tokens off` turns it off.

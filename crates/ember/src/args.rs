@@ -122,6 +122,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "tokens",
+        positional: &["[on|off]"],
+        valued: &[("--days", "N")],
+        switches: &[],
+    },
+    Command {
         name: "wakatime",
         positional: &["[on|off|status]"],
         valued: &[],

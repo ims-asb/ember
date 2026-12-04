@@ -35,6 +35,8 @@
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
+//!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember token rotate            get a new token (the old one stops working)
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
@@ -51,6 +53,7 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tokens;
 mod tz;
 mod update;
 mod wakatime;
@@ -75,6 +78,8 @@ const USAGE: &str = "usage:
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember tokens <on|off>
+  ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
   ember doctor
@@ -111,6 +116,7 @@ fn main() -> ExitCode {
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
         ["doctor"] => doctor::run_cli(),
+        ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
