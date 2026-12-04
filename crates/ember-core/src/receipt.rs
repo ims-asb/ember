@@ -464,6 +464,11 @@ fn repeated_diffstat(events: &[Event]) -> Option<(usize, usize)> {
     let mut total = 0;
     for e in events {
         if let (EventKind::HumanEdit, Some(d)) = (&e.kind, e.diff) {
+            // An edit that changed nothing earns nothing (rule 9), and an
+            // honest editor can log many of them (saving an unchanged file).
+            if d.lines() == 0 {
+                continue;
+            }
             *counts.entry((d.added, d.removed, d.bytes)).or_default() += 1;
             total += 1;
         }
@@ -1086,6 +1091,21 @@ mod tests {
         let last = events.last().map_or(0, |e| e.ts);
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
         hold_flags(&r)
+    }
+
+    #[test]
+    fn edits_that_changed_nothing_are_not_a_repeated_diffstat() {
+        let mut events = Vec::new();
+        for i in 0..20 {
+            let mut e = ev(DAY + i * 97, "game", EventKind::HumanEdit);
+            e.diff = Some(crate::event::DiffStat {
+                added: 0,
+                removed: 0,
+                bytes: 0,
+            });
+            events.push(e);
+        }
+        assert_eq!(repeated_diffstat(&events), None);
     }
 
     #[test]
