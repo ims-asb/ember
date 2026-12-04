@@ -6,7 +6,7 @@ on its own.
 
 Built for Hack Club's AI time tracking bounty. Licensed under AGPL-3.0.
 
-> Status: early development. Claude Code, Cursor, Codex and git work; more tools are next.
+> Status: early development. Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI, opencode and git work.
 
 ## Try it
 
@@ -14,6 +14,9 @@ Built for Hack Club's AI time tracking bounty. Licensed under AGPL-3.0.
 cargo build --release
 ./target/release/ember setup claude-code --write   # adds Ember's hooks to ~/.claude/settings.json
 ./target/release/ember setup cursor --write        # adds them to ~/.cursor/hooks.json
+./target/release/ember setup copilot --write       # VS Code Copilot and Copilot CLI: ~/.copilot/hooks/ember.json
+./target/release/ember setup gemini --write        # adds them to ~/.gemini/settings.json
+./target/release/ember setup opencode --write      # installs ~/.config/opencode/plugins/ember.js
 cd my-project && ember setup git --write           # your commits count as your own work
 # Codex needs no setup: Ember reads ~/.codex/sessions on its own.
 # ...build something for a while...

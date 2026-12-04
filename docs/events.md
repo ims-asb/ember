@@ -120,3 +120,22 @@ nothing is logged twice.
 
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
+
+## Copilot, Gemini CLI and opencode
+
+`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+send the same three things as the Claude Code hooks: a prompt (as counts only),
+a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
+earn credit.
+
+| Tool | Where it installs | Prompt | Turn finished | Tool use |
+| --- | --- | --- | --- | --- |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
+| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+
+Existing settings are kept, a backup is saved, and installing twice changes
+nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
+"no opinion", so a hook can never block a prompt. The opencode plugin is a
+small JavaScript file you can read; it runs `ember hook opencode` and ignores
+any error. It will not overwrite an `ember.js` plugin that is not Ember's.

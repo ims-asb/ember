@@ -1,7 +1,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -14,7 +14,7 @@
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
-//!   ember setup <claude-code|cursor|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor>
+  ember hook <claude-code|cursor|copilot|gemini|opencode>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
@@ -42,7 +42,7 @@ const USAGE: &str = "usage:
   ember export [--days N]
   ember login --server URL --token TOKEN
   ember sync [--days N]
-  ember setup <claude-code|cursor|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
   ember import";
 
@@ -98,6 +98,16 @@ fn run_hook(tool: &str) -> Result<(), String> {
             }
             hooks::from_cursor(&input, store::now())?
         }
+        "copilot" => {
+            println!("{}", hooks::copilot_reply());
+            hooks::from_copilot(&input, store::now())?
+        }
+        "gemini" => {
+            // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
+            println!("{}", hooks::gemini_reply());
+            hooks::from_gemini(&input, store::now())?
+        }
+        "opencode" => hooks::from_opencode(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -125,6 +135,36 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Cursor to pick it up.")
+        }
+        "copilot" => {
+            let dir = match std::env::var_os("COPILOT_HOME") {
+                Some(h) => std::path::PathBuf::from(h),
+                None => setup::home()?.join(".copilot"),
+            };
+            let path = dir.join("hooks").join("ember.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Reload VS Code (or restart Copilot CLI) to pick it up.",
+            )
+        }
+        "gemini" => {
+            let path = setup::home()?.join(".gemini").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_gemini_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Gemini CLI to pick it up.")
+        }
+        "opencode" => {
+            let path = setup::home()?
+                .join(".config")
+                .join("opencode")
+                .join("plugins")
+                .join("ember.js");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::opencode_plugin(old.as_deref(), &exe)?;
+            (path, new, "Restart opencode to pick it up.")
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
