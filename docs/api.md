@@ -52,7 +52,8 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
-| GET | `/api/devices` | token | this account's computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
+| GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
+| DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
 | DELETE | `/api/token` | token | revoke the token |
 | GET | `/api/me` | token | `{"username": ...}`; checks the token works |
@@ -87,6 +88,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 - negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
 - dates in the future, or over a month back, or from before the account existed
 - more than 24 credited hours on one day, counted across all projects and across syncs
+- a sync from an 11th active computer (409; the cap is `EMBER_MAX_DEVICES`, default 10)
 - a log with fewer entries than an earlier sync from the same device ("logs only grow"); another computer's log may be shorter
 
 Rows replace the same project and day from the same device. Without `device`

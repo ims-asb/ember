@@ -69,7 +69,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "devices",
-        positional: &[],
+        positional: &["[remove]", "[ID_PREFIX]"],
         valued: &[],
         switches: &[],
     },
@@ -311,6 +311,8 @@ mod tests {
             &["setup", "cursor"],
             &["setup", "all", "--write"],
             &["leaderboard", "join"],
+            &["devices"],
+            &["devices", "remove", "abcd1234"],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],

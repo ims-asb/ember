@@ -52,35 +52,84 @@ pub fn current() -> Option<String> {
     }
 }
 
-/// `ember devices`: the computers this account has synced from.
-pub fn run() -> Result<(), String> {
+/// `ember devices`: list the computers this account has synced from.
+/// `ember devices remove ID_PREFIX`: retire one (its counted time stays).
+pub fn run(rest: &[&str]) -> Result<(), String> {
+    match rest {
+        [] => list(),
+        ["remove", prefix] => {
+            let cfg = crate::sync::load_config()?;
+            if current().is_some_and(|me| me.starts_with(prefix)) {
+                return Err(
+                    "that is this computer. Retire another one, or delete ~/.ember/device on this computer after retiring it from another"
+                        .into(),
+                );
+            }
+            let id = crate::sync::retire_device(&cfg, prefix)?;
+            println!(
+                "retired {}. Its counted time stays; it no longer counts toward your computer limit.",
+                label(&id)
+            );
+            Ok(())
+        }
+        _ => Err("usage: ember devices [remove ID_PREFIX]".into()),
+    }
+}
+
+fn list() -> Result<(), String> {
     let cfg = crate::sync::load_config()?;
     let me = current();
-    let list = crate::sync::list_devices(&cfg)?;
-    if list.is_empty() {
+    let devices = crate::sync::list_devices(&cfg)?;
+    if devices.is_empty() {
         println!("no computers have synced yet. Run `ember sync`.");
         return Ok(());
     }
-    for d in list {
-        let id = d["device"].as_str().unwrap_or("?");
-        let short: String = id.chars().take(8).collect();
-        let you = if me.as_deref() == Some(id) {
-            "  (this computer)"
-        } else {
-            ""
-        };
-        let label = if id == "default" {
-            "default (older client)"
-        } else {
-            &short
-        };
-        println!(
-            "{label}  {} entries  last synced {} ago{you}",
-            d["entries"].as_i64().unwrap_or(0),
-            ago(crate::store::now() - d["last_seen"].as_i64().unwrap_or(0)),
-        );
+    let now = crate::store::now();
+    for d in &devices {
+        println!("{}", line(d, me.as_deref(), now));
     }
+    println!("`ember devices remove <id>` retires one (the id's first 4 characters will do).");
     Ok(())
+}
+
+/// A short name for an id: its first 8 characters (the old default device
+/// has a name of its own).
+pub fn label(id: &str) -> String {
+    if id == "default" {
+        "default (older client)".into()
+    } else {
+        id.chars().take(8).collect()
+    }
+}
+
+/// One line of the list: label, entries, last sync (as "5 minutes ago" and the
+/// UTC time), and a mark on this computer.
+pub fn line(d: &serde_json::Value, me: Option<&str>, now: i64) -> String {
+    let id = d["device"].as_str().unwrap_or("?");
+    let seen = d["last_seen"].as_i64().unwrap_or(0);
+    let you = if me == Some(id) {
+        "  (this computer)"
+    } else {
+        ""
+    };
+    format!(
+        "{}  {} entries  last synced {} ago ({}){you}",
+        label(id),
+        d["entries"].as_i64().unwrap_or(0),
+        ago(now - seen),
+        utc_stamp(seen),
+    )
+}
+
+/// `2026-12-04 13:30 UTC`.
+fn utc_stamp(ts: i64) -> String {
+    let rem = ts.rem_euclid(86_400);
+    format!(
+        "{} {:02}:{:02} UTC",
+        ember_core::utc_date(ts),
+        rem / 3_600,
+        rem % 3_600 / 60
+    )
 }
 
 /// "5 minutes", "3 hours", "2 days".
@@ -102,6 +151,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ember-device-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_line_has_a_short_label_and_the_last_sync() {
+        let d = serde_json::json!({
+            "device": "0123456789abcdef0123456789abcdef",
+            "entries": 42,
+            "last_seen": 1_700_000_000,
+        });
+        let line = line(&d, None, 1_700_000_000 + 300);
+        assert!(line.starts_with("01234567  42 entries"), "{line}");
+        assert!(
+            line.contains("5 minutes ago (2023-11-14 22:13 UTC)"),
+            "{line}"
+        );
+        assert!(!line.contains("89abcdef"), "only a short label: {line}");
+        assert!(!line.contains("this computer"));
+        let mine = super::line(&d, Some("0123456789abcdef0123456789abcdef"), 1_700_000_000);
+        assert!(mine.ends_with("(this computer)"), "{mine}");
+        let old = serde_json::json!({"device": "default", "entries": 3, "last_seen": 0});
+        assert!(super::line(&old, None, 10).starts_with("default (older client)"));
     }
 
     #[test]

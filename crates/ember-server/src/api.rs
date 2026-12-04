@@ -44,7 +44,12 @@ pub struct AppState {
     trust_fly_ip: bool,
     /// Secret that signs seals.
     seal_key: Arc<Vec<u8>>,
+    /// The most active computers one account may sync from.
+    max_devices: i64,
 }
+
+/// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
+pub const DEFAULT_MAX_DEVICES: i64 = 10;
 
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
@@ -61,7 +66,14 @@ impl AppState {
             limiter: Arc::default(),
             trust_fly_ip: false,
             seal_key: Arc::new(seal_key),
+            max_devices: DEFAULT_MAX_DEVICES,
         }
+    }
+
+    /// Change the per-account cap on active computers.
+    pub fn with_max_devices(mut self, max: i64) -> Self {
+        self.max_devices = max.max(1);
+        self
     }
 
     pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
@@ -134,6 +146,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me", get(me).delete(delete_me))
         .route("/api/me/export", get(export_me))
         .route("/api/devices", get(devices))
+        .route("/api/devices/{prefix}", delete(retire_device))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -720,6 +733,31 @@ async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({ "devices": list })).into_response())
 }
 
+/// `DELETE /api/devices/{prefix}`: retire one computer. Its counted time stays.
+async fn retire_device(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(prefix): Path<String>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = writer(&conn, token)?;
+    if prefix.len() < 4 && prefix != "default" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "give at least the first 4 characters of the id",
+        ));
+    }
+    match db::retire_device(&conn, user, &prefix).map_err(internal)? {
+        db::Retired::Done(id) => Ok(Json(json!({ "retired": id })).into_response()),
+        db::Retired::NoMatch => Err(err(StatusCode::NOT_FOUND, "no active computer has that id")),
+        db::Retired::Ambiguous(n) => Err(err(
+            StatusCode::CONFLICT,
+            format!("{n} computers start with that; give more of the id"),
+        )),
+    }
+}
+
 /// Everything the server holds about the account, as one JSON file.
 async fn export_me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
@@ -773,6 +811,17 @@ async fn sync(
     let (user, _) = writer(&conn, token)?;
 
     let device = device_name(body.device.as_deref())?;
+    if db::would_add_device(&conn, user, &device).map_err(internal)?
+        && db::active_devices(&conn, user).map_err(internal)? >= s.max_devices
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            format!(
+                "this account already has {} computers syncing (the most allowed); retire one with `ember devices remove <id>` on any computer, then sync again",
+                s.max_devices
+            ),
+        ));
+    }
     let last = db::last_ledger_entries(&conn, user, &device).map_err(internal)?;
     if body.ledger_entries < last {
         return Err(err(
@@ -5268,6 +5317,228 @@ mod tests {
         assert_eq!(v["devices"][0]["device"], id);
         let (_, text) = call(&app, "GET", "/api/me/export", Some(&other), json!(null)).await;
         assert!(!text.contains(id));
+    }
+
+    // ---- device limits ----
+
+    fn app_with_cap(cap: i64) -> Router {
+        router(AppState::new(db::open(":memory:").unwrap(), true).with_max_devices(cap))
+    }
+
+    #[tokio::test]
+    async fn the_default_cap_is_ten_computers() {
+        assert_eq!(DEFAULT_MAX_DEVICES, 10);
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        for i in 0..10 {
+            let log = edits_log(base, 3, &format!("t{i}"));
+            let (code, body) =
+                sync_device(&app, &token, Some(&format!("pc{i}")), &log, vec![]).await;
+            assert_eq!(code, StatusCode::OK, "pc{i}: {body}");
+        }
+        // An 11th is refused, clearly.
+        let log = edits_log(base, 3, "t10");
+        let (code, body) = sync_device(&app, &token, Some("pc10"), &log, vec![]).await;
+        assert_eq!(code, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains("10 computers") && body.contains("ember devices remove"),
+            "{body}"
+        );
+        // The ten already there keep syncing.
+        let log = edits_log(base, 5, "t3");
+        let (code, body) = sync_device(&app, &token, Some("pc3"), &log, vec![]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_cap_is_per_account_and_configurable() {
+        let app = app_with_cap(2);
+        let a = signup_token(&app, "luke").await;
+        let b = signup_token(&app, "sam").await;
+        let log = edits_log(now() - 7_200, 3, "t");
+        for (token, dev) in [(&a, "x1"), (&a, "x2"), (&b, "y1"), (&b, "y2")] {
+            let (code, body) = sync_device(&app, token, Some(dev), &log, vec![]).await;
+            assert_eq!(code, StatusCode::OK, "{dev}: {body}");
+        }
+        let (code, body) = sync_device(&app, &a, Some("x3"), &log, vec![]).await;
+        assert_eq!(code, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("2 computers"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn retiring_a_computer_frees_a_slot_and_keeps_its_time() {
+        let app = app_with_cap(2);
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        let (code, _) = sync_device(
+            &app,
+            &token,
+            Some("laptop-1111"),
+            &edits_log(base, 3, "a"),
+            vec![day("game", 600)],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _) = sync_device(
+            &app,
+            &token,
+            Some("desktop-2222"),
+            &edits_log(base, 3, "b"),
+            vec![day("game", 900)],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _) = sync_device(
+            &app,
+            &token,
+            Some("third-3333"),
+            &edits_log(base, 3, "c"),
+            vec![],
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+
+        // Retire the laptop by a prefix.
+        let (code, body) = call(
+            &app,
+            "DELETE",
+            "/api/devices/lapt",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(reply(&body)["retired"], "laptop-1111");
+        let (_, body) = call(&app, "GET", "/api/devices", Some(&token), json!(null)).await;
+        let list = reply(&body)["devices"].as_array().unwrap().clone();
+        assert_eq!(list.len(), 1, "{body}");
+        assert_eq!(list[0]["device"], "desktop-2222");
+
+        // Its counted time is still there.
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        assert_eq!(reply(&body)["total_credited_secs"], 1_500, "{body}");
+        // And the freed slot can be used.
+        let (code, body) = sync_device(
+            &app,
+            &token,
+            Some("third-3333"),
+            &edits_log(base, 3, "c"),
+            vec![day("game", 100)],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        assert_eq!(reply(&body)["total_credited_secs"], 1_600, "{body}");
+        // The export still shows the retired computer.
+        let (_, text) = call(&app, "GET", "/api/me/export", Some(&token), json!(null)).await;
+        assert!(text.contains("laptop-1111"));
+    }
+
+    #[tokio::test]
+    async fn a_retired_computer_that_syncs_again_needs_a_free_slot() {
+        let app = app_with_cap(1);
+        let token = signup_token(&app, "luke").await;
+        let base = now() - 7_200;
+        sync_device(
+            &app,
+            &token,
+            Some("old-aaaa"),
+            &edits_log(base, 3, "a"),
+            vec![],
+        )
+        .await;
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/devices/old-aaaa",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        sync_device(
+            &app,
+            &token,
+            Some("new-bbbb"),
+            &edits_log(base, 3, "b"),
+            vec![],
+        )
+        .await;
+        // The slot is taken, so the old one can't come back.
+        let (code, _) = sync_device(
+            &app,
+            &token,
+            Some("old-aaaa"),
+            &edits_log(base, 4, "a"),
+            vec![],
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        call(
+            &app,
+            "DELETE",
+            "/api/devices/new-bbbb",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        let (code, _) = sync_device(
+            &app,
+            &token,
+            Some("old-aaaa"),
+            &edits_log(base, 4, "a"),
+            vec![],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let (_, body) = call(&app, "GET", "/api/devices", Some(&token), json!(null)).await;
+        assert_eq!(reply(&body)["devices"][0]["device"], "old-aaaa");
+    }
+
+    #[tokio::test]
+    async fn retiring_needs_the_owner_a_real_prefix_and_one_match() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let other = signup_token(&app, "sam").await;
+        let log = edits_log(now() - 7_200, 3, "t");
+        sync_device(&app, &token, Some("abcd1111"), &log, vec![]).await;
+        sync_device(&app, &token, Some("abcd2222"), &log, vec![]).await;
+        let (code, _) = call(&app, "DELETE", "/api/devices/abcd1111", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/devices/abcd1111",
+            Some(&other),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::NOT_FOUND, "another account's computer");
+        let (code, _) = call(&app, "DELETE", "/api/devices/ab", Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "too short a prefix");
+        let (code, body) = call(
+            &app,
+            "DELETE",
+            "/api/devices/abcd",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("2 computers start with that"), "{body}");
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/devices/zzzz",
+            Some(&token),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        // Nothing was retired by the failures.
+        let (_, body) = call(&app, "GET", "/api/devices", Some(&token), json!(null)).await;
+        assert_eq!(reply(&body)["devices"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

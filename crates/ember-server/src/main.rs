@@ -101,8 +101,12 @@ async fn main() {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let seal_key = seal::load_key(&conn, env("EMBER_SEAL_KEY"))
         .unwrap_or_else(|e| panic!("cannot load the seal key: {e}"));
+    let max_devices = env("EMBER_MAX_DEVICES")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(api::DEFAULT_MAX_DEVICES);
     let mut state = api::AppState::new(conn, open_signup)
         .behind_fly(on_fly)
+        .with_max_devices(max_devices)
         .with_seal_key(seal_key);
     match (
         env("EMBER_PUBLIC_URL"),
