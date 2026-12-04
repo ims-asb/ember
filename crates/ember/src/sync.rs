@@ -61,6 +61,57 @@ pub fn load_config() -> Result<Config, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
+/// What the server said when asked who this token belongs to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The token works; this is the account's username.
+    User(String),
+    /// The server doesn't accept the token (401).
+    Rejected,
+    /// Couldn't reach the server, or it answered oddly.
+    Failed(String),
+}
+
+/// Ask `GET /api/me` who the token belongs to. Gives up after `timeout`.
+pub fn whoami(cfg: &Config, timeout: std::time::Duration) -> Who {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    let url = format!("{}/api/me", cfg.server.trim_end_matches('/'));
+    let mut res = match agent
+        .get(url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => return Who::Failed(e.to_string()),
+    };
+    let status = res.status();
+    if status.as_u16() == 401 {
+        return Who::Rejected;
+    }
+    if !status.is_success() {
+        return Who::Failed(format!("the server answered {status}"));
+    }
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    match serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["username"].as_str().map(String::from))
+    {
+        Some(name) => Who::User(name),
+        None => Who::Failed("the server's reply was not understood".into()),
+    }
+}
+
+/// Remember when a sync last worked, for `ember doctor`.
+pub fn record_last_sync() {
+    if let Ok(dir) = store::ensure_dir() {
+        let _ = std::fs::write(dir.join("last_sync"), store::now().to_string());
+    }
+}
+
 /// Send daily totals. Returns the server's seal for this log state, if it
 /// sent one (older servers don't).
 pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<Option<Seal>, String> {

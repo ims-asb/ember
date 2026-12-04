@@ -65,6 +65,7 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `ember verify` | checks your local log was not edited |
+| `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
 | `ember login`, `ember sync` | connect to a server and send daily totals |
@@ -73,6 +74,14 @@ Other commands:
 | `ember receipt` | builds proof for submitted hours (`--submit` shows what will be public and asks first) |
 | `ember token rotate` | get a new token; the old one stops working |
 | `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
+
+## Troubleshooting
+
+Run `ember doctor`. It prints one line per check (`✓` works, `✗` broken, `–` not
+set up), with a fix under anything that fails: login and token, each tool's hook
+and whether it still points at this `ember`, Codex sessions, the log's chain, the
+last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
+`~/.ember` is private. It exits 1 when an essential check fails.
 
 ## Docs
 

@@ -19,6 +19,7 @@
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
 //!   ember private <on|off> [--project NAME]
@@ -32,6 +33,7 @@
 
 mod codex;
 mod commits;
+mod doctor;
 mod hooks;
 mod journal;
 mod preview;
@@ -60,6 +62,7 @@ const USAGE: &str = "usage:
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
   ember token rotate
   ember logout [--revoke [--yes]]
+  ember doctor
   ember import";
 
 fn main() -> ExitCode {
@@ -83,6 +86,7 @@ fn main() -> ExitCode {
         ["link", rest @ ..] => result(link(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["doctor"] => doctor::run_cli(),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
@@ -676,6 +680,7 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
     match sync::send(&cfg, &payload) {
         Ok(seal) => {
             sync::clear_revoked_marker();
+            sync::record_last_sync();
             if let Some(seal) = seal {
                 sync::append_seal(&store::data_dir()?, &seal)?;
             }
