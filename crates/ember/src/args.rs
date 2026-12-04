@@ -59,7 +59,7 @@ const COMMANDS: &[Command] = &[
         name: "login",
         positional: &[],
         valued: &[("--server", "URL"), ("--token", "TOKEN")],
-        switches: &[],
+        switches: &["--browser"],
     },
     Command {
         name: "sync",
@@ -284,6 +284,7 @@ mod tests {
             &["verify"],
             &["import"],
             &["wakatime", "on"],
+            &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],
             &["link", "https://github.com/a/b", "--project", "p"],
