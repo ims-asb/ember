@@ -3649,7 +3649,7 @@ mod tests {
         let conn = state.conn.clone();
         let app = router(state);
         let plain = signup_token(&app, "plain").await;
-        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", None, "hc-token", now()).unwrap();
 
         // Plain sign-up account: refused with a clear 409, token still works.
         let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
