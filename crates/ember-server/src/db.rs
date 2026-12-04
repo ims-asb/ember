@@ -1,8 +1,18 @@
 //! Storage: one SQLite file. Small on purpose; the server only ever sees
 //! per-project, per-day totals.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+
+/// Lock a mutex, even if a thread panicked while holding it. The data is
+/// still good (SQLite rolls back half-done work), and answering 500 forever
+/// would be worse.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
@@ -32,6 +42,11 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS private_projects (
+             user_id INTEGER NOT NULL REFERENCES users(id),
+             project TEXT NOT NULL,
+             PRIMARY KEY (user_id, project)
+         );
          CREATE TABLE IF NOT EXISTS submissions (
              id          TEXT PRIMARY KEY,
              user_id     INTEGER NOT NULL REFERENCES users(id),
@@ -55,6 +70,12 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN win_to INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE submissions ADD COLUMN verified_secs INTEGER NOT NULL DEFAULT 0;",
         )?;
+    }
+    let has_last_sync: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'last_sync_at'")?
+        .exists([])?;
+    if !has_last_sync {
+        conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
     if !has_hc {
         conn.execute_batch(
@@ -156,9 +177,25 @@ pub fn save_sync(
             ],
         )?;
     }
+    // Only store a row when the head changed since this user's last row, so
+    // the table doesn't grow every 5 minutes. The first row for a head keeps
+    // its time: receipt anchoring (anchor_flags) checks entries against `at`.
+    let last_head: Option<String> = tx
+        .query_row(
+            "SELECT ledger_head FROM syncs WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            params![user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last_head.as_deref() != Some(head) {
+        tx.execute(
+            "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
+            params![user, now, entries, head],
+        )?;
+    }
     tx.execute(
-        "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
-        params![user, now, entries, head],
+        "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
+        params![now, user],
     )?;
     tx.commit()
 }
@@ -300,10 +337,13 @@ pub fn daily(conn: &Connection, user: i64, since: &str) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
-/// When this user last synced (server clock), if ever.
+/// When this user last synced (server clock), if ever. Syncs with an
+/// unchanged head don't add a `syncs` row, so the time is kept on the user.
 pub fn last_sync_at(conn: &Connection, user: i64) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT MAX(at) FROM syncs WHERE user_id = ?1",
+        "SELECT COALESCE(
+             (SELECT last_sync_at FROM users WHERE id = ?1),
+             (SELECT MAX(at) FROM syncs WHERE user_id = ?1))",
         params![user],
         |r| r.get(0),
     )
@@ -402,4 +442,40 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
         }
     }
     Ok(total)
+}
+
+/// Whether this user hid the project's name on public pages. Other routes
+/// that show a project name publicly should call this.
+// Not called yet: the project page route (another branch) will use it.
+#[allow(dead_code)]
+pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+        .exists(params![user, project])
+}
+
+pub fn set_private(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    private: bool,
+) -> rusqlite::Result<()> {
+    if private {
+        conn.execute(
+            "INSERT OR IGNORE INTO private_projects (user_id, project) VALUES (?1, ?2)",
+            params![user, project],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM private_projects WHERE user_id = ?1 AND project = ?2",
+            params![user, project],
+        )?;
+    }
+    Ok(())
+}
+
+/// All of a user's private project names, for pages that list many projects.
+pub fn private_projects(conn: &Connection, user: i64) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT project FROM private_projects WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
 }

@@ -46,13 +46,48 @@ pub fn submit(
 }
 
 fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "POST", path, payload)
+}
+
+fn put(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "PUT", path, payload)
+}
+
+/// Make a project's name private (or public again) on the server's public pages.
+pub fn set_private(cfg: &Config, project: &str, private: bool) -> Result<(), String> {
+    let path = format!("/api/projects/{}/visibility", path_escape(project));
+    put(cfg, &path, &serde_json::json!({ "private": private })).map(|_| ())
+}
+
+/// Percent-encode a value for use as one URL path piece.
+fn path_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn request(
+    cfg: &Config,
+    method: &str,
+    path: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();
-    let mut res = agent
-        .post(format!("{}{path}", cfg.server))
+    let url = format!("{}{path}", cfg.server);
+    let req = match method {
+        "PUT" => agent.put(url),
+        _ => agent.post(url),
+    };
+    let mut res = req
         .header("Authorization", format!("Bearer {}", cfg.token))
         .send_json(payload)
         .map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
@@ -121,6 +156,12 @@ pub fn maybe_auto_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_names_are_escaped_for_the_url() {
+        assert_eq!(path_escape("my-game_2.0"), "my-game_2.0");
+        assert_eq!(path_escape("a b/c?"), "a%20b%2Fc%3F");
+    }
 
     #[test]
     fn auto_sync_is_throttled() {
