@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use ember_core::encode;
 use serde::Deserialize;
 
 pub const BASE_URL: &str = "https://auth.hackclub.com";
@@ -90,19 +91,6 @@ impl Provider for HackClub {
             .map_err(|e| format!("odd identity reply from Hack Club: {e}"))?;
         Ok(me.identity)
     }
-}
-
-/// Percent-encode everything but unreserved characters (RFC 3986).
-pub fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// Sign-in attempts in flight: state -> when it was made. Each state is used

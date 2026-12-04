@@ -80,6 +80,12 @@ fn put(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, 
     request(cfg, "PUT", path, payload)
 }
 
+/// Tell the server which GitHub repo a project lives in.
+pub fn link_repo(cfg: &Config, project: &str, repo_url: &str) -> Result<(), String> {
+    let path = format!("/api/projects/{}", ember_core::encode(project));
+    put(cfg, &path, &serde_json::json!({ "repo_url": repo_url })).map(|_| ())
+}
+
 /// Make a project's name private (or public again) on the server's public pages.
 pub fn set_private(cfg: &Config, project: &str, private: bool) -> Result<(), String> {
     let path = format!("/api/projects/{}/visibility", path_escape(project));

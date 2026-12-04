@@ -170,6 +170,37 @@ fn project_row(name: &str, secs: i64, total: i64) -> Value {
     })
 }
 
+/// What public pages show instead of a private project's name.
+const PRIVATE_NAME: &str = "Private project";
+
+/// The name to show: private projects keep their hours but not their name.
+fn shown(name: &str, private: &HashSet<String>) -> String {
+    if private.contains(name) {
+        PRIVATE_NAME.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// A project filter in which private names match nothing, so asking for one
+/// looks the same as asking for a project that doesn't exist. (An empty list
+/// would mean "no filter", so a private name becomes one that can't match.)
+fn public_filter(only: Vec<String>, private: &HashSet<String>) -> Vec<String> {
+    only.into_iter()
+        .map(|p| {
+            if private.contains(&p) {
+                "\u{0}".to_string()
+            } else {
+                p
+            }
+        })
+        .collect()
+}
+
+fn private_of(conn: &Connection, user: i64) -> Result<HashSet<String>, (StatusCode, Json<Value>)> {
+    db::private_projects(conn, user).map_err(internal)
+}
+
 fn split_list(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or("")
         .split(',')
@@ -219,9 +250,10 @@ async fn user_stats(
     Query(q): Query<StatsQuery>,
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
-    let only = split_list(q.filter_by_project.as_deref());
     let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
+    let private = private_of(&conn, user)?;
+    let only = public_filter(split_list(q.filter_by_project.as_deref()), &private);
     let rows =
         db::project_secs_between(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
     let total: i64 = rows.iter().map(|r| r.1).sum();
@@ -255,7 +287,7 @@ async fn user_stats(
         let list: Vec<Value> = rows
             .iter()
             .take(limit)
-            .map(|(name, secs)| project_row(name, *secs, total))
+            .map(|(name, secs)| project_row(&shown(name, &private), *secs, total))
             .collect();
         data["projects"] = json!(list);
         if !only.is_empty() {
@@ -275,7 +307,12 @@ async fn user_stats(
 async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
     let conn = db::lock(&s.conn);
     let user = user_or_404(&conn, &username)?;
-    let names = db::project_names(&conn, user).map_err(internal)?;
+    let private = private_of(&conn, user)?;
+    let names: Vec<String> = db::project_names(&conn, user)
+        .map_err(internal)?
+        .iter()
+        .map(|n| shown(n, &private))
+        .collect();
     Ok(Json(json!({ "projects": names })).into_response())
 }
 
@@ -293,8 +330,10 @@ fn details(
     range: &Range,
     only: &[String],
 ) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
+    let private = private_of(conn, user)?;
+    let only = public_filter(only.to_vec(), &private);
     let rows =
-        db::project_secs_between(conn, user, &range.from, &range.to, only).map_err(internal)?;
+        db::project_secs_between(conn, user, &range.from, &range.to, &only).map_err(internal)?;
     rows.into_iter()
         .map(|(name, secs)| {
             let verified = db::verified_secs_in(
@@ -305,6 +344,7 @@ fn details(
                 range.end_ts(),
             )
             .map_err(internal)?;
+            let name = shown(&name, &private);
             Ok(json!({ "name": name, "total_seconds": secs, "verified_secs": verified }))
         })
         .collect()
@@ -425,9 +465,10 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
     let user = user_or_404(&conn, who)?;
     let rows =
         db::project_secs_between(&conn, user, &range.from, &range.to, &[]).map_err(internal)?;
+    let private = private_of(&conn, user)?;
     let projects: Vec<Value> = rows
         .iter()
-        .map(|(name, secs)| json!({ "key": name, "total": secs }))
+        .map(|(name, secs)| json!({ "key": shown(name, &private), "total": secs }))
         .collect();
     Ok(Json(json!({
         "user_id": who,
@@ -522,6 +563,8 @@ async fn bulk_stats(
             missing.push(name);
             continue;
         };
+        let private = private_of(&conn, user)?;
+        let only = public_filter(only.clone(), &private);
         let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &only)
             .map_err(internal)?;
         let total: i64 = rows.iter().map(|r| r.1).sum();
@@ -529,7 +572,7 @@ async fn bulk_stats(
             .map_err(internal)?;
         let projects: Vec<Value> = rows
             .iter()
-            .map(|(p, secs)| json!({ "name": p, "total_seconds": secs }))
+            .map(|(p, secs)| json!({ "name": shown(p, &private), "total_seconds": secs }))
             .collect();
         users.push(json!({
             "username": name,
@@ -956,5 +999,99 @@ mod tests {
             get_as(&app, "/api/v1/stats", Some(&key)).await.0,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    /// `setup()` plus luke's project `my-game` made private.
+    async fn setup_private() -> (Router, String) {
+        let conn = db::open(":memory:").unwrap();
+        let key = "ember_pk_testkey";
+        db::create_program_key(&conn, "sleepover", key, 0).unwrap();
+        let app = router(AppState::new(conn, true));
+        let (_, v) = post(&app, "/api/signup", None, json!({"username": "luke"})).await;
+        let token = v["token"].as_str().unwrap().to_string();
+        let days: Vec<Value> = [("my-game", 3600), ("site", 600)]
+            .iter()
+            .map(|(p, secs)| {
+                json!({"date": day_ago(0), "project": p, "credited_secs": secs, "inferred_secs": 0,
+                       "agent_alone_secs": 0, "prompts": 1, "generic_prompts": 0})
+            })
+            .collect();
+        let sync = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days});
+        post(&app, "/api/sync", Some(&token), sync).await;
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/projects/my-game/visibility")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(json!({"private": true}).to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        (app, key.to_string())
+    }
+
+    #[tokio::test]
+    async fn private_project_names_are_hidden_in_program_routes_but_totals_stay() {
+        let (app, key) = setup_private().await;
+        let uris = [
+            "/api/v1/users/luke/stats?features=projects",
+            "/api/v1/users/luke/projects",
+            "/api/v1/users/luke/projects/details",
+            "/api/summary?user=luke&interval=today",
+            "/api/v1/users/luke/stats?features=projects&filter_by_project=site",
+        ];
+        for uri in uris {
+            let (code, body) = get_as(&app, uri, None).await;
+            assert_eq!(code, StatusCode::OK, "{uri}");
+            assert!(!body.contains("my-game"), "{uri}: {body}");
+        }
+        let (_, v) = get_json(&app, "/api/v1/users/luke/stats?features=projects", None).await;
+        assert_eq!(v["data"]["total_seconds"], 4200, "totals are unchanged");
+        assert_eq!(v["data"]["projects"][0]["name"], "Private project");
+        assert_eq!(v["data"]["projects"][0]["total_seconds"], 3600);
+        let (_, v) = get_json(&app, "/api/v1/users/luke/projects", None).await;
+        assert_eq!(v, json!({ "projects": ["Private project", "site"] }));
+        let (_, v) = get_json(&app, "/api/summary?user=luke&interval=today", None).await;
+        assert_eq!(v["projects"][0]["key"], "Private project");
+
+        let (code, body) = get_as(
+            &app,
+            "/api/v1/programs/users/stats?usernames=luke",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!body.contains("my-game"), "{body}");
+        assert!(body.contains("Private project"));
+    }
+
+    #[tokio::test]
+    async fn asking_for_a_private_project_looks_like_an_unknown_one() {
+        let (app, key) = setup_private().await;
+        let (code, _) = get_json(&app, "/api/v1/users/luke/project/my-game", None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        let (code, _) = get_json(&app, "/api/v1/users/luke/project/nope", None).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+
+        // A filter on a private project matches nothing; it never turns into "no filter".
+        let (_, v) = get_json(
+            &app,
+            "/api/v1/users/luke/stats?filter_by_project=my-game&features=projects",
+            None,
+        )
+        .await;
+        assert_eq!(v["data"]["total_seconds"], 0);
+        assert_eq!(v["data"]["projects"], json!([]));
+        let (_, v) = get_json(
+            &app,
+            "/api/v1/users/luke/projects/details?projects=my-game",
+            None,
+        )
+        .await;
+        assert_eq!(v["projects"], json!([]));
+        let uri = "/api/v1/programs/users/stats?usernames=luke&filter_by_project=my-game";
+        let (_, body) = get_as(&app, uri, Some(&key)).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["users"][0]["total_seconds"], 0);
     }
 }

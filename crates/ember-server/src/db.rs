@@ -58,6 +58,12 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS project_repos (
+             user_id   INTEGER NOT NULL REFERENCES users(id),
+             project   TEXT NOT NULL,
+             repo_url  TEXT NOT NULL,
+             PRIMARY KEY (user_id, project)
+         );
          CREATE TABLE IF NOT EXISTS program_keys (
              id         INTEGER PRIMARY KEY,
              name       TEXT NOT NULL UNIQUE,
@@ -283,6 +289,7 @@ pub fn sync_heads(conn: &Connection, user: i64) -> rusqlite::Result<Vec<SyncHead
 }
 
 pub struct Submission {
+    pub user: i64,
     pub username: String,
     pub project: String,
     pub created_at: i64,
@@ -325,16 +332,17 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
 
 pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submission>> {
     conn.query_row(
-        "SELECT u.username, s.project, s.created_at, s.receipt, s.review
+        "SELECT s.user_id, u.username, s.project, s.created_at, s.receipt, s.review
          FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1",
         params![id],
         |r| {
             Ok(Submission {
-                username: r.get(0)?,
-                project: r.get(1)?,
-                created_at: r.get(2)?,
-                receipt: r.get(3)?,
-                review: r.get(4)?,
+                user: r.get(0)?,
+                username: r.get(1)?,
+                project: r.get(2)?,
+                created_at: r.get(3)?,
+                receipt: r.get(4)?,
+                review: r.get(5)?,
             })
         },
     )
@@ -448,6 +456,11 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     verified_secs_in(conn, user, &[], 0, i64::MAX)
 }
 
+/// The same, for one project.
+pub fn project_verified_secs(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<i64> {
+    verified_secs_in(conn, user, &[project.to_string()], 0, i64::MAX)
+}
+
 /// Like `verified_secs`, but only receipts whose whole window lies inside
 /// `from..=to` (unix seconds) and, when `projects` isn't empty, only those projects.
 pub fn verified_secs_in(
@@ -492,8 +505,6 @@ pub fn verified_secs_in(
 
 /// Whether this user hid the project's name on public pages. Other routes
 /// that show a project name publicly should call this.
-// Not called yet: the project page route (another branch) will use it.
-#[allow(dead_code)]
 pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
     conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
         .exists(params![user, project])
@@ -719,4 +730,96 @@ pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i
         params![user, date],
         |r| r.get(0),
     )
+}
+
+/// A user's totals per day for one project, oldest first.
+pub fn project_daily(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    since: &str,
+) -> rusqlite::Result<Vec<DayTotal>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, credited_secs, agent_alone_secs FROM days
+         WHERE user_id = ?1 AND project = ?2 AND date >= ?3 ORDER BY date",
+    )?;
+    let rows = stmt.query_map(params![user, project, since], |r| {
+        Ok(DayTotal {
+            date: r.get(0)?,
+            credited_secs: r.get(1)?,
+            agent_alone_secs: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Everything ever credited to one project, or `None` if the project is
+/// unknown (no synced days, receipts or linked repo).
+pub fn project_total(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM days WHERE user_id = ?1 AND project = ?2)
+             OR EXISTS (SELECT 1 FROM submissions WHERE user_id = ?1 AND project = ?2)
+             OR EXISTS (SELECT 1 FROM project_repos WHERE user_id = ?1 AND project = ?2)",
+        params![user, project],
+        |r| r.get(0),
+    )?;
+    if !known {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE user_id = ?1 AND project = ?2",
+        params![user, project],
+        |r| r.get(0),
+    )
+    .map(Some)
+}
+
+/// One receipt submitted for a project.
+pub struct ProjectReceipt {
+    pub id: String,
+    pub created_at: i64,
+    pub claimed_secs: i64,
+    pub verified_secs: i64,
+    pub review: String,
+}
+
+/// Receipts for one project, newest first.
+pub fn project_receipts(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+) -> rusqlite::Result<Vec<ProjectReceipt>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, created_at, claimed_secs, verified_secs, review FROM submissions
+         WHERE user_id = ?1 AND project = ?2 ORDER BY created_at DESC, id LIMIT 50",
+    )?;
+    let rows = stmt.query_map(params![user, project], |r| {
+        Ok(ProjectReceipt {
+            id: r.get(0)?,
+            created_at: r.get(1)?,
+            claimed_secs: r.get(2)?,
+            verified_secs: r.get(3)?,
+            review: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Link a project to a GitHub repo, replacing any earlier link.
+pub fn set_repo(conn: &Connection, user: i64, project: &str, url: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO project_repos (user_id, project, repo_url) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id, project) DO UPDATE SET repo_url = excluded.repo_url",
+        params![user, project, url],
+    )?;
+    Ok(())
+}
+
+pub fn repo_for(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT repo_url FROM project_repos WHERE user_id = ?1 AND project = ?2",
+        params![user, project],
+        |r| r.get(0),
+    )
+    .optional()
 }
