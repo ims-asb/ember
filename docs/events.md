@@ -127,12 +127,22 @@ session blocks: the same credited time, as stretches with a start and an end.
   same limit the daily totals have. Blocks can't overlap, which also keeps any
   day under 24 hours. A sync that breaks a rule is refused with a 400 and
   nothing from it is stored.
-- **Reading:** `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD` is
-  public, like the profile. Days are the user's own days (their stored UTC
-  offset), `to` is included, the default is the last 7 days and the most is 31.
-  It returns at most 5000 blocks, oldest first, with `"truncated": true` if
-  there were more. A block that crosses midnight is returned whole. Private
-  projects show as "Private project".
+- **Reading:** `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`.
+  Days are the user's own days (their stored UTC offset), `to` is included, the
+  default is the last 7 days and the most is 31. It returns at most 5000 blocks,
+  oldest first, with `"truncated": true` if there were more. A block that
+  crosses midnight is returned whole. Private projects show as "Private
+  project".
+- **Who sees exact times:** exact start and end times show when someone is at
+  their computer, so the public gets a blurred version. Without a token (or with
+  someone else's), each start is rounded down and each end up to a 15-minute
+  boundary, blocks of the same kind and project that then touch or overlap are
+  merged, and `tool` is left out (`"precision": "15min"`). Blocks of different
+  kinds or projects may overlap after rounding. A request with the account's own
+  token, or with a program key, gets the exact times and `tool`
+  (`"precision": "exact"`).
+- **Saved together:** the blocks and the daily totals of one sync are written in
+  one database transaction, so a failure leaves neither or both.
 
 ## Time zones
 

@@ -78,7 +78,7 @@ Other commands:
 | `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
 
 The server shows when you worked at `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`
-(public, private projects show as "Private project"). See `docs/events.md`.
+(public, but times are rounded to 15 minutes and `tool` is left out; your own token or a program key gets exact times; private projects show as "Private project"). See `docs/events.md`.
 
 ## Troubleshooting
 

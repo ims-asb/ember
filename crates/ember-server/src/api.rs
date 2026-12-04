@@ -626,9 +626,7 @@ async fn sync(
         }
         None => None,
     };
-    if let (Some(checked), Some(from)) = (&blocks, body.blocks_from) {
-        crate::blocks::replace(&mut conn, user, from, checked).map_err(internal)?;
-    }
+    let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
 
     let at = now();
     db::save_sync(
@@ -639,6 +637,7 @@ async fn sync(
         &body.ledger_head,
         at,
         zone.as_ref(),
+        blocks,
     )
     .map_err(internal)?;
     // Wake anyone watching this profile live.
@@ -4423,7 +4422,11 @@ mod tests {
     }
 
     async fn blocks_of(app: &Router, uri: &str) -> serde_json::Value {
-        let (code, body) = call(app, "GET", uri, None, json!({})).await;
+        blocks_for(app, uri, None).await
+    }
+
+    async fn blocks_for(app: &Router, uri: &str, token: Option<&str>) -> serde_json::Value {
+        let (code, body) = call(app, "GET", uri, token, json!({})).await;
         assert_eq!(code, StatusCode::OK, "{body}");
         serde_json::from_str(&body).unwrap()
     }
@@ -4440,7 +4443,7 @@ mod tests {
         ];
         let (code, body) = sync_blocks(&app, &token, from, first).await;
         assert_eq!(code, StatusCode::OK, "{body}");
-        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
         assert_eq!(got["blocks"].as_array().unwrap().len(), 2);
         assert_eq!(got["blocks"][0]["project"], "web");
         assert_eq!(got["blocks"][0]["kind"], "human");
@@ -4453,7 +4456,7 @@ mod tests {
             block(t - 1_000, t - 900, "web"),
         ];
         sync_blocks(&app, &token, from, second).await;
-        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
         let starts: Vec<i64> = got["blocks"]
             .as_array()
             .unwrap()
@@ -4464,7 +4467,7 @@ mod tests {
 
         // An empty list clears the window.
         sync_blocks(&app, &token, from, vec![]).await;
-        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
         assert!(got["blocks"].as_array().unwrap().is_empty());
     }
 
@@ -4679,7 +4682,7 @@ mod tests {
     async fn reading_blocks_stops_at_the_cap_and_says_so() {
         let state = AppState::new(db::open(":memory:").unwrap(), true);
         let app = router(state.clone());
-        signup_token(&app, "luke").await;
+        let token = signup_token(&app, "luke").await;
         let t = now();
         let rows: Vec<_> = (0..5001)
             .map(|i| crate::blocks::Checked {
@@ -4697,7 +4700,9 @@ mod tests {
         }
         let from = ember_core::utc_date(t - 86_400);
         let to = ember_core::utc_date(t);
-        let got = blocks_of(&app, &format!("/api/users/luke/blocks?from={from}&to={to}")).await;
+        let uri = format!("/api/users/luke/blocks?from={from}&to={to}");
+        // The cap applies before blurring; the owner sees every row it kept.
+        let got = blocks_for(&app, &uri, Some(&token)).await;
         assert_eq!(got["blocks"].as_array().unwrap().len(), 5000);
         assert_eq!(got["truncated"], true);
     }
@@ -4718,5 +4723,123 @@ mod tests {
         assert_eq!(got["utc_offset_minutes"], 600);
         assert_eq!(got["to"], local_date(t, 600));
         assert_eq!(got["blocks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn public_blocks_are_rounded_merged_and_have_no_tool() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now() / 900 * 900 - 3_600; // a quarter-hour boundary an hour ago
+        let blocks = vec![
+            block(t + 100, t + 200, "web"),
+            block(t + 700, t + 1_000, "web"),
+            block(t + 5_000, t + 5_100, "web"),
+        ];
+        sync_blocks(&app, &token, t - 600, blocks).await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["precision"], "15min");
+        let list = got["blocks"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "the first two touch after rounding");
+        assert_eq!(list[0]["start"], t);
+        assert_eq!(list[0]["end"], t + 1_800);
+        assert_eq!(list[1]["start"], t + 4_500);
+        assert_eq!(list[1]["end"], t + 5_400);
+        for b in list {
+            assert!(b.get("tool").is_none(), "{b}");
+            assert_eq!(b["start"].as_i64().unwrap() % 900, 0);
+            assert_eq!(b["end"].as_i64().unwrap() % 900, 0);
+        }
+        // Someone else's token and a made-up one don't help.
+        let ann = signup_token(&app, "ann").await;
+        for who in [Some(ann.as_str()), Some("nope")] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", who).await;
+            assert_eq!(got["precision"], "15min");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_and_program_keys_get_exact_blocks() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_001, t - 2_903, "web")],
+        )
+        .await;
+        let key = {
+            let conn = db::lock(&state.conn);
+            crate::keys::run(&conn, &["create".into(), "prog".into()], now()).unwrap()
+        };
+        let key = key
+            .split_whitespace()
+            .find(|w| w.starts_with("ember_pk_"))
+            .expect("the create command prints the key")
+            .to_string();
+        for who in [token.as_str(), key.as_str()] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", Some(who)).await;
+            assert_eq!(got["precision"], "exact");
+            assert_eq!(got["blocks"][0]["start"], t - 3_001);
+            assert_eq!(got["blocks"][0]["end"], t - 2_903);
+            assert_eq!(got["blocks"][0]["tool"], "vscode");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_and_days_are_saved_together_or_not_at_all() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let day = DayRow {
+            date: ember_core::utc_date(t),
+            project: "web".into(),
+            credited_secs: 600,
+            inferred_secs: 0,
+            agent_alone_secs: 0,
+            prompts: 0,
+            generic_prompts: 0,
+        };
+        let good = crate::blocks::Checked {
+            start: t - 200,
+            end: t - 100,
+            project: "web".into(),
+            tool: "vscode".into(),
+            kind: ember_core::BlockKind::Human,
+        };
+        let mut conn = db::lock(&state.conn);
+        let user = db::user_id(&conn, "luke").unwrap().unwrap();
+        // Make the block insert fail: a table that refuses rows.
+        conn.execute_batch(
+            "CREATE TRIGGER no_blocks BEFORE INSERT ON blocks
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+        let head = "c".repeat(64);
+        let list = [good.clone()];
+        let blocks = Some((t - 600, &list[..]));
+        let r = db::save_sync(&mut conn, user, &[day.clone()], 5, &head, t, None, blocks);
+        assert!(r.is_err());
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let syncs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM syncs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, syncs), (0, 0), "the days were rolled back too");
+        // Without the trigger both are saved.
+        conn.execute_batch("DROP TRIGGER no_blocks").unwrap();
+        db::save_sync(&mut conn, user, &[day], 5, &head, t, None, blocks).unwrap();
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, n), (1, 1));
+        let _ = token;
     }
 }

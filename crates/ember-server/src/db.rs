@@ -288,6 +288,7 @@ pub fn save_sync(
     head: &str,
     now: i64,
     zone: Option<&Zone>,
+    blocks: Option<(i64, &[crate::blocks::Checked])>,
 ) -> rusqlite::Result<()> {
     // Days are cut at the user's midnight, so a new offset moves the day lines.
     // Rows already stored from the sync's window were cut the old way and would
@@ -349,6 +350,10 @@ pub fn save_sync(
         "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
         params![now, user],
     )?;
+    // Same transaction as the days: both are saved, or neither.
+    if let Some((from, list)) = blocks {
+        crate::blocks::replace_in(&tx, user, from, list)?;
+    }
     tx.commit()
 }
 

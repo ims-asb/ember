@@ -5,14 +5,14 @@
 //! window it covers, so syncing again never makes duplicates.
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::{now, AppState};
+use crate::api::{bearer, now, AppState};
 use crate::db;
 use ember_core::BlockKind;
 
@@ -115,6 +115,36 @@ pub fn check(
 
 /// Swap this user's blocks from `from` on for `blocks`. A block that was
 /// still running at `from` goes too, so the new ones can't overlap it.
+/// Runs inside the caller's transaction, so it is saved with the daily totals.
+pub fn replace_in(
+    tx: &Connection,
+    user: i64,
+    from: i64,
+    blocks: &[Checked],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM blocks WHERE user_id = ?1 AND end_ts > ?2",
+        params![user, from],
+    )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for b in blocks {
+        insert.execute(params![
+            user,
+            b.project,
+            b.start,
+            b.end,
+            b.kind.as_str(),
+            b.tool
+        ])?;
+    }
+    Ok(())
+}
+
+/// [`replace_in`] in its own transaction.
+#[cfg(test)]
 pub fn replace(
     conn: &mut Connection,
     user: i64,
@@ -122,27 +152,34 @@ pub fn replace(
     blocks: &[Checked],
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM blocks WHERE user_id = ?1 AND end_ts > ?2",
-        params![user, from],
-    )?;
-    {
-        let mut insert = tx.prepare(
-            "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?;
-        for b in blocks {
-            insert.execute(params![
-                user,
-                b.project,
-                b.start,
-                b.end,
-                b.kind.as_str(),
-                b.tool
-            ])?;
+    replace_in(&tx, user, from, blocks)?;
+    tx.commit()
+}
+
+/// Public pages show times to this many seconds only.
+const PUBLIC_STEP: i64 = 15 * 60;
+
+/// Blur blocks for the public: starts go down and ends go up to a quarter
+/// hour, and blocks of the same kind and project that then touch or overlap
+/// become one. Exact times would show when someone is at their computer.
+fn blur(rows: Vec<BlockRow>) -> Vec<BlockRow> {
+    let mut out: Vec<BlockRow> = Vec::new();
+    for (start, end, project, tool, kind) in rows {
+        let start = start.div_euclid(PUBLIC_STEP) * PUBLIC_STEP;
+        let end = (end + PUBLIC_STEP - 1).div_euclid(PUBLIC_STEP) * PUBLIC_STEP;
+        // A kind and project can come back as several rows in a row only
+        // if nothing else sits between, so look back a little.
+        let same = out
+            .iter_mut()
+            .rev()
+            .find(|b| b.2 == project && b.4 == kind && start <= b.1);
+        match same {
+            Some(b) => b.1 = b.1.max(end),
+            None => out.push((start, end, project, tool, kind)),
         }
     }
-    tx.commit()
+    out.sort_by_key(|b| (b.0, b.1));
+    out
 }
 
 /// start, end, project, tool, kind
@@ -166,6 +203,17 @@ fn between(
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
     })?;
     rows.collect()
+}
+
+/// Whether the request is from the account itself or from a program key.
+fn sees_exact_times(conn: &Connection, headers: &HeaderMap, user: i64) -> rusqlite::Result<bool> {
+    let Some(token) = bearer(headers) else {
+        return Ok(false);
+    };
+    if db::user_for_token(conn, token)?.is_some_and(|(id, _)| id == user) {
+        return Ok(true);
+    }
+    Ok(db::program_for_key(conn, token)?.is_some())
 }
 
 #[derive(Deserialize)]
@@ -221,9 +269,12 @@ fn range(q: &RangeQuery, now: i64, offset: i32) -> Result<(i64, i64), (StatusCod
 
 /// `GET /api/users/{username}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`
 ///
-/// Public, like the profile. Private projects show as "Private project".
+/// Public, like the profile, but blurred: times are rounded to 15 minutes and
+/// `tool` is left out. The account's own token, or a program key, gets exact
+/// times and the tool. Private projects show as "Private project" either way.
 pub async fn list(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(username): Path<String>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Response, (StatusCode, String)> {
@@ -237,6 +288,10 @@ pub async fn list(
     let mut rows = between(&conn, user, from, to, MAX_BLOCKS + 1).map_err(internal)?;
     let truncated = rows.len() > MAX_BLOCKS;
     rows.truncate(MAX_BLOCKS);
+    let exact = sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    if !exact {
+        rows = blur(rows);
+    }
     let off = i64::from(offset) * 60;
     let private = db::private_projects(&conn, user).map_err(internal)?;
     let blocks: Vec<_> = rows
@@ -247,7 +302,11 @@ pub async fn list(
             } else {
                 project
             };
-            json!({"start": start, "end": end, "project": project, "tool": tool, "kind": kind})
+            if exact {
+                json!({"start": start, "end": end, "project": project, "tool": tool, "kind": kind})
+            } else {
+                json!({"start": start, "end": end, "project": project, "kind": kind})
+            }
         })
         .collect();
     Ok(Json(json!({
@@ -255,6 +314,7 @@ pub async fn list(
         "from": ember_core::utc_date(from + off),
         "to": ember_core::utc_date(to - 1 + off),
         "utc_offset_minutes": offset,
+        "precision": if exact { "exact" } else { "15min" },
         "truncated": truncated,
         "blocks": blocks,
     }))
@@ -356,6 +416,40 @@ mod tests {
             .collect();
         assert!(check_ok(&many).is_err());
         assert!(check_ok(&many[..MAX_BLOCKS]).is_ok());
+    }
+
+    fn row(start: i64, end: i64, project: &str, kind: &str) -> BlockRow {
+        (start, end, project.into(), "vscode".into(), kind.into())
+    }
+
+    #[test]
+    fn blurred_blocks_round_outwards_to_a_quarter_hour() {
+        let out = blur(vec![row(1_000, 1_100, "a", "human")]);
+        assert_eq!((out[0].0, out[0].1), (900, 1_800));
+        // Already on a boundary: unchanged.
+        let out = blur(vec![row(900, 1_800, "a", "human")]);
+        assert_eq!((out[0].0, out[0].1), (900, 1_800));
+    }
+
+    #[test]
+    fn blurred_blocks_that_touch_are_merged() {
+        let out = blur(vec![
+            row(1_000, 1_100, "a", "human"),
+            row(1_700, 1_900, "a", "human"),
+            row(5_000, 5_100, "a", "human"),
+            row(1_200, 1_300, "b", "human"),
+        ]);
+        let spans: Vec<_> = out.iter().map(|b| (b.0, b.1, b.2.as_str())).collect();
+        assert_eq!(
+            spans,
+            vec![(900, 1_800, "b"), (900, 2_700, "a"), (4_500, 5_400, "a")]
+        );
+        // Another kind in the same quarter hour stays its own block.
+        let out = blur(vec![
+            row(1_000, 1_100, "a", "human"),
+            row(1_200, 1_300, "a", "agent"),
+        ]);
+        assert_eq!(out.len(), 2);
     }
 
     #[test]
