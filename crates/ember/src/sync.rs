@@ -15,12 +15,39 @@ fn config_path() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn save_config(cfg: &Config) -> Result<(), String> {
-    let path = config_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
+    let path = store::ensure_dir()?.join("config.json");
     let text = serde_json::to_string_pretty(cfg).expect("json");
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    store::write_private(&path, &text)?;
+    clear_revoked_marker();
+    Ok(())
+}
+
+/// What to tell someone whose token the server no longer accepts.
+pub const REVOKED_HINT: &str =
+    "Your token was replaced or revoked. Sign in again and run `ember login`.";
+
+const REVOKED_MARKER: &str = "token_revoked";
+
+/// Remember that the server said 401, so the next command you run yourself can say so.
+pub fn mark_revoked() {
+    if let Ok(dir) = store::ensure_dir() {
+        let _ = std::fs::write(dir.join(REVOKED_MARKER), store::now().to_string());
+    }
+}
+
+pub fn clear_revoked_marker() {
+    if let Ok(dir) = store::data_dir() {
+        let _ = std::fs::remove_file(dir.join(REVOKED_MARKER));
+    }
+}
+
+/// Print the hint if a quiet background sync found the token revoked.
+pub fn print_revoked_hint() {
+    if let Ok(dir) = store::data_dir() {
+        if dir.join(REVOKED_MARKER).exists() {
+            eprintln!("ember: {REVOKED_HINT}");
+        }
+    }
 }
 
 pub fn load_config() -> Result<Config, String> {
@@ -60,6 +87,8 @@ fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String,
     let body = res.body_mut().read_to_string().unwrap_or_default();
     if status.is_success() {
         Ok(body)
+    } else if status.as_u16() == 401 {
+        Err(REVOKED_HINT.to_string())
     } else {
         Err(format!("server said {status}: {body}"))
     }
@@ -121,6 +150,27 @@ pub fn maybe_auto_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoked_marker_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ember-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("EMBER_DIR", &dir);
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        mark_revoked();
+        assert!(dir.join(REVOKED_MARKER).exists());
+        clear_revoked_marker();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        // Saving a new login also clears an old marker.
+        mark_revoked();
+        save_config(&Config {
+            server: "http://x".into(),
+            token: "t".into(),
+        })
+        .unwrap();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn auto_sync_is_throttled() {
