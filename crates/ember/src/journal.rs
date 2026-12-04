@@ -112,6 +112,42 @@ pub fn commits_since(repo: &Path, since: i64) -> Vec<String> {
     }
 }
 
+/// Commits made in `[from, to]` (committer time), oldest first, for a receipt.
+pub fn commits_between(repo: &Path, from: i64, to: i64) -> Vec<ember_core::receipt::Commit> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "log",
+            "--reverse",
+            "--no-merges",
+            "--pretty=%H%x09%ct%x09%s",
+        ])
+        .arg(format!("--since=@{from}"))
+        .arg(format!("--until=@{to}"))
+        .output();
+    match out {
+        Ok(o) if o.status.success() => parse_commits(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_commits(text: &str) -> Vec<ember_core::receipt::Commit> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let hash = parts.next()?.trim();
+            let time = parts.next()?.trim().parse().ok()?;
+            let subject = parts.next().unwrap_or("").trim();
+            (hash.len() >= 7).then(|| ember_core::receipt::Commit {
+                hash: hash.to_string(),
+                time,
+                subject: subject.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// A free file name for today's draft: `<dir>/<date>.md`, then `<date>-2.md`, ...
 pub fn draft_path(dir: &Path, date: &str) -> PathBuf {
     let first = dir.join(format!("{date}.md"));
@@ -202,5 +238,13 @@ mod tests {
         std::fs::write(&a, "x").unwrap();
         assert!(draft_path(&dir, "2026-12-04").ends_with("2026-12-04-2.md"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commit_lines_parse() {
+        let c = parse_commits("abc1234def\t1700000000\tAdd jump\tand tabs\nbad line\n");
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].time, 1_700_000_000);
+        assert_eq!(c[0].subject, "Add jump\tand tabs");
     }
 }

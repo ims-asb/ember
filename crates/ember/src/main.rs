@@ -13,6 +13,8 @@
 //!   ember sync [--days N]          send daily totals (the export) to the server
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+//!                                 proof for submitted hours (other projects redacted)
 
 mod hooks;
 mod journal;
@@ -34,7 +36,8 @@ const USAGE: &str = "usage:
   ember export [--days N]
   ember login --server URL --token TOKEN
   ember sync [--days N]
-  ember setup <claude-code|cursor|git> [--write]";
+  ember setup <claude-code|cursor|git> [--write]
+  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -211,14 +215,7 @@ fn report(rest: &[&str]) -> Result<(), String> {
 }
 
 fn write_journal(rest: &[&str]) -> Result<(), String> {
-    let hours: i64 = match flag(rest, "--hours")? {
-        Some(h) => h
-            .parse()
-            .ok()
-            .filter(|h| *h > 0)
-            .ok_or(format!("--hours needs a positive number, got `{h}`"))?,
-        None => 24,
-    };
+    let hours = hours_flag(rest, 24)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
@@ -263,6 +260,66 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     println!("Drafted your devlog: {}", path.display());
     println!("Edit it, then post it wherever your program wants devlogs.");
     Ok(())
+}
+
+/// Build a receipt for one project's recent work: the ledger entries in the
+/// window (other projects redacted to their hashes) plus the commits made then.
+fn make_receipt(rest: &[&str]) -> Result<(), String> {
+    let hours = hours_flag(rest, 24)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let here = hooks::project_name(&cwd);
+    let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+    let to = store::now();
+    let from = to - hours * 3_600;
+    let ledger = store::load()?;
+    let commits = if project == here {
+        setup::git_dir(&cwd)
+            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    if receipt.claimed_secs == 0 {
+        return Err(format!(
+            "no tracked time for `{project}` in the last {hours} hours"
+        ));
+    }
+    let review = ember_core::receipt::review(&receipt);
+    let json = serde_json::to_string_pretty(&receipt).expect("json");
+    if rest.contains(&"--submit") {
+        let cfg = sync::load_config()?;
+        let reply = sync::submit(&cfg, &receipt)?;
+        let url = reply["url"].as_str().unwrap_or("");
+        println!(
+            "Submitted {} for `{project}`: {url}",
+            duration(receipt.claimed_secs)
+        );
+    } else if let Some(out) = flag(rest, "--out")? {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
+    } else {
+        println!("{json}");
+        return Ok(());
+    }
+    for f in &review.flags {
+        println!("  note: {f}");
+    }
+    Ok(())
+}
+
+fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+    match flag(rest, "--hours")? {
+        Some(h) => h
+            .parse()
+            .ok()
+            .filter(|h| (1..=24 * 90).contains(h))
+            .ok_or(format!("--hours needs a number from 1 to 2160, got `{h}`")),
+        None => Ok(default),
+    }
 }
 
 /// Print per-day totals as JSON. This is the whole of what a future sync to the

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::db::{self, DayRow};
+use ember_core::ledger::SegmentEntry;
+use ember_core::receipt::{self, Receipt};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +38,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sync", post(sync))
         .route("/api/users/{username}", get(profile_json))
         .route("/u/{username}", get(profile_html))
+        .route("/api/submissions", post(submit))
+        .route("/api/submissions/{id}", get(submission_json))
+        .route("/s/{id}", get(submission_html))
+        // Receipts carry log entries, so they can be bigger than a sync.
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -291,6 +298,200 @@ async fn profile_html(
     Ok(Html(page).into_response())
 }
 
+/// Check a receipt against what this account synced before, using the
+/// server's own clock and hashes:
+/// - a synced head pins the hash of one entry; a different hash there means
+///   the log was rebuilt after the fact;
+/// - an entry the server had already counted at sync time can't carry a
+///   timestamp later than that sync, or the clock was faked.
+fn anchor_flags(
+    entries: &[SegmentEntry],
+    heads: &[db::SyncHead],
+    now: i64,
+) -> (usize, Vec<String>) {
+    // Five minutes of slack for ordinary clock drift.
+    const SLACK: i64 = 300;
+    let mut matched = 0;
+    let mut flags = Vec::new();
+    for h in heads {
+        let seq = h.entries - 1;
+        if let Some(e) = entries.iter().find(|e| e.seq() as i64 == seq) {
+            if e.hash() == h.head {
+                matched += 1;
+            } else {
+                flags.push(format!(
+                    "Entry {seq} differs from the one this account synced earlier: the log was rewritten."
+                ));
+            }
+        }
+        let late = entries.iter().any(|e| {
+            (e.seq() as i64) < h.entries && e.event().is_some_and(|ev| ev.ts > h.at + SLACK)
+        });
+        if late {
+            flags.push(
+                "Some entries are timestamped after the server had already received them: the clock was changed."
+                    .into(),
+            );
+        }
+    }
+    if entries
+        .iter()
+        .any(|e| e.event().is_some_and(|ev| ev.ts > now + SLACK))
+    {
+        flags.push("Some entries are timestamped in the future.".into());
+    }
+    flags.sort();
+    flags.dedup();
+    (matched, flags)
+}
+
+async fn submit(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(r): Json<Receipt>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    if r.version != 1 {
+        return Err(err(StatusCode::BAD_REQUEST, "unsupported receipt version"));
+    }
+    if r.project.is_empty() || r.project.len() > 100 || r.from > r.to || r.entries.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "receipt is empty or malformed",
+        ));
+    }
+    let conn = s.conn.lock().map_err(internal)?;
+    let (user, username) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    // The server never trusts the client's own review: it re-runs it.
+    let mut review = receipt::review(&r);
+    let heads = db::sync_heads(&conn, user).map_err(internal)?;
+    let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
+    review.flags.append(&mut flags);
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(internal)?;
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let review_json = json!({ "review": review, "anchored_heads": anchored });
+    let receipt_text = serde_json::to_string(&r).map_err(internal)?;
+    let review_text = review_json.to_string();
+    let new = db::NewSubmission {
+        id: &id,
+        user,
+        project: &r.project,
+        claimed_secs: r.claimed_secs,
+        receipt: &receipt_text,
+        review: &review_text,
+    };
+    db::save_submission(&conn, &new, now()).map_err(internal)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "url": format!("/s/{id}"),
+            "username": username,
+            "review": review,
+            "anchored_heads": anchored,
+        })),
+    )
+        .into_response())
+}
+
+fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode, String)> {
+    if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(err(StatusCode::NOT_FOUND, "no such submission"));
+    }
+    let conn = s.conn.lock().map_err(internal)?;
+    db::submission(&conn, id)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::NOT_FOUND, "no such submission"))
+}
+
+async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let sub = load_submission(&s, &id)?;
+    let receipt: serde_json::Value = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    Ok(Json(json!({
+        "id": id,
+        "username": sub.username,
+        "project": sub.project,
+        "created_at": sub.created_at,
+        "review": review["review"],
+        "anchored_heads": review["anchored_heads"],
+        "receipt": receipt,
+    }))
+    .into_response())
+}
+
+async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let sub = load_submission(&s, &id)?;
+    let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let r = &review["review"];
+    let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    let n = |k: &str| r[k].as_i64().unwrap_or(0);
+    let flags: Vec<&str> = r["flags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .collect();
+    let flag_html = if flags.is_empty() {
+        "<p class=ok>Nothing stood out.</p>".to_string()
+    } else {
+        let items: String = flags
+            .iter()
+            .map(|f| format!("<li>{}</li>", escape(f)))
+            .collect();
+        format!("<ul class=flags>{items}</ul>")
+    };
+    let commits: String = receipt
+        .commits
+        .iter()
+        .map(|c| {
+            format!(
+                "<li><code>{}</code> {}</li>",
+                escape(&c.hash.chars().take(8).collect::<String>()),
+                escape(&c.subject)
+            )
+        })
+        .collect();
+    let commits = if commits.is_empty() {
+        "<p>None in this window.</p>".to_string()
+    } else {
+        format!("<ul>{commits}</ul>")
+    };
+    let chain = if r["chain_ok"].as_bool() == Some(true) {
+        "intact"
+    } else {
+        "<strong>broken</strong>"
+    };
+    let page = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Ember receipt</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
+         .flags li{{color:#a40}}.ok{{color:#070}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}.flags li{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
+         <h1>{project}</h1><p>Submitted by <a href='/u/{user}'>{user}</a>. \
+         The server re-ran the credit rules on this log.</p>\
+         <dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
+         <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
+         <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
+         <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd></dl>\
+         <h2>For the reviewer</h2>{flag_html}<h2>Commits</h2>{commits}",
+        project = escape(&sub.project),
+        user = escape(&sub.username),
+        claimed = hours(n("claimed_secs")),
+        credited = hours(n("recomputed_secs")),
+        alone = hours(n("agent_alone_secs")),
+        prompts = n("prompts"),
+        generic = n("generic_prompts"),
+        anchored = review["anchored_heads"].as_i64().unwrap_or(0),
+    );
+    Ok(Html(page).into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +674,126 @@ mod tests {
     async fn unknown_profile_is_404() {
         let (code, _) = call(&app(), "GET", "/api/users/nobody", None, json!(null)).await;
         assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    fn receipt_json() -> (serde_json::Value, Vec<ember_core::Entry>) {
+        use ember_core::event::PromptStats;
+        use ember_core::{Entry, Event, EventKind};
+        let ev = |ts, project: &str, kind| Event {
+            ts,
+            project: project.into(),
+            tool: "t".into(),
+            kind,
+        };
+        let prompt = || {
+            EventKind::Prompt(PromptStats {
+                chars: 30,
+                words: 6,
+                generic: false,
+            })
+        };
+        let events = vec![
+            ev(1_000, "game", prompt()),
+            ev(1_060, "<b>secret</b>", EventKind::HumanEdit),
+            ev(1_200, "game", EventKind::AgentStop),
+            ev(1_260, "game", EventKind::HumanEdit),
+            ev(1_300, "game", prompt()),
+        ];
+        let mut ledger: Vec<Entry> = Vec::new();
+        for e in events {
+            let next = Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+        let r = receipt::build(&ledger, "game", 1_000, 1_400, vec![]);
+        (serde_json::to_value(&r).unwrap(), ledger)
+    }
+
+    #[tokio::test]
+    async fn receipts_are_rechecked_and_shown() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        let claimed = r["claimed_secs"].as_i64().unwrap();
+        assert!(claimed > 0);
+        r["claimed_secs"] = json!(claimed + 7_200);
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flags = reply["review"]["flags"].to_string();
+        assert!(flags.contains("Claims"), "{flags}");
+        let id = reply["id"].as_str().unwrap();
+
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!body.contains("secret"), "other projects must stay hidden");
+        let (code, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(html.contains("Claims"));
+        assert!(!html.contains("<b>"));
+
+        let (code, _) = call(&app, "GET", "/s/nope", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        let (code, _) = call(&app, "POST", "/api/submissions", None, receipt_json().0).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rewritten_logs_dont_match_earlier_syncs() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        // Sync the real head of entry 2, then submit a receipt from a rebuilt log.
+        let head = ledger[2].hash.clone();
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 3, "ledger_head": head, "days": []}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+        assert_eq!(code, StatusCode::CREATED);
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["anchored_heads"], 1);
+        assert_eq!(reply["review"]["flags"], json!([]));
+
+        let mut forged = r;
+        forged["entries"][2]["hash"] = json!("f".repeat(64));
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), forged).await;
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flags = reply["review"]["flags"].to_string();
+        assert!(flags.contains("rewritten"), "{flags}");
+    }
+
+    #[test]
+    fn faked_clocks_are_flagged() {
+        let (r, _) = receipt_json();
+        let r: Receipt = serde_json::from_value(r).unwrap();
+        // The server saw 3 entries at t=1100, but entry 2 claims t=1200.
+        let heads = vec![db::SyncHead {
+            entries: 3,
+            head: r.entries[2].hash().to_string(),
+            at: 600,
+        }];
+        let (matched, flags) = anchor_flags(&r.entries, &heads, 10_000);
+        assert_eq!(matched, 1);
+        assert!(
+            flags.iter().any(|f| f.contains("clock was changed")),
+            "{flags:?}"
+        );
+        let (_, flags) = anchor_flags(&r.entries, &[], 500);
+        assert!(flags.iter().any(|f| f.contains("future")), "{flags:?}");
+        let (_, flags) = anchor_flags(&r.entries, &[], 10_000);
+        assert!(flags.is_empty(), "{flags:?}");
     }
 }

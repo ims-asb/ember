@@ -66,3 +66,25 @@ details, no prompt text, no file names.
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
+
+## Receipts: proof for submitted hours
+
+`ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
+the unbroken run of ledger entries in the window, plus the git commits made in
+it. Entries for that project are included whole. Every other entry is cut down
+to its `seq`, `prev`, `hash` and `event_sha256`, so the chain still verifies but
+your other projects stay private. (This is why an entry's hash covers the
+event's SHA-256 rather than the event itself.)
+
+`--out FILE` saves it; `--submit` sends it to your server, which:
+
+1. checks the chain,
+2. re-runs the credit rules itself and compares with the claim,
+3. checks the entries against every ledger head you synced earlier (a log
+   rebuilt after the fact won't match), and
+4. lists anything a human reviewer should look at: generic-prompt spam, long
+   stretches with no commits, the AI running alone far longer than you worked,
+   no hand edits at all.
+
+The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
+person, never automatic rejections.
