@@ -14,6 +14,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         project: project.into(),
         tool: "claude-code".into(),
         kind,
+        diff: None,
     }
 }
 fn fresh_prompt(ts: i64, p: &str) -> Event {
