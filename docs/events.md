@@ -88,3 +88,13 @@ event's SHA-256 rather than the event itself.)
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+## Signing in
+
+On a public server, people sign in with Hack Club at `/auth/login`. The server
+asks Hack Club only for the `name` and `slack_id` scopes, creates an account
+the first time (username from the first name), and shows a token to paste into
+`ember login`. Signing in again issues a new token and retires the old one.
+Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
+`EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
+`<EMBER_PUBLIC_URL>/auth/callback`.
