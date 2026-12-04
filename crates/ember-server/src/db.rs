@@ -1178,9 +1178,10 @@ pub fn verified_secs_in(
 ) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
         "SELECT project, win_from, win_to, verified_secs, verified_intervals FROM submissions
-         WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
+         WHERE user_id = ?1 AND verified_secs > 0 AND win_from >= ?2 AND win_to <= ?3
+         ORDER BY created_at, id",
     )?;
-    let rows = stmt.query_map(params![user], |r| {
+    let rows = stmt.query_map(params![user, from, to], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
