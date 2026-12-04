@@ -127,7 +127,8 @@ pub fn router(state: AppState) -> Router {
             "/api/sync",
             post(sync).layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT)),
         )
-        .route("/api/me", get(me))
+        .route("/api/me", get(me).delete(delete_me))
+        .route("/api/me/export", get(export_me))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -197,9 +198,8 @@ async fn openapi_yaml() -> Response {
 /// address limit always applies, so making up new tokens doesn't help.
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
-        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token" => {
-            ("signin", Rate::per_minute(10), None)
-        }
+        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
+        | "/api/me" | "/api/me/export" => ("signin", Rate::per_minute(10), None),
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         p if p.starts_with("/p/") && p.ends_with("/login") => {
@@ -666,6 +666,49 @@ async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({ "username": username })).into_response())
 }
 
+/// Everything the server holds about the account, as one JSON file.
+async fn export_me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, username) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let data = db::export_account(&conn, user).map_err(internal)?;
+    let name: String = username
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let disposition = format!("attachment; filename=\"ember-export-{name}.json\"");
+    Ok(([(header::CONTENT_DISPOSITION, disposition)], Json(data)).into_response())
+}
+
+#[derive(Deserialize)]
+struct DeleteBody {
+    confirm: String,
+}
+
+/// Delete the account and everything tied to it. The body must repeat the
+/// username, so a stray request can't do it.
+async fn delete_me(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DeleteBody>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let mut conn = db::lock(&s.conn);
+    let (user, username) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    if body.confirm != username {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "confirm must be your exact username",
+        ));
+    }
+    db::delete_account(&mut conn, user).map_err(internal)?;
+    Ok(Json(json!({ "deleted": true })).into_response())
+}
+
 async fn sync(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -772,6 +815,10 @@ async fn sync(
         blocks,
     )
     .map_err(internal)?;
+    // The sync is saved. A failed clean-up must not fail the request.
+    if let Err(e) = db::prune_syncs(&mut conn, at) {
+        eprintln!("could not prune old syncs: {e}");
+    }
     // Wake anyone watching this profile live.
     s.hub.notify(user);
     // The seal says: this server saw exactly this log state at this time.
@@ -2296,6 +2343,79 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn export_returns_the_accounts_data_and_needs_a_token() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let other = signup_token(&app, "sam").await;
+        let (code, body) = call(&app, "GET", "/api/me/export", Some(&token), json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["account"]["username"], "luke");
+        assert!(v["days"].is_array() && v["syncs"].is_array() && v["submissions"].is_array());
+        assert!(!body.contains(&token) && !body.contains("token_hash"));
+        assert!(!body.contains("sam") && !body.contains(&other));
+        let (code, _) = call(&app, "GET", "/api/me/export", None, json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/me/export", Some("nope"), json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn delete_needs_the_username_and_removes_the_account() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let other = signup_token(&app, "sam").await;
+
+        let (code, _) = call(
+            &app,
+            "DELETE",
+            "/api/me",
+            Some(&token),
+            json!({"confirm": "sam"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let (code, _) = call(&app, "DELETE", "/api/me", Some(&token), json!({})).await;
+        assert!(code.is_client_error());
+        let (code, _) = call(&app, "DELETE", "/api/me", None, json!({"confirm": "luke"})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/me", Some(&token), json!({})).await;
+        assert_eq!(code, StatusCode::OK, "still there after refused deletes");
+
+        let (code, body) = call(
+            &app,
+            "DELETE",
+            "/api/me",
+            Some(&token),
+            json!({"confirm": "luke"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, _) = call(&app, "GET", "/api/me", Some(&token), json!({})).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED, "token no longer works");
+        let (code, _) = call(&app, "GET", "/api/users/luke", None, json!({})).await;
+        assert_eq!(code, StatusCode::NOT_FOUND, "profile is gone");
+        let (code, _) = call(&app, "GET", "/api/me", Some(&other), json!({})).await;
+        assert_eq!(code, StatusCode::OK, "other accounts untouched");
+        // The name can be signed up for again.
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/signup",
+            None,
+            json!({"username": "luke"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED);
+    }
+
+    #[test]
+    fn account_routes_use_the_signin_rate_class() {
+        assert_eq!(rates_for("/api/me").0, "signin");
+        assert_eq!(rates_for("/api/me/export").0, "signin");
     }
 
     #[tokio::test]
