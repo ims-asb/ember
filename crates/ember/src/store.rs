@@ -313,6 +313,7 @@ mod tests {
             ts: i,
             project: "p".into(),
             tool: "t".into(),
+            diff: None,
             kind: ember_core::EventKind::HumanEdit,
         }
     }

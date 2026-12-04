@@ -47,6 +47,7 @@ fn event(i: u64) -> Event {
         } else {
             EventKind::AgentTool
         },
+        diff: None,
     }
 }
 
