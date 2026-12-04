@@ -80,3 +80,21 @@ docs/               event format and rules
 ## License
 
 [AGPL-3.0](LICENSE)
+
+## Install
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell, no admin needed):
+
+```powershell
+irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex
+```
+
+Both download a single small binary (about 2 MB) from the latest release, check
+its SHA-256, and print the `ember setup` commands for your AI tools. Linux builds
+are static, so they run on old distros too.
