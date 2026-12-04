@@ -327,6 +327,13 @@ fn import_cmd() -> Result<(), String> {
 fn make_receipt(rest: &[&str]) -> Result<(), String> {
     import_quietly();
     let hours = hours_flag(rest, 24)?;
+    let submit = rest.contains(&"--submit");
+    if submit {
+        // Let the server see the newest entries first, so they count as seen
+        // in time and the receipt can carry the matching seal.
+        sync::load_config()?;
+        run_sync(&["--quiet"])?;
+    }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
@@ -340,7 +347,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"
@@ -348,7 +356,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     }
     let review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
-    if rest.contains(&"--submit") {
+    if submit {
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
@@ -465,7 +473,9 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
     let cfg = sync::load_config()?;
     let payload = export_payload(days_flag(rest, 7)?)?;
     let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
-    sync::send(&cfg, &payload)?;
+    if let Some(seal) = sync::send(&cfg, &payload)? {
+        sync::append_seal(&store::data_dir()?, &seal)?;
+    }
     if !rest.contains(&"--quiet") {
         println!("Synced {rows} project-days to {}.", cfg.server);
     }

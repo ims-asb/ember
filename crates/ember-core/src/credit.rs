@@ -74,7 +74,9 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
                 if let Some(start) = state.agent_started.take() {
                     // Count only the stretch after your last action as agent-alone.
                     let from = start.max(state.last_human.unwrap_or(start));
-                    total.agent_alone += (e.ts - from).max(0);
+                    total.agent_alone = total
+                        .agent_alone
+                        .saturating_add(e.ts.saturating_sub(from).max(0));
                 }
                 state.last_stop = Some(e.ts);
                 continue;
@@ -97,7 +99,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             // Rule 3: you came back after the agent finished.
             let stop = state.last_stop.unwrap_or(e.ts);
             let from = clamp_from(stop, last_human_anywhere);
-            let gap = e.ts - from;
+            let gap = e.ts.saturating_sub(from);
             if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
                 earned = gap;
                 inferred = true;
@@ -105,7 +107,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
         } else if let Some(prev) = state.last_human {
             // Rule 2: ordinary working gap.
             let from = clamp_from(prev, last_human_anywhere);
-            let gap = e.ts - from;
+            let gap = e.ts.saturating_sub(from);
             if (0..=rules.heartbeat_gap).contains(&gap) {
                 earned = gap;
             }
@@ -125,9 +127,9 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             state.agent_started = Some(e.ts);
         }
 
-        total.credited += earned;
+        total.credited = total.credited.saturating_add(earned);
         if inferred {
-            total.inferred += earned;
+            total.inferred = total.inferred.saturating_add(earned);
         }
         state.last_human = Some(e.ts);
         last_human_anywhere = Some(e.ts);
@@ -188,6 +190,21 @@ mod tests {
 
     fn run(events: Vec<Event>) -> BTreeMap<String, ProjectTotals> {
         credit(&events, Rules::default())
+    }
+
+    #[test]
+    fn extreme_timestamps_cannot_overflow() {
+        let t = run(vec![
+            edit(i64::MIN, "a"),
+            edit(i64::MAX, "a"),
+            prompt(i64::MIN + 1, "a"),
+            stop(i64::MAX, "a"),
+            edit(i64::MAX, "a"),
+        ]);
+        for totals in t.values() {
+            assert!(totals.credited >= 0 && totals.credited <= 120);
+            assert!(totals.agent_alone >= 0);
+        }
     }
 
     #[test]
