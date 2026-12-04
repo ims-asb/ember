@@ -83,6 +83,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "goal",
+        positional: &["[set|clear]", "[HOURS]"],
+        valued: &[("--project", "NAME")],
+        switches: &["--daily", "--weekly"],
+    },
+    Command {
         name: "private",
         positional: &["<on|off>"],
         valued: &[("--project", "NAME")],
@@ -272,6 +278,10 @@ mod tests {
             &["link", "https://github.com/a/b", "--project", "p"],
             &["link"],
             &["private", "on", "--project", "p"],
+            &["goal"],
+            &["goal", "set", "2", "--daily"],
+            &["goal", "set", "10", "--weekly", "--project", "p"],
+            &["goal", "clear", "--weekly", "--project", "p"],
             &["receipt"],
             &["receipt", "--out", "r.json"],
             &[

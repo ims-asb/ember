@@ -48,8 +48,9 @@ pub struct Checked {
 /// Reject blocks that can't be real.
 ///
 /// - `from` is the start of the window this sync covers; every block starts at
-///   or after it, and `from` is no earlier than `earliest` (the same 31-day
-///   and account-age limit the daily totals have).
+///   or after it. The window itself may reach back before `earliest` (a new
+///   account syncs a week), but no block may: `earliest` is the same 31-day
+///   and account-age limit the daily totals have.
 /// - A block is at most a day long and does not end in the future (`now`).
 /// - Blocks don't overlap. That also keeps the credited time in any one day
 ///   under 24 hours, so the daily limit holds without a second check.
@@ -63,12 +64,6 @@ pub fn check(
         return Err(format!("too many blocks: at most {MAX_BLOCKS} per sync"));
     }
     let from = from.ok_or("blocks_from is needed when blocks are sent")?;
-    if from < earliest {
-        return Err(format!(
-            "blocks_from is too far back: this server takes blocks from {} on",
-            ember_core::utc_minute(earliest)
-        ));
-    }
     let mut out = Vec::with_capacity(blocks.len());
     for b in blocks {
         let kind = BlockKind::parse(&b.kind).ok_or(format!("unknown block kind `{}`", b.kind))?;
@@ -80,6 +75,12 @@ pub fn check(
         }
         if b.start < from {
             return Err("a block starts before blocks_from".into());
+        }
+        if b.start < earliest {
+            return Err(format!(
+                "a block is too far back: this server takes blocks from {} on",
+                ember_core::utc_minute(earliest)
+            ));
         }
         if b.end <= b.start {
             return Err("a block must end after it starts".into());
@@ -144,6 +145,9 @@ pub fn replace(
     tx.commit()
 }
 
+/// start, end, project, tool, kind
+type BlockRow = (i64, i64, String, String, String);
+
 /// Blocks that touch `from..to` (unix seconds, `to` not included), oldest
 /// first, at most `limit`.
 fn between(
@@ -152,7 +156,7 @@ fn between(
     from: i64,
     to: i64,
     limit: usize,
-) -> rusqlite::Result<Vec<(i64, i64, String, String, String)>> {
+) -> rusqlite::Result<Vec<BlockRow>> {
     let mut stmt = conn.prepare(
         "SELECT start_ts, end_ts, project, tool, kind FROM blocks
          WHERE user_id = ?1 AND end_ts > ?2 AND start_ts < ?3
@@ -337,7 +341,11 @@ mod tests {
     #[test]
     fn the_window_obeys_the_account_age_and_31_day_limit() {
         let one = [b(NOW - 100, NOW - 50)];
-        assert!(check(&one, Some(NOW - 8 * 86_400), NOW, NOW - 7 * 86_400).is_err());
+        // The window may start early; a block may not.
+        assert!(check(&one, Some(NOW - 8 * 86_400), NOW, NOW - 7 * 86_400).is_ok());
+        let old = [b(NOW - 8 * 86_400, NOW - 8 * 86_400 + 60)];
+        let e = check(&old, Some(NOW - 9 * 86_400), NOW, NOW - 7 * 86_400).unwrap_err();
+        assert!(e.contains("too far back"), "{e}");
         assert!(check(&one, None, NOW, 0).is_err(), "blocks_from is needed");
     }
 

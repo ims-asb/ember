@@ -4445,13 +4445,14 @@ mod tests {
             let (code, body) = sync_blocks(&app, &token, from, bad).await;
             assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
         }
-        // blocks_from is needed, and can't reach before the account existed
-        // (one day of slack) or past 31 days.
+        // blocks_from is needed, and no block can come from before the account
+        // existed (one day of slack) or from more than 31 days back.
         let body = json!({"ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
                           "blocks": [block(t - 100, t - 50, "a")]});
         let (code, _) = call(&app, "POST", "/api/sync", Some(&token), body).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
-        let (code, body) = sync_blocks(&app, &token, t - 3 * 86_400, vec![]).await;
+        let early = vec![block(t - 3 * 86_400, t - 3 * 86_400 + 60, "a")];
+        let (code, body) = sync_blocks(&app, &token, t - 3 * 86_400, early).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("too far back"), "{body}");
         let got = blocks_of(&app, "/api/users/luke/blocks").await;
