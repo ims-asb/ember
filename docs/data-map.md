@@ -63,7 +63,7 @@ made from the first name are kept; the name and Slack id are not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages, JSON versions |
+| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, flags |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |
@@ -72,9 +72,11 @@ made from the first name are kept; the name and Slack id are not.
 ## Retention and deletion
 
 - Local: until you delete `~/.ember`.
-- Server: nothing expires. No code deletes `days`, `syncs`, `heartbeats` or
-  `submissions` (checked: the only `DELETE`s are private-project toggles and an
-  editor-day recompute).
+- Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
+  the totals). Nothing else expires: no code deletes `days`, `syncs` or
+  `submissions`.
+- Token controls exist (`ember logout --revoke`, `ember token rotate`, which
+  call `/api/token` and `/api/token/rotate`). They don't delete data.
 - Account deletion, data export from the server: **not built.** Operator task.
 
 ## Open items
@@ -97,12 +99,12 @@ questions for a Hack Club adult or lawyer.
 6. **Project name is the folder name**, or the home folder name outside a git
    repo (can be someone's real name or username). It is uploaded and public.
 7. **Commit subjects and the repo URL are public** once submitted or linked.
-8. **Landing page loads Google Fonts**, which tells Google a visitor's IP.
-   Self-host the font before using the word "private" next to the page.
+8. **Landing page loaded Google Fonts**, which tells Google a visitor's IP.
+   Fixed in the site PR (font is served from the site).
 9. **Request logs** at the host (Fly.io) are not documented here.
-10. **The landing page lists "tool names" and "commit times" as sent on sync.**
-    Neither is in the sync payload (commit times only go in receipts). Fix the
-    copy; see [landing-privacy-copy.md](landing-privacy-copy.md).
+10. **The old landing copy listed "tool names" and "commit times" as sent on
+    sync.** Neither is in the sync payload; both only go out in a receipt.
+    Fixed in the site PR.
 11. **Auto-sync is on by default after login.** Say so at login.
 12. **Minors and consent:** COPPA (under 13) and GDPR (under 16 in some
     countries) may apply, and Hack Club's own rules on youth data should be

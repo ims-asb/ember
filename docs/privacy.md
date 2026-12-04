@@ -66,7 +66,8 @@ day, no text.
   other projects stay private and the chain still verifies,
 - server seals from your earlier syncs.
 
-Use `--out FILE` to save it and read it first. Commit subject lines are text you
+`ember receipt --submit` asks you to confirm before it sends (`--yes` skips
+the question). Use `--out FILE` to save it and read it first. Commit subject lines are text you
 wrote, so read them before you submit.
 
 **Link a repo.** `ember link` sends the GitHub URL you give it.
@@ -112,8 +113,9 @@ and state how long.
 
 ## How long it's kept
 
-Server data is kept until it is deleted by hand. There is no automatic expiry
-yet. **TBD:** set one.
+Raw editor-plugin rows are deleted after 45 days (the daily editor totals stay).
+Everything else on the server is kept until it is deleted by hand. There is no
+other automatic expiry yet. **TBD:** set one.
 
 ## Deleting your data
 
@@ -123,8 +125,10 @@ yet. **TBD:** set one.
   server's operator to remove your account and receipts. **TBD:** build account
   deletion and a full export before launch.
 
-Taking a project private, or replacing your token (sign in with Hack Club again),
-does not delete anything.
+You can turn your token off without deleting data: `ember logout` forgets it on
+this computer, `ember logout --revoke` turns it off on the server, and
+`ember token rotate` swaps it for a new one. Taking a project private does not
+delete anything.
 
 ## Age
 
