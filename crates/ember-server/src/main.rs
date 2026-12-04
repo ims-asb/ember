@@ -13,6 +13,7 @@
 mod api;
 mod auth;
 mod db;
+mod heartbeats;
 mod limit;
 
 #[tokio::main]
