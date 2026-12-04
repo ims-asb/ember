@@ -54,8 +54,14 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/sync` | token | send daily totals |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
 | DELETE | `/api/token` | token | revoke the token |
+| GET | `/api/me` | token | `{"username": ...}`; checks the token works |
+| GET | `/api/me/export` | token | everything held about the account, as one JSON file |
+| DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
+| GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
 | GET | `/s/{id}` | no | receipt page for reviewers |

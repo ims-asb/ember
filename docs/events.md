@@ -259,7 +259,7 @@ The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -397,6 +397,7 @@ time their owner signs in).
 | Route | What it does |
 |---|---|
 | `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/users/lookup_email/{email}` | Exists so programs get a clear answer: always 404 `{error, email}`, because Ember keeps no email addresses |
 | `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
 | `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
@@ -451,7 +452,7 @@ it can't know it:
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
   `branches`, `entities`, `labels` (and the matching lists in daily
   summaries): Ember never sees these, so they are `[]` or `{}`.
-- `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
+- `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Ember stores no email.
 - `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
 - Times inside a day: ranges are whole days, the way each person's days are cut.
@@ -520,9 +521,9 @@ more than 30 days old, and symlinks in the sessions folder are not followed.
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.
 
-## Copilot, Gemini CLI and opencode
+## Copilot, Gemini CLI, opencode, Qwen Code, Amp and Antigravity
 
-`ember setup copilot|gemini|opencode --write` installs each tool's hooks. They
+`ember setup copilot|gemini|opencode|qwen|amp|antigravity --write` installs each tool's hooks. They
 send the same three things as the Claude Code hooks: a prompt (as counts only),
 a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
 earn credit.
@@ -532,6 +533,13 @@ earn credit.
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
 | opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
+| Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |
+
+Antigravity has no "prompt submitted" hook, so Ember reads the latest user
+prompt (`lastUserInput`) on the first model call of a turn. Its hooks live under
+one entry named `ember`; your other hooks are untouched.
 
 Existing settings are kept, a backup is saved, and installing twice changes
 nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as

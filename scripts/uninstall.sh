@@ -20,7 +20,7 @@ else
 fi
 
 # Files that hold only Ember's hooks can simply be deleted.
-for f in "$HOME/.config/opencode/plugins/ember.js" "${COPILOT_HOME:-$HOME/.copilot}/hooks/ember.json"; do
+for f in "$HOME/.config/opencode/plugins/ember.js" "${XDG_CONFIG_HOME:-$HOME/.config}/amp/plugins/ember.js" "${COPILOT_HOME:-$HOME/.copilot}/hooks/ember.json"; do
   if [ -f "$f" ]; then rm -f "$f"; echo "Removed $f"; fi
 done
 
@@ -32,6 +32,8 @@ is missing is harmless, but your AI tool may print a warning):
   ~/.claude/settings.json
   ~/.cursor/hooks.json
   ~/.gemini/settings.json
+  ~/.qwen/settings.json
+  ~/.gemini/config/hooks.json   (Antigravity: delete the "ember" entry)
   <your project>/.git/hooks/post-commit   (delete the lines "Added by Ember")
 A copy of each file from before Ember changed it is next to it, named *.ember-backup.
 LEFT

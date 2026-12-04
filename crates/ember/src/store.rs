@@ -91,6 +91,11 @@ pub fn append_all(events: Vec<Event>) -> Result<(), String> {
         return Ok(());
     }
     let dir = ensure_dir()?;
+    // `ember pause` and `ember exclude` are honoured here, for every source.
+    let events = crate::control::filter(&dir, events)?;
+    if events.is_empty() {
+        return Ok(());
+    }
     let _lock = Lock::take(dir.join("ledger.lock"))?;
 
     let path = ledger_path()?;
