@@ -35,7 +35,7 @@ print("%.1f" % (r / (1048576 if sys.platform == "darwin" else 1024)))' "$@") ;;
       rss=$(EMB="$EMBER" ARGS="${*:2}" DIR="$d" powershell -NoProfile -Command '
         $env:USERPROFILE=$env:DIR; $env:EMBER_DIR=$env:DIR + "\.ember"; $env:EMBER_AUTO_SYNC="0"; Remove-Item Env:HOME -ErrorAction SilentlyContinue
         $p = Start-Process -FilePath $env:EMB -ArgumentList $env:ARGS.Split(" ") -NoNewWindow -PassThru -RedirectStandardOutput "$env:DIR\o.txt" -RedirectStandardInput "$env:DIR\in.txt"
-        $null = $p.Handle; $p.WaitForExit(); "{0:N1}" -f ($p.PeakWorkingSet64/1MB)' 2>/dev/null | tr -d '\r') ;;
+        $null = $p.Handle; $max = 0; while (-not $p.HasExited) { try { $p.Refresh(); if ($p.PeakWorkingSet64 -gt $max) { $max = $p.PeakWorkingSet64 } } catch { } }; "{0:N1}" -f ($max/1MB)' 2>/dev/null | tr -d '\r') ;;
   esac
   e=$(now_ms)
   printf '| %-30s | %6d ms | %8s MB |\n' "$label" $((e-s)) "$rss"

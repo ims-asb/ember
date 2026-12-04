@@ -13,6 +13,9 @@ on:
       - "Cargo.*"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   installers:
     strategy:
@@ -26,9 +29,8 @@ jobs:
     env:
       EMBER_DOWNLOAD_BASE: http://127.0.0.1:8099
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: cargo build --release --locked -p ember -p ember-server
         shell: bash
 
@@ -72,23 +74,6 @@ jobs:
         run: |
           export HOME="$(cat "$RUNNER_TEMP/home.txt")"
           scripts/ci/e2e.sh "$HOME/.local/bin/ember" target/release/ember-server
-
-      - name: Size and speed
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = Windows ]; then bin="$LOCALAPPDATA/Ember/bin/ember.exe"; else bin="$(cat "$RUNNER_TEMP/home.txt")/.local/bin/ember"; fi
-          [ -f "$bin" ] || bin="target/release/ember"
-          scripts/ci/measure.sh "$bin" 1000 | tee "$RUNNER_TEMP/measure.txt"
-          { echo "### ${{ runner.os }}"; echo '```'; cat "$RUNNER_TEMP/measure.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Uninstall with uninstall.sh
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          export HOME="$(cat "$RUNNER_TEMP/home.txt")"
-          sh scripts/uninstall.sh --purge
-          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: ember still there"; exit 1; }
-          [ ! -e "$HOME/.ember" ] || { echo "FAIL: log still there"; exit 1; }
 
       # ---------- Windows ----------
       - name: Install with install.ps1 (Windows PowerShell 5.1)
@@ -137,6 +122,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: scripts/ci/e2e.sh "$LOCALAPPDATA/Ember/bin/ember.exe" target/release/ember-server.exe
+
+      - name: Size and speed
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = Windows ]; then bin="$LOCALAPPDATA/Ember/bin/ember.exe"; else bin="$(cat "$RUNNER_TEMP/home.txt")/.local/bin/ember"; fi
+          [ -f "$bin" ] || bin="target/release/ember"
+          scripts/ci/measure.sh "$bin" 1000 | tee "$RUNNER_TEMP/measure.txt"
+          { echo "### ${{ runner.os }}"; echo '```'; cat "$RUNNER_TEMP/measure.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Uninstall with uninstall.sh
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export HOME="$(cat "$RUNNER_TEMP/home.txt")"
+          sh scripts/uninstall.sh --purge
+          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: ember still there"; exit 1; }
+          [ ! -e "$HOME/.ember" ] || { echo "FAIL: log still there"; exit 1; }
 
       - name: Uninstall with uninstall.ps1
         if: runner.os == 'Windows'

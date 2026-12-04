@@ -76,7 +76,7 @@ echo "== running the hook command exactly as each tool would"
 cc="$(jq -r '.hooks.UserPromptSubmit[].hooks[].command | select(contains("ember"))' "$homeish/.claude/settings.json" | head -1)"
 before="$(em export | jq '.ledger_entries')"
 body='{"hook_event_name":"UserPromptSubmit","cwd":"/tmp/x/my-game","prompt":"make the jump less floaty please"}'
-if [ $win = 1 ]; then echo "$body" | wenv cmd //c "$cc" >/dev/null 2>&1; else echo "$body" | wenv sh -c "$cc" >/dev/null 2>&1; fi
+if [ $win = 1 ]; then echo "$body" | wenv bash -c "$cc" >/dev/null 2>&1; else echo "$body" | wenv sh -c "$cc" >/dev/null 2>&1; fi
 after="$(em export | jq '.ledger_entries')"
 [ "$after" -gt "$before" ] && ok "claude-code: the written hook command works ($before -> $after)" || bad "claude-code: hook command did not log ($cc)"
 for pair in 'cursor|{"hook_event_name":"beforeSubmitPrompt","workspace_roots":["/a/site"],"prompt":"center the header"}' \
