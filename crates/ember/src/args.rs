@@ -1,0 +1,295 @@
+//! Checking a command line before anything runs: unknown flags and stray
+//! arguments are an error (exit 2) instead of being silently ignored, so a
+//! typo like `--projct` can't quietly do the wrong thing.
+//!
+//! Each command lists what it accepts below. The commands still read their
+//! own values; this only decides whether the line is allowed.
+
+struct Command {
+    name: &'static str,
+    /// Names of the positional arguments, in order (optional ones included).
+    positional: &'static [&'static str],
+    /// Flags that take a value: (flag, what the value is).
+    valued: &'static [(&'static str, &'static str)],
+    /// Flags without a value.
+    switches: &'static [&'static str],
+}
+
+const COMMANDS: &[Command] = &[
+    Command {
+        name: "hook",
+        positional: &["<tool>"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "event",
+        positional: &["<kind>"],
+        valued: &[("--project", "NAME"), ("--tool", "NAME")],
+        switches: &[],
+    },
+    Command {
+        name: "report",
+        positional: &[],
+        valued: &[("--days", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "verify",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "journal",
+        positional: &[],
+        valued: &[("--project", "NAME"), ("--hours", "N")],
+        switches: &["--print"],
+    },
+    Command {
+        name: "export",
+        positional: &[],
+        valued: &[("--days", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "login",
+        positional: &[],
+        valued: &[("--server", "URL"), ("--token", "TOKEN")],
+        switches: &[],
+    },
+    Command {
+        name: "sync",
+        positional: &[],
+        valued: &[("--days", "N")],
+        switches: &["--quiet"],
+    },
+    Command {
+        name: "link",
+        positional: &["[GITHUB_URL]"],
+        valued: &[("--project", "NAME")],
+        switches: &[],
+    },
+    Command {
+        name: "setup",
+        positional: &["<tool>"],
+        valued: &[],
+        switches: &["--write"],
+    },
+    Command {
+        name: "import",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "private",
+        positional: &["<on|off>"],
+        valued: &[("--project", "NAME")],
+        switches: &[],
+    },
+    Command {
+        name: "receipt",
+        positional: &[],
+        valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
+        switches: &["--submit", "--yes"],
+    },
+    Command {
+        name: "token",
+        positional: &["<rotate>"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "logout",
+        positional: &[],
+        valued: &[],
+        switches: &["--revoke", "--yes"],
+    },
+    Command {
+        name: "doctor",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "update",
+        positional: &[],
+        valued: &[],
+        switches: &["--check"],
+    },
+];
+
+impl Command {
+    fn usage(&self) -> String {
+        let mut parts = vec![format!("ember {}", self.name)];
+        parts.extend(self.positional.iter().map(|p| p.to_string()));
+        parts.extend(self.valued.iter().map(|(f, v)| format!("[{f} {v}]")));
+        parts.extend(self.switches.iter().map(|s| format!("[{s}]")));
+        parts.join(" ")
+    }
+
+    fn valid_flags(&self) -> String {
+        let mut flags: Vec<String> = self.valued.iter().map(|(f, _)| f.to_string()).collect();
+        flags.extend(self.switches.iter().map(|s| s.to_string()));
+        if flags.is_empty() {
+            "none".into()
+        } else {
+            flags.join(", ")
+        }
+    }
+}
+
+/// Check `args` (the command word first, then everything after it). Unknown
+/// commands pass: the caller prints the general usage for those.
+pub fn check(args: &[&str]) -> Result<(), String> {
+    let Some((name, rest)) = args.split_first() else {
+        return Ok(());
+    };
+    let Some(cmd) = COMMANDS.iter().find(|c| c.name == *name) else {
+        return Ok(());
+    };
+    let mut positional = 0;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i];
+        i += 1;
+        if arg.len() > 1 && arg.starts_with('-') {
+            if cmd.valued.iter().any(|(f, _)| *f == arg) {
+                if i >= rest.len() {
+                    return Err(format!("{arg} needs a value\nusage: {}", cmd.usage()));
+                }
+                i += 1; // the value, whatever it looks like
+            } else if !cmd.switches.contains(&arg) {
+                return Err(format!(
+                    "unknown flag `{arg}` for `ember {}`\nvalid flags: {}\nusage: {}",
+                    cmd.name,
+                    cmd.valid_flags(),
+                    cmd.usage()
+                ));
+            }
+        } else {
+            positional += 1;
+            if positional > cmd.positional.len() {
+                return Err(format!(
+                    "unexpected argument `{arg}` for `ember {}`\nusage: {}",
+                    cmd.name,
+                    cmd.usage()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_rejects_an_unknown_flag() {
+        for cmd in COMMANDS {
+            // Fill the required positionals so only the flag is wrong.
+            let mut args = vec![cmd.name];
+            args.extend(cmd.positional.iter().map(|_| "x"));
+            args.push("--definitely-not-a-flag");
+            let err = check(&args).unwrap_err();
+            assert!(
+                err.contains("unknown flag `--definitely-not-a-flag`"),
+                "{}: {err}",
+                cmd.name
+            );
+            assert!(err.contains("valid flags:"), "{}: {err}", cmd.name);
+            assert!(err.contains(&format!("usage: ember {}", cmd.name)));
+        }
+    }
+
+    #[test]
+    fn every_command_rejects_a_stray_argument() {
+        for cmd in COMMANDS {
+            let mut args = vec![cmd.name];
+            args.extend(cmd.positional.iter().map(|_| "x"));
+            args.push("stray");
+            let err = check(&args).unwrap_err();
+            assert!(
+                err.contains("unexpected argument `stray`"),
+                "{}: {err}",
+                cmd.name
+            );
+        }
+    }
+
+    #[test]
+    fn typos_and_missing_values_are_caught() {
+        let err = check(&["receipt", "--projct", "game"]).unwrap_err();
+        assert!(
+            err.contains("--projct") && err.contains("--project"),
+            "{err}"
+        );
+        let err = check(&["receipt", "--project"]).unwrap_err();
+        assert!(err.contains("needs a value"), "{err}");
+        assert!(
+            check(&["receipt", "-p", "game"]).is_err(),
+            "short flags aren't accepted"
+        );
+    }
+
+    #[test]
+    fn every_documented_command_line_is_accepted() {
+        let ok: &[&[&str]] = &[
+            // README, docs, installers and the hooks Ember writes.
+            &["setup", "claude-code", "--write"],
+            &["setup", "cursor"],
+            &["setup", "git", "--write"],
+            &["report", "--days", "7"],
+            &["report"],
+            &["hook", "claude-code"],
+            &["event", "commit", "--tool", "git"],
+            &[
+                "event",
+                "human_edit",
+                "--project",
+                "my-game",
+                "--tool",
+                "vscode",
+            ],
+            &[
+                "event",
+                "test_run",
+                "--project",
+                "my-game",
+                "--tool",
+                "vscode",
+            ],
+            &["login", "--server", "https://x", "--token", "t"],
+            &["login", "--server", "https://x"],
+            &["sync", "--days", "2", "--quiet"],
+            &["sync"],
+            &["export", "--days", "1"],
+            &["verify"],
+            &["import"],
+            &["journal", "--project", "p", "--hours", "3", "--print"],
+            &["link", "https://github.com/a/b", "--project", "p"],
+            &["link"],
+            &["private", "on", "--project", "p"],
+            &["receipt"],
+            &["receipt", "--out", "r.json"],
+            &[
+                "receipt",
+                "--project",
+                "p",
+                "--hours",
+                "8",
+                "--submit",
+                "--yes",
+            ],
+            // A value may look like a flag.
+            &["event", "commit", "--project", "--weird-name"],
+            // Not ours to judge here.
+            &["frobnicate", "--x"],
+        ];
+        for line in ok {
+            assert_eq!(check(line), Ok(()), "{line:?}");
+        }
+    }
+}

@@ -32,6 +32,7 @@
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
 
+mod args;
 mod codex;
 mod commits;
 mod doctor;
@@ -73,6 +74,10 @@ fn main() -> ExitCode {
     update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(msg) = args::check(&args) {
+        eprintln!("ember: {msg}");
+        return ExitCode::from(2);
+    }
     match args.as_slice() {
         ["hook", tool] => {
             // A hook must never break the AI tool, so errors are reported but never fatal.
