@@ -546,9 +546,9 @@ fn rt18_a_sealed_reworded_prompt_loop_is_held_for_a_reviewer() {
     while at < from + secs {
         let (v, w) = (verbs[(k * 5 % 6) as usize], tails[(k * 7 % 6) as usize]);
         let text = match k % 3 {
-            0 => format!("{v} the failing parser tests {w}"),
-            1 => format!("{w} {v} failing tests in the parser"),
-            _ => format!("the parser tests are failing so {v} them {w}"),
+            0 => format!("{v} the failing unicode escape parser tests {w}"),
+            1 => format!("{w} {v} failing unicode escape tests in the parser"),
+            _ => format!("the unicode escape parser tests are failing so {v} them {w}"),
         };
         let mut e = ev(at, "p");
         if k % 3 == 2 {
