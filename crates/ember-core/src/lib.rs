@@ -3,11 +3,14 @@
 //! This crate has no I/O so the same rules can run in the local agent and,
 //! later, on the server to re-check submitted hours.
 
+pub mod analyze;
+pub mod audit;
 pub mod credit;
 pub mod day;
 pub mod event;
 pub mod ledger;
 pub mod receipt;
+pub mod report;
 
 pub use credit::{credit, ProjectTotals, Rules};
 pub use day::{credit_by_day, parse_rfc3339, utc_date};

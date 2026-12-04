@@ -49,6 +49,7 @@ async fn main() {
         }
         _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
     }
+    state = state.with_reviewer_token(env("EMBER_REVIEWER_TOKEN"));
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

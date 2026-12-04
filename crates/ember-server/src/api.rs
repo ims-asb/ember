@@ -17,6 +17,8 @@ use serde_json::json;
 use crate::auth;
 use crate::db::{self, DayRow};
 use crate::limit::{self, Rate};
+use ember_core::analyze::{analyze, Analysis, Context as AnalyzeContext, Prior};
+use ember_core::audit::Action as AuditAction;
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt};
 
@@ -32,6 +34,8 @@ pub struct AppState {
     limiter: Arc<limit::Limiter>,
     /// Behind Fly's proxy, the client's address is in `Fly-Client-IP`.
     trust_fly_ip: bool,
+    /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
+    reviewer_token: Option<String>,
 }
 
 impl AppState {
@@ -44,7 +48,13 @@ impl AppState {
             public_url: String::new(),
             limiter: Arc::default(),
             trust_fly_ip: false,
+            reviewer_token: None,
         }
+    }
+
+    pub fn with_reviewer_token(mut self, token: Option<String>) -> Self {
+        self.reviewer_token = token;
+        self
     }
 
     pub fn behind_fly(mut self, yes: bool) -> Self {
@@ -73,6 +83,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/submissions/{id}", get(submission_json))
         .route("/s/{id}", get(submission_html))
+        .route("/s/{id}/report", get(submission_report))
+        .route("/api/submissions/{id}/analysis", get(submission_analysis))
+        .route("/api/audit", get(audit_json))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -581,14 +594,41 @@ async fn submit(
     let mut review = tokio::task::spawn_blocking(move || receipt::review(&rr))
         .await
         .map_err(internal)?;
+    let (anchored, prior_rows) = {
+        let conn = s.conn.lock().map_err(internal)?;
+        let heads = db::sync_heads(&conn, user).map_err(internal)?;
+        let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
+        review.flags.append(&mut flags);
+        let prior_rows = db::recent_receipts(&conn, PRIOR_LIMIT).map_err(internal)?;
+        (anchored, prior_rows)
+    };
+    // Blue-team analysis: scores each hour and compares against earlier
+    // submissions. Hints for a reviewer; it never changes credit.
+    let rr = Arc::clone(&r);
+    let at = now();
+    let analysis = tokio::task::spawn_blocking(move || {
+        let prior = prior_rows
+            .iter()
+            .filter_map(|(id, uid, text)| {
+                let p: Receipt = serde_json::from_str(text).ok()?;
+                Some(Prior::from_receipt(id, *uid == user, &p))
+            })
+            .collect();
+        analyze(
+            &rr,
+            &AnalyzeContext {
+                now: Some(at),
+                prior,
+            },
+        )
+    })
+    .await
+    .map_err(internal)?;
     let conn = s.conn.lock().map_err(internal)?;
-    let heads = db::sync_heads(&conn, user).map_err(internal)?;
-    let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
-    review.flags.append(&mut flags);
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(internal)?;
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let review_json = json!({ "review": review, "anchored_heads": anchored });
+    let review_json = json!({ "review": review, "anchored_heads": anchored, "analysis": analysis });
     let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
     // Only a receipt whose chain holds and that nothing flagged counts as
@@ -610,17 +650,109 @@ async fn submit(
         verified_secs: verified,
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
+    let mut codes: Vec<&str> = analysis
+        .receipt_findings
+        .iter()
+        .chain(analysis.hours.iter().flat_map(|h| h.findings.iter()))
+        .map(|f| f.code.as_str())
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    let _ = db::audit_append(&conn, now(), "system", AuditAction::Received, &id, "");
+    let _ = db::audit_append(
+        &conn,
+        now(),
+        "system",
+        AuditAction::Analyzed,
+        &id,
+        &format!(
+            "verdict={:?} score={} claimed={} verified={} codes={}",
+            analysis.verdict,
+            analysis.score,
+            r.claimed_secs,
+            verified,
+            codes.join(",")
+        ),
+    );
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id": id,
             "url": format!("/s/{id}"),
+            "report_url": format!("/s/{id}/report"),
             "username": username,
             "review": review,
+            "analysis": analysis,
             "anchored_heads": anchored,
         })),
     )
         .into_response())
+}
+
+/// How many earlier submissions a new one is compared with for copies.
+const PRIOR_LIMIT: i64 = 200;
+
+fn stored_analysis(sub: &db::Submission) -> Result<Option<Analysis>, (StatusCode, String)> {
+    let v: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    Ok(serde_json::from_value(v["analysis"].clone()).ok())
+}
+
+async fn submission_analysis(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let sub = load_submission(&s, &id)?;
+    match stored_analysis(&sub)? {
+        Some(a) => Ok(Json(a).into_response()),
+        None => Err(err(
+            StatusCode::NOT_FOUND,
+            "this submission was made before analysis existed",
+        )),
+    }
+}
+
+async fn submission_report(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let sub = load_submission(&s, &id)?;
+    let Some(analysis) = stored_analysis(&sub)? else {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "this submission was made before analysis existed",
+        ));
+    };
+    let stored: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let review: receipt::Review =
+        serde_json::from_value(stored["review"].clone()).map_err(internal)?;
+    let r: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    let body = ember_core::report::render_html(&r, &review, &analysis);
+    let page = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Ember review report</title>\
+         <style>:root{{color-scheme:light dark}}body{{font:16px system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 16px}}</style>\
+         <p><a href='/s/{id}'>Back to the receipt</a></p>{body}"
+    );
+    Ok(Html(page).into_response())
+}
+
+/// Reviewer-only: the whole audit log and whether its chain still holds.
+async fn audit_json(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    use sha2::{Digest, Sha256};
+    let want = s.reviewer_token.as_deref().ok_or(err(
+        StatusCode::NOT_FOUND,
+        "the audit log is not enabled on this server",
+    ))?;
+    let got = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    // Compare digests so the check doesn't leak how much of the token matched.
+    if Sha256::digest(want.as_bytes()) != Sha256::digest(got.as_bytes()) {
+        return Err(err(StatusCode::UNAUTHORIZED, "wrong token"));
+    }
+    let conn = s.conn.lock().map_err(internal)?;
+    let entries = db::audit_all(&conn, None).map_err(internal)?;
+    let intact = ember_core::audit::verify(&entries);
+    Ok(Json(json!({
+        "chain_ok": intact.is_ok(),
+        "first_bad_entry": intact.err(),
+        "head": entries.last().map(|e| e.hash.clone()),
+        "entries": entries,
+    }))
+    .into_response())
 }
 
 fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode, String)> {
@@ -1076,6 +1208,88 @@ mod tests {
         }
         let r = receipt::build(&ledger, "game", 1_000, 1_400, vec![]);
         (serde_json::to_value(&r).unwrap(), ledger)
+    }
+
+    #[tokio::test]
+    async fn analysis_report_copy_detection_and_audit_log() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true)
+            .with_reviewer_token(Some("rev-secret".into()));
+        let app = router(state);
+        let alice = signup_token(&app, "alice").await;
+        let bob = signup_token(&app, "bob").await;
+        let (r, _) = receipt_json();
+
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&alice), r.clone()).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let first: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(first["analysis"]["score"].is_number());
+        let id1 = first["id"].as_str().unwrap().to_string();
+
+        // Bob submits Alice's receipt as his own: copied entries, high score.
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&bob), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let second: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id2 = second["id"].as_str().unwrap().to_string();
+        assert_eq!(second["analysis"]["verdict"], "suspicious", "{second}");
+        assert!(second["analysis"]["receipt_findings"]
+            .to_string()
+            .contains("copied_entries"));
+
+        // The report is readable, explains the copy, and hides other projects.
+        let (code, html) = call(&app, "GET", &format!("/s/{id2}/report"), None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(html.contains("different account"), "{html}");
+        assert!(html.contains(&id1));
+        assert!(!html.contains("secret"));
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id2}/analysis"),
+            None,
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, _) = call(&app, "GET", "/s/nope/report", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+
+        // The audit log needs the reviewer token and has a working chain.
+        let (code, _) = call(&app, "GET", "/api/audit", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/audit", Some(&alice), json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, body) = call(&app, "GET", "/api/audit", Some("rev-secret"), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let log: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(log["chain_ok"], true);
+        assert_eq!(log["entries"].as_array().unwrap().len(), 4);
+        assert!(log["entries"].to_string().contains("copied_entries"));
+        assert!(!log["entries"].to_string().contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn audit_log_is_off_without_a_reviewer_token() {
+        let app = app();
+        let (code, _) = call(&app, "GET", "/api/audit", Some("anything"), json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn tampering_with_the_stored_audit_log_is_detected() {
+        let conn = db::open(":memory:").unwrap();
+        for i in 0..3 {
+            db::audit_append(&conn, i, "system", AuditAction::Received, "s1", "").unwrap();
+        }
+        assert_eq!(
+            ember_core::audit::verify(&db::audit_all(&conn, None).unwrap()),
+            Ok(())
+        );
+        conn.execute("UPDATE audit_log SET detail = 'edited' WHERE seq = 1", [])
+            .unwrap();
+        assert_eq!(
+            ember_core::audit::verify(&db::audit_all(&conn, None).unwrap()),
+            Err(1)
+        );
     }
 
     #[tokio::test]
