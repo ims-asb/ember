@@ -44,6 +44,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         -- Which account presented which log hashes (a synced head, or the entries
+         -- of a submitted receipt; `source` is the submission id, or '' for a
+         -- sync). The same hash under two accounts means a copied log.
+         CREATE TABLE IF NOT EXISTS chain_claims (
+             hash     TEXT NOT NULL,
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             source   TEXT NOT NULL,
+             PRIMARY KEY (hash, user_id, source)
+         );
          CREATE TABLE IF NOT EXISTS private_projects (
              user_id INTEGER NOT NULL REFERENCES users(id),
              project TEXT NOT NULL,
@@ -1061,4 +1070,66 @@ mod prune_tests {
             .unwrap();
         assert_eq!(kept, 600, "rolled-up editor time stays");
     }
+}
+
+/// Note that `user` presented these log hashes.
+pub fn record_claims(
+    conn: &Connection,
+    user: i64,
+    source: &str,
+    hashes: &[String],
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
+    )?;
+    for h in hashes {
+        stmt.execute(params![h, user, source])?;
+    }
+    Ok(())
+}
+
+/// Other accounts that presented any of these hashes: (account, source),
+/// where source is a submission id or '' for a synced head.
+pub fn claim_conflicts(
+    conn: &Connection,
+    user: i64,
+    hashes: &[String],
+) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT user_id, source FROM chain_claims WHERE hash = ?1 AND user_id != ?2",
+    )?;
+    let mut found = std::collections::BTreeSet::new();
+    for h in hashes {
+        let rows = stmt.query_map(params![h, user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for row in rows {
+            found.insert(row?);
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Add a flag to an earlier submission's review and take its hours out of
+/// verified time.
+pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Result<()> {
+    let Some(text): Option<String> = conn
+        .query_row(
+            "SELECT review FROM submissions WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut review: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(flags) = review["review"]["flags"].as_array_mut() {
+        if !flags.iter().any(|f| f == flag) {
+            flags.push(flag.into());
+        }
+    }
+    conn.execute(
+        "UPDATE submissions SET review = ?1, verified_secs = 0 WHERE id = ?2",
+        params![review.to_string(), id],
+    )?;
+    Ok(())
 }

@@ -240,7 +240,23 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     )
 }
 
+// Tests run on a frozen clock (13:30 UTC today), so none of them depends on
+// how far into the day they happen to run. At that time it is also at least
+// an hour into the day anywhere from UTC-12 to UTC+14.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLOCK: std::cell::Cell<i64> = std::cell::Cell::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64 / 86_400 * 86_400 + 13 * 3_600 + 1_800)
+            .unwrap_or(0),
+    );
+}
+
 pub(crate) fn now() -> i64 {
+    #[cfg(test)]
+    return CLOCK.with(|c| c.get());
+    #[cfg(not(test))]
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -423,9 +439,48 @@ fn valid_date(d: &str) -> bool {
 /// The most project-days one sync may carry (a year or so of one project).
 const MAX_DAY_ROWS: usize = 400;
 
-/// Reject numbers that can't be real. This is a sanity check, not the trust
-/// model: submitted hours get their own audit.
-fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
+/// How much time a day row can honestly hold. The client's numbers are not
+/// believed: a date can't hold more seconds than have passed since that local
+/// midnight, so today is capped at the time so far and tomorrow holds nothing.
+/// Time from before the account existed (less one day, the same slack sync
+/// allows) isn't counted either, so a new account can't claim more than the
+/// day that has gone by since it was made.
+struct DayLimits {
+    offset_minutes: i32,
+    created: i64,
+    now: i64,
+}
+
+impl DayLimits {
+    /// The first date the server takes: nothing from before the account
+    /// existed (one day of slack) or from over a month back.
+    fn earliest_date(&self) -> String {
+        ember_core::utc_date(self.created.max(self.now - 31 * 86_400) - 86_400)
+    }
+
+    /// The latest date a row may have: the user's today, with `SLACK` for
+    /// clocks that run a little ahead.
+    fn latest_date(&self) -> String {
+        local_date(self.now + SLACK, self.offset_minutes)
+    }
+
+    /// Seconds of local date `date` that fall between the earliest moment the
+    /// server takes time from and now.
+    fn allowed(&self, date: &str) -> i64 {
+        let Some(midnight) = ember_core::parse_rfc3339(&format!("{date}T00:00:00Z")) else {
+            return 0;
+        };
+        let start = midnight - i64::from(self.offset_minutes) * 60;
+        let from = start.max(self.created - 86_400);
+        let to = (start + 86_400).min(self.now + SLACK);
+        (to - from).max(0)
+    }
+}
+
+/// Reject numbers that can't be real. Day rows are the client's word, so this
+/// holds each date to the time that could have passed (see `DayLimits`);
+/// submitted hours get their own audit.
+fn check_rows(rows: &[DayRow], limits: &DayLimits) -> Result<(), String> {
     if rows.len() > MAX_DAY_ROWS {
         return Err(format!("too many rows: at most {MAX_DAY_ROWS} per sync"));
     }
@@ -434,8 +489,15 @@ fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
         if !valid_date(&r.date) {
             return Err(format!("bad date `{}`", r.date));
         }
-        if r.date.as_str() > today {
+        if r.date > limits.latest_date() {
             return Err(format!("date {} is in the future", r.date));
+        }
+        let earliest = limits.earliest_date();
+        if r.date < earliest {
+            return Err(format!(
+                "{} is too far back: this server takes days from {earliest} on",
+                r.date
+            ));
         }
         if r.project.is_empty() || r.project.len() > 100 {
             return Err("project names must be 1-100 bytes".into());
@@ -458,8 +520,11 @@ fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
         }
         let day = per_date.entry(r.date.as_str()).or_default();
         *day += r.credited_secs;
-        if *day > 86_400 || r.agent_alone_secs > 86_400 {
-            return Err(format!("more than 24 hours on {}", r.date));
+        if *day > limits.allowed(&r.date) || r.agent_alone_secs > 86_400 {
+            return Err(format!(
+                "more time than has passed on {}: a day can't hold more than the time since its midnight",
+                r.date
+            ));
         }
     }
     Ok(())
@@ -517,22 +582,19 @@ async fn sync(
         }),
         None => None,
     };
-    // One day of slack for time zones.
-    let today = ember_core::utc_date(now() + 86_400);
-    check_rows(&body.days, &today).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
-    // Days from before the account existed (or over a month back) can't be
-    // added: the server only vouches for time it could have seen arrive.
     let created = db::user_created_at(&conn, user).map_err(internal)?;
-    let earliest = ember_core::utc_date(created.max(now() - 31 * 86_400) - 86_400);
-    if let Some(r) = body.days.iter().find(|r| r.date < earliest) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "{} is too far back: this server takes days from {earliest} on",
-                r.date
-            ),
-        ));
-    }
+    // Days are the user's own, cut at the offset this sync reports (or the one
+    // on file).
+    let offset_minutes = match &zone {
+        Some(z) => z.offset_minutes,
+        None => db::user_offset(&conn, user).map_err(internal)?,
+    };
+    let limits = DayLimits {
+        offset_minutes,
+        created,
+        now: now(),
+    };
+    check_rows(&body.days, &limits).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     // The 24-hour cap holds across syncs too: rows replace the same project
     // and day, so add what's already stored for the day's other projects.
     let mut per_date: HashMap<&str, (i64, Vec<&str>)> = HashMap::new();
@@ -550,15 +612,19 @@ async fn sync(
         } else {
             db::credited_on(&conn, user, date, &projects).map_err(internal)?
         };
-        if secs + others > 86_400 {
+        if secs + others > limits.allowed(date) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                format!("more than 24 hours on {date}"),
+                format!("more time than has passed on {date}"),
             ));
         }
     }
 
     let at = now();
+    // This log state now belongs to this account. A receipt from another
+    // account that carries the same hash is a copy (see `submit`).
+    db::record_claims(&conn, user, "", std::slice::from_ref(&body.ledger_head))
+        .map_err(internal)?;
     db::save_sync(
         &mut conn,
         user,
@@ -1210,6 +1276,8 @@ async fn link_repo(
 
 // Five minutes of slack for ordinary clock drift.
 const SLACK: i64 = 300;
+/// Put on both submissions when two accounts present the same log.
+const COPIED_CHAIN_FLAG: &str = "Another account presented the same log (it shares entries with this one): this looks copied. Both are held out of verified time until a person has looked.";
 /// An entry only counts as witnessed if the server first saw it within this
 /// long after its timestamp.
 const WITNESS_WINDOW: i64 = 6 * 3_600;
@@ -1509,6 +1577,16 @@ async fn submit(
         let (user, username) = db::user_for_token(&conn, token)
             .map_err(internal)?
             .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+        // Same rule as sync: the server only vouches for time it could have
+        // seen arrive, so a window can't start before the account existed
+        // (less one day of slack).
+        let created = db::user_created_at(&conn, user).map_err(internal)?;
+        if r.from < created - 86_400 {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "the receipt's window starts before this account existed: make a receipt for a later window",
+            ));
+        }
         let heads = db::sync_heads(&conn, user).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -1519,20 +1597,33 @@ async fn submit(
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
-    let (rr, key) = (Arc::clone(&r), Arc::clone(&s.seal_key));
-    let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(&rr, user, &key, &heads, &earlier, now())
-    })
-    .await
-    .map_err(internal)?;
+    let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
+    let checked =
+        tokio::task::spawn_blocking(move || check_receipt(&rr, user, &key, &heads, &earlier, at))
+            .await
+            .map_err(internal)?;
     let Checked {
-        review,
+        mut review,
         anchored,
         sealed,
         witnessed_secs,
-        verified_secs,
+        mut verified_secs,
     } = checked;
     let id = random_hex(16)?;
+    // One chain, one account. If another account already presented any entry
+    // of this chain (in a receipt or as a synced head), this is a copy: flag
+    // both sides and count neither until a person looks.
+    let hashes: Vec<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
+    let conn = db::lock(&s.conn);
+    let clashes = db::claim_conflicts(&conn, user, &hashes).map_err(internal)?;
+    if !clashes.is_empty() {
+        review.flags.push(COPIED_CHAIN_FLAG.into());
+        verified_secs = 0;
+        for (_, submission) in clashes.iter().filter(|(_, sub)| !sub.is_empty()) {
+            db::flag_submission(&conn, submission, COPIED_CHAIN_FLAG).map_err(internal)?;
+        }
+    }
+    db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
     let review_json = json!({
         "review": review,
         "anchored_heads": anchored,
@@ -1554,7 +1645,6 @@ async fn submit(
         first_ts: span.map_or(0, |s| s.0),
         last_ts: span.map_or(0, |s| s.1),
     };
-    let conn = db::lock(&s.conn);
     db::save_submission(&conn, &new, now()).map_err(internal)?;
     Ok((
         StatusCode::CREATED,
@@ -2881,17 +2971,17 @@ mod tests {
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("a", 50_000)])),
+            sync(json!([day("a", 30_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::OK);
-        // A second sync for another project can't push the day past 24 h...
+        // A second sync for another project can't push the day past the time that has passed today...
         let (code, body) = call(
             &app,
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("b", 50_000)])),
+            sync(json!([day("b", 30_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
@@ -2901,7 +2991,7 @@ mod tests {
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("a", 60_000)])),
+            sync(json!([day("a", 45_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::OK);
@@ -3582,6 +3672,143 @@ mod tests {
         assert_eq!(profile(&app, "luke").await["total_credited_secs"], 900);
     }
 
+    // ---- RT-09: day rows are the client's word ----
+
+    fn limits(offset_minutes: i32, created_ago: i64) -> DayLimits {
+        DayLimits {
+            offset_minutes,
+            created: now() - created_ago,
+            now: now(),
+        }
+    }
+
+    #[test]
+    fn a_date_holds_only_the_time_that_has_passed() {
+        // The test clock reads 13:30 UTC.
+        let l = limits(0, 0);
+        assert_eq!(l.allowed(&today()), 13 * 3600 + 1800 + SLACK);
+        // Yesterday: only from one day before the account existed (13:30).
+        let yesterday = ember_core::utc_date(now() - 86_400);
+        assert_eq!(l.allowed(&yesterday), 86_400 - (13 * 3600 + 1800));
+        // Older days and tomorrow hold nothing.
+        assert_eq!(l.allowed(&ember_core::utc_date(now() - 2 * 86_400)), 0);
+        assert_eq!(l.allowed(&ember_core::utc_date(now() + 86_400)), 0);
+        // An older account has whole past days.
+        assert_eq!(limits(0, 30 * 86_400).allowed(&yesterday), 86_400);
+        // At +14:00 it is 03:30 the next morning; the date is the UTC tomorrow.
+        let east = limits(840, 0);
+        let tomorrow = ember_core::utc_date(now() + 86_400);
+        assert_eq!(east.latest_date(), tomorrow);
+        assert_eq!(east.allowed(&tomorrow), 3 * 3600 + 1800 + SLACK);
+        // At -12:00 it is 01:30 on the same date, and UTC's tomorrow is refused.
+        let west = limits(-720, 0);
+        assert_eq!(west.latest_date(), today());
+        assert_eq!(west.allowed(&today()), 3600 + 1800 + SLACK);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_account_cannot_store_more_than_a_day_in_one_request() {
+        let app = app();
+        let token = signup_token(&app, "mallory").await;
+        let date = |back: i64| ember_core::utc_date(now() - back * 86_400);
+        let row = |back: i64, secs: i64| {
+            let mut r = day("p", secs);
+            r["date"] = json!(date(back));
+            r
+        };
+        let send = |days: serde_json::Value| json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days});
+        // 24 h on each of three days: refused.
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(2, 86_400), row(1, 86_400), row(0, 86_400)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        // One second more than today holds: refused. Exactly what it holds: fine.
+        let today_max = 13 * 3600 + 1800 + SLACK;
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(0, today_max + 1)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let yesterday_max = 86_400 - (13 * 3600 + 1800);
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(0, today_max), row(1, yesterday_max)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/users/mallory?days=3", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        // Together that is a day and five minutes of slack, never 72 h.
+        assert_eq!(v["total_credited_secs"], today_max + yesterday_max);
+        assert!(today_max + yesterday_max <= 86_400 + SLACK);
+        // A second project can't add to a date that is already full.
+        let mut other = day("q", 60);
+        other["date"] = json!(today());
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([other])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn tomorrow_is_only_allowed_where_it_is_tomorrow() {
+        let app = app();
+        let tomorrow = ember_core::utc_date(now() + 86_400);
+        for (name, minutes, ok) in [
+            ("utc", 0, false),
+            ("baker", -720, false),
+            ("kiri", 840, true),
+        ] {
+            let token = signup_token(&app, name).await;
+            let mut row = day("p", 60);
+            row["date"] = json!(tomorrow);
+            let (code, body) = call(
+                &app,
+                "POST",
+                "/api/sync",
+                Some(&token),
+                json!({"ledger_entries": 1, "ledger_head": HEAD, "utc_offset_minutes": minutes,
+                       "days": [row]}),
+            )
+            .await;
+            let want = if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            assert_eq!(code, want, "{name}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_receipt_window_before_the_account_existed_is_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        r["from"] = json!(now() - 3 * 86_400);
+        r["to"] = json!(now() - 2 * 86_400);
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("before this account existed"), "{body}");
+    }
+
     #[tokio::test]
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
@@ -3955,7 +4182,12 @@ mod tests {
         .await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("too many rows"), "{body}");
-        assert!(check_rows(&[], &today()).is_ok());
+        let limits = DayLimits {
+            offset_minutes: 0,
+            created: now(),
+            now: now(),
+        };
+        assert!(check_rows(&[], &limits).is_ok());
     }
 
     #[test]

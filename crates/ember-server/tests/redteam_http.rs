@@ -1,0 +1,431 @@
+//! RED TEAM: attacks on the running server (real binary, temp database).
+//!
+//! Ported from the red team's proof-of-concept tests (draft PR #34, written
+//! against `deploy` e58d3e1) to the current server: receipt v2, server seals,
+//! the witness rule, and the day-row limits. Every test asserts the defense we
+//! want, so a failing test is an open hole. Tests marked `#[ignore = "open: ..."]`
+//! are holes that are still open; run them with `--ignored` to see them fail.
+//! `control_*` tests guard defenses that already worked.
+//!
+//! Receipts here are fully forged: the attacker builds a valid hash chain
+//! offline. The honest-looking attack path syncs its head to get a real seal.
+
+use ember_core::receipt::{self, Seal};
+use ember_core::{Entry, Event, EventKind};
+use serde_json::{json, Value};
+use std::process::{Child, Command};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct Server {
+    child: Child,
+    base: String,
+    db: std::path::PathBuf,
+    agent: ureq::Agent,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = std::fs::remove_file(&self.db);
+    }
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+fn start() -> Server {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let db = std::env::temp_dir().join(format!("ember-rt-{}-{port}.db", std::process::id()));
+    let child = Command::new(env!("CARGO_BIN_EXE_ember-server"))
+        .env("EMBER_DB", &db)
+        .env("EMBER_ADDR", format!("127.0.0.1:{port}"))
+        .env("EMBER_OPEN_SIGNUP", "1")
+        .env_remove("FLY_APP_NAME")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let s = Server {
+        child,
+        base: format!("http://127.0.0.1:{port}"),
+        db,
+        agent,
+    };
+    for _ in 0..100 {
+        if s.agent.get(&format!("{}/healthz", s.base)).call().is_ok() {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("server did not start");
+}
+impl Server {
+    fn req(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let url = format!("{}{path}", self.base);
+        let mut r = if method == "GET" {
+            self.agent.get(&url).force_send_body()
+        } else {
+            self.agent.post(&url)
+        };
+        if let Some(t) = token {
+            r = r.header("authorization", format!("Bearer {t}"));
+        }
+        let mut res = match body {
+            Some(b) => r.send_json(b).unwrap(),
+            None => r.send_empty().unwrap(),
+        };
+        let code = res.status().as_u16();
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        (
+            code,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+    fn signup(&self, name: &str) -> String {
+        let (c, b) = self.req("POST", "/api/signup", None, Some(json!({"username": name})));
+        assert_eq!(c, 201, "{b}");
+        b["token"].as_str().unwrap().to_string()
+    }
+    fn verified(&self, user: &str) -> i64 {
+        self.req("GET", &format!("/api/users/{user}"), None, None).1["verified_secs"]
+            .as_i64()
+            .unwrap()
+    }
+    /// Sync a log's head and entry count. Returns the status and the seal.
+    fn sync_log(&self, token: &str, ledger: &[Entry]) -> (u16, Option<Seal>) {
+        let (code, body) = self.req(
+            "POST",
+            "/api/sync",
+            Some(token),
+            Some(
+                json!({"ledger_entries": ledger.len(), "ledger_head": ledger.last().unwrap().hash,
+                        "days": []}),
+            ),
+        );
+        (code, serde_json::from_value(body["seal"].clone()).ok())
+    }
+    fn submit(&self, token: &str, r: &receipt::Receipt) -> (u16, Value) {
+        self.req(
+            "POST",
+            "/api/submissions",
+            Some(token),
+            Some(serde_json::to_value(r).unwrap()),
+        )
+    }
+    fn flags_of(&self, id: &str) -> String {
+        self.req("GET", &format!("/api/submissions/{id}"), None, None)
+            .1
+            .to_string()
+    }
+}
+
+fn ev(ts: i64, project: &str) -> Event {
+    Event {
+        ts,
+        project: project.into(),
+        tool: "claude-code".into(),
+        kind: EventKind::HumanEdit,
+    }
+}
+fn chain(events: Vec<Event>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for e in events {
+        let n = Entry::next(out.last(), e);
+        out.push(n);
+    }
+    out
+}
+/// A steady log of edits every 100 s across [from, from+secs].
+fn forged_log(project: &str, from: i64, secs: i64) -> Vec<Entry> {
+    chain(
+        (0..=secs / 100)
+            .map(|i| ev(from + i * 100, project))
+            .collect(),
+    )
+}
+fn commits(from: i64, secs: i64) -> Vec<receipt::Commit> {
+    (0..=secs / 3600)
+        .map(|i| receipt::Commit {
+            hash: format!("{i:040x}"),
+            time: from + i * 3600,
+            subject: "wip".into(),
+        })
+        .collect()
+}
+fn receipt_for(ledger: &[Entry], project: &str, from: i64, secs: i64) -> receipt::Receipt {
+    receipt::build(ledger, project, from, from + secs, commits(from, secs))
+}
+/// Forged receipt with no seal at all.
+fn forged_receipt(project: &str, from: i64, secs: i64) -> receipt::Receipt {
+    receipt_for(&forged_log(project, from, secs), project, from, secs)
+}
+fn day_row(date: &str, secs: i64) -> Value {
+    json!({"date": date, "project": "p", "credited_secs": secs, "inferred_secs": 0,
+           "agent_alone_secs": 0, "prompts": 0, "generic_prompts": 0})
+}
+
+// ---- RT-09: day rows are the client's word ----
+
+/// 24 h for yesterday, today and tomorrow in one request from a new account.
+#[test]
+fn rt09_sync_refuses_72_hours_with_no_evidence() {
+    let s = start();
+    let t = s.signup("mallory");
+    let days: Vec<Value> = (-1..=1)
+        .map(|d| day_row(&ember_core::utc_date(now() - d * 86_400), 86_400))
+        .collect();
+    let (code, body) = s.req(
+        "POST",
+        "/api/sync",
+        Some(&t),
+        Some(json!({"ledger_entries": 1, "ledger_head": "ab".repeat(32), "days": days})),
+    );
+    let total = s.req("GET", "/api/users/mallory", None, None).1["total_credited_secs"]
+        .as_i64()
+        .unwrap_or(0);
+    assert!(
+        code == 400 && total == 0,
+        "server stored {} h (status {code}: {body})",
+        total / 3600
+    );
+}
+
+/// Even a single day can't hold a full 24 h when the account is minutes old:
+/// only the time since the account existed (less one day) can be claimed.
+#[test]
+fn rt09_a_new_account_cannot_claim_a_whole_past_day() {
+    let s = start();
+    let t = s.signup("mallory");
+    let yesterday = ember_core::utc_date(now() - 86_400);
+    let (code, _) = s.req(
+        "POST",
+        "/api/sync",
+        Some(&t),
+        Some(json!({"ledger_entries": 1, "ledger_head": "ab".repeat(32),
+                   "days": [day_row(&yesterday, 86_400)]})),
+    );
+    assert_eq!(code, 400);
+}
+
+/// A date beyond the user's own tomorrow is refused, whatever the offset.
+#[test]
+fn rt09_future_dates_are_refused() {
+    let s = start();
+    let t = s.signup("mallory");
+    for ahead in [2, 3, 30] {
+        let date = ember_core::utc_date(now() + ahead * 86_400);
+        let (code, _) = s.req(
+            "POST",
+            "/api/sync",
+            Some(&t),
+            Some(json!({"ledger_entries": 1, "ledger_head": "ab".repeat(32),
+                       "utc_offset_minutes": 840, "days": [day_row(&date, 60)]})),
+        );
+        assert_eq!(code, 400, "{date}");
+    }
+}
+
+// ---- RT-10: forged chains ----
+
+/// A fully forged 6 h log, never synced: nothing for the server to witness.
+#[test]
+fn rt10_forged_unsynced_receipt_is_not_verified() {
+    let s = start();
+    let t = s.signup("mallory");
+    let (code, body) = s.submit(&t, &forged_receipt("p", now() - 8 * 3600, 6 * 3600));
+    assert_eq!(code, 201);
+    assert!(body
+        .to_string()
+        .contains("Nothing in this receipt was seen"));
+    assert_eq!(s.verified("mallory"), 0);
+}
+
+/// The forger syncs the forged chain's head to get a real seal. Backdating is
+/// then limited to the 6 h witness window: entries older than that, seen
+/// first now, are not counted. (Time inside the window is not stopped: that is
+/// the same as logging fake edits in real time, RT-01.)
+#[test]
+fn rt10_forged_chain_backdated_past_the_witness_window_counts_nothing() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 12 * 3600;
+    let ledger = forged_log("p", from, 4 * 3600); // 12 h to 8 h ago
+    let (code, seal) = s.sync_log(&t, &ledger);
+    assert_eq!(code, 200);
+    let mut r = receipt_for(&ledger, "p", from, 4 * 3600);
+    r.attach_seals(&[seal.unwrap()]);
+    let (code, body) = s.submit(&t, &r);
+    assert_eq!(code, 201);
+    assert!(body.to_string().contains("unwitnessed"), "{body}");
+    assert_eq!(s.verified("mallory"), 0);
+}
+
+// ---- RT-11: before the account existed ----
+
+#[test]
+fn rt11_receipt_window_before_the_account_existed_is_refused() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 60 * 86_400;
+    let ledger = forged_log("p", from, 6 * 3600);
+    let (_, seal) = s.sync_log(&t, &ledger);
+    let mut r = receipt_for(&ledger, "p", from, 6 * 3600);
+    r.attach_seals(&[seal.unwrap()]);
+    let (code, body) = s.submit(&t, &r);
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(s.verified("mallory"), 0);
+}
+
+// ---- RT-12: one chain, one account ----
+
+/// Two accounts sync and submit the very same log. Each has its own seals, so
+/// the seals alone can't tell. The second one to present it is a copy: both
+/// submissions are flagged and neither counts.
+#[test]
+fn rt12_same_log_on_two_accounts_counts_for_neither() {
+    let s = start();
+    let (a, b) = (s.signup("alice"), s.signup("bob"));
+    let from = now() - 3 * 3600;
+    let ledger = forged_log("p", from, 2 * 3600);
+    let present = |token: &str| {
+        let (code, seal) = s.sync_log(token, &ledger);
+        assert_eq!(code, 200);
+        let mut r = receipt_for(&ledger, "p", from, 2 * 3600);
+        r.attach_seals(&[seal.unwrap()]);
+        s.submit(token, &r)
+    };
+    let (code, first) = present(&a);
+    assert_eq!(code, 201);
+    assert!(
+        s.verified("alice") > 0,
+        "the first account is not accused: {first}"
+    );
+    let (code, second) = present(&b);
+    assert_eq!(code, 201);
+    assert_eq!(s.verified("bob"), 0, "{second}");
+    assert_eq!(
+        s.verified("alice"),
+        0,
+        "alice's earlier receipt is flagged too"
+    );
+    assert!(second.to_string().contains("presented the same log"));
+    let first_id = first["id"].as_str().unwrap();
+    assert!(s.flags_of(first_id).contains("presented the same log"));
+}
+
+/// Bob has no sync of his own and tries alice's receipt, seals and all: her
+/// seals are not valid for him, and the chain is hers.
+#[test]
+fn rt12_a_copied_receipt_with_the_owners_seals_counts_for_nobody() {
+    let s = start();
+    let (a, b) = (s.signup("alice"), s.signup("bob"));
+    let from = now() - 3 * 3600;
+    let ledger = forged_log("p", from, 2 * 3600);
+    let (_, seal) = s.sync_log(&a, &ledger);
+    let mut r = receipt_for(&ledger, "p", from, 2 * 3600);
+    r.attach_seals(&[seal.unwrap()]);
+    assert_eq!(s.submit(&a, &r).0, 201);
+    assert!(s.verified("alice") > 0);
+    assert_eq!(s.submit(&b, &r).0, 201);
+    assert_eq!(s.verified("bob"), 0);
+    assert_eq!(s.verified("alice"), 0);
+}
+
+// ---- RT-13: same window, many project names ----
+// Stopped today by the overlap flag: a receipt whose hours overlap an earlier
+// receipt for another project is flagged and not verified. (The wall-clock
+// dedup the red team suggested, RT-07, is still open inside the credit rules.)
+
+#[test]
+fn rt13_same_window_under_five_project_names() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 3 * 3600;
+    for p in ["a", "b", "c", "d", "e"] {
+        let ledger = forged_log(p, from, 2 * 3600);
+        let (_, seal) = s.sync_log(&t, &ledger);
+        let mut r = receipt_for(&ledger, p, from, 2 * 3600);
+        r.attach_seals(&[seal.unwrap()]);
+        s.submit(&t, &r);
+    }
+    let v = s.verified("mallory");
+    assert!(
+        v <= 2 * 3600,
+        "a 2 h window verified as {} h across 5 project names",
+        v / 3600
+    );
+}
+
+// ---- RT-14: entries appended after the last sync ----
+
+/// The real chain is synced and sealed, then extended with 5 h of entries
+/// stamped before that sync. Entries past the sealed point are not covered by
+/// any seal, so they earn nothing until synced, and syncing them now is too
+/// late for entries older than the witness window.
+#[test]
+fn rt14_entries_after_the_last_sync_are_not_verified() {
+    let s = start();
+    let t = s.signup("mallory");
+    let base = now() - 10 * 3600;
+    let first = chain(vec![ev(base, "p"), ev(base + 60, "p")]);
+    let (code, seal) = s.sync_log(&t, &first);
+    assert_eq!(code, 200);
+    let mut events: Vec<Event> = first.iter().map(|e| e.event.clone()).collect();
+    events.extend((2..=180).map(|i| ev(base + i * 100, "p")));
+    let ledger = chain(events);
+    let mut r = receipt_for(&ledger, "p", base, 180 * 100);
+    r.attach_seals(&[seal.unwrap()]);
+    let (code, body) = s.submit(&t, &r);
+    assert_eq!(code, 201);
+    assert!(body.to_string().contains("not been synced"), "{body}");
+    assert!(
+        s.verified("mallory") <= 60,
+        "backdated entries after the last sync were verified"
+    );
+}
+
+// ---- controls ----
+
+#[test]
+fn control_spoofed_forwarded_for_does_not_dodge_signup_limit() {
+    let s = start();
+    let mut limited = false;
+    for i in 0..14 {
+        let (c, _) = s
+            .agent
+            .post(&format!("{}/api/signup", s.base))
+            .header("x-forwarded-for", format!("10.0.0.{i}"))
+            .header("fly-client-ip", format!("10.0.1.{i}"))
+            .send_json(json!({"username": format!("user{i}")}))
+            .map(|r| (r.status().as_u16(), ()))
+            .unwrap();
+        limited |= c == 429;
+    }
+    assert!(
+        limited,
+        "spoofed address headers bypassed the sign-up rate limit"
+    );
+}
+
+#[test]
+fn control_future_dated_receipt_is_refused() {
+    let s = start();
+    let t = s.signup("mallory");
+    let (code, _) = s.submit(&t, &forged_receipt("p", now() + 86_400, 3600));
+    assert_eq!(code, 400);
+    assert_eq!(s.verified("mallory"), 0);
+}
