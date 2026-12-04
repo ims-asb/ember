@@ -353,6 +353,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         )?;
     }
     users_ids_never_reused(&conn)?;
+    crate::blue::init(&conn)?;
     Ok(conn)
 }
 

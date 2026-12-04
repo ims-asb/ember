@@ -55,6 +55,8 @@ pub struct AppState {
     pub(crate) cards: Arc<crate::graphics::Cache>,
     /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
     pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
+    /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
+    pub(crate) reviewer_token: Option<String>,
 }
 
 /// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
@@ -79,7 +81,13 @@ impl AppState {
             max_devices: DEFAULT_MAX_DEVICES,
             cards: Arc::default(),
             totals: Arc::default(),
+            reviewer_token: None,
         }
+    }
+
+    pub fn with_reviewer_token(mut self, token: Option<String>) -> Self {
+        self.reviewer_token = token;
+        self
     }
 
     /// Change the per-account cap on active computers.
@@ -192,6 +200,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
         .merge(crate::trackertracker::routes())
+        .merge(crate::blue::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))
@@ -2205,6 +2214,10 @@ async fn submit(
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
+    // Blue-team analysis: scores each hour and compares against earlier
+    // submissions. Hints for a reviewer; it never changes credit.
+    let prior_rows = crate::blue::recent_receipts(&s)?;
+    let analysis = crate::blue::analyze_blocking(Arc::clone(&r), prior_rows, user, now()).await?;
     let my_heads = heads.clone();
     let seen_verified = earlier_verified.clone();
     let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
@@ -2285,6 +2298,7 @@ async fn submit(
         "sealed": sealed,
         "witnessed_secs": witnessed_secs,
         "card": card,
+        "analysis": analysis,
     });
     let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
@@ -2304,13 +2318,16 @@ async fn submit(
         verified_intervals: Some(&verified_intervals),
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
+    crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, verified_secs);
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id": id,
             "url": format!("/s/{id}"),
+            "report_url": format!("/s/{id}/report"),
             "username": username,
             "review": review,
+            "analysis": analysis,
             "held": held,
             "anchored_heads": anchored,
             "sealed": sealed,
@@ -2320,7 +2337,10 @@ async fn submit(
         .into_response())
 }
 
-fn load_submission(s: &AppState, id: &str) -> Result<db::Submission, (StatusCode, String)> {
+pub(crate) fn load_submission(
+    s: &AppState,
+    id: &str,
+) -> Result<db::Submission, (StatusCode, String)> {
     if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err(StatusCode::NOT_FOUND, "no such submission"));
     }
@@ -7785,5 +7805,95 @@ mod tests {
             "one half hour of clock is verified under both projects: p1 {p1} + p2 {p2}"
         );
         assert_eq!(p1 + p2, total);
+    }
+
+    #[tokio::test]
+    async fn analysis_report_copy_detection_and_audit_log() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true)
+            .with_reviewer_token(Some("rev-secret".into()));
+        let app = router(state);
+        let alice = signup_token(&app, "alice").await;
+        let bob = signup_token(&app, "bob").await;
+        let (r, _) = receipt_json();
+
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&alice), r.clone()).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let first: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(first["analysis"]["score"].is_number());
+        let id1 = first["id"].as_str().unwrap().to_string();
+
+        // Bob submits Alice's receipt as his own: copied entries, high score.
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&bob), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let second: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id2 = second["id"].as_str().unwrap().to_string();
+        assert_eq!(second["analysis"]["verdict"], "suspicious", "{second}");
+        assert!(second["analysis"]["receipt_findings"]
+            .to_string()
+            .contains("copied_entries"));
+
+        // The report is readable, explains the copy, and hides other projects.
+        let (code, html) = call(&app, "GET", &format!("/s/{id2}/report"), None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(html.contains("different account"), "{html}");
+        assert!(html.contains(&id1));
+        assert!(!html.contains("secret"));
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id2}/analysis"),
+            None,
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, _) = call(&app, "GET", "/s/nope/report", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+
+        // The audit log needs the reviewer token and has a working chain.
+        let (code, _) = call(&app, "GET", "/api/audit", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, _) = call(&app, "GET", "/api/audit", Some(&alice), json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, body) = call(&app, "GET", "/api/audit", Some("rev-secret"), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let log: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(log["chain_ok"], true);
+        assert_eq!(log["entries"].as_array().unwrap().len(), 4);
+        assert!(log["entries"].to_string().contains("copied_entries"));
+        assert!(!log["entries"].to_string().contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn audit_log_is_off_without_a_reviewer_token() {
+        let app = app();
+        let (code, _) = call(&app, "GET", "/api/audit", Some("anything"), json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn tampering_with_the_stored_audit_log_is_detected() {
+        let conn = db::open(":memory:").unwrap();
+        for i in 0..3 {
+            crate::blue::audit_append(
+                &conn,
+                i,
+                "system",
+                ember_core::audit::Action::Received,
+                "s1",
+                "",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            ember_core::audit::verify(&crate::blue::audit_all(&conn, None).unwrap()),
+            Ok(())
+        );
+        conn.execute("UPDATE audit_log SET detail = 'edited' WHERE seq = 1", [])
+            .unwrap();
+        assert_eq!(
+            ember_core::audit::verify(&crate::blue::audit_all(&conn, None).unwrap()),
+            Err(1)
+        );
     }
 }
