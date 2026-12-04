@@ -64,3 +64,73 @@ fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String,
         Err(format!("server said {status}: {body}"))
     }
 }
+
+/// Seconds between automatic syncs started by hooks.
+pub const AUTO_SYNC_EVERY: i64 = 300;
+
+/// Whether an automatic sync is due, given the last one's time. Set
+/// `EMBER_AUTO_SYNC=0` to turn automatic syncing off.
+pub fn auto_sync_due(last: Option<i64>, now: i64, setting: Option<&str>) -> bool {
+    if setting == Some("0") {
+        return false;
+    }
+    match last {
+        Some(t) => now - t >= AUTO_SYNC_EVERY || t > now,
+        None => true,
+    }
+}
+
+/// After logging an event, start a background `ember sync` if you're logged in
+/// and the last one was over 5 minutes ago. This keeps your public dashboard
+/// live without slowing the AI tool down: the hook returns right away and the
+/// sync runs on its own. Any failure is silent; the next one tries again.
+pub fn maybe_auto_sync() {
+    if load_config().is_err() {
+        return;
+    }
+    let Ok(dir) = crate::store::data_dir() else {
+        return;
+    };
+    let stamp = dir.join("last_auto_sync");
+    let last = std::fs::read_to_string(&stamp)
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    let now = crate::store::now();
+    let setting = std::env::var("EMBER_AUTO_SYNC").ok();
+    if !auto_sync_due(last, now, setting.as_deref()) {
+        return;
+    }
+    // Claim this slot first so a burst of hooks starts only one sync.
+    if std::fs::write(&stamp, now.to_string()).is_err() {
+        return;
+    }
+    let mut cmd = std::process::Command::new(crate::store::self_path());
+    cmd.args(["sync", "--days", "2", "--quiet"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | DETACHED_PROCESS: no console window flashes up.
+        cmd.creation_flags(0x0800_0000 | 0x0000_0008);
+    }
+    let _ = cmd.spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_sync_is_throttled() {
+        assert!(auto_sync_due(None, 1_000, None));
+        assert!(!auto_sync_due(Some(1_000), 1_100, None));
+        assert!(auto_sync_due(Some(1_000), 1_300, None));
+        assert!(!auto_sync_due(None, 1_000, Some("0")), "can be turned off");
+        assert!(
+            auto_sync_due(Some(5_000), 1_000, None),
+            "a stamp from the future is ignored"
+        );
+    }
+}
