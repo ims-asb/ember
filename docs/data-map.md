@@ -52,7 +52,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `users` | username, token hash, created time, last sync time, Hack Club id |
 | `days` | per project per day totals from sync |
 | `syncs` | time, device, entry count, head hash of each sync |
-| `devices` | per computer: its random id, first and last sync time (owner only) |
+| `devices` | per computer: its random id, first and last sync time, whether it was retired (owner only) |
 | `device_days` | each computer's own day rows (`days` is their sum) |
 | `private_projects` | project names you marked private |
 | `project_repos` | repo URL you linked |

@@ -1983,7 +1983,7 @@ mod prune_tests {
             conn.execute_batch(&format!(
                 "INSERT INTO days VALUES ({id}, 'p', '2026-12-01', 60, 0, 0, 1, 0);
                  INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES ({id}, 200, 5, 'head{id}');
-                 INSERT INTO devices VALUES ({id}, 'dev{id}', 100, 200);
+                 INSERT INTO devices (user_id, device, first_seen, last_seen) VALUES ({id}, 'dev{id}', 100, 200);
                  INSERT INTO device_days VALUES ({id}, 'dev{id}', 'p', '2026-12-01', 60, 0, 0, 1, 0);
                  INSERT INTO private_projects VALUES ({id}, 'secret');
                  INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review)

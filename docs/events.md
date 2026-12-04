@@ -230,6 +230,25 @@ goes with every sync as `device` and in each receipt as `device`.
   list and `device` on each sync).
 - **Format:** 1 to 64 characters of letters, digits, `-` and `_`. Anything else
   is refused with 400.
+- **Device ids are self-asserted.** The server can't check that an id belongs
+  to a real computer: the client picks it, and anyone can send any id. An id
+  separates logs for honest users; it is not proof of a machine, and it is not
+  a security boundary. What stops invented ids from multiplying time is the
+  rest of the checks (the per-date caps, which apply to the sum over devices,
+  and receipts counting the same wall-clock time once), plus the cap below.
+- **Cap:** an account may have 10 active computers (`EMBER_MAX_DEVICES` on the
+  server changes it). A sync from an 11th is refused with 409 and a message
+  that says so and how to free a slot. Computers already on the list keep
+  syncing.
+- **Retiring:** `ember devices remove <id-prefix>` (any 4 or more leading
+  characters of the id, or `default`; `DELETE /api/devices/{prefix}`) takes a
+  computer off the active list and frees its slot. Its day rows, blocks and
+  syncs stay, so time it already counted still counts, and it still shows in
+  the account export. If a retired computer syncs again it is added back, if
+  there is a free slot. To give a computer a new id, retire it and delete
+  `~/.ember/device` on it.
+- **Listing:** `ember devices` shows a short label (the first 8 characters of
+  the id), its entry count and when it last synced, and marks this computer.
 
 ## What the server will not believe
 
