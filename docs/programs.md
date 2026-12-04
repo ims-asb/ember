@@ -1,0 +1,142 @@
+# Running a program on Ember
+
+This page is for the person who organises a program (a YSWS, for example) and
+wants Ember to hold the roster, take reviewer decisions and add up hours.
+Everything here is JSON over HTTP. There is no web page for it yet.
+
+## The idea in one minute
+
+- People in your program use Ember as usual (`ember setup`, `ember login`,
+  `ember link`). Ember counts their hours.
+- You tell Ember who is in which **crew** and **team**, and which project each
+  person's hours count for (their **linked project**). Side projects don't count.
+- Each week, reviewers look at the receipts people submitted and **approve** hours.
+- Hours Ember can't see, like soldering or CAD, are added by a reviewer as
+  **manual (hardware)** hours, with a link as evidence.
+- One call gives you the week's totals per person, crew and team.
+
+Weeks run **Monday 00:00 to Sunday 23:59 UTC**, because Ember stores time per UTC day.
+Tell your members what that is in their own time zone.
+
+## Four kinds of hours, kept apart
+
+| Name in the JSON | What it is |
+|---|---|
+| `credited_secs` | What Ember counted by its rules: human time only, never the AI's time alone. Linked project only. |
+| `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no flags. |
+| `approved_secs` | What a reviewer signed off on. |
+| `manual_secs` | Manual (hardware) hours a reviewer entered. Always labelled "manual (hardware)". |
+
+`approved_total_secs` is `approved_secs + manual_secs`. Manual hours are never added
+to credited or verified time. All numbers are in seconds; divide by 3600 for hours.
+
+## Setting up (you, on the server)
+
+These commands run on the machine that runs `ember-server`.
+
+```
+ember-server programs create afterglow "Afterglow"
+ember-server programs key afterglow          # prints the key once; keep it safe
+ember-server programs cap afterglow 10       # at most 10 h approved per person per week
+ember-server programs cap afterglow none     # no cap (the default)
+ember-server programs list
+```
+
+A program key only works for its own program. Revoke one with
+`ember-server keys revoke <name>` (the name is printed when you make it).
+Older keys made with `ember-server keys create` can still read hours but are not
+tied to a program, so they cannot use anything on this page.
+
+Every call sends the key as `Authorization: Bearer <key>`. Below, `$P` is
+`/api/programs/afterglow`.
+
+## Crews and members
+
+```
+POST   $P/crews                                  {"name": "Night Owls", "team": "Moon"}
+GET    $P/crews
+PUT    $P/crews/<crew id>/members/<username>     {"project": "robot-arm"}
+DELETE $P/crews/<crew id>/members/<username>
+```
+
+- `team` is free text (Sun, Moon, anything up to 30 characters).
+- `PUT` adds the person, or changes their linked project if they are in the crew.
+  Use their Ember username. A person can be in one crew per program.
+- `GET $P/crews` lists every crew with its members, their linked project and a
+  `suspended` flag.
+
+**Privacy:** the roster is visible to the program key only. Public profiles and
+receipt pages do not say who is in a crew.
+
+## Reviewing
+
+```
+GET  $P/submissions?week=2026-12-02&crew=3&status=pending
+POST $P/submissions/<submission id>/review
+```
+
+The list shows submissions (receipts) from roster members for their **linked
+project**, for the week the receipt's window ends in. `week` is any date in the
+week (default: this week). `status` is `pending`, `approved` or `rejected`.
+Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
+seconds, the receipt's flags, and the latest decision.
+
+To decide:
+
+```json
+{"decision": "approve", "approved_secs": 3600, "note": "commits match the devlog",
+ "reviewer": "Mara"}
+```
+
+- `decision` is `approve` or `reject`. `note` and `reviewer` are required.
+- `approved_secs` defaults to the receipt's `verified_secs`. To approve **more**
+  than verified, add `"override_reason": "..."`; without it the call is refused.
+- If the program has a weekly cap, an approval that would take the person over it
+  is refused, and the error says how much is left. Manual hours count toward the cap.
+- Deciding again replaces the earlier decision for totals, but **every decision is
+  kept** in an audit table (who, what, when, the override reason).
+- Suspended accounts can't be approved.
+
+## Hardware hours
+
+```
+POST   $P/manual-hours   {"username": "ada", "week": "2026-12-02", "hours": 2.5,
+                          "evidence_url": "https://lapse.hackclub.com/...",
+                          "note": "soldering, watched the video", "reviewer": "Mara"}
+GET    $P/manual-hours?week=2026-12-02
+DELETE $P/manual-hours/<id>
+```
+
+The link must be `https://`. A note and a reviewer are required. The entry is
+labelled "manual (hardware)" everywhere. `DELETE` takes an entry out of the totals;
+the row stays, marked as voided. The weekly cap applies.
+
+## Totals
+
+```
+GET $P/totals?week=2026-12-02
+```
+
+Returns, for each person, crew and team: `credited_secs`, `verified_secs`,
+`approved_secs`, `manual_secs` and `approved_total_secs`, plus:
+
+- crews: `active_members` and `average_per_member`;
+- teams: `active_crews`, `active_members`, `average_per_crew` and
+  `average_per_member`.
+
+A team's score can use `average_per_crew.approved_total_secs`, so a team with more
+crews doesn't win just by size. A crew with nobody active doesn't count in the
+average. `labels` in the reply names each field in plain words.
+
+## Suspended accounts
+
+If whoever runs the server suspends an account (`ember-server users suspend`),
+Ember leaves that person out of the totals, the review list, approvals and manual
+hours. They still show in the crew list, marked `suspended`, so you know.
+Unsuspending brings them back.
+
+## What is not here yet
+
+- A web page for reviewers: it is JSON only.
+- Crews opting in to a public page.
+- Time zones other than UTC for the week.

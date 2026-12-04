@@ -150,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .merge(crate::program::routes())
+        .merge(crate::programs::routes())
         .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
@@ -228,6 +229,12 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
                 Some(Rate::per_minute(120)),
             )
         }
+        // Program tools (rosters, reviews, totals), for one program key.
+        p if p.starts_with("/api/programs/") => (
+            "programs",
+            Rate::per_minute(240),
+            Some(Rate::per_minute(120)),
+        ),
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }

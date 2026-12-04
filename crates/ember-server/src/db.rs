@@ -70,6 +70,56 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS programs (
+             slug            TEXT PRIMARY KEY,
+             name            TEXT NOT NULL,
+             weekly_cap_secs INTEGER,
+             created_at      INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS crews (
+             id         INTEGER PRIMARY KEY,
+             program    TEXT NOT NULL REFERENCES programs(slug),
+             name       TEXT NOT NULL,
+             team       TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             UNIQUE (program, name)
+         );
+         CREATE TABLE IF NOT EXISTS crew_members (
+             crew_id  INTEGER NOT NULL REFERENCES crews(id),
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT,
+             added_at INTEGER NOT NULL,
+             PRIMARY KEY (crew_id, user_id)
+         );
+         -- Every reviewer decision, never changed or deleted. The newest row for
+         -- a submission is the one that counts.
+         CREATE TABLE IF NOT EXISTS approvals (
+             id              INTEGER PRIMARY KEY,
+             program         TEXT NOT NULL,
+             submission_id   TEXT NOT NULL,
+             user_id         INTEGER NOT NULL,
+             week            TEXT NOT NULL,
+             decision        TEXT NOT NULL,
+             approved_secs   INTEGER NOT NULL,
+             verified_secs   INTEGER NOT NULL,
+             override_reason TEXT,
+             note            TEXT NOT NULL,
+             reviewer        TEXT NOT NULL,
+             at              INTEGER NOT NULL
+         );
+         -- Hours Ember can't see (hardware), entered by a reviewer with evidence.
+         CREATE TABLE IF NOT EXISTS manual_hours (
+             id           INTEGER PRIMARY KEY,
+             program      TEXT NOT NULL,
+             user_id      INTEGER NOT NULL,
+             week         TEXT NOT NULL,
+             secs         INTEGER NOT NULL,
+             evidence_url TEXT NOT NULL,
+             note         TEXT NOT NULL,
+             reviewer     TEXT NOT NULL,
+             at           INTEGER NOT NULL,
+             voided_at    INTEGER
+         );
          CREATE TABLE IF NOT EXISTS settings (
              key   TEXT PRIMARY KEY,
              value TEXT NOT NULL
@@ -161,6 +211,13 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         .exists([])?;
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
+    }
+    let has_program: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('program_keys') WHERE name = 'program_slug'")?
+        .exists([])?;
+    if !has_program {
+        // The program a key belongs to (older keys only read hours and have none).
+        conn.execute_batch("ALTER TABLE program_keys ADD COLUMN program_slug TEXT;")?;
     }
     let has_suspended: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'suspended_at'")?

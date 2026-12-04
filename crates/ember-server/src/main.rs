@@ -24,6 +24,7 @@ mod keys;
 mod limit;
 mod live;
 mod program;
+mod programs;
 mod seal;
 mod users;
 
@@ -55,12 +56,13 @@ fn run_admin_command(
 const USAGE: &str = "usage:
   ember-server                      run the server (settings come from EMBER_* environment variables)
   ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
-  ember-server users <list|suspend|unsuspend|rename|log> ...   moderate accounts (run `ember-server users` for details)";
+  ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
+  ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)";
 
-/// The server takes no flags: anything but `keys ...` or `users ...` is a mistake.
+/// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users") => Ok(()),
+        None | Some("keys" | "users" | "programs") => Ok(()),
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -78,6 +80,7 @@ async fn main() {
     match args.first().map(String::as_str) {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
+        Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
         _ => {}
     }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
@@ -140,7 +143,8 @@ mod tests {
     fn the_server_rejects_flags_and_stray_arguments() {
         assert!(check_args(&args(&[])).is_ok());
         assert!(check_args(&args(&["keys", "list"])).is_ok());
-        assert!(check_args(&args(&["users", "list"])).is_ok());
+        assert!(check_args(&args(&["users", "log"])).is_ok());
+        assert!(check_args(&args(&["programs", "list"])).is_ok());
         let err = check_args(&args(&["--port", "9000"])).unwrap_err();
         assert!(
             err.contains("unexpected argument `--port`") && err.contains("usage"),
