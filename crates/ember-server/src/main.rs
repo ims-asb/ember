@@ -21,6 +21,7 @@ mod blocks;
 mod db;
 mod heartbeats;
 mod keys;
+mod leaderboard;
 mod limit;
 mod live;
 mod program;

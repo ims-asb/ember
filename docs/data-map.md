@@ -11,6 +11,8 @@ Not legal advice.
 | Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag. |
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
+| Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
+| Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |

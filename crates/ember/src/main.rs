@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -20,9 +20,15 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember account export [--out FILE]
+//!                                 save everything the server holds about you, as JSON
+//!   ember account delete          delete your server account (asks you to type your
+//!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
+//!   ember wakatime [on|off|status]
+//!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -33,6 +39,8 @@
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
+//!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember token rotate            get a new token (the old one stops working)
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
@@ -43,15 +51,22 @@ mod commits;
 mod control;
 mod diffstat;
 mod doctor;
+mod freebuff;
 mod goals;
+mod hermes;
 mod hooks;
 mod journal;
+mod logread;
+mod native_host;
+mod pi;
 mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tokens;
 mod tz;
 mod update;
+mod wakatime;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -59,7 +74,7 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
@@ -69,10 +84,12 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember tokens <on|off>
+  ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
   ember pause | resume
@@ -80,8 +97,11 @@ const USAGE: &str = "usage:
   ember include [FOLDER]
   ember status
   ember doctor
+  ember account export [--out FILE]
+  ember account delete [--yes-delete-USERNAME]
   ember update [--check]
-  ember import";
+  ember import
+  ember wakatime [on|off|status]";
 
 fn main() -> ExitCode {
     update::cleanup_old_binary();
@@ -117,9 +137,14 @@ fn main() -> ExitCode {
         ["include", rest @ ..] => result(include_cmd(rest)),
         ["status"] => result(status()),
         ["doctor"] => doctor::run_cli(),
+        ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
+        ["account", "export", rest @ ..] => result(account_export(rest)),
+        ["account", "delete", rest @ ..] => result(account_delete(rest)),
         ["import"] => result(import_cmd()),
+        ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["native-host", ..] => result(native_host::serve()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -162,6 +187,15 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_gemini(&input, store::now())?
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
+        "qwen" => {
+            println!("{}", hooks::qwen_reply());
+            hooks::from_qwen(&input, store::now())?
+        }
+        "antigravity" => {
+            println!("{}", hooks::antigravity_reply(&input));
+            hooks::from_antigravity(&input, store::now())?
+        }
+        "amp" => hooks::from_amp(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -172,6 +206,9 @@ fn run_hook(tool: &str) -> Result<(), String> {
 }
 
 fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        return native_host::setup(write);
+    }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
@@ -219,6 +256,28 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
+        }
+        "qwen" => {
+            let path = setup::home()?.join(".qwen").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Qwen Code to pick it up.")
+        }
+        "antigravity" => {
+            let path = setup::antigravity_hooks_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Antigravity to pick it up.")
+        }
+        "amp" => {
+            let path = setup::amp_plugin_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::amp_plugin(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Run `plugins: reload` in Amp (or restart it) to pick it up.",
+            )
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -488,6 +547,11 @@ fn import_quietly() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
     }
+    for (tool, result) in logread::import_all() {
+        if let Err(e) = result {
+            eprintln!("ember: couldn't read {tool} sessions: {e}");
+        }
+    }
 }
 
 fn import_cmd() -> Result<(), String> {
@@ -495,6 +559,12 @@ fn import_cmd() -> Result<(), String> {
     match codex::sessions_dir().filter(|d| d.is_dir()) {
         Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
         None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    for (tool, result) in logread::import_all() {
+        match result {
+            Ok(n) => println!("Read {n} new events from {tool}."),
+            Err(e) => eprintln!("ember: couldn't read {tool} sessions: {e}"),
+        }
     }
     Ok(())
 }
@@ -928,6 +998,70 @@ fn logout_message(revoked: &Result<(), String>, server: &str) -> String {
     }
 }
 
+/// Save (or print) everything the server holds about this account.
+fn account_export(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let json = sync::export_account(&cfg)?;
+    // Pretty-print when it is JSON, which it always should be.
+    let text = serde_json::from_str::<serde_json::Value>(&json)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or(json);
+    match flag(rest, "--out")? {
+        Some(out) => {
+            // It holds account data, so only you can read the file.
+            store::write_private(std::path::Path::new(out), &text)?;
+            println!("Saved everything the server holds about you to {out}.");
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+/// Whether the person has confirmed deleting `username`: the exact
+/// `--yes-delete-<username>` flag, or the username typed back.
+fn delete_confirmed(username: &str, rest: &[&str], typed: Option<&str>) -> bool {
+    let flag = format!("--yes-delete-{username}");
+    rest.contains(&flag.as_str()) || typed.is_some_and(|t| t.trim() == username)
+}
+
+fn account_delete(rest: &[&str]) -> Result<(), String> {
+    use std::io::BufRead;
+    let cfg = sync::load_config()?;
+    let username = match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
+        sync::Who::User(name) => name,
+        sync::Who::Rejected => return Err(sync::REVOKED_HINT.to_string()),
+        sync::Who::Failed(why) => return Err(format!("could not reach {}: {why}", cfg.server)),
+    };
+    let typed = if delete_confirmed(&username, rest, None) {
+        None
+    } else {
+        eprintln!(
+            "This deletes the account `{username}` on {} for good: your daily totals, syncs, \
+             receipts and public profile. Your local log (~/.ember/ledger.jsonl) is kept.\n\
+             Run `ember account export` first if you want a copy.",
+            cfg.server
+        );
+        eprint!("Type your username to confirm: ");
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        Some(line)
+    };
+    if !delete_confirmed(&username, rest, typed.as_deref()) {
+        return Err("that is not your username; nothing was deleted".into());
+    }
+    sync::delete_account(&cfg, &username)?;
+    sync::remove_config()?;
+    println!(
+        "Deleted `{username}` on {}. Your login was removed from this computer; \
+         your local log is untouched.",
+        cfg.server
+    );
+    Ok(())
+}
+
 fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
     let private = parse_on_off(mode)?;
     let cfg = sync::load_config()?;
@@ -1308,6 +1442,17 @@ mod tests {
         );
         let m = logout_message(&Err("could not reach http://s: down".into()), "http://s");
         assert!(m.contains("may still work") && m.contains("removed from this computer"));
+    }
+
+    #[test]
+    fn deleting_needs_the_exact_username() {
+        assert!(delete_confirmed("luke", &["--yes-delete-luke"], None));
+        assert!(!delete_confirmed("luke", &["--yes-delete-sam"], None));
+        assert!(!delete_confirmed("luke", &["--yes"], None));
+        assert!(!delete_confirmed("luke", &[], None));
+        assert!(delete_confirmed("luke", &[], Some("luke\n")));
+        assert!(!delete_confirmed("luke", &[], Some("Luke")));
+        assert!(!delete_confirmed("luke", &[], Some("")));
     }
 
     #[test]

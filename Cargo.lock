@@ -207,6 +207,7 @@ name = "ember"
 version = "0.1.0"
 dependencies = [
  "ember-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

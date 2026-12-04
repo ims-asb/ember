@@ -128,6 +128,18 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "tokens",
+        positional: &["[on|off]"],
+        valued: &[("--days", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "wakatime",
+        positional: &["[on|off|status]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "resume",
         positional: &[],
         valued: &[],
@@ -148,6 +160,12 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "status",
         positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "native-host",
+        positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
         switches: &[],
     },
@@ -307,6 +325,8 @@ mod tests {
             &["export", "--days", "1"],
             &["verify"],
             &["import"],
+            &["wakatime", "on"],
+            &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],
             &["link", "https://github.com/a/b", "--project", "p"],
             &["link"],
