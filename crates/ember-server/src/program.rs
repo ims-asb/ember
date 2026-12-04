@@ -981,6 +981,9 @@ async fn user_spans(
             .map_err(internal)?;
     let truncated = rows.len() > max;
     rows.truncate(max);
+    // Programs add up span durations, so time the AI ran alone (shown on
+    // profiles, never credited) must not be a span.
+    rows.retain(|r| r.4 != ember_core::BlockKind::Agent.as_str());
     let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
     if !exact {
         rows = crate::blocks::blur(rows);
@@ -2084,11 +2087,17 @@ mod tests {
         for (start, end, project) in [
             (t + 100, t + 1_000, "my-game"),
             (t + 2_000, t + 2_500, "site"),
+            (t + 3_000, t + 9_000, "agent-only"),
         ] {
+            let kind = if project == "agent-only" {
+                "agent"
+            } else {
+                "human"
+            };
             conn.execute(
                 "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
-                 VALUES (1, ?1, ?2, ?3, 'human', 'claude-code')",
-                rusqlite::params![project, start, end],
+                 VALUES (1, ?1, ?2, ?3, ?4, 'claude-code')",
+                rusqlite::params![project, start, end, kind],
             )
             .unwrap();
         }
@@ -2111,7 +2120,8 @@ mod tests {
         let (_, v) = get_json(&app, uri, Some(&key)).await;
         assert_eq!(v["precision"], "exact");
         let spans = v["spans"].as_array().unwrap();
-        assert_eq!(spans.len(), 2);
+        assert_eq!(spans.len(), 2, "AI-alone blocks are never spans");
+        assert!(!v.to_string().contains("agent-only"));
         assert_eq!(spans[0]["duration"], 900);
         assert_eq!(spans[0]["project"], "my-game");
         assert_eq!(spans[0]["tool"], "claude-code");
