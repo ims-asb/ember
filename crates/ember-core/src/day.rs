@@ -20,6 +20,58 @@ pub fn utc_date(ts: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Unix seconds for an RFC 3339 time like `2026-11-19T10:00:01.123Z` or
+/// `2026-11-19T02:00:01-08:00`. Fractions of a second are dropped.
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = s.get(r)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &frac[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ if rest.len() == 6 && rest.as_bytes()[3] == b':' => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let oh: i64 = rest[1..3].parse().ok()?;
+            let om: i64 = rest[4..6].parse().ok()?;
+            sign * (oh * 3_600 + om * 60)
+        }
+        _ => return None,
+    };
+    // Howard Hinnant's days-from-civil algorithm.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3_600 + mm * 60 + ss - offset)
+}
+
 /// Credit events day by day (UTC). Keys are `(date, project)`.
 ///
 /// Each day is credited on its own, so a stretch running past midnight is split
@@ -75,5 +127,29 @@ mod tests {
             by_day[&("2026-12-04".to_string(), "p".to_string())].credited,
             60
         );
+    }
+
+    #[test]
+    fn rfc3339_round_trips() {
+        let t = parse_rfc3339("2026-11-19T10:00:01.123Z").unwrap();
+        assert_eq!(t, 1_795_082_401);
+        assert_eq!(utc_date(t), "2026-11-19");
+        assert_eq!(parse_rfc3339("2026-11-19T02:00:01-08:00"), Some(t));
+        assert_eq!(
+            parse_rfc3339("2024-02-29T00:00:00Z")
+                .map(utc_date)
+                .as_deref(),
+            Some("2024-02-29")
+        );
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        for bad in [
+            "",
+            "2026-11-19",
+            "2026-13-01T00:00:00Z",
+            "2026-11-19T10:00:01",
+            "nope-11-19T10:00:01Z",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
     }
 }

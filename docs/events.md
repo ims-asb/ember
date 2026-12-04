@@ -102,3 +102,21 @@ the first time (username from the first name), and shows a token to paste into
 Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
 `EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
 `<EMBER_PUBLIC_URL>/auth/callback`.
+
+## Codex
+
+Codex keeps a log of every session in `~/.codex/sessions` (or `$CODEX_HOME/sessions`),
+so it needs no hook. `ember report`, `sync`, `export` and `receipt` first read the
+new part of those logs (`ember import` does it on demand) and take only:
+
+- each prompt you sent, as word and character counts (the text is dropped);
+- each finished turn, as an `agent_stop` (an interrupted turn logs nothing);
+- the session's folder, for the project name.
+
+Text Codex adds on its own (environment context, AGENTS.md instructions) is not
+counted as a prompt, and `codex exec` runs are skipped because a script, not you,
+started them. Where each file was read up to is kept in `~/.ember/codex.json`, so
+nothing is logged twice.
+
+Because imported events can be older than events already in the log, a receipt
+shows a project's events in full only when they fall inside its time window.

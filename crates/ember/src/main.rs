@@ -16,9 +16,12 @@
 //!                                 turns that off)
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember import                  read new Codex sessions now (report, sync, export
+//!                                 and receipt also do this on their own)
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
 //!                                 proof for submitted hours (other projects redacted)
 
+mod codex;
 mod hooks;
 mod journal;
 mod setup;
@@ -40,7 +43,8 @@ const USAGE: &str = "usage:
   ember login --server URL --token TOKEN
   ember sync [--days N]
   ember setup <claude-code|cursor|git> [--write]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]";
+  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+  ember import";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +65,7 @@ fn main() -> ExitCode {
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -177,6 +182,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 }
 
 fn report(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
     let days: Option<i64> = match flag(rest, "--days")? {
         Some(d) => Some(
             d.parse()
@@ -268,9 +274,58 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Read new Codex sessions into the log. Returns how many events were added.
+fn import_codex() -> Result<usize, String> {
+    let Some(dir) = codex::sessions_dir().filter(|d| d.is_dir()) else {
+        return Ok(0);
+    };
+    store::locked("codex", || {
+        let state = store::data_dir()?.join("codex.json");
+        let mut progress: codex::Progress = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        for file in codex::rollout_files(&dir) {
+            let key = file.to_string_lossy().into_owned();
+            let fp = progress.files.entry(key).or_default();
+            match codex::read_new(&file, fp, &hooks::project_name) {
+                Ok(found) => events.extend(found),
+                Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
+            }
+        }
+        events.sort_by_key(|e| e.ts);
+        let n = events.len();
+        // Log first, then remember the place: a crash in between can only
+        // mean reading a little again, never losing events.
+        store::append_all(events)?;
+        let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
+        std::fs::write(&state, json)
+            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        Ok(n)
+    })
+}
+
+/// Import before reading the log, without letting a Codex problem stop the command.
+fn import_quietly() {
+    if let Err(e) = import_codex() {
+        eprintln!("ember: couldn't read Codex sessions: {e}");
+    }
+}
+
+fn import_cmd() -> Result<(), String> {
+    let n = import_codex()?;
+    match codex::sessions_dir().filter(|d| d.is_dir()) {
+        Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
+        None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    Ok(())
+}
+
 /// Build a receipt for one project's recent work: the ledger entries in the
 /// window (other projects redacted to their hashes) plus the commits made then.
 fn make_receipt(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
     let hours = hours_flag(rest, 24)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
@@ -350,6 +405,7 @@ fn window_start(now: i64, days: i64) -> i64 {
 }
 
 fn export_payload(days: i64) -> Result<serde_json::Value, String> {
+    import_quietly();
     let entries = store::load()?;
     let head = entries
         .last()

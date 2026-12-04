@@ -39,6 +39,14 @@ fn ledger_path() -> Result<PathBuf, String> {
 
 /// Append one event to the chain.
 pub fn append(event: Event) -> Result<(), String> {
+    append_all(vec![event])
+}
+
+/// Append several events under one lock, in the order given.
+pub fn append_all(events: Vec<Event>) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
+    }
     let dir = data_dir()?;
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _lock = Lock::take(dir.join("ledger.lock"))?;
@@ -50,11 +58,23 @@ pub fn append(event: Event) -> Result<(), String> {
         .append(true)
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let last = last_entry(&mut file)?;
-    let entry = Entry::next(last.as_ref(), event);
-    let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
-    line.push('\n');
-    file.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    let mut last = last_entry(&mut file)?;
+    let mut text = String::new();
+    for event in events {
+        let entry = Entry::next(last.as_ref(), event);
+        text.push_str(&serde_json::to_string(&entry).map_err(|e| e.to_string())?);
+        text.push('\n');
+        last = Some(entry);
+    }
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Hold a named lock in the data folder while `f` runs.
+pub fn locked<T>(name: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let dir = data_dir()?;
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let _lock = Lock::take(dir.join(format!("{name}.lock")))?;
+    f()
 }
 
 /// Load and verify the whole log.
