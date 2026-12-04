@@ -26,8 +26,13 @@ pub struct Entry {
 impl Entry {
     /// Make the entry that follows `prev` (or the first entry when `prev` is `None`).
     pub fn next(prev: Option<&Entry>, event: Event) -> Entry {
+        Entry::after(prev.map(|p| (p.seq, p.hash.as_str())), event)
+    }
+
+    /// Like [`Entry::next`], when only the previous entry's `(seq, hash)` is known.
+    pub fn after(prev: Option<(u64, &str)>, event: Event) -> Entry {
         let (seq, prev_hash) = match prev {
-            Some(p) => (p.seq + 1, p.hash.clone()),
+            Some((seq, hash)) => (seq + 1, hash.to_string()),
             None => (0, GENESIS.to_string()),
         };
         let hash = entry_hash(seq, &prev_hash, &event);
@@ -83,27 +88,53 @@ impl std::fmt::Display for VerifyError {
     }
 }
 
-/// Parse ledger text (one entry per line) and check the whole chain.
-/// Returns the entries when the chain is intact.
-pub fn verify(text: &str) -> Result<Vec<Entry>, VerifyError> {
-    let mut entries: Vec<Entry> = Vec::new();
-    for (i, raw) in text.lines().enumerate() {
-        let line = i + 1;
+/// Checks a chain one line at a time, so a big log can be read as a stream
+/// instead of being held in memory as text first.
+#[derive(Default)]
+pub struct Verifier {
+    entries: Vec<Entry>,
+    line: usize,
+}
+
+impl Verifier {
+    pub fn new() -> Verifier {
+        Verifier::default()
+    }
+
+    /// Check the next line. Blank lines are skipped.
+    pub fn push(&mut self, raw: &str) -> Result<(), VerifyError> {
+        self.line += 1;
+        let line = self.line;
         if raw.trim().is_empty() {
-            continue;
+            return Ok(());
         }
         let entry: Entry =
             serde_json::from_str(raw).map_err(|_| VerifyError::Unreadable { line })?;
-        let expected = Entry::next(entries.last(), entry.event.clone());
+        let expected = Entry::next(self.entries.last(), entry.event.clone());
         if entry != expected {
             return Err(VerifyError::Broken {
                 line,
                 seq: entry.seq,
             });
         }
-        entries.push(entry);
+        self.entries.push(entry);
+        Ok(())
     }
-    Ok(entries)
+
+    /// The entries checked so far.
+    pub fn finish(self) -> Vec<Entry> {
+        self.entries
+    }
+}
+
+/// Parse ledger text (one entry per line) and check the whole chain.
+/// Returns the entries when the chain is intact.
+pub fn verify(text: &str) -> Result<Vec<Entry>, VerifyError> {
+    let mut v = Verifier::new();
+    for raw in text.lines() {
+        v.push(raw)?;
+    }
+    Ok(v.finish())
 }
 
 /// One entry in a receipt: either the whole entry, or (for events you keep
@@ -117,6 +148,16 @@ pub enum SegmentEntry {
         seq: u64,
         prev: String,
         hash: String,
+        /// When it happened, and whether a person was acting, so the credit
+        /// rules can still see your other projects' activity (time is never
+        /// counted twice). Nothing else about the event. These two are not
+        /// covered by the hash: a receipt that lies about them only makes
+        /// itself look busier, and the server counts real time once across
+        /// receipts anyway. Receipts before version 3 don't have them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<bool>,
     },
 }
 
@@ -124,16 +165,44 @@ impl SegmentEntry {
     fn links(&self) -> (u64, &str, &str) {
         match self {
             SegmentEntry::Full(e) => (e.seq, &e.prev, &e.hash),
-            SegmentEntry::Redacted { seq, prev, hash } => (*seq, prev, hash),
+            SegmentEntry::Redacted {
+                seq, prev, hash, ..
+            } => (*seq, prev, hash),
         }
     }
 
-    /// Keep only the links.
+    /// Keep the links, plus the time and whether a person was acting.
     pub fn redact(entry: &Entry) -> SegmentEntry {
         SegmentEntry::Redacted {
             seq: entry.seq,
             prev: entry.prev.clone(),
             hash: entry.hash.clone(),
+            ts: Some(entry.event.ts),
+            human: Some(entry.event.kind.is_human()),
+        }
+    }
+
+    /// Keep only the links.
+    pub fn redact_bare(entry: &Entry) -> SegmentEntry {
+        SegmentEntry::Redacted {
+            seq: entry.seq,
+            prev: entry.prev.clone(),
+            hash: entry.hash.clone(),
+            ts: None,
+            human: None,
+        }
+    }
+
+    /// For a redacted entry that says so: when a person acted, in some other
+    /// project.
+    pub fn human_time(&self) -> Option<i64> {
+        match self {
+            SegmentEntry::Redacted {
+                ts: Some(ts),
+                human: Some(true),
+                ..
+            } => Some(*ts),
+            _ => None,
         }
     }
 

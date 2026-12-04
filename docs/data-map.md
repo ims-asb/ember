@@ -8,9 +8,13 @@ Not legal advice.
 
 | Data | Where | Notes |
 |---|---|---|
-| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag. |
+| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash (no text). |
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
+| Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
+| SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
+| Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
+| Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
@@ -27,6 +31,7 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | credited, inferred and AI-alone seconds | numbers |
 | prompt count, generic prompt count | numbers |
 | log entry count, latest log hash | number, hash |
+| device id | random 32 hex characters, the same every time from this computer |
 
 The server rejects days from before the account existed or over a month back.
 Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
@@ -46,7 +51,9 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 |---|---|
 | `users` | username, token hash, created time, last sync time, Hack Club id |
 | `days` | per project per day totals from sync |
-| `syncs` | time, entry count, head hash of each sync |
+| `syncs` | time, device, entry count, head hash of each sync |
+| `devices` | per computer: its random id, first and last sync time (owner only) |
+| `device_days` | each computer's own day rows (`days` is their sum) |
 | `private_projects` | project names you marked private |
 | `project_repos` | repo URL you linked |
 | `submissions` | the full receipt and the server's review of it |

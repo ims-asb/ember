@@ -52,10 +52,17 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
+| GET | `/api/devices` | token | this account's computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
 | DELETE | `/api/token` | token | revoke the token |
+| GET | `/api/me` | token | `{"username": ...}`; checks the token works |
+| GET | `/api/me/export` | token | everything held about the account, as one JSON file |
+| DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
+| GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
 | GET | `/s/{id}` | no | receipt page for reviewers |
@@ -66,6 +73,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 {
   "ledger_entries": 1042,
   "ledger_head": "<sha256 hex of the newest log entry>",
+  "device": "<random id from ~/.ember/device; optional>",
   "days": [
     {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
      "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12,
@@ -79,9 +87,11 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 - negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
 - dates in the future, or over a month back, or from before the account existed
 - more than 24 credited hours on one day, counted across all projects and across syncs
-- a log with fewer entries than an earlier sync ("logs only grow")
+- a log with fewer entries than an earlier sync from the same device ("logs only grow"); another computer's log may be shorter
 
-Rows replace the same project and day. Returns `{"saved": N}`.
+Rows replace the same project and day from the same device. Without `device`
+the sync is from the device `"default"`. See "Several computers" in
+[events.md](events.md). Returns `{"saved": N}`.
 
 ### Profile JSON
 
@@ -111,3 +121,38 @@ Per minute, per client address (and per token where noted):
 
 Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
 comes from `Fly-Client-IP`.
+
+## Moderation (for whoever runs the server)
+
+Run these on the server's machine, like `keys`. They open the database, do one
+thing and exit. Nothing is ever deleted.
+
+```
+ember-server users list [--recent N]     # name, Hack Club yes/no, created, last sync, credited time
+ember-server users suspend <name> [--reason TEXT]
+ember-server users unsuspend <name>
+ember-server users rename <old> <new> [--reason TEXT]   # for a name squatter
+ember-server users log [--recent N]      # what operators did (newest first, default 50)
+```
+
+**Suspended accounts**
+
+- Their token gets `403` on every write (sync, heartbeats, receipts, project settings)
+  with the message "This account is suspended". A wrong token is still `401`.
+- Their profile, project pages, receipt pages and the JSON behind them say "This
+  account is suspended" and show no numbers, project names or receipts.
+- Public Hackatime-style routes (`/api/v1/users/{name}/...`, `/api/summary`) answer
+  `404`, as if the account did not exist.
+- Program-key routes still know the account: `GET /api/v1/stats?username=NAME` gives
+  `0`, and `GET /api/v1/programs/users/stats` lists it with zero time, no projects and
+  `"suspended": true` (other users get `"suspended": false`). The all-users total
+  leaves suspended accounts out.
+- Their data stays in the database. `unsuspend` brings everything back, token included.
+
+`rename` checks the same rules as sign-up (2-32 characters: a-z, 0-9, `-`, `_`), refuses
+reserved names (`admin`, `staff`, anything starting `hc-` or `hackclub`, and so on) and
+names already taken. The account keeps its token and all its data; only the name changes,
+so old profile links stop working.
+
+Every action is written to the `admin_log` table with its time, action
+(`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.

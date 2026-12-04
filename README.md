@@ -1,6 +1,6 @@
 # ember
 
-**Show your work.**
+**Show you did it.**
 
 Ember tracks the time *you* spend building with AI: steering, reading, testing and
 fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
@@ -13,9 +13,17 @@ Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 | Claude Code | hooks (`ember setup claude-code`) |
 | Cursor | hooks (`ember setup cursor`) |
 | Codex | reads `~/.codex/sessions`, no setup |
+| Pi | reads `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR`), no setup |
+| Hermes Agent | reads `state.db` in `~/.hermes` (or `$HERMES_HOME`), no setup |
+| Freebuff / Codebuff | reads `~/.config/manicode` chats, no setup |
+| Cline, Roo Code, Kilo Code | reads their task files, no setup (run `ember import` or wait for `report`/`sync`) |
+| T3 Code | nothing extra: it runs Claude Code and Codex, which Ember already covers |
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
 | opencode | plugin (`ember setup opencode`) |
+| Qwen Code | hooks (`ember setup qwen`) |
+| Amp | plugin (`ember setup amp`) |
+| Antigravity | hooks (`ember setup antigravity`) |
 | git | post-commit hook (`ember setup git`) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
@@ -42,7 +50,8 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 ## Use
 
 ```sh
-ember setup claude-code --write      # shows the change first without --write
+ember setup all --write              # every supported tool found in your home folder
+ember setup claude-code --write      # or one tool; shows the change first without --write
 ember setup cursor --write
 cd my-project && ember setup git --write
 ember report --days 7
@@ -66,15 +75,28 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `ember verify` | checks your local log was not edited |
+| `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits `~/.wakatime.cfg`; `off` puts the old settings back) |
+| `ember devices` | lists the computers you sync from (each has a random id kept in `~/.ember/device`; only you can see them) |
+| `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
+| `ember pause`, `ember resume` | stop recording your time, then start again |
+| `ember status` | shows whether Ember is recording and what it has seen today |
+| `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
+| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them |
+| `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
+| `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
-| `ember login`, `ember sync` | connect to a server and send daily totals |
+| `ember login`, `ember sync` | connect to a server (`ember login --server URL --browser` signs in with Hack Club in your browser, no token to copy) and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
+| `ember goal` | shows progress; `ember goal set 2` sets 2 hours a day, `--weekly` and `--project NAME` change that, `ember goal clear` removes goals (kept on this computer) |
 | `ember private on\|off` | hide a project's name on your public profile |
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
 | `ember receipt` | builds proof for submitted hours (`--submit` shows what will be public and asks first) |
 | `ember token rotate` | get a new token; the old one stops working |
 | `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
+
+The server shows when you worked at `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`
+(public, but times are rounded to 15 minutes and `tool` is left out; your own token or a program key gets exact times; private projects show as "Private project"). See `docs/events.md`.
 
 ## Troubleshooting
 
@@ -86,11 +108,13 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 
 ## Docs
 
+- [Performance](docs/performance.md)
 - [Install](docs/install.md)
 - [How time is counted](docs/how-time-is-counted.md)
 - [Privacy: what is and isn't stored](docs/privacy.md)
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
 - [Server and API](docs/api.md)
+- [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)
 

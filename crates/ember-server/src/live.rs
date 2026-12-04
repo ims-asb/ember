@@ -334,9 +334,8 @@ async fn set_goals(
         }
     }
     let conn = s.conn.lock().map_err(api::internal)?;
-    let (user, _) = db::user_for_token(&conn, token)
-        .map_err(api::internal)?
-        .ok_or(api::err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    // A suspended account can't change its goals, like every other write.
+    let (user, _) = api::writer(&conn, token)?;
     let (daily, weekly) = goals_for(&conn, user).map_err(api::internal)?;
     let (daily, weekly) = (
         body.daily_secs.unwrap_or(daily),

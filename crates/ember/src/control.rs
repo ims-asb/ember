@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! `ember pause` / `resume` / `exclude` / `include`: switches that stop Ember
+//! from recording, kept in `control.json` next to the log.
+//!
+//! The check happens in one place, where events are written to the log
+//! (`store::append_all`), so every source obeys it: hooks, the git hook,
+//! `ember event` and the Codex import. Events that are dropped are simply
+//! never written; resuming does not bring them back.
+//!
+//! An excluded folder drops an event when either the program was started
+//! inside that folder, or the event's project has the same name as the
+//! folder's project. (Events carry a project name, not a path, so the name is
+//! the only thing a hook that runs elsewhere can be matched on.)
+
+use std::path::{Path, PathBuf};
+
+use ember_core::Event;
+use serde::{Deserialize, Serialize};
+
+use crate::{hooks, store};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    pub path: String,
+    pub project: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Control {
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub excluded: Vec<Excluded>,
+}
+
+fn path(dir: &Path) -> PathBuf {
+    dir.join("control.json")
+}
+
+/// A missing file means nothing is paused or excluded; a damaged one is an error.
+pub fn load(dir: &Path) -> Result<Control, String> {
+    let text = match std::fs::read_to_string(path(dir)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Control::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path(dir).display())),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path(dir).display()))
+}
+
+fn save(dir: &Path, control: &Control) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(control).expect("json");
+    store::write_private(&path(dir), &text)
+}
+
+pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
+    let mut c = load(dir)?;
+    let changed = c.paused != paused;
+    c.paused = paused;
+    save(dir, &c)?;
+    Ok(changed)
+}
+
+/// The folder as an absolute path, resolving symlinks when it exists.
+fn absolute(p: &Path) -> Result<PathBuf, String> {
+    if let Ok(real) = p.canonicalize() {
+        return Ok(real);
+    }
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    Ok(cwd.join(p))
+}
+
+/// Exclude a folder. Returns false if it already was.
+pub fn exclude(dir: &Path, folder: &Path) -> Result<(bool, Excluded), String> {
+    let abs = absolute(folder)?;
+    let entry = Excluded {
+        path: abs.to_string_lossy().into_owned(),
+        project: hooks::project_name(&abs),
+    };
+    let mut c = load(dir)?;
+    if c.excluded.iter().any(|e| e.path == entry.path) {
+        return Ok((false, entry));
+    }
+    c.excluded.push(entry.clone());
+    save(dir, &c)?;
+    Ok((true, entry))
+}
+
+/// Stop excluding a folder. Returns the entry that was removed, if any.
+pub fn include(dir: &Path, folder: &Path) -> Result<Option<Excluded>, String> {
+    let abs = absolute(folder)?.to_string_lossy().into_owned();
+    let mut c = load(dir)?;
+    let Some(i) = c.excluded.iter().position(|e| e.path == abs) else {
+        return Ok(None);
+    };
+    let gone = c.excluded.remove(i);
+    save(dir, &c)?;
+    Ok(Some(gone))
+}
+
+impl Control {
+    /// Whether this event must not be recorded. `cwd` is where the program runs.
+    pub fn blocks(&self, event: &Event, cwd: Option<&Path>) -> bool {
+        if self.paused {
+            return true;
+        }
+        self.excluded.iter().any(|x| {
+            event.project == x.project || cwd.is_some_and(|c| c.starts_with(Path::new(&x.path)))
+        })
+    }
+}
+
+/// The events that may be recorded. Fails (so nothing is written) if the
+/// control file is damaged: when in doubt, don't record.
+pub fn filter(dir: &Path, events: Vec<Event>) -> Result<Vec<Event>, String> {
+    let c = load(dir)?;
+    if !c.paused && c.excluded.is_empty() {
+        return Ok(events);
+    }
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|d| d.canonicalize().ok());
+    Ok(events
+        .into_iter()
+        .filter(|e| !c.blocks(e, cwd.as_deref()))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ember_core::EventKind;
+
+    fn ev(project: &str) -> Event {
+        Event {
+            ts: 1,
+            project: project.into(),
+            tool: "cli".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ember-control-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn nothing_is_blocked_by_default() {
+        let dir = tmp("default");
+        assert_eq!(load(&dir).unwrap(), Control::default());
+        assert_eq!(filter(&dir, vec![ev("a")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pause_blocks_everything_until_resume() {
+        let dir = tmp("pause");
+        assert!(set_paused(&dir, true).unwrap());
+        assert!(!set_paused(&dir, true).unwrap());
+        assert!(filter(&dir, vec![ev("a"), ev("b")]).unwrap().is_empty());
+        assert!(set_paused(&dir, false).unwrap());
+        assert_eq!(filter(&dir, vec![ev("a")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exclude_drops_that_project_only() {
+        let dir = tmp("exclude");
+        let proj = dir.join("secret-game");
+        std::fs::create_dir_all(&proj).unwrap();
+        let (added, entry) = exclude(&dir, &proj).unwrap();
+        assert!(added);
+        assert_eq!(entry.project, "secret-game");
+        assert!(!exclude(&dir, &proj).unwrap().0);
+        let kept = filter(&dir, vec![ev("secret-game"), ev("other")]).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].project, "other");
+    }
+
+    #[test]
+    fn running_inside_an_excluded_folder_blocks_any_project_name() {
+        let c = Control {
+            paused: false,
+            excluded: vec![Excluded {
+                path: "/work/secret".into(),
+                project: "secret".into(),
+            }],
+        };
+        assert!(c.blocks(&ev("whatever"), Some(Path::new("/work/secret/src"))));
+        assert!(!c.blocks(&ev("whatever"), Some(Path::new("/work/secretary"))));
+        assert!(!c.blocks(&ev("whatever"), None));
+    }
+
+    #[test]
+    fn include_undoes_exclude() {
+        let dir = tmp("include");
+        let proj = dir.join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        exclude(&dir, &proj).unwrap();
+        assert!(include(&dir, &proj).unwrap().is_some());
+        assert!(include(&dir, &proj).unwrap().is_none());
+        assert_eq!(filter(&dir, vec![ev("p")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_file_stops_recording() {
+        let dir = tmp("damaged");
+        std::fs::write(path(&dir), "{nope").unwrap();
+        assert!(filter(&dir, vec![ev("a")]).is_err());
+    }
+}

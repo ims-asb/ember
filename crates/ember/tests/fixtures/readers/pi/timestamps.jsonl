@@ -1,0 +1,13 @@
+{"type":"session","version":3,"id":"s1","timestamp":"2026-11-19T09:59:59Z","cwd":"/w/game"}
+{"type":"message","id":"t1","timestamp":"2026-11-19T12:00:00+02:00","message":{"role":"user","content":"offset east of Greenwich is ten UTC"}}
+{"type":"message","id":"t2","timestamp":"2026-11-19T04:00:30-06:00","message":{"role":"user","content":"offset west of Greenwich is ten UTC thirty"}}
+{"type":"message","id":"t3","timestamp":"2026-11-19T10:01:00.123456789Z","message":{"role":"user","content":"nanosecond fraction on the time"}}
+{"type":"message","id":"t4","timestamp":"2026-11-19t10:01:30z","message":{"role":"user","content":"lower case t and z"}}
+{"type":"message","id":"t5","timestamp":"2026-11-19 10:02:00Z","message":{"role":"user","content":"space instead of the T"}}
+{"type":"message","id":"t6","timestamp":"2026-11-19T10:02:30","message":{"role":"user","content":"no zone at all so use the numeric time","timestamp":1795082550000}}
+{"type":"message","id":"t7","timestamp":"not a time","message":{"role":"user","content":"garbage time and no fallback"}}
+{"type":"message","id":"t8","timestamp":"2026-13-45T25:61:61Z","message":{"role":"user","content":"impossible calendar values"}}
+{"type":"message","id":"t9","timestamp":"2026-11-19T10:03:00+0200","message":{"role":"user","content":"offset without a colon"}}
+{"type":"message","id":"t10","timestamp":"0000-01-01T00:00:00Z","message":{"role":"user","content":"year zero"}}
+{"type":"message","id":"t11","timestamp":"9999-12-31T23:59:59Z","message":{"role":"user","content":"year nine thousand"}}
+{"type":"message","id":"t12","timestamp":"2026-11-19T10:04:00Z","message":{"role":"user","content":"the last ordinary prompt"}}

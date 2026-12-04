@@ -30,6 +30,7 @@ const AI_NAMES: &[&str] = &[
     "openai",
     "devin",
     "gemini",
+    "qwen",
     "aider",
 ];
 

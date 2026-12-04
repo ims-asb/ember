@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ember_core::{DiffStat, Event, EventKind, PromptStats};
+use ember_core::{DiffStat, Event, EventKind};
 use serde_json::Value;
 
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
@@ -23,7 +23,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
     let kind = match name {
         "UserPromptSubmit" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(PromptStats::from_text(text))
+            EventKind::Prompt(crate::store::prompt_stats(text))
         }
         "Stop" => EventKind::AgentStop,
         "PostToolUse" => EventKind::AgentTool,
@@ -127,7 +127,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
     let kind = match name {
         "beforeSubmitPrompt" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(PromptStats::from_text(text))
+            EventKind::Prompt(crate::store::prompt_stats(text))
         }
         "stop" => EventKind::AgentStop,
         "afterFileEdit" => EventKind::AgentTool,
@@ -224,7 +224,7 @@ pub fn copilot_reply() -> &'static str {
 /// Map one event from Ember's opencode plugin. The plugin sends
 /// `{"event":"prompt"|"stop"|"tool","cwd":...,"prompt":...}`.
 pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
-    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
         "prompt" => prompt_kind(&v),
         "stop" => EventKind::AgentStop,
@@ -240,9 +240,118 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
     }))
 }
 
+/// Map one Qwen Code hook payload to an event. Qwen Code is a Gemini CLI fork
+/// that uses Claude Code's event names (`UserPromptSubmit`, `Stop`,
+/// `PostToolUse`); the payload carries `hook_event_name`, `cwd` and `prompt`.
+pub fn from_qwen(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let kind = match v
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "UserPromptSubmit" => prompt_kind(&v),
+        "Stop" => EventKind::AgentStop,
+        "PostToolUse" => EventKind::AgentTool,
+        _ => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project: project_from_cwd(&v),
+        tool: "qwen".into(),
+        kind,
+        diff: None,
+    }))
+}
+
+/// Qwen Code reads stdout as JSON when the hook exits 0; `{}` means "no opinion".
+pub fn qwen_reply() -> &'static str {
+    "{}"
+}
+
+/// Map one Antigravity hook payload to an event.
+///
+/// Antigravity has no "prompt submitted" hook, so Ember listens to
+/// `PreInvocation` (before a model call), `PostToolUse` and `Stop`. Payload
+/// fields are camelCase, and `hookEventName` is not always present, so the
+/// event is also recognised by the fields it carries. The latest user prompt
+/// is in `lastUserInput`. A model call counts as a prompt only for the first
+/// call of a turn (`invocationNum` 0 or 1); later calls in the same turn are the
+/// agent working.
+pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let name = match v.get("hookEventName").and_then(Value::as_str) {
+        Some(n) => n,
+        None if present(&v, "terminationReason") || present(&v, "executionNum") => "Stop",
+        None if present(&v, "invocationNum") => "PreInvocation",
+        None if present(&v, "toolCall") || present(&v, "stepIdx") => "PostToolUse",
+        None => "",
+    };
+    let kind = match name {
+        "PreInvocation" => {
+            let first = v
+                .get("invocationNum")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n <= 1);
+            let text = v.get("lastUserInput").and_then(Value::as_str);
+            match text {
+                Some(t) if first => EventKind::Prompt(crate::store::prompt_stats(t)),
+                _ => EventKind::AgentTool,
+            }
+        }
+        "PostToolUse" => EventKind::AgentTool,
+        "Stop" => EventKind::AgentStop,
+        _ => return Ok(None),
+    };
+    let cwd = v
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .or_else(|| {
+            v.get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().filter_map(Value::as_str).find(|p| !p.is_empty()))
+        })
+        .unwrap_or(".");
+    Ok(Some(Event {
+        ts: now,
+        project: project_name(Path::new(cwd)),
+        tool: "antigravity".into(),
+        kind,
+        diff: None,
+    }))
+}
+
+/// Whether a payload has a field with a value. A field that is `null` isn't a
+/// sign of anything.
+fn present(v: &Value, key: &str) -> bool {
+    v.get(key).is_some_and(|x| !x.is_null())
+}
+
+/// What Antigravity expects on stdout: `Stop` needs a `decision`, where `stop`
+/// lets the agent finish; every other event takes `{}`.
+pub fn antigravity_reply(input: &str) -> &'static str {
+    let v: Value = crate::logread::parse_json(input).unwrap_or(Value::Null);
+    let stop = v.get("hookEventName").and_then(Value::as_str) == Some("Stop")
+        || present(&v, "terminationReason");
+    if stop {
+        r#"{"decision":"stop"}"#
+    } else {
+        "{}"
+    }
+}
+
+/// Map one event from Ember's Amp plugin (same shape as the opencode plugin).
+pub fn from_amp(input: &str, now: i64) -> Result<Option<Event>, String> {
+    Ok(from_opencode(input, now)?.map(|mut e| {
+        e.tool = "amp".into();
+        e
+    }))
+}
+
 fn prompt_kind(v: &Value) -> EventKind {
     let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-    EventKind::Prompt(PromptStats::from_text(text))
+    EventKind::Prompt(crate::store::prompt_stats(text))
 }
 
 fn project_from_cwd(v: &Value) -> String {
@@ -253,6 +362,7 @@ fn project_from_cwd(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_core::PromptStats;
 
     #[test]
     fn prompt_hook_keeps_counts_not_text() {
@@ -260,14 +370,19 @@ mod tests {
         let e = from_claude_code(input, 42).unwrap().unwrap();
         assert_eq!(e.ts, 42);
         assert_eq!(e.project, "my-game");
+        let EventKind::Prompt(stats) = e.kind else {
+            panic!("a prompt");
+        };
         assert_eq!(
             e.kind,
             EventKind::Prompt(PromptStats {
                 chars: 25,
                 words: 5,
-                generic: false
+                generic: false,
+                sim: stats.sim,
             })
         );
+        assert!(stats.sim.is_some(), "prompts get a salted SimHash");
         let stored = serde_json::to_string(&e).unwrap();
         assert!(
             !stored.contains("floaty"),
@@ -463,5 +578,67 @@ mod tests {
         assert_eq!((d.added, d.removed, d.bytes), (2, 1, 3));
         let none = r#"{"hook_event_name":"afterFileEdit","workspace_roots":["/tmp/x/game"]}"#;
         assert_eq!(from_cursor(none, 1).unwrap().unwrap().diff, None);
+    }
+
+    #[test]
+    fn qwen_events_map() {
+        let p = r#"{"hook_event_name":"UserPromptSubmit","cwd":"/tmp/nowhere/rover","prompt":"add a lidar driver now"}"#;
+        let e = from_qwen(p, 2).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("rover", "qwen"));
+        assert_eq!(prompt_of(&e).words, 5);
+        let stop =
+            r#"{"hook_event_name":"Stop","cwd":"/x","last_assistant_message":"secret text"}"#;
+        let e = from_qwen(stop, 1).unwrap().unwrap();
+        assert_eq!(e.kind, EventKind::AgentStop);
+        assert!(!serde_json::to_string(&e).unwrap().contains("secret"));
+        let tool = from_qwen(r#"{"hook_event_name":"PostToolUse","cwd":"/x"}"#, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tool.kind, EventKind::AgentTool);
+        assert!(from_qwen(r#"{"hook_event_name":"PreToolUse"}"#, 1)
+            .unwrap()
+            .is_none());
+        assert!(from_qwen("nope", 1).is_err());
+    }
+
+    #[test]
+    fn antigravity_events_map() {
+        let p = r#"{"hookEventName":"PreInvocation","cwd":"/tmp/nowhere/arm","invocationNum":1,"lastUserInput":"tune the servo loop"}"#;
+        let e = from_antigravity(p, 3).unwrap().unwrap();
+        assert_eq!(
+            (e.project.as_str(), e.tool.as_str()),
+            ("arm", "antigravity")
+        );
+        assert_eq!(prompt_of(&e).words, 4);
+        assert!(!serde_json::to_string(&e).unwrap().contains("servo"));
+        // Later model calls in the same turn are the agent working.
+        let later = r#"{"hookEventName":"PreInvocation","cwd":"/x","invocationNum":4,"lastUserInput":"tune the servo loop"}"#;
+        assert_eq!(
+            from_antigravity(later, 1).unwrap().unwrap().kind,
+            EventKind::AgentTool
+        );
+        // No event name: recognised by fields; empty cwd falls back to workspacePaths.
+        let tool = r#"{"cwd":"","workspacePaths":["/tmp/nowhere/arm"],"toolCall":{"name":"edit_file"},"stepIdx":2}"#;
+        let e = from_antigravity(tool, 1).unwrap().unwrap();
+        assert_eq!((e.kind, e.project.as_str()), (EventKind::AgentTool, "arm"));
+        let stop = r#"{"cwd":"/x","executionNum":1,"terminationReason":"NO_TOOL_CALL"}"#;
+        assert_eq!(
+            from_antigravity(stop, 1).unwrap().unwrap().kind,
+            EventKind::AgentStop
+        );
+        assert_eq!(antigravity_reply(stop), r#"{"decision":"stop"}"#);
+        assert_eq!(antigravity_reply(p), "{}");
+        assert!(from_antigravity(r#"{"hookEventName":"SessionStart"}"#, 1)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn amp_events_map() {
+        let p = r#"{"event":"prompt","cwd":"/tmp/nowhere/bot","prompt":"add a slash command"}"#;
+        let e = from_amp(p, 4).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("bot", "amp"));
+        assert_eq!(prompt_of(&e).words, 4);
+        assert!(from_amp(r#"{"event":"other"}"#, 1).unwrap().is_none());
     }
 }
