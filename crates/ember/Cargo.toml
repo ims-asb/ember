@@ -1,0 +1,11 @@
+[package]
+name = "ember"
+description = "Ember's local agent and command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ember-core = { path = "../ember-core" }
+serde_json.workspace = true

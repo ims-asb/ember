@@ -1,0 +1,12 @@
+//! Ember core: the event format, the credit rules and the hash-chained ledger.
+//!
+//! This crate has no I/O so the same rules can run in the local agent and,
+//! later, on the server to re-check submitted hours.
+
+pub mod credit;
+pub mod event;
+pub mod ledger;
+
+pub use credit::{credit, ProjectTotals, Rules};
+pub use event::{Event, EventKind, PromptStats};
+pub use ledger::{verify, Entry, VerifyError};

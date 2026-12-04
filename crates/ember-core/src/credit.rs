@@ -1,0 +1,287 @@
+//! Credit rules: turn a stream of events into credited human time.
+//!
+//! The rules, in plain words:
+//!
+//! 1. Only the gap *before* a human event can earn credit. A lone event earns nothing.
+//! 2. Two human events in the same project less than [`Rules::heartbeat_gap`] apart:
+//!    the whole gap counts (you were working).
+//! 3. After the agent finishes, if you act again within [`Rules::reply_window`], that gap
+//!    counts as reading, testing and deciding. It is marked *inferred*.
+//! 4. Time between your prompt and the agent finishing is agent time and never counts,
+//!    unless you were also doing something yourself (rule 2 still applies).
+//! 5. A generic prompt like "continue" can claim at most [`Rules::generic_cap`].
+//! 6. Time is never counted twice: when you switch projects, the new project's
+//!    stretch starts from your last action anywhere.
+
+use std::collections::BTreeMap;
+
+use crate::event::{Event, EventKind};
+
+/// Tunable limits, in seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules {
+    pub heartbeat_gap: i64,
+    pub reply_window: i64,
+    pub generic_cap: i64,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            heartbeat_gap: 120,
+            reply_window: 300,
+            generic_cap: 60,
+        }
+    }
+}
+
+/// Totals for one project, in seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectTotals {
+    /// All credited human time, including inferred time.
+    pub credited: i64,
+    /// The part of `credited` that came from rule 3 (reading after the agent stopped).
+    pub inferred: i64,
+    /// Time the agent ran with no sign of you. Shown, never credited.
+    pub agent_alone: i64,
+    pub prompts: u32,
+    pub generic_prompts: u32,
+}
+
+#[derive(Default)]
+struct ProjectState {
+    last_human: Option<i64>,
+    agent_started: Option<i64>,
+    last_stop: Option<i64>,
+}
+
+/// Credit a set of events. They do not need to be sorted.
+pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals> {
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| e.ts);
+
+    let mut states: BTreeMap<&str, ProjectState> = BTreeMap::new();
+    let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
+    // Last human action in any project: credit never reaches back past it (rule 6).
+    let mut last_human_anywhere: Option<i64> = None;
+
+    for e in sorted {
+        let state = states.entry(e.project.as_str()).or_default();
+        let total = totals.entry(e.project.clone()).or_default();
+
+        match &e.kind {
+            EventKind::AgentStop => {
+                if let Some(start) = state.agent_started.take() {
+                    // Count only the stretch after your last action as agent-alone.
+                    let from = start.max(state.last_human.unwrap_or(start));
+                    total.agent_alone += (e.ts - from).max(0);
+                }
+                state.last_stop = Some(e.ts);
+                continue;
+            }
+            EventKind::AgentTool => continue,
+            _ => {}
+        }
+
+        // Human event from here on.
+        let mut earned = 0;
+        let mut inferred = false;
+
+        let stopped_since_last_action = match (state.last_stop, state.last_human) {
+            (Some(stop), Some(human)) => stop >= human,
+            (Some(_), None) => true,
+            _ => false,
+        };
+
+        if stopped_since_last_action && state.agent_started.is_none() {
+            // Rule 3: you came back after the agent finished.
+            let stop = state.last_stop.unwrap_or(e.ts);
+            let from = clamp_from(stop, last_human_anywhere);
+            let gap = e.ts - from;
+            if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
+                earned = gap;
+                inferred = true;
+            }
+        } else if let Some(prev) = state.last_human {
+            // Rule 2: ordinary working gap.
+            let from = clamp_from(prev, last_human_anywhere);
+            let gap = e.ts - from;
+            if (0..=rules.heartbeat_gap).contains(&gap) {
+                earned = gap;
+            }
+            // Rule 4: the part of the gap while the agent was running is agent time,
+            // but you acted during it, so the short gap above already proves presence.
+        }
+
+        if let EventKind::Prompt(stats) = &e.kind {
+            total.prompts += 1;
+            if stats.generic {
+                total.generic_prompts += 1;
+                earned = earned.min(rules.generic_cap); // Rule 5
+            }
+            // A new prompt while the agent still runs ends that run's agent-alone time.
+            if let Some(start) = state.agent_started.take() {
+                let from = start.max(state.last_human.unwrap_or(start));
+                total.agent_alone += (e.ts - from - earned).max(0);
+            }
+            state.agent_started = Some(e.ts);
+        }
+
+        total.credited += earned;
+        if inferred {
+            total.inferred += earned;
+        }
+        state.last_human = Some(e.ts);
+        last_human_anywhere = Some(e.ts);
+    }
+
+    totals.retain(|_, t| *t != ProjectTotals::default());
+    totals
+}
+
+fn clamp_from(anchor: i64, last_human_anywhere: Option<i64>) -> i64 {
+    match last_human_anywhere {
+        Some(t) if t > anchor => t,
+        _ => anchor,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::PromptStats;
+
+    fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "test".into(),
+            kind,
+        }
+    }
+    fn prompt(ts: i64, project: &str) -> Event {
+        ev(
+            ts,
+            project,
+            EventKind::Prompt(PromptStats {
+                chars: 40,
+                words: 8,
+                generic: false,
+            }),
+        )
+    }
+    fn generic(ts: i64, project: &str) -> Event {
+        ev(
+            ts,
+            project,
+            EventKind::Prompt(PromptStats {
+                chars: 8,
+                words: 1,
+                generic: true,
+            }),
+        )
+    }
+    fn stop(ts: i64, project: &str) -> Event {
+        ev(ts, project, EventKind::AgentStop)
+    }
+    fn edit(ts: i64, project: &str) -> Event {
+        ev(ts, project, EventKind::HumanEdit)
+    }
+
+    fn run(events: Vec<Event>) -> BTreeMap<String, ProjectTotals> {
+        credit(&events, Rules::default())
+    }
+
+    #[test]
+    fn steady_editing_counts() {
+        let t = run(vec![
+            edit(0, "a"),
+            edit(60, "a"),
+            edit(120, "a"),
+            edit(180, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 180);
+        assert_eq!(t["a"].inferred, 0);
+    }
+
+    #[test]
+    fn a_long_break_ends_the_stretch() {
+        let t = run(vec![
+            edit(0, "a"),
+            edit(60, "a"),
+            edit(60 + 3600, "a"),
+            edit(60 + 3660, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 120);
+    }
+
+    #[test]
+    fn agent_alone_time_does_not_count() {
+        // Prompt, agent works 20 minutes alone, you reply 2 minutes after it stops.
+        let t = run(vec![prompt(0, "a"), stop(1200, "a"), prompt(1320, "a")]);
+        assert_eq!(t["a"].credited, 120);
+        assert_eq!(t["a"].inferred, 120);
+        assert_eq!(t["a"].agent_alone, 1200);
+    }
+
+    #[test]
+    fn walking_away_after_the_agent_stops_counts_nothing() {
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), prompt(60 + 1800, "a")]);
+        assert_eq!(t["a"].credited, 0);
+    }
+
+    #[test]
+    fn generic_prompts_are_capped() {
+        let t = run(vec![prompt(0, "a"), stop(10, "a"), generic(250, "a")]);
+        assert_eq!(t["a"].credited, 60);
+        assert_eq!(t["a"].generic_prompts, 1);
+    }
+
+    #[test]
+    fn editing_while_the_agent_runs_counts() {
+        let t = run(vec![
+            prompt(0, "a"),
+            edit(60, "a"),
+            edit(120, "a"),
+            stop(600, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 120);
+        assert_eq!(t["a"].agent_alone, 480);
+    }
+
+    #[test]
+    fn switching_projects_never_double_counts() {
+        // Work on a, jump to b for a minute, back to a. The switch itself
+        // (0 to 60) is not credited to either project.
+        let t = run(vec![
+            edit(0, "a"),
+            edit(60, "b"),
+            edit(100, "b"),
+            edit(160, "a"),
+        ]);
+        let total: i64 = t.values().map(|p| p.credited).sum();
+        assert!(total <= 160);
+        assert_eq!(total, 100);
+        assert_eq!(t["b"].credited, 40);
+        assert_eq!(t["a"].credited, 60);
+    }
+
+    #[test]
+    fn order_of_input_does_not_matter() {
+        let mut events = vec![
+            prompt(0, "a"),
+            stop(100, "a"),
+            prompt(200, "a"),
+            edit(260, "a"),
+        ];
+        let forward = run(events.clone());
+        events.reverse();
+        assert_eq!(run(events), forward);
+    }
+
+    #[test]
+    fn a_single_event_earns_nothing() {
+        let t = run(vec![prompt(0, "a")]);
+        assert_eq!(t["a"].credited, 0);
+    }
+}
