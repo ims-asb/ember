@@ -146,6 +146,35 @@ follows on its own. The server keeps the last one on the account.
 - **Summer time:** one offset is used for the whole window, so an event from the
   other side of a clock change can land up to an hour off its day edge.
 
+## What the server will not believe
+
+Day rows come from your computer, so the server limits what they can say:
+
+- **A date can't hold more time than has passed.** A row's date is your own day
+  (see "Time zones"). The seconds credited on a date, across all projects, can't
+  pass the time between that day's midnight and now. Today holds only the time
+  so far, and tomorrow holds nothing. Five minutes of slack covers a clock that
+  runs a little ahead.
+- **Nothing from before the account existed**, less one day, and nothing over a
+  month back. A new account can therefore claim at most about a day in total, in
+  one request or many. It can't store 72 hours.
+- **A date in the future** (past your own today, by your offset) is refused.
+- **A receipt's window can't start before the account existed** (less one day),
+  the same rule as for sync.
+- **Two computers.** One project can't hold more than the time that has passed
+  on a date, but all projects together can hold twice that, so a person using two
+  computers with their own logs isn't refused when the two overlap a little. A
+  new account still can't store more than about two days in one request.
+- **One log, one account.** The server remembers the hashes it has seen with
+  each account: synced heads and the entries of submitted receipts. If a receipt
+  carries a hash another account already presented, one of them is a copy. The
+  account whose sync covered the log first (with a matching hash, in the order
+  the server recorded them) owns it. Only the other account's submission gets the
+  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  someone's public receipt therefore can't hurt them. When no account's sync ever
+  covered the shared entries (two forged receipts), both are flagged. Two
+  separate logs share no hashes, so they never collide.
+
 ## Receipts: proof for submitted hours
 
 `ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
