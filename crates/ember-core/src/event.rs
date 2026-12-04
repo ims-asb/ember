@@ -55,6 +55,9 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "qwen",
     "amp",
     "antigravity",
+    "pi",
+    "hermes",
+    "freebuff",
     "vscode",
     "cli",
 ];
@@ -196,6 +199,9 @@ mod tests {
             "qwen",
             "amp",
             "antigravity",
+            "pi",
+            "hermes",
+            "freebuff",
             "vscode",
             "cli",
         ];
