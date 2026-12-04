@@ -113,6 +113,11 @@ pub struct PromptStats {
     /// events from tools that can't make one have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sim: Option<u64>,
+    /// A salted MinHash of the prompt's content words, which still matches
+    /// when the prompt is reworded around the same subject (see [`bag`]). Same
+    /// salt, same rules as `sim`: hashes only, no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bag: Option<[u16; BAG_SLOTS]>,
 }
 
 impl PromptStats {
@@ -132,6 +137,7 @@ impl PromptStats {
             words,
             generic: is_generic(trimmed, words),
             sim: None,
+            bag: None,
         }
     }
 
@@ -139,6 +145,7 @@ impl PromptStats {
     pub fn from_text_salted(text: &str, salt: &[u8]) -> Self {
         PromptStats {
             sim: simhash(text, salt),
+            bag: bag(text, salt),
             ..Self::from_text(text)
         }
     }
@@ -207,6 +214,70 @@ pub fn simhash(text: &str, salt: &[u8]) -> Option<u64> {
             .enumerate()
             .fold(0u64, |acc, (i, v)| if *v > 0 { acc | 1 << i } else { acc }),
     )
+}
+
+/// How many MinHash slots a prompt's `bag` has.
+pub const BAG_SLOTS: usize = 16;
+
+/// Salted MinHash of a prompt's content words. A SimHash only matches prompts
+/// that share nearly every word; a loop that rewords its request each time
+/// ("fix the failing parser tests", "repair broken tests in the parser")
+/// still reuses the subject words. Words of fewer than 4 letters are dropped
+/// (articles, "fix", "it"), and a trailing `s`, `ed` or `ing` is trimmed so
+/// "tests" and "test" agree. Each remaining word is hashed once with `salt`
+/// and the digest feeds all 16 slots; a slot keeps the smallest value any word
+/// gave it. The share of equal slots between two prompts estimates how many
+/// words they have in common. `None` when the text has no words at all.
+pub fn bag(text: &str, salt: &[u8]) -> Option<[u16; BAG_SLOTS]> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeSet;
+    let lower = text.to_lowercase();
+    let all = || {
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+    };
+    let long: BTreeSet<&str> = all().filter(|w| w.chars().count() >= 4).collect();
+    let words: BTreeSet<&str> = if long.is_empty() {
+        all().collect()
+    } else {
+        long
+    };
+    if words.is_empty() {
+        return None;
+    }
+    let stems: BTreeSet<&str> = words.iter().map(|w| stem(w)).collect();
+    let mut slots = [u16::MAX; BAG_SLOTS];
+    for w in stems {
+        let mut h = Sha256::new();
+        h.update(b"bag");
+        h.update(salt);
+        h.update(w.as_bytes());
+        let d = h.finalize();
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let v = u16::from_le_bytes([d[2 * i], d[2 * i + 1]]);
+            *slot = (*slot).min(v);
+        }
+    }
+    Some(slots)
+}
+
+/// A rough stem: drop a trailing "ing", "ed" or "s" from a long enough word.
+fn stem(w: &str) -> &str {
+    let n = w.chars().count();
+    for suffix in ["ing", "ed", "s"] {
+        if n >= suffix.len() + 4 {
+            if let Some(stem) = w.strip_suffix(suffix) {
+                return stem;
+            }
+        }
+    }
+    w
+}
+
+/// How many of two prompts' MinHash slots agree (out of [`BAG_SLOTS`]).
+pub fn bag_matches(a: &[u16; BAG_SLOTS], b: &[u16; BAG_SLOTS]) -> usize {
+    a.iter().zip(b).filter(|(x, y)| x == y).count()
 }
 
 /// Bits that differ between two SimHashes.
@@ -290,6 +361,40 @@ mod tests {
             "a different salt gives unrelated hashes"
         );
         assert_eq!(simhash("  ... ", b"s"), None);
+    }
+
+    #[test]
+    fn reworded_prompts_share_bag_slots_and_unrelated_ones_do_not() {
+        let salt = b"salt";
+        let a = bag("fix the failing parser tests please", salt).unwrap();
+        let b = bag("please repair the broken parser tests", salt).unwrap();
+        let c = bag("the failing parser test needs repair, please", salt).unwrap();
+        let other = bag("add a dark theme toggle to the settings page", salt).unwrap();
+        assert!(bag_matches(&a, &b) >= 6, "{}", bag_matches(&a, &b));
+        assert!(bag_matches(&a, &c) >= 8, "{}", bag_matches(&a, &c));
+        assert!(bag_matches(&a, &other) < 4, "{}", bag_matches(&a, &other));
+        // The salt keeps hashes from comparing across ledgers, and case and
+        // punctuation don't matter.
+        let salted = bag("fix the failing parser tests please", b"other").unwrap();
+        assert_ne!(a, salted);
+        assert_eq!(
+            bag("FIX the failing, parser tests! please", salt).unwrap(),
+            a
+        );
+        assert_eq!(bag(" ... ", salt), None);
+    }
+
+    #[test]
+    fn a_short_prompt_still_gets_a_bag_and_an_old_event_has_none() {
+        assert!(bag("ok go", b"s").is_some());
+        let salted = PromptStats::from_text_salted("rename the config loader", b"s");
+        assert!(salted.bag.is_some());
+        assert_eq!(PromptStats::from_text("rename the config loader").bag, None);
+        let old: PromptStats =
+            serde_json::from_str(r#"{"chars":5,"words":1,"generic":true}"#).unwrap();
+        assert_eq!(old.bag, None);
+        let json = serde_json::to_string(&salted).unwrap();
+        assert!(!json.contains("rename"), "{json}");
     }
 
     #[test]
@@ -389,6 +494,7 @@ mod tests {
                 words: 2,
                 generic: false,
                 sim: Some(u64::MAX),
+                bag: None,
             }),
             diff: None,
         };

@@ -371,3 +371,300 @@ fn rt17_scripted_and_marathon_signals_do_not_hold_back_verified_time() {
         rv.flags
     );
 }
+
+// ---- round 3: reworded prompts and jittered timing ----
+// The SimHash only matches prompts that share (nearly) all their words, and the
+// rhythm check only sees even gaps. An attacker who rewords every prompt and
+// jitters the pace beats both. Each test below runs that attack and wants a
+// flag (a flag holds the receipt's time out of verified time) or far less
+// credit than wall time. No test needs any prompt text on the receipt: the
+// prompts are reduced to counts and salted hashes first.
+
+const SALT: &[u8] = b"local ledger salt";
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.next() % (hi - lo + 1)
+    }
+    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
+        xs[self.next() as usize % xs.len()]
+    }
+}
+
+fn salted_prompt(ts: i64, p: &str, text: &str) -> Event {
+    ev(
+        ts,
+        p,
+        EventKind::Prompt(PromptStats::from_text_salted(text, SALT)),
+    )
+}
+
+fn random_edit(ts: i64, p: &str, rng: &mut Rng) -> Event {
+    Event {
+        ts,
+        project: p.into(),
+        tool: "vscode".into(),
+        kind: EventKind::HumanEdit,
+        diff: Some(DiffStat {
+            added: rng.range(3, 40) as u32,
+            removed: rng.range(0, 15) as u32,
+            bytes: rng.range(100, 2_000),
+        }),
+    }
+}
+
+/// Two prompts then one fabricated edit, at a jittered pace (40-119 s between
+/// human events, so every gap is credited), for `wall` seconds. `word` makes
+/// each prompt's text.
+fn jittered_loop(wall: i64, rng: &mut Rng, mut word: impl FnMut(&mut Rng) -> String) -> Vec<Event> {
+    let mut events = Vec::new();
+    let mut t = 0;
+    let mut n = 0;
+    while t < wall {
+        if n % 3 == 2 {
+            events.push(random_edit(t, "p", rng));
+        } else {
+            let text = word(rng);
+            events.push(salted_prompt(t, "p", &text));
+            events.push(ev(t + 3, "p", EventKind::AgentStop));
+        }
+        n += 1;
+        t += rng.range(40, 119) as i64;
+    }
+    events
+}
+
+/// Wants the flag containing `expect` (a flag holds the time out of verified time).
+fn assert_held(events: Vec<Event>, wall: i64, why: &str, expect: &str) {
+    let (secs, flags) = review(events, "p", 0, wall);
+    assert!(
+        flags.iter().any(|f| f.contains(expect)),
+        "{why}: credited {}h{}m of {}h, flags {flags:?}",
+        secs / H,
+        secs % H / 60,
+        wall / H
+    );
+}
+
+/// RT-18: a loop that rewords one request every time ("fix the failing parser
+/// tests" in a new wording), so no two prompts are the same words. Pace is
+/// jittered, and a fabricated edit with a varied diffstat resets the streak.
+#[test]
+fn rt18_reworded_prompt_loop_with_jittered_pace() {
+    let wall = 4 * H;
+    let mut rng = Rng(18);
+    let events = jittered_loop(wall, &mut rng, |r| {
+        let verb = r.pick(&["repair", "resolve", "correct", "debug", "handle", "sort"]);
+        let tail = r.pick(&[
+            "please",
+            "again",
+            "right now",
+            "today",
+            "carefully",
+            "quickly",
+        ]);
+        let extra = r.pick(&["", "in this repo", "for me", "on the branch", "this time"]);
+        match r.next() % 3 {
+            0 => format!("{verb} the failing parser tests {tail} {extra}"),
+            1 => format!("{tail} {verb} failing tests in the parser {extra}"),
+            _ => format!("the parser tests are failing so {verb} them {tail} {extra}"),
+        }
+    });
+    assert_held(events, wall, "reworded loop", "reworded");
+}
+
+/// RT-19: the attacker swaps every word for a synonym so no two prompts share
+/// vocabulary, and keeps each one about the same length. Nothing lexical
+/// matches; the length of the prompts is the tell.
+#[test]
+fn rt19_synonym_swapped_prompts_of_one_length() {
+    let wall = 4 * H;
+    let mut rng = Rng(19);
+    let a = [
+        "repair", "resolve", "correct", "rework", "adjust", "improve", "tidy", "polish", "refine",
+        "mend", "update", "revise", "tweak", "patch", "amend", "clean",
+    ];
+    let b = [
+        "broken", "failing", "flaky", "faulty", "buggy", "crashing", "wonky", "shaky", "erratic",
+        "unstable", "brittle", "glitchy", "messy", "sloppy", "stale", "rotten",
+    ];
+    let c = [
+        "parser", "lexer", "module", "engine", "loader", "reader", "router", "cache", "worker",
+        "server", "client", "driver", "runner", "linker", "mapper", "filter",
+    ];
+    let d = [
+        "tests", "checks", "specs", "cases", "suites", "probes", "trials", "asserts", "drills",
+        "audits", "scenes", "units", "proofs", "gates", "rules", "files",
+    ];
+    let events = jittered_loop(wall, &mut rng, |r| {
+        format!(
+            "{} the {} {} {}",
+            r.pick(&a),
+            r.pick(&b),
+            r.pick(&c),
+            r.pick(&d)
+        )
+    });
+    assert_held(events, wall, "synonym loop", "similar length");
+}
+
+/// RT-20: round 2's fabricated edit (RT-15), now with the pace jittered so
+/// the rhythm check stays quiet, and every fabricated edit carrying the very
+/// same diffstat. Identical measurements don't happen by hand.
+#[test]
+fn rt20_jittered_fake_edits_with_one_repeated_diffstat() {
+    let wall = 4 * H;
+    let mut rng = Rng(20);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < wall {
+        events.push(measured_edit(t, "p"));
+        t += rng.range(40, 119) as i64;
+    }
+    assert_held(events, wall, "identical diffstats", "same diffstat");
+}
+
+/// RT-21: round 2's streak reset (RT-16: two prompts, then one fake edit),
+/// with the edit a one-line "touch". A tiny edit must not reset the streak,
+/// so prompts after the third are capped and the time is not earned.
+#[test]
+fn rt21_tiny_edits_cannot_reset_the_prompt_streak() {
+    let mut events = Vec::new();
+    let mut t = 0;
+    let mut rng = Rng(21);
+    while t < 4 * H {
+        for _ in 0..2 {
+            let w = format!("rework module {} {}", rng.next() % 997, rng.next() % 991);
+            events.push(salted_prompt(t, "p", &w));
+            events.push(ev(t + 3, "p", EventKind::AgentStop));
+            t += rng.range(60, 119) as i64;
+        }
+        events.push(Event {
+            ts: t,
+            project: "p".into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+            diff: Some(DiffStat {
+                added: 1,
+                removed: 0,
+                bytes: rng.range(5, 40),
+            }),
+        });
+        t += rng.range(60, 119) as i64;
+    }
+    let totals = credit(&events, Rules::default());
+    let secs = totals["p"].credited;
+    assert!(
+        secs < 4 * H * 2 / 3,
+        "credited {}m of 240 with one-line edits resetting the streak",
+        secs / 60
+    );
+}
+
+/// Control: a person's prompts vary in wording and length and they edit by
+/// hand, so none of the new checks fire.
+#[test]
+fn control_honest_varied_prompts_are_not_flagged() {
+    let mut rng = Rng(22);
+    let things = [
+        "login",
+        "billing",
+        "search",
+        "upload",
+        "export",
+        "webhook",
+        "scheduler",
+        "cache",
+        "avatar",
+        "invoice",
+        "session",
+        "migration",
+        "sidebar",
+        "tooltip",
+        "pagination",
+        "locale",
+        "retry",
+        "metrics",
+        "audit",
+        "backup",
+        "import",
+        "checkout",
+        "profile",
+        "deploy",
+        "feedback",
+        "calendar",
+        "shortcut",
+        "template",
+        "sandbox",
+        "gateway",
+    ];
+    let aspects = [
+        "validation",
+        "timeouts",
+        "layout",
+        "ordering",
+        "encoding",
+        "permissions",
+        "latency",
+        "naming",
+        "rollback",
+        "pricing",
+        "accessibility",
+        "logging",
+        "fallbacks",
+        "quotas",
+        "defaults",
+        "ownership",
+        "borders",
+        "padding",
+        "history",
+        "limits",
+        "streaming",
+        "snapshots",
+        "tokens",
+        "labels",
+        "indexes",
+        "headers",
+        "previews",
+        "throttling",
+        "hotkeys",
+        "errors",
+    ];
+    let topics: Vec<String> = things
+        .iter()
+        .zip(aspects)
+        .map(|(a, b)| format!("the {a} {b}"))
+        .collect();
+    let mut events = Vec::new();
+    let mut t = 0;
+    for topic in &topics {
+        let text = match rng.next() % 3 {
+            0 => topic.clone(),
+            1 => format!(
+                "can you look at {topic} and tell me what you think the best next step would be"
+            ),
+            _ => format!("now {topic}, and keep the diff small"),
+        };
+        events.push(salted_prompt(t, "p", &text));
+        events.push(ev(t + 20, "p", EventKind::AgentStop));
+        t += rng.range(30, 600) as i64;
+        events.push(random_edit(t, "p", &mut rng));
+        t += rng.range(30, 900) as i64;
+    }
+    let wall = t + 1;
+    let (_, flags) = review(events, "p", 0, wall);
+    assert!(
+        !flags.iter().any(|f| f.contains("reworded")
+            || f.contains("similar length")
+            || f.contains("same diffstat")),
+        "{flags:?}"
+    );
+}
