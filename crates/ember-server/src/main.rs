@@ -19,6 +19,7 @@ mod heartbeats;
 mod keys;
 mod limit;
 mod program;
+mod programs;
 mod seal;
 mod users;
 
@@ -53,6 +54,7 @@ async fn main() {
     match args.first().map(String::as_str) {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
+        Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
         _ => {}
     }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
