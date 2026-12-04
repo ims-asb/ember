@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_core::{Event, EventKind, PromptStats};
+use ember_core::{Event, EventKind};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -318,7 +318,7 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
                 TOOL,
                 cwd,
                 // Only counts are kept; the text itself is dropped here.
-                EventKind::Prompt(PromptStats::from_text(&typed(&t))),
+                EventKind::Prompt(crate::store::prompt_stats(&typed(&t))),
             ));
             st.open.insert(r.session.clone(), r.ts);
         }

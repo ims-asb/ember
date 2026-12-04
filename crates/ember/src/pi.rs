@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ember_core::{parse_rfc3339, Event, EventKind, PromptStats};
+use ember_core::{parse_rfc3339, Event, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -171,7 +171,7 @@ fn feed(v: &Value, st: &mut FileState, out: &mut Vec<Event>) {
                 ts,
                 TOOL,
                 st.cwd.as_deref(),
-                EventKind::Prompt(PromptStats::from_text(&t)),
+                EventKind::Prompt(crate::store::prompt_stats(&t)),
             ));
             st.open = true;
             st.last = ts;

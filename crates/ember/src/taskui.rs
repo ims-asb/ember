@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ember_core::{Event, EventKind, PromptStats};
+use ember_core::{Event, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -208,7 +208,7 @@ fn prompt(ts: i64, text: &str) -> Option<(i64, EventKind)> {
         return None;
     }
     // Only counts are kept; the text itself is dropped here.
-    Some((ts, EventKind::Prompt(PromptStats::from_text(text))))
+    Some((ts, EventKind::Prompt(crate::store::prompt_stats(text))))
 }
 
 /// The folder a task ran in. The agent's first request carries it in its
