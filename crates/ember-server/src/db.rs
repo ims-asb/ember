@@ -131,6 +131,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
+    let has_offset: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'utc_offset_minutes'")?
+        .exists([])?;
+    if !has_offset {
+        // Minutes east of UTC, from the CLI's last sync. 0 (UTC) until one is sent.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     if !has_hc {
         conn.execute_batch(
             "ALTER TABLE users ADD COLUMN hc_id TEXT;
@@ -217,6 +226,36 @@ pub struct DayRow {
     pub generic_prompts: i64,
 }
 
+/// The time zone a sync reports: minutes east of UTC, and where the window of
+/// days it sends begins (unix seconds).
+pub struct Zone {
+    pub offset_minutes: i32,
+    pub window_from: Option<i64>,
+}
+
+/// The user's UTC offset in minutes (0 until a sync has sent one).
+pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
+    conn.query_row(
+        "SELECT utc_offset_minutes FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Dates from this one on are about to be replaced by a sync that changes the
+/// user's offset (see `save_sync`). `None` when it doesn't.
+pub fn reset_from(
+    conn: &Connection,
+    user: i64,
+    zone: Option<&Zone>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(z) = zone else { return Ok(None) };
+    if user_offset(conn, user)? == z.offset_minutes {
+        return Ok(None);
+    }
+    Ok(z.window_from.map(ember_core::utc_date))
+}
+
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
@@ -224,8 +263,25 @@ pub fn save_sync(
     entries: i64,
     head: &str,
     now: i64,
+    zone: Option<&Zone>,
 ) -> rusqlite::Result<()> {
+    // Days are cut at the user's midnight, so a new offset moves the day lines.
+    // Rows already stored from the sync's window were cut the old way and would
+    // count the same time again, so they go; the sync carries the whole window.
+    let reset = reset_from(conn, user, zone)?;
     let tx = conn.transaction()?;
+    if let Some(z) = zone {
+        if let Some(from) = &reset {
+            tx.execute(
+                "DELETE FROM days WHERE user_id = ?1 AND date >= ?2",
+                params![user, from],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET utc_offset_minutes = ?1 WHERE id = ?2",
+            params![z.offset_minutes, user],
+        )?;
+    }
     for r in rows {
         tx.execute(
             "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
@@ -475,6 +531,26 @@ pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<
     conn.execute(
         "UPDATE users SET token_hash = ?1 WHERE id = ?2",
         params![hash_token(token), user],
+    )?;
+    Ok(())
+}
+
+/// Whether the account is linked to a Hack Club identity, so signing in again
+/// can always give it a new token.
+pub fn has_hc(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT hc_id IS NOT NULL FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Make a user's token stop working, with nothing to replace it. The stored
+/// value isn't a hash, so no token can ever match it.
+pub fn revoke_token(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET token_hash = 'revoked:' || hex(randomblob(16)) WHERE id = ?1",
+        params![user],
     )?;
     Ok(())
 }
@@ -741,6 +817,28 @@ pub fn save_heartbeats(
     Ok(added)
 }
 
+/// Heartbeat rows are only needed to work out editor time, so ones older than
+/// this are deleted. `editor_days` keeps the totals.
+const HEARTBEAT_KEEP_SECS: i64 = 45 * 86_400;
+const PRUNE_EVERY_SECS: i64 = 3_600;
+
+/// Delete heartbeat rows older than 45 days, at most once an hour (the time of
+/// the last run is kept in `settings`). Returns how many rows went.
+pub fn prune_heartbeats(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let last = setting(&tx, "heartbeats_pruned_at")?.and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|t| now - t < PRUNE_EVERY_SECS) {
+        return Ok(0);
+    }
+    let gone = tx.execute(
+        "DELETE FROM heartbeats WHERE time_ms < ?1",
+        params![(now - HEARTBEAT_KEEP_SECS) * 1000],
+    )?;
+    set_setting(&tx, "heartbeats_pruned_at", &now.to_string())?;
+    tx.commit()?;
+    Ok(gone)
+}
+
 /// Recompute one UTC day (counted from 1970) of a user's editor time.
 fn rollup_editor_day(conn: &Connection, user: i64, day: i64) -> rusqlite::Result<()> {
     let (start, end) = (day * DAY_MS, (day + 1) * DAY_MS);
@@ -784,13 +882,30 @@ pub fn editor_projects(
     rows.collect()
 }
 
-/// Editor seconds on one UTC date, all projects.
-pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
-        params![user, date],
+/// Editor seconds between two times (unix milliseconds), worked out from the
+/// heartbeats themselves, so a day can start at the user's midnight. Only as
+/// far back as heartbeats are kept.
+pub fn editor_between(
+    conn: &Connection,
+    user: i64,
+    start_ms: i64,
+    end_ms: i64,
+) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start_ms, end_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end_ms],
         |r| r.get(0),
-    )
+    )?;
+    Ok(heartbeats::credit(&beats, next_after).values().sum())
 }
 
 /// A user's totals per day for one project, oldest first.
@@ -898,5 +1013,52 @@ mod index_tests {
             )
             .unwrap();
         assert!(plan.contains("syncs_user"), "{plan}");
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    fn heartbeat_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM heartbeats", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn prunes_after_45_days_at_most_once_an_hour() {
+        let mut conn = open(":memory:").unwrap();
+        create_user(&conn, "luke", "tok", 0).unwrap();
+        let now = 100 * 86_400;
+        let add = |conn: &Connection, age_days: i64, project: &str| {
+            conn.execute(
+                "INSERT INTO heartbeats VALUES (1, ?1, ?2, 'coding', 0)",
+                params![(now - age_days * 86_400) * 1000, project],
+            )
+            .unwrap();
+        };
+        add(&conn, 46, "old");
+        add(&conn, 44, "recent");
+        conn.execute(
+            "INSERT INTO editor_days VALUES (1, 'old', '2020-01-01', 600)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(prune_heartbeats(&mut conn, now).unwrap(), 1);
+        assert_eq!(heartbeat_count(&conn), 1);
+
+        // Another old row, ten minutes later: too soon, nothing is deleted.
+        add(&conn, 50, "older");
+        assert_eq!(prune_heartbeats(&mut conn, now + 600).unwrap(), 0);
+        assert_eq!(heartbeat_count(&conn), 2);
+        // An hour after the first run it goes.
+        assert_eq!(prune_heartbeats(&mut conn, now + 3_600).unwrap(), 1);
+        assert_eq!(heartbeat_count(&conn), 1);
+
+        let kept: i64 = conn
+            .query_row("SELECT SUM(secs) FROM editor_days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 600, "rolled-up editor time stays");
     }
 }
