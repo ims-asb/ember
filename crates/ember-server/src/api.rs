@@ -2180,6 +2180,7 @@ mod tests {
             project: project.into(),
             tool: "t".into(),
             kind,
+            diff: None,
         };
         let prompt = || {
             EventKind::Prompt(PromptStats {
@@ -2281,6 +2282,7 @@ mod tests {
                 project: "game".into(),
                 tool: tool.to_string(),
                 kind: EventKind::HumanEdit,
+                diff: None,
             };
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
@@ -2645,6 +2647,7 @@ mod tests {
                 project: "game".into(),
                 tool: "t".into(),
                 kind: EventKind::HumanEdit,
+                diff: None,
             };
             let next = Entry::next(ledger.last(), event);
             ledger.push(next);

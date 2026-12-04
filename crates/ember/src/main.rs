@@ -38,6 +38,7 @@
 mod args;
 mod codex;
 mod commits;
+mod diffstat;
 mod doctor;
 mod hooks;
 mod journal;
@@ -250,20 +251,27 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
     let mut kind = kind;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut diff = None;
     if kind == EventKind::Commit && tool == "git" {
         // From the commit hook: look at the commit itself before trusting it.
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         match commits::judge_head(&cwd) {
             commits::Verdict::Empty => return Ok(()),
             commits::Verdict::Agent => kind = EventKind::AgentTool,
             commits::Verdict::Human => {}
         }
+        diff = diffstat::commit_diff(&cwd);
+    } else if kind == EventKind::HumanEdit {
+        // How much the working tree changed since the last edit event. Unknown
+        // (not zero) the first time or outside a git repository.
+        diff = diffstat::worktree_delta(&cwd);
     }
     store::append(Event {
         ts: store::now(),
         project,
         tool,
         kind,
+        diff,
     })?;
     sync::maybe_auto_sync();
     Ok(())

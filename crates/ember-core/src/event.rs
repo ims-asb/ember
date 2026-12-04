@@ -20,6 +20,26 @@ pub struct Event {
     /// What happened.
     #[serde(flatten)]
     pub kind: EventKind,
+    /// How much an edit or commit changed, when its source could tell. Old
+    /// ledgers have none, and an event without one serializes exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffStat>,
+}
+
+/// The size of a change, with no content: how many lines were added and
+/// removed, and how many bytes changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiffStat {
+    pub added: u32,
+    pub removed: u32,
+    pub bytes: u64,
+}
+
+impl DiffStat {
+    /// Lines added plus lines removed.
+    pub fn lines(&self) -> u64 {
+        u64::from(self.added) + u64::from(self.removed)
+    }
 }
 
 /// The tool names Ember itself writes. Anything else came from a client the
@@ -193,10 +213,42 @@ mod tests {
                 words: 2,
                 generic: false,
             }),
+            diff: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"prompt\""));
         let back: Event = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn old_events_without_a_diffstat_still_load_and_serialize_the_same() {
+        let old = r#"{"ts":5,"project":"game","tool":"cli","kind":"human_edit"}"#;
+        let e: Event = serde_json::from_str(old).unwrap();
+        assert_eq!(e.diff, None);
+        assert_eq!(e.kind, EventKind::HumanEdit);
+        assert_eq!(serde_json::to_string(&e).unwrap(), old, "hashes stay valid");
+    }
+
+    #[test]
+    fn a_diffstat_round_trips_and_holds_only_counts() {
+        let e = Event {
+            ts: 5,
+            project: "game".into(),
+            tool: "cli".into(),
+            kind: EventKind::HumanEdit,
+            diff: Some(DiffStat {
+                added: 3,
+                removed: 1,
+                bytes: 120,
+            }),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            json,
+            r#"{"ts":5,"project":"game","tool":"cli","kind":"human_edit","diff":{"added":3,"removed":1,"bytes":120}}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), e);
+        assert_eq!(e.diff.unwrap().lines(), 4);
     }
 }
