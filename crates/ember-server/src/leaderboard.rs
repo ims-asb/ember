@@ -137,7 +137,7 @@ fn rank(
     let mut stmt = conn.prepare(
         "SELECT u.username, SUM(MIN(d.secs, ?3)) AS total
          FROM (SELECT user_id, date, SUM(credited_secs) AS secs
-               FROM days WHERE date BETWEEN ?1 AND ?2 GROUP BY user_id, date) d
+               FROM days WHERE date BETWEEN ?1 AND ?2 GROUP BY date, user_id) d
          JOIN users u ON u.id = d.user_id
          JOIN leaderboard_optin o ON o.user_id = u.id
          WHERE u.suspended_at IS NULL

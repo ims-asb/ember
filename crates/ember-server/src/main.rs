@@ -64,7 +64,7 @@ const USAGE: &str = "usage:
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
   ember-server dev seed [--users N] [--days N]   fill a fresh database with fake data (load testing)
   ember-server dev plans                         EXPLAIN QUERY PLAN for the hot queries
-  ember-server dev bench [--requests N] [--concurrency N]   time the hot routes";
+  ember-server dev bench [--requests N] [--concurrency N] [--only TEXT]   time the hot routes";
 
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {

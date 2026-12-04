@@ -170,7 +170,8 @@ pub(crate) fn authorize_key(
 /// `Some(Some(slug))`: a live key tied to a program. `Some(None)`: a live key
 /// tied to none. `None`: no such live key.
 fn key_program(conn: &Connection, key: &str) -> rusqlite::Result<Option<Option<String>>> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT program_slug FROM program_keys WHERE key_hash = ?1 AND revoked = 0",
         params![db::hash_token(key)],
         |r| r.get::<_, Option<String>>(0),
@@ -191,7 +192,8 @@ pub(crate) fn roster_usernames(conn: &Connection, slug: &str) -> rusqlite::Resul
 }
 
 fn program(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Program>> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT weekly_cap_secs FROM programs WHERE slug = ?1",
         params![slug],
         |r| {
@@ -216,7 +218,7 @@ struct Member {
 }
 
 fn members(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<Member>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT c.id, c.name, c.team, u.id, u.username, m.project, u.suspended_at IS NOT NULL
          FROM crew_members m
          JOIN crews c ON c.id = m.crew_id
@@ -239,7 +241,8 @@ fn members(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<Member>> {
 }
 
 fn crew_belongs(conn: &Connection, slug: &str, crew: i64) -> rusqlite::Result<bool> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT EXISTS (SELECT 1 FROM crews WHERE id = ?1 AND program = ?2)",
         params![crew, slug],
         |r| r.get(0),
@@ -459,7 +462,8 @@ fn credited_in_week(
     project: &str,
     week: &Week,
 ) -> rusqlite::Result<i64> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT COALESCE(SUM(credited_secs), 0) FROM days
          WHERE user_id = ?1 AND project = ?2 AND date >= ?3 AND date <= ?4",
         params![user, project, week.start_date(), week.end_date()],
@@ -475,7 +479,7 @@ fn verified_in_week(
     project: &str,
     week: &Week,
 ) -> rusqlite::Result<i64> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT win_from, win_to, verified_secs FROM submissions
          WHERE user_id = ?1 AND project = ?2 AND verified_secs > 0
            AND win_to >= ?3 AND win_to <= ?4 ORDER BY created_at, id",
@@ -511,7 +515,8 @@ fn approved_in_week(
     week_start: &str,
     except_submission: Option<&str>,
 ) -> rusqlite::Result<i64> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT COALESCE(SUM(a.approved_secs), 0) FROM approvals a
          WHERE a.program = ?1 AND a.user_id = ?2 AND a.week = ?3 AND a.decision = 'approved'
            AND a.submission_id != ?4
@@ -528,7 +533,8 @@ fn manual_in_week(
     user: i64,
     week_start: &str,
 ) -> rusqlite::Result<i64> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT COALESCE(SUM(secs), 0) FROM manual_hours
          WHERE program = ?1 AND user_id = ?2 AND week = ?3 AND voided_at IS NULL",
         params![slug, user, week_start],
@@ -579,7 +585,7 @@ fn submissions_for(
     project: &str,
     week: &Week,
 ) -> rusqlite::Result<Vec<Sub>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, created_at, claimed_secs, win_from, win_to, verified_secs, review
          FROM submissions WHERE user_id = ?1 AND project = ?2 AND win_to >= ?3 AND win_to <= ?4
          ORDER BY created_at, id",
@@ -603,7 +609,8 @@ fn submissions_for(
 
 /// The latest decision on a submission, if any.
 fn decision(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-    conn.query_row(
+    db::cached_row(
+        conn,
         "SELECT decision, approved_secs, note, reviewer, override_reason, at FROM approvals
          WHERE program = ?1 AND submission_id = ?2 ORDER BY id DESC LIMIT 1",
         params![slug, id],

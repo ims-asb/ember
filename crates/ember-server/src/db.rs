@@ -297,8 +297,11 @@ fn create_indexes(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "-- A person's submissions, by project and by when the receipt ended: the
          -- verified-hours total, the overlap check, project pages, program queues.
+         -- The extra columns let the verified-hours sums answer from the index:
+         -- a submission row holds the whole receipt, and its overflow pages
+         -- would be read just to get at the numbers after it.
          CREATE INDEX IF NOT EXISTS submissions_user_project
-             ON submissions(user_id, project, win_to);
+             ON submissions(user_id, project, win_to, win_from, verified_secs, created_at, id);
          -- Reviewer decisions: the newest one for a submission, and a person's
          -- approved hours in a week.
          CREATE INDEX IF NOT EXISTS approvals_submission
@@ -311,6 +314,18 @@ fn create_indexes(conn: &Connection) -> rusqlite::Result<()> {
          -- Deleting old heartbeats looks at the oldest ones first.
          CREATE INDEX IF NOT EXISTS heartbeats_time ON heartbeats(time_ms);",
     )
+}
+
+/// [`Connection::query_row`], but the prepared statement is kept for next time.
+/// Parsing the SQL can cost more than running it, so the loops that ask the
+/// same question for thousands of people (program totals) use this.
+pub fn cached_row<T, P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    f: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.prepare_cached(sql)?.query_row(params, f)
 }
 
 pub fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {

@@ -3,8 +3,9 @@
 //!   dev seed [--users N] [--days N]        fill a fresh database with fake but
 //!                                          realistic data (default 5000 users, 90 days)
 //!   dev plans                              EXPLAIN QUERY PLAN for the hot queries
-//!   dev bench [--requests N] [--concurrency N]
+//!   dev bench [--requests N] [--concurrency N] [--only TEXT]
 //!                                          time the hot routes against that data
+//!                                          (--only: just routes whose name has TEXT)
 //!
 //! The database is `EMBER_DB`. Nothing here runs unless you ask for it. The
 //! data is made up (user0000, proj-12-0, ...): no real names, no real work.
@@ -25,14 +26,14 @@ use crate::db;
 
 pub const USAGE: &str = "  ember-server dev seed [--users N] [--days N]
   ember-server dev plans
-  ember-server dev bench [--requests N] [--concurrency N]";
+  ember-server dev bench [--requests N] [--concurrency N] [--only TEXT]";
 
 /// Flags each dev command takes (all with a value).
 fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
     match command {
         "seed" => Some(&["--users", "--days"]),
         "plans" => Some(&[]),
-        "bench" => Some(&["--requests", "--concurrency"]),
+        "bench" => Some(&["--requests", "--concurrency", "--only"]),
         _ => None,
     }
 }
@@ -52,7 +53,9 @@ pub fn check_args(args: &[String]) -> Result<(), String> {
             ));
         }
         let value = rest.next().ok_or(format!("{arg} needs a value"))?;
-        if value.parse::<usize>().ok().filter(|n| *n > 0).is_none() {
+        // `--only` is a piece of a route's name; the rest are counts.
+        let is_count = arg != "--only";
+        if is_count && value.parse::<usize>().ok().filter(|n| *n > 0).is_none() {
             return Err(format!("{arg} needs a positive number, got `{value}`"));
         }
     }
@@ -436,7 +439,7 @@ pub const HOT_QUERIES: &[(&str, &str)] = &[
     ("program: key", "SELECT name FROM program_keys WHERE key_hash = 'x' AND revoked = 0"),
     ("user by token", "SELECT id, username FROM users WHERE token_hash = 'x'"),
     ("user by slack id", "SELECT id, username FROM users WHERE slack_id = 'x'"),
-    ("leaderboard", "SELECT u.username, SUM(MIN(d.secs, 50400)) AS total FROM (SELECT user_id, date, SUM(credited_secs) AS secs FROM days WHERE date BETWEEN '2026-11-30' AND '2026-12-06' GROUP BY user_id, date) d JOIN users u ON u.id = d.user_id JOIN leaderboard_optin o ON o.user_id = u.id WHERE u.suspended_at IS NULL GROUP BY u.id HAVING total > 0 ORDER BY total DESC, u.username ASC"),
+    ("leaderboard", "SELECT u.username, SUM(MIN(d.secs, 50400)) AS total FROM (SELECT user_id, date, SUM(credited_secs) AS secs FROM days WHERE date BETWEEN '2026-11-30' AND '2026-12-06' GROUP BY date, user_id) d JOIN users u ON u.id = d.user_id JOIN leaderboard_optin o ON o.user_id = u.id WHERE u.suspended_at IS NULL GROUP BY u.id HAVING total > 0 ORDER BY total DESC, u.username ASC"),
     ("blocks: a week", "SELECT start_ts, end_ts, project, tool, kind FROM blocks WHERE user_id = 1 AND end_ts > 1 AND start_ts < 9 ORDER BY start_ts LIMIT 5001"),
     ("export: days", "SELECT project, date, credited_secs FROM days WHERE user_id = 1 ORDER BY date, project"),
     ("export: syncs", "SELECT at, ledger_entries, ledger_head FROM syncs WHERE user_id = 1 ORDER BY rowid"),
@@ -461,8 +464,19 @@ pub fn plan(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<String>> {
 
 /// Whether a plan reads a whole table (an index scan is fine, a table scan is not).
 pub fn scans_table(plan: &[String]) -> bool {
-    plan.iter()
-        .any(|l| l.starts_with("SCAN ") && !l.contains("USING"))
+    // `SCAN d` of a subquery (listed as CO-ROUTINE d or MATERIALIZE d) reads
+    // the subquery's rows, not a table.
+    let is_subquery = |name: &str| {
+        plan.iter().any(|l| {
+            l.strip_prefix("CO-ROUTINE ")
+                .or_else(|| l.strip_prefix("MATERIALIZE "))
+                .is_some_and(|n| n == name)
+        })
+    };
+    plan.iter().any(|l| {
+        l.strip_prefix("SCAN ")
+            .is_some_and(|rest| !l.contains("USING") && !is_subquery(rest))
+    })
 }
 
 fn print_plans(conn: &Connection) -> Result<String, String> {
@@ -546,7 +560,7 @@ fn cases() -> Vec<Case> {
             "POST /api/submissions (80-entry receipt)",
             Box::new(|i, n| {
                 // Far from the seeded receipts so nothing overlaps.
-                let base = now() - 3_600 - (n as i64 % 50) * 10_000;
+                let base = now() - 10_000 - (n as i64 % 50) * 10_000;
                 let mut rng = Rng(0xABCD ^ (i as u64) << 8 ^ n as u64);
                 Req {
                     method: "POST",
@@ -774,7 +788,6 @@ async fn run_case(
         let reqs: Vec<(usize, usize)> = (0..requests)
             .filter(|n| n % workers == w)
             .map(|n| ((n * 7_919 + 13) % users, n))
-            .map(|(u, n)| (u, n))
             .collect();
         let made: Vec<Req> = reqs.iter().map(|(u, n)| (case.make)(*u, *n)).collect();
         tasks.spawn(async move {
@@ -818,7 +831,12 @@ async fn run_case(
 }
 
 /// Time every hot route. Needs a seeded database.
-pub async fn bench(path: &str, requests: usize, workers: usize) -> Result<String, String> {
+pub async fn bench(
+    path: &str,
+    requests: usize,
+    workers: usize,
+    only: Option<&str>,
+) -> Result<String, String> {
     let conn = db::open(path).map_err(|e| format!("cannot open {path}: {e}"))?;
     let users: i64 = conn
         .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
@@ -831,12 +849,14 @@ pub async fn bench(path: &str, requests: usize, workers: usize) -> Result<String
         "{users} users, {requests} requests per route, {workers} at a time (in-process, no network)\n\n\
          | route | p50 ms | p95 ms | max ms | req/s | errors |\n|---|---:|---:|---:|---:|---:|\n"
     );
-    for case in cases() {
+    for case in cases()
+        .into_iter()
+        .filter(|c| only.is_none_or(|o| c.name.contains(o)))
+    {
         let t = run_case(&app, &case, users as usize, requests, workers).await;
-        let mut note = if t.errors == t.done && t.done > 0 {
-            format!("all {}", t.status)
-        } else {
-            t.errors.to_string()
+        let mut note = match t.errors {
+            0 => "0".to_string(),
+            n => format!("{n} (HTTP {})", t.status),
         };
         if t.done < requests {
             note.push_str(&format!(" (stopped after {} requests)", t.done));
@@ -873,12 +893,13 @@ pub async fn run(path: &str, args: &[String]) -> Result<String, String> {
             print_plans(&conn)
         }
         _ => {
-            bench(
-                path,
-                number(args, "--requests", 300),
-                number(args, "--concurrency", 8),
-            )
-            .await
+            let only = args
+                .iter()
+                .position(|a| a == "--only")
+                .and_then(|i| args.get(i + 1))
+                .map(String::as_str);
+            let n = number(args, "--requests", 300);
+            bench(path, n, number(args, "--concurrency", 8), only).await
         }
     }
 }
@@ -897,6 +918,8 @@ mod tests {
         assert!(check_args(&args(&["seed", "--users", "10", "--days", "5"])).is_ok());
         assert!(check_args(&args(&["bench", "--requests", "50", "--concurrency", "4"])).is_ok());
         assert!(check_args(&args(&["plans"])).is_ok());
+        assert!(check_args(&args(&["bench", "--only", "leaderboard"])).is_ok());
+        assert!(check_args(&args(&["bench", "--requests", "x"])).is_err());
         for bad in [
             &[][..],
             &["nope"],
@@ -961,8 +984,10 @@ mod tests {
 
     #[test]
     fn hot_queries_never_scan_a_whole_table() {
+        // Enough people that the planner prefers the indexes (on a handful of
+        // rows it may choose to read a whole table, which is fine there).
         let mut conn = db::open(":memory:").unwrap();
-        seed(&mut conn, 10, 10).unwrap();
+        seed(&mut conn, 400, 10).unwrap();
         for (name, sql) in HOT_QUERIES {
             let lines = plan(&conn, sql).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(!scans_table(&lines), "{name} scans a table: {lines:?}");
@@ -998,7 +1023,7 @@ mod tests {
             seed(&mut conn, 12, 10).unwrap();
         }
         // The table is a markdown table with one row per route.
-        let table = bench(&path, 10, 2).await.unwrap();
+        let table = bench(&path, 10, 2, None).await.unwrap();
         let rows = table.lines().filter(|l| l.starts_with("| ")).count();
         assert_eq!(rows, cases().len() + 1, "{table}");
         // Every route answered successfully.

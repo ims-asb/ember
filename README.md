@@ -108,6 +108,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 ## Docs
 
 - [Performance](docs/performance.md)
+- [Server performance and load testing](docs/perf.md)
 - [Install](docs/install.md)
 - [How time is counted](docs/how-time-is-counted.md)
 - [Privacy: what is and isn't stored](docs/privacy.md)
