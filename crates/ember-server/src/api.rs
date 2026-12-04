@@ -255,7 +255,9 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
         // Drawing the card reads a week of blocks, so it is held tighter.
-        p if p.starts_with("/u/") && p.ends_with("/fingerprint.svg") => {
+        p if p.starts_with("/u/")
+            && (p.ends_with("/fingerprint.svg") || p.ends_with("/fingerprint.png")) =>
+        {
             ("fingerprint", Rate::per_minute(60), None)
         }
         // Project pages and their JSON are polled every 30 seconds by open tabs.
