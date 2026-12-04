@@ -36,7 +36,10 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
 2. Two human events in the same project at most 2 minutes apart: the gap counts.
 3. After the agent finishes, acting again within 5 minutes counts as reading,
    testing and deciding. This time is marked *inferred*. If the next thing you
-   do is only another prompt (no edit, test or commit), at most 2 minutes count.
+   do is only another prompt (no edit, test or commit), the reading time counted
+   scales with that prompt: 1 minute plus 3 seconds per word, up to the full 5
+   minutes. A quick "ok now do X" earns about a minute; a long, considered reply
+   earns more.
 4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
 5. A generic prompt can claim at most 1 minute.
 6. Time is never counted twice across projects.

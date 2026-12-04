@@ -23,9 +23,13 @@ pub struct Rules {
     pub heartbeat_gap: i64,
     pub reply_window: i64,
     pub generic_cap: i64,
-    /// Reading time after the AI stops, when the next thing you do is only
-    /// another prompt. The full `reply_window` needs an edit, test or commit.
-    pub prompt_read_cap: i64,
+    /// When the next thing you do after the AI stops is only another prompt,
+    /// reading time is capped at `prompt_read_base` plus `prompt_secs_per_word`
+    /// for each word of that prompt (never more than `reply_window`). A short
+    /// "ok now do X" earns about a minute; a long, thought-out reply earns the
+    /// full window. An edit, test or commit always unlocks the full window.
+    pub prompt_read_base: i64,
+    pub prompt_secs_per_word: i64,
 }
 
 impl Default for Rules {
@@ -34,7 +38,8 @@ impl Default for Rules {
             heartbeat_gap: 120,
             reply_window: 300,
             generic_cap: 60,
-            prompt_read_cap: 120,
+            prompt_read_base: 60,
+            prompt_secs_per_word: 3,
         }
     }
 }
@@ -105,8 +110,10 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
                 earned = gap;
                 inferred = true;
-                if matches!(e.kind, EventKind::Prompt(_)) {
-                    earned = earned.min(rules.prompt_read_cap);
+                if let EventKind::Prompt(stats) = &e.kind {
+                    let cap = rules.prompt_read_base
+                        + rules.prompt_secs_per_word * i64::from(stats.words);
+                    earned = earned.min(cap);
                 }
             }
         } else if let Some(prev) = state.last_human {
@@ -222,19 +229,33 @@ mod tests {
 
     #[test]
     fn agent_alone_time_does_not_count() {
-        // Prompt, agent works 20 minutes alone, you reply 2 minutes after it stops.
-        let t = run(vec![prompt(0, "a"), stop(1200, "a"), prompt(1320, "a")]);
+        // Prompt, agent works 20 minutes alone, you edit 2 minutes after it stops.
+        let t = run(vec![prompt(0, "a"), stop(1200, "a"), edit(1320, "a")]);
         assert_eq!(t["a"].credited, 120);
         assert_eq!(t["a"].inferred, 120);
         assert_eq!(t["a"].agent_alone, 1200);
     }
 
     #[test]
-    fn reading_then_only_prompting_is_capped() {
-        // 4 minutes of reading earns 2 when you only prompt again,
-        // and the full 4 when you edit.
-        let t = run(vec![prompt(0, "a"), stop(60, "a"), prompt(300, "a")]);
-        assert_eq!(t["a"].credited, 120);
+    fn reading_credit_scales_with_the_next_prompt() {
+        let words = |ts, n| {
+            ev(
+                ts,
+                "a",
+                EventKind::Prompt(PromptStats {
+                    chars: n * 5,
+                    words: n,
+                    generic: false,
+                }),
+            )
+        };
+        // 4 minutes after the AI stops, then a 5-word prompt: 60 + 5*3 = 75 s.
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), words(300, 5)]);
+        assert_eq!(t["a"].credited, 75);
+        // A 60-word reply earns the whole 4 minutes (cap 240 s).
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), words(300, 60)]);
+        assert_eq!(t["a"].credited, 240);
+        // An edit always earns the whole gap.
         let t = run(vec![prompt(0, "a"), stop(60, "a"), edit(300, "a")]);
         assert_eq!(t["a"].credited, 240);
     }
