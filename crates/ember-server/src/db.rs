@@ -598,6 +598,26 @@ pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<
     Ok(())
 }
 
+/// Whether the account is linked to a Hack Club identity, so signing in again
+/// can always give it a new token.
+pub fn has_hc(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT hc_id IS NOT NULL FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Make a user's token stop working, with nothing to replace it. The stored
+/// value isn't a hash, so no token can ever match it.
+pub fn revoke_token(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET token_hash = 'revoked:' || hex(randomblob(16)) WHERE id = ?1",
+        params![user],
+    )?;
+    Ok(())
+}
+
 pub fn user_created_at(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT created_at FROM users WHERE id = ?1",
@@ -860,6 +880,28 @@ pub fn save_heartbeats(
     Ok(added)
 }
 
+/// Heartbeat rows are only needed to work out editor time, so ones older than
+/// this are deleted. `editor_days` keeps the totals.
+const HEARTBEAT_KEEP_SECS: i64 = 45 * 86_400;
+const PRUNE_EVERY_SECS: i64 = 3_600;
+
+/// Delete heartbeat rows older than 45 days, at most once an hour (the time of
+/// the last run is kept in `settings`). Returns how many rows went.
+pub fn prune_heartbeats(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let last = setting(&tx, "heartbeats_pruned_at")?.and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|t| now - t < PRUNE_EVERY_SECS) {
+        return Ok(0);
+    }
+    let gone = tx.execute(
+        "DELETE FROM heartbeats WHERE time_ms < ?1",
+        params![(now - HEARTBEAT_KEEP_SECS) * 1000],
+    )?;
+    set_setting(&tx, "heartbeats_pruned_at", &now.to_string())?;
+    tx.commit()?;
+    Ok(gone)
+}
+
 /// Recompute one UTC day (counted from 1970) of a user's editor time.
 fn rollup_editor_day(conn: &Connection, user: i64, day: i64) -> rusqlite::Result<()> {
     let (start, end) = (day * DAY_MS, (day + 1) * DAY_MS);
@@ -1017,5 +1059,52 @@ mod index_tests {
             )
             .unwrap();
         assert!(plan.contains("syncs_user"), "{plan}");
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    fn heartbeat_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM heartbeats", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn prunes_after_45_days_at_most_once_an_hour() {
+        let mut conn = open(":memory:").unwrap();
+        create_user(&conn, "luke", "tok", 0).unwrap();
+        let now = 100 * 86_400;
+        let add = |conn: &Connection, age_days: i64, project: &str| {
+            conn.execute(
+                "INSERT INTO heartbeats VALUES (1, ?1, ?2, 'coding', 0)",
+                params![(now - age_days * 86_400) * 1000, project],
+            )
+            .unwrap();
+        };
+        add(&conn, 46, "old");
+        add(&conn, 44, "recent");
+        conn.execute(
+            "INSERT INTO editor_days VALUES (1, 'old', '2020-01-01', 600)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(prune_heartbeats(&mut conn, now).unwrap(), 1);
+        assert_eq!(heartbeat_count(&conn), 1);
+
+        // Another old row, ten minutes later: too soon, nothing is deleted.
+        add(&conn, 50, "older");
+        assert_eq!(prune_heartbeats(&mut conn, now + 600).unwrap(), 0);
+        assert_eq!(heartbeat_count(&conn), 2);
+        // An hour after the first run it goes.
+        assert_eq!(prune_heartbeats(&mut conn, now + 3_600).unwrap(), 1);
+        assert_eq!(heartbeat_count(&conn), 1);
+
+        let kept: i64 = conn
+            .query_row("SELECT SUM(secs) FROM editor_days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 600, "rolled-up editor time stays");
     }
 }
