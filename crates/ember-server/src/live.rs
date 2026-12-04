@@ -114,7 +114,10 @@ impl Drop for Watch {
     fn drop(&mut self) {
         let mut map = self.hub.map();
         // Our own receiver is still counted while we drop.
-        if map.get(&self.user).is_some_and(|tx| tx.receiver_count() <= 1) {
+        if map
+            .get(&self.user)
+            .is_some_and(|tx| tx.receiver_count() <= 1)
+        {
             map.remove(&self.user);
         }
     }
@@ -198,7 +201,10 @@ fn qualifying_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String
 }
 
 /// Everything the dashboard shows, as JSON. `now` is unix seconds.
+/// Days are the user's own (their UTC offset), like the rest of the profile.
 pub fn stats(conn: &Connection, user: i64, username: &str, now: i64) -> rusqlite::Result<Value> {
+    let offset = db::user_offset(conn, user)?;
+    let now = now + i64::from(offset) * 60;
     let today_n = now.div_euclid(86_400);
     // Monday is day 0 of the week; 1970-01-01 was a Thursday.
     let monday = today_n - (today_n + 3).rem_euclid(7);
@@ -238,6 +244,7 @@ pub fn stats(conn: &Connection, user: i64, username: &str, now: i64) -> rusqlite
             "min_secs": STREAK_MIN_SECS,
         },
         "goals": { "daily_secs": daily, "weekly_secs": weekly },
+        "zone": api::zone_label(i64::from(offset)),
         "last_sync_at": db::last_sync_at(conn, user)?,
     }))
 }
@@ -377,7 +384,11 @@ fn streak_note(streak: &Value) -> String {
 
 fn goal_row(id: &str, label: &str, secs: i64, goal: i64) -> String {
     let hidden = if goal > 0 { "" } else { " hidden" };
-    let done = if goal > 0 && secs >= goal { " done" } else { "" };
+    let done = if goal > 0 && secs >= goal {
+        " done"
+    } else {
+        ""
+    };
     format!(
         "<div class='goal{done}' id=g-{id}{hidden}><div class=gl><span>{label}</span>\
          <span id=g-{id}-t>{}</span></div>\
@@ -411,7 +422,11 @@ pub fn panel(stats: &Value) -> String {
             _ => "strip",
         };
         // At least a sliver, so a short day still shows up.
-        let width = if secs > 0 { pct(secs, 86_400).max(0.8) } else { 0.0 };
+        let width = if secs > 0 {
+            pct(secs, 86_400).max(0.8)
+        } else {
+            0.0
+        };
         let tick = if daily > 0 {
             format!("<b class=tick style='left:{:.2}%'></b>", pct(daily, 86_400))
         } else {
@@ -431,13 +446,14 @@ pub fn panel(stats: &Value) -> String {
          <div class=goals id=goals{goals_hidden}>{g_day}{g_week}</div>\
          <h2>This week <span class=muted id=week-total>{week_total}</span></h2>\
          <div class=strips id=strips role=group aria-label='Time per day this week'>{strips}</div>\
-         <p class=muted>Each bar is one day (UTC), from midnight to midnight.<span id=goal-key{key_hidden}> The tick is your daily goal.</span></p>\
+         <p class=muted>Each bar is one day ({zone}), from midnight to midnight.<span id=goal-key{key_hidden}> The tick is your daily goal.</span></p>\
          </section>",
         note = streak_note(streak),
         goals_hidden = if has_goals { "" } else { " hidden" },
         g_day = goal_row("day", "Today", today_secs, daily),
         g_week = goal_row("week", "Week", week_secs, weekly),
         week_total = hm(week_secs),
+        zone = stats["zone"].as_str().unwrap_or("UTC"),
         key_hidden = if daily > 0 { "" } else { " hidden" },
     )
 }
@@ -519,7 +535,12 @@ mod tests {
 
     #[test]
     fn a_missed_day_ends_it_but_keeps_the_best() {
-        let dates = [d("2026-11-20"), d("2026-11-21"), d("2026-11-22"), d("2026-12-03")];
+        let dates = [
+            d("2026-11-20"),
+            d("2026-11-21"),
+            d("2026-11-22"),
+            d("2026-12-03"),
+        ];
         assert_eq!(streaks(&dates, n("2026-12-04")), (1, 3));
         // Nothing yesterday or today.
         assert_eq!(streaks(&dates, n("2026-12-06")), (0, 3));
@@ -570,7 +591,12 @@ mod tests {
         let conn = conn();
         let user = user_with_days(
             &conn,
-            &[("2026-11-30", 3_600), ("2026-12-02", 1_800), ("2026-12-04", 5_400), ("2026-11-29", 9_999)],
+            &[
+                ("2026-11-30", 3_600),
+                ("2026-12-02", 1_800),
+                ("2026-12-04", 5_400),
+                ("2026-11-29", 9_999),
+            ],
         );
         let v = stats(&conn, user, "luke", friday_noon()).unwrap();
         let week = v["week"].as_array().unwrap();
@@ -587,11 +613,33 @@ mod tests {
     }
 
     #[test]
+    fn days_follow_the_users_time_zone() {
+        let conn = conn();
+        let user = user_with_days(&conn, &[("2026-12-04", 1_800), ("2026-12-05", 900)]);
+        // 23:00 UTC Friday is already Saturday at UTC+2.
+        conn.execute(
+            "UPDATE users SET utc_offset_minutes = 120 WHERE id = ?1",
+            params![user],
+        )
+        .unwrap();
+        let late = ember_core::parse_rfc3339("2026-12-04T23:00:00Z").unwrap();
+        let v = stats(&conn, user, "luke", late).unwrap();
+        assert_eq!(v["today"], "2026-12-05");
+        assert_eq!(v["today_secs"], 900);
+        assert_eq!(v["zone"], "UTC+2");
+        assert_eq!(v["week"][5]["today"], true);
+    }
+
+    #[test]
     fn short_days_do_not_make_a_streak() {
         let conn = conn();
         let user = user_with_days(
             &conn,
-            &[("2026-12-02", 599), ("2026-12-03", 600), ("2026-12-04", 900)],
+            &[
+                ("2026-12-02", 599),
+                ("2026-12-03", 600),
+                ("2026-12-04", 900),
+            ],
         );
         let v = stats(&conn, user, "luke", friday_noon()).unwrap();
         assert_eq!(v["streak"]["current"], 2);
@@ -680,7 +728,10 @@ mod tests {
         });
         let _a = hub.join(1).ok().unwrap();
         let _b = hub.join(2).ok().unwrap();
-        assert_eq!(hub.join(3).err().unwrap().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            hub.join(3).err().unwrap().0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     // ---- through the real router
@@ -710,7 +761,11 @@ mod tests {
         if let Some(t) = token {
             req = req.header("authorization", format!("Bearer {t}"));
         }
-        let body = if method == "GET" { Body::empty() } else { Body::from(body.to_string()) };
+        let body = if method == "GET" {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
         let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -718,9 +773,19 @@ mod tests {
     }
 
     async fn signup(app: &Router) -> String {
-        let (code, body) = call(app, "POST", "/api/signup", None, json!({"username": "luke"})).await;
+        let (code, body) = call(
+            app,
+            "POST",
+            "/api/signup",
+            None,
+            json!({"username": "luke"}),
+        )
+        .await;
         assert_eq!(code, StatusCode::CREATED, "{body}");
-        serde_json::from_str::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string()
+        serde_json::from_str::<Value>(&body).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     async fn sync(app: &Router, token: &str, entries: i64, secs: i64) {
@@ -751,7 +816,10 @@ mod tests {
                 text.push_str(&String::from_utf8_lossy(data));
             }
             if text.contains("\n\n") && text.contains("event: stats") {
-                let line = text.lines().find(|l| l.starts_with("data:")).expect("a data line");
+                let line = text
+                    .lines()
+                    .find(|l| l.starts_with("data:"))
+                    .expect("a data line");
                 return serde_json::from_str(line.trim_start_matches("data:").trim()).unwrap();
             }
         }
@@ -765,7 +833,11 @@ mod tests {
 
         let res = app
             .clone()
-            .oneshot(Request::get("/api/users/luke/live").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/users/luke/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -789,22 +861,43 @@ mod tests {
         sync(&app, &token, 1, 1_800).await;
         let res = app
             .clone()
-            .oneshot(Request::get("/api/users/luke/live").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/users/luke/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let mut body = res.into_body();
         assert_eq!(next_stats(&mut body).await["goals"]["daily_secs"], 0);
 
-        let (code, _) = call(&app, "PUT", "/api/goals", Some(&token), json!({"daily_secs": 7_200})).await;
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/goals",
+            Some(&token),
+            json!({"daily_secs": 7_200}),
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
         let pushed = next_stats(&mut body).await;
         assert_eq!(pushed["goals"]["daily_secs"], 7_200);
 
         // Setting only one leaves the other alone.
-        call(&app, "PUT", "/api/goals", Some(&token), json!({"weekly_secs": 36_000})).await;
+        call(
+            &app,
+            "PUT",
+            "/api/goals",
+            Some(&token),
+            json!({"weekly_secs": 36_000}),
+        )
+        .await;
         let (_, text) = call(&app, "GET", "/api/users/luke/stats", None, json!(null)).await;
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["goals"], json!({"daily_secs": 7_200, "weekly_secs": 36_000}));
+        assert_eq!(
+            v["goals"],
+            json!({"daily_secs": 7_200, "weekly_secs": 36_000})
+        );
 
         let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
         assert!(html.contains("30m of 2h"), "{html}");
@@ -812,9 +905,19 @@ mod tests {
         assert!(html.contains("day streak"));
 
         // 0 turns a goal off.
-        call(&app, "PUT", "/api/goals", Some(&token), json!({"daily_secs": 0})).await;
+        call(
+            &app,
+            "PUT",
+            "/api/goals",
+            Some(&token),
+            json!({"daily_secs": 0}),
+        )
+        .await;
         let (_, text) = call(&app, "GET", "/api/users/luke/stats", None, json!(null)).await;
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["goals"]["daily_secs"], 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["goals"]["daily_secs"],
+            0
+        );
     }
 
     #[tokio::test]
@@ -823,13 +926,31 @@ mod tests {
         let token = signup(&app).await;
         let (code, _) = call(&app, "PUT", "/api/goals", None, json!({"daily_secs": 60})).await;
         assert_eq!(code, StatusCode::UNAUTHORIZED);
-        let (code, _) = call(&app, "PUT", "/api/goals", Some("nope"), json!({"daily_secs": 60})).await;
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/goals",
+            Some("nope"),
+            json!({"daily_secs": 60}),
+        )
+        .await;
         assert_eq!(code, StatusCode::UNAUTHORIZED);
-        for bad in [json!({"daily_secs": -1}), json!({"daily_secs": 86_401}), json!({"weekly_secs": 604_801})] {
+        for bad in [
+            json!({"daily_secs": -1}),
+            json!({"daily_secs": 86_401}),
+            json!({"weekly_secs": 604_801}),
+        ] {
             let (code, _) = call(&app, "PUT", "/api/goals", Some(&token), bad).await;
             assert_eq!(code, StatusCode::BAD_REQUEST);
         }
-        let (code, _) = call(&app, "PUT", "/api/goals", Some(&token), json!({"daily_secs": 86_400, "weekly_secs": 604_800})).await;
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/goals",
+            Some(&token),
+            json!({"daily_secs": 86_400, "weekly_secs": 604_800}),
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
     }
 
@@ -852,7 +973,11 @@ mod tests {
         let user = 1;
         let res = app
             .clone()
-            .oneshot(Request::get("/api/users/luke/live").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/users/luke/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let mut body = res.into_body();

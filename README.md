@@ -1,25 +1,51 @@
-# Ember
+# ember
 
-Passive, privacy-friendly time tracking for building with AI. Ember counts the time
-**you** spend steering, reading, testing and fixing, not the time an AI agent runs
-on its own.
+**Show your work.**
 
-Built for Hack Club's AI time tracking bounty. Licensed under AGPL-3.0.
+Ember tracks the time *you* spend building with AI: steering, reading, testing and
+fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
+backed by a receipt that a reviewer can check.
 
-> Status: early development. Claude Code, Cursor, Codex and git work; more tools are next.
+Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 
-## Try it
+| Works with | How |
+| --- | --- |
+| Claude Code | hooks (`ember setup claude-code`) |
+| Cursor | hooks (`ember setup cursor`) |
+| Codex | reads `~/.codex/sessions`, no setup |
+| GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
+| Gemini CLI | hooks (`ember setup gemini`) |
+| opencode | plugin (`ember setup opencode`) |
+| git | post-commit hook (`ember setup git`) |
+| WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
+
+More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
+
+## Install
+
+macOS and Linux:
 
 ```sh
-cargo build --release
-./target/release/ember setup claude-code --write   # adds Ember's hooks to ~/.claude/settings.json
-./target/release/ember setup cursor --write        # adds them to ~/.cursor/hooks.json
-cd my-project && ember setup git --write           # your commits count as your own work
-# Codex needs no setup: Ember reads ~/.codex/sessions on its own.
-# ...build something for a while...
-./target/release/ember report --days 7
-ember journal                                      # drafts today's devlog from your work
-./target/release/ember verify
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex
+```
+
+Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
+Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
+(`ember update --check` just looks).
+
+## Use
+
+```sh
+ember setup claude-code --write      # shows the change first without --write
+ember setup cursor --write
+cd my-project && ember setup git --write
+ember report --days 7
 ```
 
 ```
@@ -29,52 +55,52 @@ project                        you  inferred    AI alone  prompts
 my-game                     1h 12m       24m      2h 03m       41
 ```
 
-Without `--write`, `setup` only shows what it would change. With it, Ember merges into
-your existing settings, keeps a `.ember-backup` copy, and is safe to run twice.
+`you` is credited time. `inferred` is the part of it that came from reading and
+deciding after the agent stopped. `AI alone` is not credited.
 
-## Auto-journal
+Each project gets a public page at `/u/<name>/<project>` with its time, a chart,
+its receipts and its repo. Profile and project pages update every 30 seconds.
 
-`ember journal` drafts a devlog entry for the project you're in: your credited time,
-how long the AI ran on its own, your prompt count, and today's commit messages, plus
-a few questions to fill in (what broke, what you tried, what's next). It's saved to
-`~/.ember/journal/<project>/` for you to edit. Nothing is uploaded.
+Other commands:
 
-## Server
+| Command | What it does |
+| --- | --- |
+| `ember verify` | checks your local log was not edited |
+| `ember doctor` | checks that tracking works and says how to fix what doesn't |
+| `ember journal` | drafts a devlog from your work, saved locally |
+| `ember export` | prints exactly what a sync would send |
+| `ember login`, `ember sync` | connect to a server and send daily totals |
+| `ember private on\|off` | hide a project's name on your public profile |
+| `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
+| `ember receipt` | builds proof for submitted hours (`--submit` shows what will be public and asks first) |
+| `ember token rotate` | get a new token; the old one stops working |
+| `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
 
-`crates/ember-server` is the central server: accounts, sync and public profiles.
+## Troubleshooting
 
-```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
-curl -X POST localhost:8787/api/signup -H 'content-type: application/json' -d '{"username":"luke"}'
-ember login --server http://127.0.0.1:8787 --token <token from signup>
-ember sync                                                 # sends the last 7 days of totals
-open http://127.0.0.1:8787/u/luke                          # public profile
-```
+Run `ember doctor`. It prints one line per check (`✓` works, `✗` broken, `–` not
+set up), with a fix under anything that fails: login and token, each tool's hook
+and whether it still points at this `ember`, Codex sessions, the log's chain, the
+last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
+`~/.ember` is private. It exits 1 when an essential check fails.
 
-The server only ever receives what `ember export` prints. It rejects impossible
-numbers (over 24 hours a day, future dates) and logs that shrink between syncs.
-Hack Club sign-in and projects linked to GitHub repos are next.
+## Docs
 
-## Privacy
-
-- Prompt text is counted (characters, words, whether it is a low-effort "continue")
-  and then dropped. It is never written to disk.
-- No code, file contents, window titles or screenshots.
-- Everything stays on your computer for now.
-
-## How time is counted
-
-See [docs/events.md](docs/events.md). In short: your actions earn the time between
-them, reading the agent's answer counts for up to 5 minutes, and time the agent
-runs alone never counts.
+- [Install](docs/install.md)
+- [How time is counted](docs/how-time-is-counted.md)
+- [Privacy: what is and isn't stored](docs/privacy.md)
+- [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
+- [Server and API](docs/api.md)
+- [Contributing and tool plugins](docs/contributing.md)
+- [Event format](docs/events.md)
 
 ## Layout
 
 ```
-crates/ember-core   events, credit rules, hash-chained ledger (no I/O)
-crates/ember        the `ember` command and local agent
-crates/ember-server accounts, sync and public profiles (axum + SQLite)
-docs/               event format and rules
+crates/ember-core    events, credit rules, hash-chained ledger, receipts (no I/O)
+crates/ember         the `ember` command and local agent
+crates/ember-server  accounts, sync, profiles, receipt pages (axum + SQLite)
+docs/                documentation
 ```
 
 ## License
@@ -84,8 +110,8 @@ docs/               event format and rules
 ## Live dashboard, streaks and goals
 
 `/u/{user}` updates the moment that account syncs (server-sent events, no polling).
-It shows a streak (days with 10 minutes or more of your own time, UTC), optional
-daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
+It shows a streak (days with 10 minutes or more of your own time, in your own time zone),
+optional daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
 
 - `GET /api/users/{user}/live` event stream, one `stats` event per update
 - `GET /api/users/{user}/stats` the same numbers as JSON
