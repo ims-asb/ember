@@ -133,13 +133,19 @@ Day rows come from your computer, so the server limits what they can say:
 - **A date in the future** (past your own today, by your offset) is refused.
 - **A receipt's window can't start before the account existed** (less one day),
   the same rule as for sync.
+- **Two computers.** One project can't hold more than the time that has passed
+  on a date, but all projects together can hold twice that, so a person using two
+  computers with their own logs isn't refused when the two overlap a little. A
+  new account still can't store more than about two days in one request.
 - **One log, one account.** The server remembers the hashes it has seen with
   each account: synced heads and the entries of submitted receipts. If a receipt
-  from one account carries a hash another account already presented, the log was
-  copied. Both submissions get a flag and count for nothing until a person looks
-  at them, and the earlier one is flagged too. The flag says "looks copied", not
-  more: someone who copies your public receipt can cause it, so a reviewer
-  decides.
+  carries a hash another account already presented, one of them is a copy. The
+  account whose sync covered the log first (with a matching hash, in the order
+  the server recorded them) owns it. Only the other account's submission gets the
+  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  someone's public receipt therefore can't hurt them. When no account's sync ever
+  covered the shared entries (two forged receipts), both are flagged. Two
+  separate logs share no hashes, so they never collide.
 
 ## Receipts: proof for submitted hours
 

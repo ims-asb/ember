@@ -381,6 +381,7 @@ pub fn projects(
 
 /// One earlier sync: the log had `entries` entries, the last one hashed to
 /// `head`, and the server saw it at `at` (server clock).
+#[derive(Clone)]
 pub struct SyncHead {
     pub entries: i64,
     pub head: String,
@@ -1251,4 +1252,14 @@ pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Res
         params![review.to_string(), id],
     )?;
     Ok(())
+}
+
+/// Where this account's sync of `head` came in the order claims were made
+/// (across all accounts), so two syncs in the same second still have an order.
+pub fn sync_claim_order(conn: &Connection, user: i64, head: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MIN(rowid) FROM chain_claims WHERE user_id = ?1 AND hash = ?2 AND source = ''",
+        params![user, head],
+        |r| r.get(0),
+    )
 }

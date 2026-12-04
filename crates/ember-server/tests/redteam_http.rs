@@ -291,58 +291,120 @@ fn rt11_receipt_window_before_the_account_existed_is_refused() {
 }
 
 // ---- RT-12: one chain, one account ----
+// The account whose sync first covered a log owns it. A copy is flagged and
+// counts for nothing; the owner keeps its time. Only when no account's sync
+// covered the shared entries (two forgeries) are both flagged.
 
-/// Two accounts sync and submit the very same log. Each has its own seals, so
-/// the seals alone can't tell. The second one to present it is a copy: both
-/// submissions are flagged and neither counts.
-#[test]
-fn rt12_same_log_on_two_accounts_counts_for_neither() {
-    let s = start();
-    let (a, b) = (s.signup("alice"), s.signup("bob"));
-    let from = now() - 3 * 3600;
-    let ledger = forged_log("p", from, 2 * 3600);
-    let present = |token: &str| {
-        let (code, seal) = s.sync_log(token, &ledger);
-        assert_eq!(code, 200);
-        let mut r = receipt_for(&ledger, "p", from, 2 * 3600);
-        r.attach_seals(&[seal.unwrap()]);
-        s.submit(token, &r)
-    };
-    let (code, first) = present(&a);
-    assert_eq!(code, 201);
-    assert!(
-        s.verified("alice") > 0,
-        "the first account is not accused: {first}"
-    );
-    let (code, second) = present(&b);
-    assert_eq!(code, 201);
-    assert_eq!(s.verified("bob"), 0, "{second}");
-    assert_eq!(
-        s.verified("alice"),
-        0,
-        "alice's earlier receipt is flagged too"
-    );
-    assert!(second.to_string().contains("presented the same log"));
-    let first_id = first["id"].as_str().unwrap();
-    assert!(s.flags_of(first_id).contains("presented the same log"));
+fn synced_receipt(
+    s: &Server,
+    token: &str,
+    ledger: &[Entry],
+    from: i64,
+    secs: i64,
+) -> receipt::Receipt {
+    let (code, seal) = s.sync_log(token, ledger);
+    assert_eq!(code, 200);
+    let mut r = receipt_for(ledger, "p", from, secs);
+    r.attach_seals(&[seal.unwrap()]);
+    r
 }
 
-/// Bob has no sync of his own and tries alice's receipt, seals and all: her
-/// seals are not valid for him, and the chain is hers.
+/// Two accounts sync and submit the very same log. Each has its own seals, so
+/// the seals alone can't tell. The one that synced first keeps its time.
 #[test]
-fn rt12_a_copied_receipt_with_the_owners_seals_counts_for_nobody() {
+fn rt12_the_second_account_to_sync_a_log_is_the_copy() {
     let s = start();
     let (a, b) = (s.signup("alice"), s.signup("bob"));
     let from = now() - 3 * 3600;
     let ledger = forged_log("p", from, 2 * 3600);
-    let (_, seal) = s.sync_log(&a, &ledger);
-    let mut r = receipt_for(&ledger, "p", from, 2 * 3600);
-    r.attach_seals(&[seal.unwrap()]);
-    assert_eq!(s.submit(&a, &r).0, 201);
-    assert!(s.verified("alice") > 0);
-    assert_eq!(s.submit(&b, &r).0, 201);
-    assert_eq!(s.verified("bob"), 0);
+    let (code, first) = s.submit(&a, &synced_receipt(&s, &a, &ledger, from, 2 * 3600));
+    assert_eq!(code, 201);
+    let owned = s.verified("alice");
+    assert!(owned > 0, "{first}");
+    let (code, second) = s.submit(&b, &synced_receipt(&s, &b, &ledger, from, 2 * 3600));
+    assert_eq!(code, 201);
+    assert_eq!(s.verified("bob"), 0, "{second}");
+    assert!(second.to_string().contains("synced this same log first"));
+    assert_eq!(s.verified("alice"), owned, "the owner is not hurt");
+    let first_id = first["id"].as_str().unwrap();
+    assert!(!s.flags_of(first_id).contains("looks copied"));
+}
+
+/// An attacker copies a victim's synced, public receipt (seals and all) to a
+/// new account. The victim stays verified and the attacker is flagged.
+#[test]
+fn rt12_copying_a_public_receipt_does_not_hurt_its_owner() {
+    let s = start();
+    let (victim, attacker) = (s.signup("victim"), s.signup("mallory"));
+    let from = now() - 3 * 3600;
+    let ledger = forged_log("p", from, 2 * 3600);
+    let (code, body) = s.submit(
+        &victim,
+        &synced_receipt(&s, &victim, &ledger, from, 2 * 3600),
+    );
+    assert_eq!(code, 201);
+    let owned = s.verified("victim");
+    assert!(owned > 0);
+    // The receipt is public: read it back from the page and resubmit it.
+    let id = body["id"].as_str().unwrap();
+    let public = s
+        .req("GET", &format!("/api/submissions/{id}"), None, None)
+        .1["receipt"]
+        .clone();
+    let copy: receipt::Receipt = serde_json::from_value(public).unwrap();
+    let (code, copied) = s.submit(&attacker, &copy);
+    assert_eq!(code, 201);
+    assert_eq!(s.verified("mallory"), 0, "{copied}");
+    assert!(copied.to_string().contains("looks copied"));
+    assert_eq!(s.verified("victim"), owned);
+    assert!(!s.flags_of(id).contains("looks copied"));
+    // The victim submitting again afterwards is not held back either.
+    let (code, _) = s.submit(
+        &victim,
+        &synced_receipt(&s, &victim, &ledger, from, 2 * 3600),
+    );
+    assert_eq!(code, 201);
+    assert!(s.verified("victim") > 0);
+}
+
+/// The attacker also syncs the copied head to get seals of his own: he synced
+/// second, so he is still the copy.
+#[test]
+fn rt12_syncing_the_victims_head_later_does_not_take_ownership() {
+    let s = start();
+    let (victim, attacker) = (s.signup("victim"), s.signup("mallory"));
+    let from = now() - 3 * 3600;
+    let ledger = forged_log("p", from, 2 * 3600);
+    s.submit(
+        &victim,
+        &synced_receipt(&s, &victim, &ledger, from, 2 * 3600),
+    );
+    let owned = s.verified("victim");
+    s.submit(
+        &attacker,
+        &synced_receipt(&s, &attacker, &ledger, from, 2 * 3600),
+    );
+    assert_eq!(s.verified("mallory"), 0);
+    assert_eq!(s.verified("victim"), owned);
+}
+
+/// Two forgeries of the same unsynced log: nobody synced it, so both are
+/// flagged.
+#[test]
+fn rt12_two_unsynced_copies_are_both_flagged() {
+    let s = start();
+    let (a, b) = (s.signup("alice"), s.signup("bob"));
+    let r = forged_receipt("p", now() - 3 * 3600, 2 * 3600);
+    let (_, first) = s.submit(&a, &r);
+    let (_, second) = s.submit(&b, &r);
+    assert!(second
+        .to_string()
+        .contains("neither account's syncs covered it"));
+    assert!(s
+        .flags_of(first["id"].as_str().unwrap())
+        .contains("neither account's syncs covered it"));
     assert_eq!(s.verified("alice"), 0);
+    assert_eq!(s.verified("bob"), 0);
 }
 
 // ---- RT-13: same window, many project names ----
