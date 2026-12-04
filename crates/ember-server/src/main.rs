@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember-server`: accounts, sync, and public profiles.
 //!
 //! Environment:
@@ -19,6 +22,7 @@ mod db;
 mod heartbeats;
 mod keys;
 mod limit;
+mod live;
 mod program;
 mod seal;
 
