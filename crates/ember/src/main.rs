@@ -19,7 +19,9 @@
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
-//!   ember devices                 list the computers this account syncs from
+//!   ember devices [remove ID_PREFIX]
+//!                                 list the computers this account syncs from, or
+//!                                 retire one (its counted time stays)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
@@ -92,7 +94,7 @@ const USAGE: &str = "usage:
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
-  ember devices
+  ember devices [remove ID_PREFIX]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -137,7 +139,7 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
-        ["devices"] => result(device::run()),
+        ["devices", rest @ ..] => result(device::run(rest)),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),

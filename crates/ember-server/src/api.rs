@@ -44,7 +44,12 @@ pub struct AppState {
     trust_fly_ip: bool,
     /// Secret that signs seals.
     seal_key: Arc<Vec<u8>>,
+    /// The most active computers one account may sync from.
+    max_devices: i64,
 }
+
+/// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
+pub const DEFAULT_MAX_DEVICES: i64 = 10;
 
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
@@ -61,7 +66,14 @@ impl AppState {
             limiter: Arc::default(),
             trust_fly_ip: false,
             seal_key: Arc::new(seal_key),
+            max_devices: DEFAULT_MAX_DEVICES,
         }
+    }
+
+    /// Change the per-account cap on active computers.
+    pub fn with_max_devices(mut self, max: i64) -> Self {
+        self.max_devices = max.max(1);
+        self
     }
 
     pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
@@ -134,6 +146,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me", get(me).delete(delete_me))
         .route("/api/me/export", get(export_me))
         .route("/api/devices", get(devices))
+        .route("/api/devices/{prefix}", delete(retire_device))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -720,6 +733,31 @@ async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({ "devices": list })).into_response())
 }
 
+/// `DELETE /api/devices/{prefix}`: retire one computer. Its counted time stays.
+async fn retire_device(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(prefix): Path<String>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = writer(&conn, token)?;
+    if prefix.len() < 4 && prefix != "default" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "give at least the first 4 characters of the id",
+        ));
+    }
+    match db::retire_device(&conn, user, &prefix).map_err(internal)? {
+        db::Retired::Done(id) => Ok(Json(json!({ "retired": id })).into_response()),
+        db::Retired::NoMatch => Err(err(StatusCode::NOT_FOUND, "no active computer has that id")),
+        db::Retired::Ambiguous(n) => Err(err(
+            StatusCode::CONFLICT,
+            format!("{n} computers start with that; give more of the id"),
+        )),
+    }
+}
+
 /// Everything the server holds about the account, as one JSON file.
 async fn export_me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
@@ -773,6 +811,17 @@ async fn sync(
     let (user, _) = writer(&conn, token)?;
 
     let device = device_name(body.device.as_deref())?;
+    if db::would_add_device(&conn, user, &device).map_err(internal)?
+        && db::active_devices(&conn, user).map_err(internal)? >= s.max_devices
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            format!(
+                "this account already has {} computers syncing (the most allowed); retire one with `ember devices remove <id>` on any computer, then sync again",
+                s.max_devices
+            ),
+        ));
+    }
     let last = db::last_ledger_entries(&conn, user, &device).map_err(internal)?;
     if body.ledger_entries < last {
         return Err(err(

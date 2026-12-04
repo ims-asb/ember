@@ -256,6 +256,14 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             "ALTER TABLE blocks ADD COLUMN device TEXT NOT NULL DEFAULT 'default';",
         )?;
     }
+    let devices_retire: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'retired'")?
+        .exists([])?;
+    if !devices_retire {
+        // A retired computer leaves the active list (and stops counting toward
+        // the cap). Its rows stay, so time it already counted still counts.
+        conn.execute_batch("ALTER TABLE devices ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;")?;
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
          INSERT INTO device_days
@@ -523,7 +531,7 @@ pub fn save_sync(
     }
     tx.execute(
         "INSERT INTO devices (user_id, device, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
-         ON CONFLICT (user_id, device) DO UPDATE SET last_seen = excluded.last_seen",
+         ON CONFLICT (user_id, device) DO UPDATE SET last_seen = excluded.last_seen, retired = 0",
         params![user, device, now],
     )?;
     // Only store a row when the head changed since this device's last row, so
@@ -565,13 +573,75 @@ pub struct Device {
     pub entries: i64,
 }
 
-/// This account's computers, most recently synced first. Only for the owner.
+/// How many computers are active (not retired) on the account.
+pub fn active_devices(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND retired = 0",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Whether a sync from `device` would add to the active list: it is new, or
+/// it was retired and is coming back.
+pub fn would_add_device(conn: &Connection, user: i64, device: &str) -> rusqlite::Result<bool> {
+    let retired: Option<i64> = conn
+        .query_row(
+            "SELECT retired FROM devices WHERE user_id = ?1 AND device = ?2",
+            params![user, device],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(retired.is_none_or(|r| r != 0))
+}
+
+/// What retiring a computer did.
+#[derive(Debug, PartialEq)]
+pub enum Retired {
+    /// The full id of the computer now retired.
+    Done(String),
+    NoMatch,
+    /// More than one active computer starts with the prefix.
+    Ambiguous(usize),
+}
+
+/// Retire the one active computer whose id starts with `prefix`. Its day rows,
+/// blocks and syncs stay, so what it already counted still counts.
+pub fn retire_device(conn: &Connection, user: i64, prefix: &str) -> rusqlite::Result<Retired> {
+    let mut stmt = conn
+        .prepare("SELECT device FROM devices WHERE user_id = ?1 AND retired = 0 ORDER BY device")?;
+    let all: Vec<String> = stmt
+        .query_map(params![user], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(exact) = all.iter().find(|d| d.as_str() == prefix) {
+        conn.execute(
+            "UPDATE devices SET retired = 1 WHERE user_id = ?1 AND device = ?2",
+            params![user, exact],
+        )?;
+        return Ok(Retired::Done(exact.clone()));
+    }
+    let hits: Vec<&String> = all.iter().filter(|d| d.starts_with(prefix)).collect();
+    match hits.as_slice() {
+        [] => Ok(Retired::NoMatch),
+        [one] => {
+            conn.execute(
+                "UPDATE devices SET retired = 1 WHERE user_id = ?1 AND device = ?2",
+                params![user, one],
+            )?;
+            Ok(Retired::Done((*one).clone()))
+        }
+        many => Ok(Retired::Ambiguous(many.len())),
+    }
+}
+
+/// This account's active computers, most recently synced first. Only for the owner.
 pub fn list_devices(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Device>> {
     let mut stmt = conn.prepare(
         "SELECT d.device, d.first_seen, d.last_seen,
                 COALESCE((SELECT MAX(ledger_entries) FROM syncs s
                           WHERE s.user_id = d.user_id AND s.device = d.device), 0)
-         FROM devices d WHERE d.user_id = ?1 ORDER BY d.last_seen DESC, d.device",
+         FROM devices d WHERE d.user_id = ?1 AND d.retired = 0
+         ORDER BY d.last_seen DESC, d.device",
     )?;
     let rows = stmt.query_map(params![user], |r| {
         Ok(Device {

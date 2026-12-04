@@ -69,7 +69,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "devices",
-        positional: &[],
+        positional: &["[remove]", "[ID_PREFIX]"],
         valued: &[],
         switches: &[],
     },
