@@ -124,6 +124,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
         .route("/api/me", get(me))
+        .route("/api/devices", get(devices))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -407,6 +408,32 @@ struct SyncBody {
     /// Unix time the window of days begins (the user's midnight).
     #[serde(default)]
     window_from: Option<i64>,
+    /// Which computer this is (a random id its CLI made). Older clients send
+    /// none, which means the "default" device.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+const DEFAULT_DEVICE: &str = "default";
+
+/// A device id is 1-64 characters of a-z, A-Z, 0-9, `-` or `_`.
+fn device_name(sent: Option<&str>) -> Result<String, (StatusCode, String)> {
+    let name = match sent {
+        None | Some("") => return Ok(DEFAULT_DEVICE.into()),
+        Some(n) => n,
+    };
+    let ok = name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if ok {
+        Ok(name.to_string())
+    } else {
+        Err(err(
+            StatusCode::BAD_REQUEST,
+            "device must be 1-64 characters: a-z, 0-9, - or _",
+        ))
+    }
 }
 
 /// -12:00 (Baker Island) to +14:00 (Kiribati) are the real extremes.
@@ -598,6 +625,18 @@ async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({ "username": username })).into_response())
 }
 
+/// The computers this account syncs from. Only for the owner: ids never
+/// appear on public pages.
+async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let list = db::list_devices(&conn, user).map_err(internal)?;
+    Ok(Json(json!({ "devices": list })).into_response())
+}
+
 async fn sync(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -609,12 +648,13 @@ async fn sync(
         .map_err(internal)?
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
 
-    let last = db::last_ledger_entries(&conn, user).map_err(internal)?;
+    let device = device_name(body.device.as_deref())?;
+    let last = db::last_ledger_entries(&conn, user, &device).map_err(internal)?;
     if body.ledger_entries < last {
         return Err(err(
             StatusCode::CONFLICT,
             format!(
-                "your log has {} entries but an earlier sync had {last}; logs only grow",
+                "your log has {} entries but an earlier sync from this computer had {last}; logs only grow",
                 body.ledger_entries
             ),
         ));
@@ -668,7 +708,7 @@ async fn sync(
         let others = if replaced {
             0
         } else {
-            db::credited_on(&conn, user, date, &projects).map_err(internal)?
+            db::credited_on(&conn, user, date, &projects, &device).map_err(internal)?
         };
         if secs + others > limits.allowed_total(date) {
             return Err(err(
@@ -686,6 +726,7 @@ async fn sync(
     db::save_sync(
         &mut conn,
         user,
+        &device,
         &body.days,
         body.ledger_entries,
         &body.ledger_head,
@@ -1696,7 +1737,8 @@ async fn submit(
                 "the receipt's window starts before this account existed: make a receipt for a later window",
             ));
         }
-        let heads = db::sync_heads(&conn, user).map_err(internal)?;
+        let device = device_name(Some(&r.device))?;
+        let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
             None => Vec::new(),

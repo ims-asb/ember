@@ -56,6 +56,10 @@ pub struct Receipt {
     /// Receipts made before seals existed don't have the field.
     #[serde(default)]
     pub seals: Vec<Seal>,
+    /// Which computer's log this is, so the server compares it with that
+    /// computer's syncs. Empty (older receipts) means the default device.
+    #[serde(default)]
+    pub device: String,
 }
 
 impl Receipt {
@@ -112,6 +116,7 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         commits,
         claimed_secs: 0,
         seals: Vec::new(),
+        device: String::new(),
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt

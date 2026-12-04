@@ -52,6 +52,7 @@ mod tests {
             commits,
             claimed_secs: 1_740,
             seals: vec![],
+            device: String::new(),
         }
     }
 
