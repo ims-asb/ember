@@ -54,24 +54,47 @@ fn folder_name(d: &Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// The `hooks` block to merge into `~/.claude/settings.json`.
-pub fn claude_code_settings(exe: &str) -> String {
-    let cmd = format!("\"{exe}\" hook claude-code");
-    let entry = |matcher: bool| {
-        if matcher {
-            serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": cmd }] }])
-        } else {
-            serde_json::json!([{ "hooks": [{ "type": "command", "command": cmd }] }])
+/// Map one Cursor hook payload to an event.
+///
+/// Cursor sends JSON on stdin with `hook_event_name`, `workspace_roots`, and for
+/// `beforeSubmitPrompt` the `prompt` text.
+pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let name = v
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let kind = match name {
+        "beforeSubmitPrompt" => {
+            let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
+            EventKind::Prompt(PromptStats::from_text(text))
         }
+        "stop" => EventKind::AgentStop,
+        "afterFileEdit" => EventKind::AgentTool,
+        _ => return Ok(None),
     };
-    let settings = serde_json::json!({
-        "hooks": {
-            "UserPromptSubmit": entry(false),
-            "Stop": entry(false),
-            "PostToolUse": entry(true),
-        }
-    });
-    serde_json::to_string_pretty(&settings).expect("json")
+    let root = v
+        .get("workspace_roots")
+        .and_then(Value::as_array)
+        .and_then(|roots| roots.first())
+        .and_then(Value::as_str)
+        .unwrap_or(".");
+    Ok(Some(Event {
+        ts: now,
+        project: project_name(Path::new(root)),
+        tool: "cursor".into(),
+        kind,
+    }))
+}
+
+/// What Cursor expects on stdout for a hook, if anything. `beforeSubmitPrompt`
+/// must be told to continue, or Cursor may block the prompt.
+pub fn cursor_reply(input: &str) -> Option<&'static str> {
+    let v: Value = serde_json::from_str(input).ok()?;
+    match v.get("hook_event_name").and_then(Value::as_str)? {
+        "beforeSubmitPrompt" => Some(r#"{"continue":true}"#),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -136,10 +159,28 @@ mod tests {
     }
 
     #[test]
-    fn settings_snippet_is_valid_json() {
-        let s = claude_code_settings("/usr/local/bin/ember");
-        let v: Value = serde_json::from_str(&s).unwrap();
-        assert!(v["hooks"]["UserPromptSubmit"].is_array());
-        assert!(s.contains("hook claude-code"));
+    fn cursor_prompt_maps_to_workspace_project() {
+        let input = r#"{"hook_event_name":"beforeSubmitPrompt","workspace_roots":["/tmp/nowhere/site"],"prompt":"center the header"}"#;
+        let e = from_cursor(input, 5).unwrap().unwrap();
+        assert_eq!(e.project, "site");
+        assert_eq!(e.tool, "cursor");
+        assert!(matches!(e.kind, EventKind::Prompt(_)));
+        assert_eq!(cursor_reply(input), Some(r#"{"continue":true}"#));
+    }
+
+    #[test]
+    fn cursor_stop_and_edit_map() {
+        let stop = from_cursor(r#"{"hook_event_name":"stop","workspace_roots":["/a"]}"#, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.kind, EventKind::AgentStop);
+        let edit = from_cursor(
+            r#"{"hook_event_name":"afterFileEdit","workspace_roots":["/a"]}"#,
+            1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(edit.kind, EventKind::AgentTool);
+        assert_eq!(cursor_reply(r#"{"hook_event_name":"stop"}"#), None);
     }
 }
