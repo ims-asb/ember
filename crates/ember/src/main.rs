@@ -30,7 +30,7 @@
 //!   ember wakatime [on|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
-//!   ember import                  read new Codex sessions now (report, sync, export
+//!   ember import                  read new Codex, Cline, Roo Code and Kilo Code sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
 //!   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
 //!                                 a daily or weekly time goal, and your progress
@@ -63,6 +63,7 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
+mod taskui;
 mod tokens;
 mod tz;
 mod update;
@@ -542,10 +543,45 @@ fn import_codex() -> Result<usize, String> {
     })
 }
 
-/// Import before reading the log, without letting a Codex problem stop the command.
+/// Read new Cline, Roo Code and Kilo Code tasks into the log. Returns how many
+/// events were added.
+fn import_taskui() -> Result<usize, String> {
+    let files = taskui::task_files();
+    if files.is_empty() {
+        return Ok(0);
+    }
+    store::locked("taskui", || {
+        let state = store::data_dir()?.join("taskui.json");
+        let mut progress: taskui::Progress = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        for file in &files {
+            let key = file.path.to_string_lossy().into_owned();
+            let fp = progress.files.entry(key).or_default();
+            match taskui::read_new(file, fp, &hooks::project_name) {
+                Ok(found) => events.extend(found),
+                Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
+            }
+        }
+        events.sort_by_key(|e| e.ts);
+        let n = events.len();
+        store::append_all(events)?;
+        let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
+        std::fs::write(&state, json)
+            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        Ok(n)
+    })
+}
+
+/// Import before reading the log, without letting a reader problem stop the command.
 fn import_quietly() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
+    }
+    if let Err(e) = import_taskui() {
+        eprintln!("ember: couldn't read Cline/Roo/Kilo tasks: {e}");
     }
     for (tool, result) in logread::import_all() {
         if let Err(e) = result {
@@ -559,6 +595,12 @@ fn import_cmd() -> Result<(), String> {
     match codex::sessions_dir().filter(|d| d.is_dir()) {
         Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
         None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    let n = import_taskui()?;
+    if taskui::task_files().is_empty() {
+        println!("No Cline, Roo Code or Kilo Code tasks found.");
+    } else {
+        println!("Read {n} new events from Cline, Roo Code and Kilo Code.");
     }
     for (tool, result) in logread::import_all() {
         match result {
