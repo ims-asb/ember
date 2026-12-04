@@ -143,6 +143,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![
@@ -169,6 +170,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![ev(midnight + 60), ev(midnight + 120)];
