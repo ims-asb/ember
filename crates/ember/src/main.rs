@@ -9,6 +9,8 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
+//!   ember login --server URL --token TOKEN
+//!   ember sync [--days N]          send daily totals (the export) to the server
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
 
@@ -16,6 +18,7 @@ mod hooks;
 mod journal;
 mod setup;
 mod store;
+mod sync;
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -29,6 +32,8 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
+  ember login --server URL --token TOKEN
+  ember sync [--days N]
   ember setup <claude-code|cursor|git> [--write]";
 
 fn main() -> ExitCode {
@@ -47,6 +52,8 @@ fn main() -> ExitCode {
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
+        ["login", rest @ ..] => result(login(rest)),
+        ["sync", rest @ ..] => result(run_sync(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -261,22 +268,32 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
 /// Print per-day totals as JSON. This is the whole of what a future sync to the
 /// server would send for logged hours: numbers per project per day, and the
 /// ledger head so the server can later check the chain it came from.
-fn export(rest: &[&str]) -> Result<(), String> {
-    let days: i64 = match flag(rest, "--days")? {
+fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+    match flag(rest, "--days")? {
         Some(d) => d
             .parse()
             .ok()
             .filter(|d| *d > 0)
-            .ok_or(format!("--days needs a positive number, got `{d}`"))?,
-        None => 30,
-    };
+            .ok_or(format!("--days needs a positive number, got `{d}`")),
+        None => Ok(default),
+    }
+}
+
+/// The start of the UTC day `days` days ago. Windows start at midnight so the
+/// oldest day is never a partial day (a partial day would overwrite the full
+/// one on the server).
+fn window_start(now: i64, days: i64) -> i64 {
+    (now - days * 86_400).div_euclid(86_400) * 86_400
+}
+
+fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let entries = store::load()?;
     let head = entries
         .last()
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
-    let since = store::now() - days * 86_400;
+    let since = window_start(store::now(), days);
     let events: Vec<Event> = entries
         .into_iter()
         .map(|e| e.event)
@@ -296,13 +313,41 @@ fn export(rest: &[&str]) -> Result<(), String> {
             })
         })
         .collect();
-    let out = serde_json::json!({
+    Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
         "ledger_head": head,
         "days": rows,
-    });
-    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    }))
+}
+
+fn export(rest: &[&str]) -> Result<(), String> {
+    let payload = export_payload(days_flag(rest, 30)?)?;
+    println!("{}", serde_json::to_string_pretty(&payload).expect("json"));
+    Ok(())
+}
+
+fn login(rest: &[&str]) -> Result<(), String> {
+    let server = flag(rest, "--server")?.ok_or("--server is required")?;
+    let token = flag(rest, "--token")?.ok_or("--token is required")?;
+    let cfg = sync::Config {
+        server: server.trim_end_matches('/').to_string(),
+        token: token.to_string(),
+    };
+    sync::save_config(&cfg)?;
+    println!(
+        "Saved. `ember sync` will send your daily totals to {}.",
+        cfg.server
+    );
+    Ok(())
+}
+
+fn run_sync(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let payload = export_payload(days_flag(rest, 7)?)?;
+    let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
+    sync::send(&cfg, &payload)?;
+    println!("Synced {rows} project-days to {}.", cfg.server);
     Ok(())
 }
 
@@ -353,6 +398,15 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_start_at_utc_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        let start = window_start(now, 1);
+        assert_eq!(start % 86_400, 0);
+        assert_eq!(ember_core::utc_date(start), "2026-12-03");
+        assert!(start <= now - 86_400);
+    }
 
     #[test]
     fn durations_read_well() {

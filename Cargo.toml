@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ember-core", "crates/ember"]
+members = ["crates/ember-core", "crates/ember", "crates/ember-server"]
 
 [workspace.package]
 version = "0.1.0"

@@ -39,6 +39,22 @@ how long the AI ran on its own, your prompt count, and today's commit messages, 
 a few questions to fill in (what broke, what you tried, what's next). It's saved to
 `~/.ember/journal/<project>/` for you to edit. Nothing is uploaded.
 
+## Server
+
+`crates/ember-server` is the central server: accounts, sync and public profiles.
+
+```sh
+EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+curl -X POST localhost:8787/api/signup -H 'content-type: application/json' -d '{"username":"luke"}'
+ember login --server http://127.0.0.1:8787 --token <token from signup>
+ember sync                                                 # sends the last 7 days of totals
+open http://127.0.0.1:8787/u/luke                          # public profile
+```
+
+The server only ever receives what `ember export` prints. It rejects impossible
+numbers (over 24 hours a day, future dates) and logs that shrink between syncs.
+Hack Club sign-in, projects linked to GitHub repos and a live dashboard are next.
+
 ## Privacy
 
 - Prompt text is counted (characters, words, whether it is a low-effort "continue")
@@ -57,6 +73,7 @@ runs alone never counts.
 ```
 crates/ember-core   events, credit rules, hash-chained ledger (no I/O)
 crates/ember        the `ember` command and local agent
+crates/ember-server accounts, sync and public profiles (axum + SQLite)
 docs/               event format and rules
 ```
 
