@@ -4,9 +4,11 @@
 //! later, on the server to re-check submitted hours.
 
 pub mod credit;
+pub mod day;
 pub mod event;
 pub mod ledger;
 
 pub use credit::{credit, ProjectTotals, Rules};
+pub use day::{credit_by_day, utc_date};
 pub use event::{Event, EventKind, PromptStats};
 pub use ledger::{verify, Entry, VerifyError};

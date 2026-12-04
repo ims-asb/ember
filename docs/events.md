@@ -54,3 +54,15 @@ event directly:
 ```sh
 ember event commit --project my-game --tool git
 ```
+
+## What a sync will send
+
+`ember export` prints exactly what a future sync to the server sends for logged
+hours: one row per project per UTC day with credited, inferred and AI-alone
+seconds and prompt counts, plus the ledger's entry count and head hash. No event
+details, no prompt text, no file names.
+
+```json
+{"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
+ "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
+```
