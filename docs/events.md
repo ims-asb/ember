@@ -397,6 +397,7 @@ time their owner signs in).
 | Route | What it does |
 |---|---|
 | `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/users/lookup_email/{email}` | Exists so programs get a clear answer: always 404 `{error, email}`, because Ember keeps no email addresses |
 | `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
 | `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
@@ -451,7 +452,7 @@ it can't know it:
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
   `branches`, `entities`, `labels` (and the matching lists in daily
   summaries): Ember never sees these, so they are `[]` or `{}`.
-- `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
+- `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Ember stores no email.
 - `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
 - Times inside a day: ranges are whole days, the way each person's days are cut.

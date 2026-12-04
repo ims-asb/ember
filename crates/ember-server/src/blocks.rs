@@ -23,7 +23,7 @@ pub const MAX_BLOCKS: usize = 5000;
 const MAX_RANGE_DAYS: i64 = 31;
 
 /// What public pages show instead of a private project's name.
-const PRIVATE_NAME: &str = "Private project";
+pub(crate) const PRIVATE_NAME: &str = "Private project";
 
 /// A block as it arrives in a sync request.
 #[derive(Debug, Clone, Deserialize)]
@@ -162,7 +162,7 @@ const PUBLIC_STEP: i64 = 15 * 60;
 /// Blur blocks for the public: starts go down and ends go up to a quarter
 /// hour, and blocks of the same kind and project that then touch or overlap
 /// become one. Exact times would show when someone is at their computer.
-fn blur(rows: Vec<BlockRow>) -> Vec<BlockRow> {
+pub(crate) fn blur(rows: Vec<BlockRow>) -> Vec<BlockRow> {
     let mut out: Vec<BlockRow> = Vec::new();
     for (start, end, project, tool, kind) in rows {
         let start = start.div_euclid(PUBLIC_STEP) * PUBLIC_STEP;
@@ -183,11 +183,11 @@ fn blur(rows: Vec<BlockRow>) -> Vec<BlockRow> {
 }
 
 /// start, end, project, tool, kind
-type BlockRow = (i64, i64, String, String, String);
+pub(crate) type BlockRow = (i64, i64, String, String, String);
 
 /// Blocks that touch `from..to` (unix seconds, `to` not included), oldest
 /// first, at most `limit`.
-fn between(
+pub(crate) fn between(
     conn: &Connection,
     user: i64,
     from: i64,
@@ -206,7 +206,11 @@ fn between(
 }
 
 /// Whether the request is from the account itself or from a program key.
-fn sees_exact_times(conn: &Connection, headers: &HeaderMap, user: i64) -> rusqlite::Result<bool> {
+pub(crate) fn sees_exact_times(
+    conn: &Connection,
+    headers: &HeaderMap,
+    user: i64,
+) -> rusqlite::Result<bool> {
     let Some(token) = bearer(headers) else {
         return Ok(false);
     };
