@@ -25,8 +25,10 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 
 - `ledger.jsonl`: one line per event. Each line has a timestamp, the project
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
-  agent stop, commit, ...), for prompts only, character count, word count and
-  whether it was generic ("continue", "fix it"), and for edits and commits the
+  agent stop, commit, ...), for prompts only, character count, word count,
+  whether it was generic (4 words or fewer, naming nothing specific) and a salted
+  SimHash of its words (the salt stays on your computer, so it holds no text and only
+  compares within your own log), and for edits and commits the
   number of lines added, lines removed and bytes changed (no file names or code). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).

@@ -285,6 +285,39 @@ pub(crate) fn credit_spans(
     (totals, by_tool)
 }
 
+/// Everything the credit rules work out.
+pub struct Detail {
+    pub totals: BTreeMap<String, ProjectTotals>,
+    /// Credited seconds per tool, over every project.
+    pub by_tool: BTreeMap<String, i64>,
+    /// The wall-clock time each project's credit covers, as `(start, end)`
+    /// pairs (not merged). Each credited gap ends at the event that earned it,
+    /// so the lengths add up to the project's `credited`.
+    pub intervals: BTreeMap<String, Vec<(i64, i64)>>,
+}
+
+/// Like [`credit_with_tools`], and also says which stretches of the clock the
+/// credit covers, so the same real time can be counted once across receipts.
+/// These are the credited (not agent-alone) spans that `blocks` also uses.
+pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
+    let mut spans = Vec::new();
+    let (totals, by_tool) = credit_spans(events, rules, &mut spans);
+    let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+    for sp in spans {
+        if !matches!(sp.kind, crate::blocks::BlockKind::Agent) {
+            intervals
+                .entry(sp.project)
+                .or_default()
+                .push((sp.start, sp.end));
+        }
+    }
+    Detail {
+        totals,
+        by_tool,
+        intervals,
+    }
+}
+
 fn clamp_from(anchor: i64, last_human_anywhere: Option<i64>) -> i64 {
     match last_human_anywhere {
         Some(t) if t > anchor => t,
@@ -314,6 +347,7 @@ mod tests {
                 chars: 40,
                 words: 8,
                 generic: false,
+                sim: None,
             }),
         )
     }
@@ -325,6 +359,7 @@ mod tests {
                 chars: 8,
                 words: 1,
                 generic: true,
+                sim: None,
             }),
         )
     }
@@ -384,6 +419,7 @@ mod tests {
                     chars: 400,
                     words: 80,
                     generic: false,
+                    sim: None,
                 }),
             )
         };
@@ -492,6 +528,7 @@ mod tests {
                     chars: n * 5,
                     words: n,
                     generic: false,
+                    sim: None,
                 }),
             )
         };

@@ -1403,6 +1403,8 @@ mod tests {
                     verified_secs: verified,
                     first_ts: to - 3_600,
                     last_ts: to,
+                    intervals: None,
+                    verified_intervals: None,
                 },
                 to,
             )
