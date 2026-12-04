@@ -48,6 +48,7 @@
 mod args;
 mod codex;
 mod commits;
+mod control;
 mod diffstat;
 mod doctor;
 mod freebuff;
@@ -91,6 +92,10 @@ const USAGE: &str = "usage:
   ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
+  ember pause | resume
+  ember exclude [FOLDER] [--list]
+  ember include [FOLDER]
+  ember status
   ember doctor
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
@@ -126,6 +131,11 @@ fn main() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
+        ["pause"] => result(pause(true)),
+        ["resume"] => result(pause(false)),
+        ["exclude", rest @ ..] => result(exclude_cmd(rest)),
+        ["include", rest @ ..] => result(include_cmd(rest)),
+        ["status"] => result(status()),
         ["doctor"] => doctor::run_cli(),
         ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
@@ -1074,6 +1084,103 @@ fn parse_on_off(mode: &str) -> Result<bool, String> {
         "off" => Ok(false),
         other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
     }
+}
+
+fn pause(on: bool) -> Result<(), String> {
+    let changed = control::set_paused(&store::data_dir()?, on)?;
+    match (on, changed) {
+        (true, true) => println!("Paused. Nothing is recorded until you run `ember resume`."),
+        (true, false) => println!("Already paused."),
+        (false, true) => println!("Resumed. Ember is recording again."),
+        (false, false) => println!("Not paused."),
+    }
+    Ok(())
+}
+
+fn folder_arg(rest: &[&str]) -> Result<std::path::PathBuf, String> {
+    match rest.iter().find(|a| !a.starts_with('-')) {
+        Some(p) => Ok(std::path::PathBuf::from(p)),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
+}
+
+fn exclude_cmd(rest: &[&str]) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    if rest.contains(&"--list") {
+        let c = control::load(&dir)?;
+        if c.excluded.is_empty() {
+            println!("No folders are excluded.");
+        }
+        for x in &c.excluded {
+            println!("{} (project `{}`)", x.path, x.project);
+        }
+        return Ok(());
+    }
+    let (added, x) = control::exclude(&dir, &folder_arg(rest)?)?;
+    if added {
+        println!(
+            "Excluded {}. Work in it (and any project named `{}`) is no longer recorded.\nUndo with `ember include`.",
+            x.path, x.project
+        );
+    } else {
+        println!("{} is already excluded.", x.path);
+    }
+    Ok(())
+}
+
+fn include_cmd(rest: &[&str]) -> Result<(), String> {
+    match control::include(&store::data_dir()?, &folder_arg(rest)?)? {
+        Some(x) => println!("{} is recorded again.", x.path),
+        None => println!("That folder wasn't excluded (see `ember exclude --list`)."),
+    }
+    Ok(())
+}
+
+/// `ember status`: is Ember recording right now, and what has it seen today.
+fn status() -> Result<(), String> {
+    let dir = store::data_dir()?;
+    let c = control::load(&dir)?;
+    if c.paused {
+        println!("Recording: PAUSED (run `ember resume`)");
+    } else {
+        println!("Recording: on");
+    }
+    if c.excluded.is_empty() {
+        println!("Excluded folders: none");
+    } else {
+        println!("Excluded folders:");
+        for x in &c.excluded {
+            println!("  {} (project `{}`)", x.path, x.project);
+        }
+    }
+    match sync::load_config() {
+        Ok(cfg) => println!("Signed in to: {}", cfg.server),
+        Err(_) => println!("Signed in: no (local only; `ember login` to sync)"),
+    }
+    import_quietly();
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    match events.last() {
+        None => println!("Events logged: 0"),
+        Some(last) => {
+            let now = store::now();
+            let ago = duration((now - last.ts).max(0));
+            println!(
+                "Events logged: {} (last {ago} ago, in `{}` via {})",
+                events.len(),
+                last.project,
+                last.tool
+            );
+            let offset = i64::from(tz::utc_offset_minutes()) * 60;
+            let today = window_start(now, 0, offset);
+            let todays: Vec<Event> = events.into_iter().filter(|e| e.ts >= today).collect();
+            let sum: i64 = credit(&todays, Rules::default())
+                .values()
+                .map(|t| t.credited)
+                .sum();
+            println!("Credited today: {}", duration(sum));
+        }
+    }
+    Ok(())
 }
 
 fn verify() -> Result<(), String> {

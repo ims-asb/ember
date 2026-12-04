@@ -122,6 +122,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "pause",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "tokens",
         positional: &["[on|off]"],
         valued: &[("--days", "N")],
@@ -130,6 +136,30 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "wakatime",
         positional: &["[on|off|status]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "resume",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "exclude",
+        positional: &["[FOLDER]"],
+        valued: &[],
+        switches: &["--list"],
+    },
+    Command {
+        name: "include",
+        positional: &["[FOLDER]"],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "status",
+        positional: &[],
         valued: &[],
         switches: &[],
     },
