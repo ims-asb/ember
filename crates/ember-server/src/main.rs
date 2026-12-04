@@ -18,6 +18,7 @@
 mod api;
 mod auth;
 mod db;
+mod dev;
 mod heartbeats;
 mod keys;
 mod limit;
@@ -47,7 +48,9 @@ fn run_keys_command(path: &str, args: &[String]) -> ! {
 
 const USAGE: &str = "usage:
   ember-server                      run the server (settings come from EMBER_* environment variables)
-  ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)";
+  ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
+  ember-server dev <seed|plans|bench> ...      load-testing tools:
+{DEV}";
 
 /// The server takes no flags: anything but `keys ...` is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
