@@ -375,6 +375,163 @@ pub fn opencode_state(text: &str, exe: &str) -> Install {
     }
 }
 
+/// Where each tool's hook file lives under `home` (git is per repository, so it is not here).
+pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
+    match tool {
+        "claude-code" => home.join(".claude").join("settings.json"),
+        "cursor" => home.join(".cursor").join("hooks.json"),
+        "copilot" => match std::env::var_os("COPILOT_HOME") {
+            Some(c) => PathBuf::from(c),
+            None => home.join(".copilot"),
+        }
+        .join("hooks")
+        .join("ember.json"),
+        "gemini" => home.join(".gemini").join("settings.json"),
+        "qwen" => home.join(".qwen").join("settings.json"),
+        "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
+        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            Some(x) => PathBuf::from(x),
+            None => home.join(".config"),
+        }
+        .join("amp")
+        .join("plugins")
+        .join("ember.js"),
+        _ => home
+            .join(".config")
+            .join("opencode")
+            .join("plugins")
+            .join("ember.js"),
+    }
+}
+
+/// Every tool `ember setup` can hook up, apart from git.
+pub const TOOLS: &[&str] = &[
+    "claude-code",
+    "cursor",
+    "copilot",
+    "gemini",
+    "opencode",
+    "qwen",
+    "amp",
+    "antigravity",
+];
+
+/// What `ember setup <tool> --remove` would do to a file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Ember isn't in the file.
+    Nothing,
+    /// Write this text (the file's other contents are kept).
+    Rewrite(String),
+    /// The file only existed for Ember: delete it.
+    DeleteFile,
+}
+
+/// A command that is exactly Ember's own shape for any tool.
+fn is_any_ember_command(command: &str) -> bool {
+    TOOLS.iter().any(|t| is_ember_command(command, t))
+}
+
+/// Remove Ember's hook entries, and any group or list that is left empty by
+/// that. Returns whether anything was removed.
+fn strip_ember(v: &mut Value) -> bool {
+    match v {
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items.iter_mut() {
+                changed |= strip_ember(item);
+            }
+            let before = items.len();
+            items.retain(|item| {
+                let own = item
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_any_ember_command);
+                let emptied = item
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty);
+                !own && !emptied
+            });
+            changed || items.len() != before
+        }
+        Value::Object(map) => {
+            let mut changed = false;
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for k in keys {
+                let Some(child) = map.get_mut(&k) else {
+                    continue;
+                };
+                if strip_ember(child) {
+                    changed = true;
+                    // A list or table that only held Ember's entries goes too.
+                    let empty = match child {
+                        // An emptied `hooks` list is left for its group to drop.
+                        Value::Array(a) => a.is_empty() && k != "hooks",
+                        Value::Object(o) => o.is_empty(),
+                        _ => false,
+                    };
+                    if empty {
+                        map.remove(&k);
+                    }
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Take Ember's hooks out of a JSON hooks file (Claude Code, Cursor, Copilot,
+/// Gemini, Qwen, Antigravity), keeping everything else in it.
+pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String> {
+    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+        return Err("it is not valid JSON; not touching it".into());
+    };
+    if !strip_ember(&mut v) {
+        return Ok(Removal::Nothing);
+    }
+    // Ember's own file (copilot's ember.json) has nothing left but a version.
+    let only_version = v
+        .as_object()
+        .is_some_and(|m| m.keys().all(|k| k == "version" || k == "hooks"));
+    if file_name == "ember.json" && only_version {
+        return Ok(Removal::DeleteFile);
+    }
+    Ok(Removal::Rewrite(
+        serde_json::to_string_pretty(&v).expect("json") + "\n",
+    ))
+}
+
+/// Ember's plugin files (opencode, amp) are all Ember's: delete them, but only
+/// if they are really Ember's.
+pub fn remove_plugin(text: &str) -> Removal {
+    if text.starts_with(OPENCODE_MARKER) {
+        Removal::DeleteFile
+    } else {
+        Removal::Nothing
+    }
+}
+
+/// Take Ember's lines out of a git `post-commit` hook.
+pub fn remove_post_commit(text: &str) -> Removal {
+    let ours = |l: &str| {
+        is_ember_hook_line(l) || l.trim() == "# Added by Ember: log this commit as your own work."
+    };
+    if !text.lines().any(ours) {
+        return Removal::Nothing;
+    }
+    let kept: Vec<&str> = text.lines().filter(|l| !ours(l)).collect();
+    // Only the shebang (or nothing) is left: the file was Ember's.
+    if kept
+        .iter()
+        .all(|l| l.trim().is_empty() || l.starts_with("#!"))
+    {
+        return Removal::DeleteFile;
+    }
+    Removal::Rewrite(kept.join("\n").trim_end().to_string() + "\n")
+}
+
 /// Where the user's home folder is.
 pub fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
@@ -597,6 +754,70 @@ mod tests {
         assert_eq!(opencode_state(&plugin, EXE), Install::Current);
         assert_eq!(opencode_state(&plugin, "/moved/ember"), Install::Stale);
         assert_eq!(opencode_state("// mine", EXE), Install::No);
+    }
+
+    #[test]
+    fn removing_claude_hooks_keeps_the_users_own() {
+        let mine = merge_claude_settings(None, EXE).unwrap();
+        let theirs = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
+        let both = merge_claude_settings(Some(theirs), EXE).unwrap();
+        // Only Ember's: everything empties out.
+        let Removal::Rewrite(out) = remove_json_hooks(&mine, "settings.json").unwrap() else {
+            panic!()
+        };
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v, json!({}));
+        // With the user's hook: it stays, and so does the rest.
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "settings.json").unwrap() else {
+            panic!()
+        };
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["model"], "opus");
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+        assert!(v["hooks"].get("UserPromptSubmit").is_none());
+        assert!(!out.contains("ember"));
+        // Nothing to remove.
+        assert_eq!(
+            remove_json_hooks(theirs, "settings.json").unwrap(),
+            Removal::Nothing
+        );
+        assert!(remove_json_hooks("{ nope", "settings.json").is_err());
+    }
+
+    #[test]
+    fn removing_other_tools_hooks() {
+        let cursor = merge_cursor_hooks(None, EXE).unwrap();
+        let Removal::Rewrite(out) = remove_json_hooks(&cursor, "hooks.json").unwrap() else {
+            panic!()
+        };
+        assert!(!out.contains("ember"));
+        let copilot = merge_copilot_hooks(None, EXE).unwrap();
+        assert_eq!(
+            remove_json_hooks(&copilot, "ember.json").unwrap(),
+            Removal::DeleteFile
+        );
+        let gemini = merge_gemini_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
+        let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json").unwrap() else {
+            panic!()
+        };
+        assert!(out.contains("dark") && !out.contains("ember"));
+    }
+
+    #[test]
+    fn removing_plugins_and_the_git_hook() {
+        let plugin = opencode_plugin(None, EXE).unwrap();
+        assert_eq!(remove_plugin(&plugin), Removal::DeleteFile);
+        assert_eq!(remove_plugin("// mine"), Removal::Nothing);
+
+        let fresh = merge_post_commit(None, EXE);
+        assert_eq!(remove_post_commit(&fresh), Removal::DeleteFile);
+        let theirs = "#!/bin/sh\necho committed\n";
+        let merged = merge_post_commit(Some(theirs), EXE);
+        assert_eq!(
+            remove_post_commit(&merged),
+            Removal::Rewrite(theirs.to_string())
+        );
+        assert_eq!(remove_post_commit(theirs), Removal::Nothing);
     }
 
     #[test]

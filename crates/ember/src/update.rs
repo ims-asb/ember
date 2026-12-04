@@ -86,7 +86,7 @@ impl Http for UreqHttp {
                 .get(&url)
                 .header("Accept", "application/octet-stream, application/json")
                 .call()
-                .map_err(|e| format!("could not reach {url}: {e}"))?;
+                .map_err(|e| format!("could not reach {url}: {e} (check your internet connection; nothing was changed)"))?;
             let status = res.status().as_u16();
             if (300..400).contains(&status) {
                 url = res
