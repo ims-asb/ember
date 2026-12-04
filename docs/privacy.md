@@ -60,7 +60,46 @@ any receipts you submit. If you sign in with Hack Club, the server asks for the
 Profiles at `/u/<name>` and receipt pages at `/s/<id>` are public. Anyone with a
 receipt link can open it.
 
+## What the server keeps, and for how long
+
+| Data | Kept | Notes |
+| --- | --- | --- |
+| Account (username, token hash, Hack Club id, created and last-sync times) | until you delete the account | the token itself is never stored |
+| Daily totals (`days`) and editor time (`editor_days`) | until you delete the account | numbers only |
+| Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
+| Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
+| Receipts | until you delete the account | they are public to anyone with the link |
+| Private-project flags, linked repo URLs | until you delete the account | |
+
+Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
+90 days of log, so sync rows older than 400 days can no longer vouch for one. The
+earliest row and the one with the highest entry count per account are kept, so
+"logs only grow" and the anchor checks keep working. The server keeps no seal
+rows (it signs a seal when you sync and stores nothing) and no admin log about
+users.
+
+## Getting a copy of your server data
+
+```sh
+ember account export --out my-ember-data.json
+```
+
+(`GET /api/me/export`, bearer.) One JSON file with your account, days, syncs,
+receipts, heartbeats, editor time, private projects and repo links. Token hashes
+are left out. The file is created readable only by you.
+
 ## Deleting
 
-Delete `~/.ember` to remove everything local. Deleting server data is a server
-operator task for now.
+**On your computer:** delete `~/.ember` to remove everything local.
+
+**On the server:**
+
+```sh
+ember account delete
+```
+
+It asks you to type your username (or pass `--yes-delete-<username>`). The server
+then deletes the account and every row tied to it, receipts included, in one
+transaction, and the command removes your saved login. Your local log is kept, so
+you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
+does the same over the API. A deleted username can be signed up for again.
