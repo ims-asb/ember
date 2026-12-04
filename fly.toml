@@ -1,8 +1,8 @@
-# Fly.io config for ember-server: one machine and a 1 GB volume, about $5 a
+# Fly.io config for ember-server: one machine and a 10 GB volume, about $7 a
 # month (the bounty allows $500). Steps, run once by the account owner:
 #
 #   fly launch --no-deploy --copy-config      # pick the app name, put it below
-#   fly volumes create ember_data --size 1
+#   fly volumes create ember_data --size 10   # ~250 MB a month at full scale
 #   fly secrets set EMBER_PUBLIC_URL=https://<app>.fly.dev \
 #                   EMBER_HC_CLIENT_ID=... EMBER_HC_CLIENT_SECRET=...
 #   fly deploy

@@ -21,9 +21,8 @@ choose another folder.
 
 Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
-> **Status:** the install scripts and release builds live in
-> [PR #8](https://github.com/ims-asb/ember/pull/8). Until it is merged and a `v*`
-> tag is released, use "Build from source".
+> **Status:** the scripts need a published `v*` release. Until the first one is
+> out, use "Build from source".
 
 Read a script before you pipe it into a shell. Both are short.
 

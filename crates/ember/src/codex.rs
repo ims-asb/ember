@@ -55,7 +55,8 @@ pub struct FileProgress {
     pub items: bool,
 }
 
-/// Find every rollout file under `dir`.
+/// Find every rollout file under `dir`. Symlinks are skipped, so a link can't
+/// point Ember at files outside the sessions folder (or loop forever).
 pub fn rollout_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -65,7 +66,13 @@ pub fn rollout_files(dir: &Path) -> Vec<PathBuf> {
         };
         for e in entries.flatten() {
             let path = e.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|x| x == "jsonl")
                 && path
@@ -80,15 +87,47 @@ pub fn rollout_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Events more than this far in the future are clock errors or fakes.
+const FUTURE_SLACK: i64 = 300;
+/// Events older than this are not imported: the server wouldn't take them anyway.
+const MAX_AGE: i64 = 30 * 86_400;
+
+/// Whether an imported event's time is believable. It can't be (much) in the
+/// future, older than 30 days, or older than 30 days before the file was last
+/// written (a file can't hold lines from long before it existed).
+fn plausible(ts: i64, now: i64, file_mtime: i64) -> bool {
+    let oldest = (now - MAX_AGE).max(file_mtime.min(now) - MAX_AGE);
+    ts <= now + FUTURE_SLACK && ts >= oldest
+}
+
 /// Read the new, complete lines of one session file. Returns the events found
 /// and moves `fp` forward. A half-written last line is left for next time.
+/// Events with a time that isn't believable are dropped (and not retried).
 pub fn read_new(
     path: &Path,
     fp: &mut FileProgress,
     project_of: &dyn Fn(&Path) -> String,
 ) -> std::io::Result<Vec<Event>> {
+    read_new_at(crate::store::now(), path, fp, project_of)
+}
+
+fn read_new_at(
+    now: i64,
+    path: &Path,
+    fp: &mut FileProgress,
+    project_of: &dyn Fn(&Path) -> String,
+) -> std::io::Result<Vec<Event>> {
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Ok(Vec::new());
+    }
     let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
+    let meta = file.metadata()?;
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(now, |d| d.as_secs() as i64);
     if len < fp.offset {
         // The file was replaced; start over.
         *fp = FileProgress::default();
@@ -105,7 +144,9 @@ pub fn read_new(
         let line = line?;
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
             if let Some(e) = parse_line(&v, fp, project_of) {
-                events.push(e);
+                if plausible(e.ts, now, mtime) {
+                    events.push(e);
+                }
             }
         }
     }
@@ -220,6 +261,9 @@ mod tests {
     const DONE: &str = r#"{"timestamp":"2026-11-19T10:01:01Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}"#;
     const ABORT: &str = r#"{"timestamp":"2026-11-19T10:02:00Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#;
 
+    /// 2026-11-19 12:00 UTC, a couple of hours after the sample session.
+    const NOW: i64 = 1_795_089_600;
+
     fn name(p: &Path) -> String {
         p.file_name().unwrap().to_string_lossy().into_owned()
     }
@@ -250,7 +294,7 @@ mod tests {
         assert_eq!(rollout_files(&dir), vec![file.clone()]);
 
         let mut fp = FileProgress::default();
-        let events = read_new(&file, &mut fp, &name).unwrap();
+        let events = read_new_at(NOW, &file, &mut fp, &name).unwrap();
         assert_eq!(events.len(), 2, "{events:?}");
         assert_eq!(events[0].project, "game");
         assert_eq!(events[0].tool, "codex");
@@ -262,7 +306,7 @@ mod tests {
         assert_eq!(events[1].ts - events[0].ts, 60);
 
         // Nothing new: nothing logged again.
-        assert!(read_new(&file, &mut fp, &name).unwrap().is_empty());
+        assert!(read_new_at(NOW, &file, &mut fp, &name).unwrap().is_empty());
         // A new turn, the last line still being written.
         write(&file, &[ASK]);
         std::fs::OpenOptions::new()
@@ -271,7 +315,7 @@ mod tests {
             .unwrap()
             .write_all(br#"{"timestamp":"2026-11-19T10:05"#)
             .unwrap();
-        let more = read_new(&file, &mut fp, &name).unwrap();
+        let more = read_new_at(NOW, &file, &mut fp, &name).unwrap();
         assert_eq!(more.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -289,7 +333,7 @@ mod tests {
             ],
         );
         let mut fp = FileProgress::default();
-        assert!(read_new(&exec, &mut fp, &name).unwrap().is_empty());
+        assert!(read_new_at(NOW, &exec, &mut fp, &name).unwrap().is_empty());
 
         // Newer Codex logs the prompt as an item and as an event; count it once.
         let both = dir.join("2026/11/19/rollout-both.jsonl");
@@ -303,8 +347,76 @@ mod tests {
             ],
         );
         let mut fp = FileProgress::default();
-        let events = read_new(&both, &mut fp, &name).unwrap();
+        let events = read_new_at(NOW, &both, &mut fp, &name).unwrap();
         assert_eq!(events.len(), 2, "{events:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn line(ts: &str) -> String {
+        format!(
+            r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"user_message","message":"add a double jump to the player"}}}}"#
+        )
+    }
+
+    #[test]
+    fn events_from_the_future_or_long_ago_are_dropped() {
+        let dir = tmp("sane");
+        let file = dir.join("2026/11/19/rollout-sane.jsonl");
+        let fresh = line("2026-11-19T10:00:01Z");
+        let soon = line("2026-11-19T12:04:00Z"); // 4 minutes ahead: clock drift
+        let future = line("2026-11-19T12:06:00Z"); // 6 minutes ahead
+        let tomorrow = line("2026-11-20T10:00:00Z");
+        let old = line("2026-10-19T10:00:00Z"); // 31 days ago
+        let edge = line("2026-10-20T13:00:00Z"); // just under 30 days
+        write(
+            &file,
+            &[META, &fresh, &soon, &future, &tomorrow, &old, &edge],
+        );
+        let mut fp = FileProgress::default();
+        let events = read_new_at(NOW, &file, &mut fp, &name).unwrap();
+        let times: Vec<i64> = events.iter().map(|e| e.ts).collect();
+        assert_eq!(
+            times,
+            vec![
+                parse_rfc3339("2026-11-19T10:00:01Z").unwrap(),
+                parse_rfc3339("2026-11-19T12:04:00Z").unwrap(),
+                parse_rfc3339("2026-10-20T13:00:00Z").unwrap(),
+            ]
+        );
+        // The dropped lines are not read again next time.
+        assert!(read_new_at(NOW, &file, &mut fp, &name).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plausible_times_follow_the_file_age_too() {
+        let now = 10_000_000;
+        let day = 86_400;
+        assert!(plausible(now, now, now));
+        assert!(plausible(now + 300, now, now));
+        assert!(!plausible(now + 301, now, now));
+        assert!(!plausible(now - 30 * day - 1, now, now));
+        // A file last written 40 days ago can't hold anything older than 70
+        // days; this is subsumed by the 30-day rule, which still applies.
+        assert!(!plausible(now - 35 * day, now, now - 40 * day));
+        // A modification time in the future doesn't widen anything.
+        assert!(!plausible(now - 31 * day, now, now + 100 * day));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_followed() {
+        let dir = tmp("links");
+        let outside = tmp("outside");
+        let real = outside.join("rollout-real.jsonl");
+        write(&real, &[META, ASK]);
+        std::os::unix::fs::symlink(&real, dir.join("2026/11/19/rollout-link.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("2026/folder-link")).unwrap();
+        assert!(rollout_files(&dir).is_empty());
+        let mut fp = FileProgress::default();
+        let link = dir.join("2026/11/19/rollout-link.jsonl");
+        assert!(read_new_at(NOW, &link, &mut fp, &name).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 }

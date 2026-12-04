@@ -33,7 +33,7 @@ const MAX_BUCKETS: usize = 100_000;
 impl Limiter {
     /// True if `key` may make one more request at time `now` (seconds).
     pub fn allow(&self, key: &str, rate: Rate, now: f64) -> bool {
-        let mut b = self.buckets.lock().expect("limiter lock");
+        let mut b = crate::db::lock(&self.buckets);
         if b.len() >= MAX_BUCKETS {
             // A full bucket after an hour idle is the same as no bucket.
             b.retain(|_, (_, last)| now - *last < 3_600.0);

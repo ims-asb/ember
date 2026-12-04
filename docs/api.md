@@ -3,9 +3,10 @@
 `ember-server` is one Rust program (axum, SQLite in a single file). It handles
 accounts, syncing daily totals, public profiles and receipt pages.
 
-> **Hackatime-compatible API:** in progress, not in this branch yet. This page
-> covers the Ember API that exists today. Compatibility routes will be listed
-> here when they land.
+> **Hackatime-compatible API:** the Hackatime-shaped read API (`/api/v1/users/{name}/stats`
+> and friends, program keys) and WakaTime heartbeat intake are documented in
+> [events.md](events.md), under "For YSWS programs: reading hours" and
+> "Editor time (WakaTime plugins)".
 
 ## Run it
 

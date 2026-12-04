@@ -1,7 +1,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -9,19 +9,25 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
-//!   ember login --server URL --token TOKEN
+//!   ember login --server URL [--token TOKEN]
+//!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
-//!   ember setup <claude-code|cursor|git> [--write]
+//!   ember link [GITHUB_URL] [--project NAME]
+//!                                 link a project to its GitHub repo (default: this repo's origin)
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
+//!   ember private <on|off> [--project NAME]
+//!                                 hide (or show) a project's name on your public profile
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
 //!                                 proof for submitted hours (other projects redacted)
 
 mod codex;
+mod commits;
 mod hooks;
 mod journal;
 mod setup;
@@ -34,15 +40,18 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor>
+  ember hook <claude-code|cursor|copilot|gemini|opencode>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
-  ember login --server URL --token TOKEN
+  ember login --server URL [--token TOKEN]   (--token lands in your shell history;
+                                              prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
-  ember setup <claude-code|cursor|git> [--write]
+  ember link [GITHUB_URL] [--project NAME]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
   ember import";
 
@@ -64,6 +73,8 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["link", rest @ ..] => result(link(rest)),
+        ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
@@ -98,6 +109,16 @@ fn run_hook(tool: &str) -> Result<(), String> {
             }
             hooks::from_cursor(&input, store::now())?
         }
+        "copilot" => {
+            println!("{}", hooks::copilot_reply());
+            hooks::from_copilot(&input, store::now())?
+        }
+        "gemini" => {
+            // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
+            println!("{}", hooks::gemini_reply());
+            hooks::from_gemini(&input, store::now())?
+        }
+        "opencode" => hooks::from_opencode(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -125,6 +146,36 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Cursor to pick it up.")
+        }
+        "copilot" => {
+            let dir = match std::env::var_os("COPILOT_HOME") {
+                Some(h) => std::path::PathBuf::from(h),
+                None => setup::home()?.join(".copilot"),
+            };
+            let path = dir.join("hooks").join("ember.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Reload VS Code (or restart Copilot CLI) to pick it up.",
+            )
+        }
+        "gemini" => {
+            let path = setup::home()?.join(".gemini").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_gemini_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Gemini CLI to pick it up.")
+        }
+        "opencode" => {
+            let path = setup::home()?
+                .join(".config")
+                .join("opencode")
+                .join("plugins")
+                .join("ember.js");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::opencode_plugin(old.as_deref(), &exe)?;
+            (path, new, "Restart opencode to pick it up.")
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -171,6 +222,16 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         }
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    let mut kind = kind;
+    if kind == EventKind::Commit && tool == "git" {
+        // From the commit hook: look at the commit itself before trusting it.
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        match commits::judge_head(&cwd) {
+            commits::Verdict::Empty => return Ok(()),
+            commits::Verdict::Agent => kind = EventKind::AgentTool,
+            commits::Verdict::Human => {}
+        }
+    }
     store::append(Event {
         ts: store::now(),
         project,
@@ -182,6 +243,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 }
 
 fn report(rest: &[&str]) -> Result<(), String> {
+    sync::print_revoked_hint();
     import_quietly();
     let days: Option<i64> = match flag(rest, "--days")? {
         Some(d) => Some(
@@ -266,6 +328,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         return Ok(());
     }
     let dir = store::data_dir()?.join("journal").join(&project);
+    store::ensure_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = journal::draft_path(&dir, &date);
     std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -327,6 +390,13 @@ fn import_cmd() -> Result<(), String> {
 fn make_receipt(rest: &[&str]) -> Result<(), String> {
     import_quietly();
     let hours = hours_flag(rest, 24)?;
+    let submit = rest.contains(&"--submit");
+    if submit {
+        // Let the server see the newest entries first, so they count as seen
+        // in time and the receipt can carry the matching seal.
+        sync::load_config()?;
+        run_sync(&["--quiet"])?;
+    }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
@@ -340,7 +410,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"
@@ -348,7 +419,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     }
     let review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
-    if rest.contains(&"--submit") {
+    if submit {
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
@@ -446,12 +517,40 @@ fn export(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Pick the token: `--token`, then `EMBER_TOKEN`, then ask on stdin.
+fn token_for_login(flag_token: Option<&str>, env_token: Option<String>) -> Option<String> {
+    flag_token
+        .map(str::to_string)
+        .or(env_token)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Ask for the token on stdin. The input is shown as you type (hiding it
+/// needs terminal tricks), but it never lands in your shell history.
+fn ask_for_token() -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("Paste your token: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
 fn login(rest: &[&str]) -> Result<(), String> {
     let server = flag(rest, "--server")?.ok_or("--server is required")?;
-    let token = flag(rest, "--token")?.ok_or("--token is required")?;
+    let env_token = std::env::var("EMBER_TOKEN").ok();
+    let token = match token_for_login(flag(rest, "--token")?, env_token) {
+        Some(t) => t,
+        None => token_for_login(Some(&ask_for_token()?), None)
+            .ok_or("no token given: set EMBER_TOKEN or paste it when asked")?,
+    };
     let cfg = sync::Config {
         server: server.trim_end_matches('/').to_string(),
-        token: token.to_string(),
+        token,
     };
     sync::save_config(&cfg)?;
     println!(
@@ -461,15 +560,112 @@ fn login(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ember link`: tell the server which GitHub repo a project lives in, so
+/// receipt pages can link commits. The repo comes from the argument or, if
+/// there is none, from this folder's `origin` remote.
+fn link(rest: &[&str]) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let project = flag(rest, "--project")?
+        .map(str::to_string)
+        .unwrap_or_else(|| hooks::project_name(&cwd));
+    let repo = match link_target(rest)? {
+        Some(url) => ember_core::github_https(url).ok_or(format!(
+            "`{url}` is not a GitHub repo address (use https://github.com/owner/name)"
+        ))?,
+        None => origin_repo(&cwd)?,
+    };
+    let cfg = sync::load_config()?;
+    sync::link_repo(&cfg, &project, &repo)?;
+    println!("Linked `{project}` to {repo}.");
+    Ok(())
+}
+
+/// The one address given to `ember link`, if any: the first argument that is
+/// neither a flag nor a flag's value.
+fn link_target<'a>(rest: &[&'a str]) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        if *a == "--project" {
+            args.next();
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else if found.replace(*a).is_some() {
+            return Err("give only one GitHub address".into());
+        }
+    }
+    Ok(found)
+}
+
+/// The GitHub address of this folder's `origin` remote.
+fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|_| "git is not available: pass the GitHub address instead".to_string())?;
+    if !out.status.success() {
+        return Err("no `origin` remote here: pass the GitHub address instead".into());
+    }
+    let remote = String::from_utf8_lossy(&out.stdout);
+    ember_core::github_https(&remote).ok_or(format!(
+        "the origin remote `{}` is not on GitHub: pass the GitHub address instead",
+        remote.trim()
+    ))
+}
+
 fn run_sync(rest: &[&str]) -> Result<(), String> {
+    let quiet = rest.contains(&"--quiet");
+    if !quiet {
+        sync::print_revoked_hint();
+    }
     let cfg = sync::load_config()?;
     let payload = export_payload(days_flag(rest, 7)?)?;
     let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
-    sync::send(&cfg, &payload)?;
-    if !rest.contains(&"--quiet") {
+    match sync::send(&cfg, &payload) {
+        Ok(seal) => {
+            sync::clear_revoked_marker();
+            if let Some(seal) = seal {
+                sync::append_seal(&store::data_dir()?, &seal)?;
+            }
+        }
+        Err(e) => {
+            // A quiet background sync can't tell you, so leave a note for next time.
+            if quiet && e == sync::REVOKED_HINT {
+                sync::mark_revoked();
+            }
+            return Err(e);
+        }
+    }
+    if !quiet {
         println!("Synced {rows} project-days to {}.", cfg.server);
     }
     Ok(())
+}
+
+fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
+    let private = parse_on_off(mode)?;
+    let cfg = sync::load_config()?;
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
+    };
+    sync::set_private(&cfg, &project, private)?;
+    if private {
+        println!("`{project}` now shows as \"Private project\" on your public profile.");
+    } else {
+        println!("`{project}` now shows its name on your public profile.");
+    }
+    Ok(())
+}
+
+fn parse_on_off(mode: &str) -> Result<bool, String> {
+    match mode {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
+    }
 }
 
 fn verify() -> Result<(), String> {
@@ -534,6 +730,82 @@ mod tests {
         assert_eq!(duration(59), "0m");
         assert_eq!(duration(125), "2m");
         assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn link_takes_at_most_one_address() {
+        assert_eq!(link_target(&[]).unwrap(), None);
+        assert_eq!(
+            link_target(&["--project", "x", "https://github.com/o/r"]).unwrap(),
+            Some("https://github.com/o/r")
+        );
+        assert_eq!(link_target(&["a", "--project", "x"]).unwrap(), Some("a"));
+        assert!(link_target(&["a", "b"]).is_err());
+        assert!(link_target(&["--oops"]).is_err());
+    }
+
+    #[test]
+    fn origin_remotes_become_https_links() {
+        let git = |args: &[&str], dir: &std::path::Path| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let dir = std::env::temp_dir().join(format!("ember-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&["init", "-q"], &dir);
+        assert!(origin_repo(&dir).is_err(), "no remote yet");
+        for (remote, want) in [
+            (
+                "git@github.com:ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "https://github.com/ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "ssh://git@github.com/ims-asb/ember",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            ("git@gitlab.com:ims-asb/ember.git", None),
+        ] {
+            // Fails the first time (no origin yet), which is fine.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["remote", "remove", "origin"])
+                .output();
+            git(&["remote", "add", "origin", remote], &dir);
+            assert_eq!(origin_repo(&dir).ok().as_deref(), want, "{remote}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn private_takes_on_or_off() {
+        assert_eq!(parse_on_off("on"), Ok(true));
+        assert_eq!(parse_on_off("off"), Ok(false));
+        assert!(parse_on_off("maybe").is_err());
+    }
+
+    #[test]
+    fn login_token_sources_in_order() {
+        assert_eq!(
+            token_for_login(Some("flag"), Some("env".into())).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            token_for_login(None, Some(" env \n".into())).as_deref(),
+            Some("env")
+        );
+        assert_eq!(token_for_login(None, Some("  ".into())), None);
+        assert_eq!(token_for_login(None, None), None);
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //!   EMBER_ADDR         listen address (default `127.0.0.1:8787`)
 //!   EMBER_OPEN_SIGNUP  set to `1` to allow `POST /api/signup` (local testing only)
 //!   EMBER_PUBLIC_URL   this server's public address, e.g. `https://ember.example`
+//!   EMBER_SEAL_KEY     secret for signing sync seals. If unset, a random one is
+//!                      made on first start and kept in the database.
 //!   EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET
 //!                      a Hack Club Auth app (auth.hackclub.com/developer/apps)
 //!                      whose redirect URI is `$EMBER_PUBLIC_URL/auth/callback`.
@@ -13,11 +15,38 @@
 mod api;
 mod auth;
 mod db;
+mod heartbeats;
+mod keys;
 mod limit;
+mod program;
+mod seal;
+
+/// `ember-server keys ...` is an admin command: run it and exit, no server.
+fn run_keys_command(path: &str, args: &[String]) -> ! {
+    let conn = db::open(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match keys::run(&conn, args, now) {
+        Ok(text) => {
+            println!("{text}");
+            std::process::exit(0)
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1)
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() {
     let path = std::env::var("EMBER_DB").unwrap_or_else(|_| "ember.db".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("keys") {
+        run_keys_command(&path, &args[1..]);
+    }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let open_signup = std::env::var("EMBER_OPEN_SIGNUP").as_deref() == Ok("1");
 
@@ -29,8 +58,12 @@ async fn main() {
     }
     // Fly sets FLY_APP_NAME; behind its proxy the client address is in a header.
     let on_fly = std::env::var_os("FLY_APP_NAME").is_some();
-    let mut state = api::AppState::new(conn, open_signup).behind_fly(on_fly);
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let seal_key = seal::load_key(&conn, env("EMBER_SEAL_KEY"))
+        .unwrap_or_else(|e| panic!("cannot load the seal key: {e}"));
+    let mut state = api::AppState::new(conn, open_signup)
+        .behind_fly(on_fly)
+        .with_seal_key(seal_key);
     match (
         env("EMBER_PUBLIC_URL"),
         env("EMBER_HC_CLIENT_ID"),

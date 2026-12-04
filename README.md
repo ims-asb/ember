@@ -13,7 +13,11 @@ Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 | Claude Code | hooks (`ember setup claude-code`) |
 | Cursor | hooks (`ember setup cursor`) |
 | Codex | reads `~/.codex/sessions`, no setup |
+| GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
+| Gemini CLI | hooks (`ember setup gemini`) |
+| opencode | plugin (`ember setup opencode`) |
 | git | post-commit hook (`ember setup git`) |
+| WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
 More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
 
@@ -53,6 +57,9 @@ my-game                     1h 12m       24m      2h 03m       41
 `you` is credited time. `inferred` is the part of it that came from reading and
 deciding after the agent stopped. `AI alone` is not credited.
 
+Each project gets a public page at `/u/<name>/<project>` with its time, a chart,
+its receipts and its repo. Profile and project pages update every 30 seconds.
+
 Other commands:
 
 | Command | What it does |
@@ -61,6 +68,8 @@ Other commands:
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
 | `ember login`, `ember sync` | connect to a server and send daily totals |
+| `ember private on\|off` | hide a project's name on your public profile |
+| `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
 | `ember receipt` | builds proof for submitted hours |
 
 ## Docs

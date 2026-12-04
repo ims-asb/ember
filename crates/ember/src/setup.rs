@@ -18,15 +18,24 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
     format!("\"{}\" hook {tool}", portable(exe))
 }
 
+/// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
+/// A user's own wrapper script that merely mentions it does not match.
+fn is_ember_command(command: &str, tool: &str) -> bool {
+    let suffix = format!("\" hook {tool}");
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+        .is_some_and(|path| !path.is_empty() && !path.contains('"'))
+}
+
 /// Point every existing Ember command for `tool` at `cmd` (the binary may have
 /// moved since the last install). Returns whether any was found.
 fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
-    let needle = format!(" hook {tool}");
     match v {
         Value::Object(map) => {
             let mut found = false;
             if let Some(Value::String(c)) = map.get_mut("command") {
-                if c.contains(&needle) {
+                if is_ember_command(c, tool) {
                     *c = cmd.to_string();
                     found = true;
                 }
@@ -109,18 +118,101 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+/// Merge Ember's hooks into the text of a Copilot hooks file
+/// (`~/.copilot/hooks/ember.json`, read by VS Code and Copilot CLI).
+pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Copilot hooks file")?;
+    root.entry("version").or_insert(json!(1));
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in the Copilot hooks file is not an object")?;
+    let cmd = hook_cmd(exe, "copilot");
+    // PascalCase names make Copilot send `hook_event_name` in each payload.
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Copilot hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "copilot", &cmd) | found
+        });
+        if !found {
+            list.push(json!({ "type": "command", "command": cmd, "timeoutSec": 10 }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Ember's hooks into the text of `~/.gemini/settings.json`.
+pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Gemini CLI settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Gemini CLI settings is not an object")?;
+    let cmd = hook_cmd(exe, "gemini");
+    for event in ["BeforeAgent", "AfterAgent", "AfterTool"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Gemini hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "gemini", &cmd) | found
+        });
+        if !found {
+            list.push(json!({
+                "matcher": "*",
+                "hooks": [{ "name": "ember", "type": "command", "command": cmd, "timeout": 5000 }]
+            }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+const OPENCODE_MARKER: &str = "// Added by Ember";
+
+/// The text of Ember's opencode plugin. `existing` is only checked so a
+/// plugin file of the user's own is never overwritten.
+pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    if let Some(old) = existing {
+        if !old.trim().is_empty() && !old.starts_with(OPENCODE_MARKER) {
+            return Err(
+                "an opencode plugin named ember.js exists and is not Ember's; not touching it"
+                    .into(),
+            );
+        }
+    }
+    let exe = serde_json::to_string(&portable(exe)).expect("json");
+    Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
+}
+
+const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
+
+/// Wrap a path in single quotes for sh. A `'` inside becomes `'\''`, so the
+/// path can never end the quotes or run anything (`$`, backticks and `"` are
+/// plain text inside single quotes).
+fn sh_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Whether a hook line is exactly Ember's own line (quoted path, then our tail),
+/// so a user's own line that mentions `event commit` is never rewritten.
+fn is_ember_hook_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_suffix(COMMIT_TAIL)
+        .is_some_and(|path| path.starts_with('\'') || path.starts_with('"'))
+}
+
 /// The text of a git `post-commit` hook with Ember's line added.
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
-    let line = format!(
-        "\"{}\" event commit --tool git >/dev/null 2>&1 || true",
-        portable(exe)
-    );
+    let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
     match existing {
         // Already installed: refresh our line in case the binary moved.
-        Some(text) if text.contains("event commit --tool git") => text
+        Some(text) if text.lines().any(is_ember_hook_line) => text
             .split_inclusive('\n')
             .map(|l| {
-                if l.contains("event commit --tool git") {
+                if is_ember_hook_line(l) {
                     let end = if l.ends_with('\n') { "\n" } else { "" };
                     format!("{line}{end}")
                 } else {
@@ -265,8 +357,9 @@ mod tests {
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
             "\"C:/Users/luke/.ember/ember.exe\" hook claude-code"
         );
-        assert!(merge_post_commit(None, exe)
-            .contains("\"C:/Users/luke/.ember/ember.exe\" event commit"));
+        assert!(
+            merge_post_commit(None, exe).contains("'C:/Users/luke/.ember/ember.exe' event commit")
+        );
     }
 
     #[test]
@@ -295,6 +388,50 @@ mod tests {
     }
 
     #[test]
+    fn only_ember_shaped_commands_are_rewritten() {
+        // A user's wrapper that mentions our command is left alone.
+        let existing = r#"{"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"my-wrapper.sh \"/x/ember\" hook claude-code"},
+            {"type":"command","command":"\"/old/ember\" hook claude-code && echo hi"}]}]}}"#;
+        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "we add our own group instead");
+        assert!(out.contains("my-wrapper.sh \\\"/x/ember\\\" hook claude-code"));
+        assert!(out.contains("/old/ember"));
+        assert!(is_ember_command("\"/a b/ember\" hook cursor", "cursor"));
+        assert!(!is_ember_command("\"/a/ember\" hook cursor", "claude-code"));
+        assert!(!is_ember_command("ember hook cursor", "cursor"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn post_commit_path_with_special_characters_is_quoted() {
+        let exe = "/home/a b/$HOME/it's \"x\"/`id`/ember";
+        let hook = merge_post_commit(None, exe);
+        assert!(hook.contains("'/home/a b/$HOME/it'\\''s \"x\"/`id`/ember' event commit"));
+        // Running it through sh proves nothing is expanded or executed.
+        let line = hook
+            .lines()
+            .last()
+            .unwrap()
+            .strip_suffix(COMMIT_TAIL)
+            .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {line}"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), exe);
+        // Refreshing replaces our line and keeps a user's own line.
+        let theirs = format!("{hook}echo event commit --tool git\n");
+        let again = merge_post_commit(Some(&theirs), "/new/ember");
+        assert!(again.contains("'/new/ember' event commit"));
+        assert!(again.contains("\necho event commit --tool git\n"));
+        assert!(!again.contains("/home/a b"));
+    }
+
+    #[test]
     fn backup_is_written_once_something_changes() {
         let dir = std::env::temp_dir().join(format!("ember-setup-{}", std::process::id()));
         let path = dir.join("settings.json");
@@ -307,5 +444,59 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "b");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copilot_hooks_merge() {
+        let out = merge_copilot_hooks(None, EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(
+            v["hooks"]["UserPromptSubmit"][0]["command"],
+            "\"/usr/local/bin/ember\" hook copilot"
+        );
+        assert_eq!(v["hooks"]["Stop"][0]["type"], "command");
+        assert_eq!(merge_copilot_hooks(Some(&out), EXE).unwrap(), out);
+        let moved =
+            merge_copilot_hooks(Some(&merge_copilot_hooks(None, "/old/ember").unwrap()), EXE)
+                .unwrap();
+        assert_eq!(moved, out);
+        let theirs = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let v: Value =
+            serde_json::from_str(&merge_copilot_hooks(Some(theirs), EXE).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert!(merge_copilot_hooks(Some("[1]"), EXE).is_err());
+    }
+
+    #[test]
+    fn gemini_settings_merge() {
+        let existing = r#"{"theme":"dark","hooks":{"AfterAgent":[{"matcher":"*","hooks":[{"type":"command","command":"./mine.sh"}]}]}}"#;
+        let out = merge_gemini_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["AfterAgent"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/ember\" hook gemini"
+        );
+        assert_eq!(v["hooks"]["AfterTool"][0]["matcher"], "*");
+        assert_eq!(merge_gemini_settings(Some(&out), EXE).unwrap(), out);
+        let moved = merge_gemini_settings(
+            Some(&merge_gemini_settings(Some(existing), "/old/ember").unwrap()),
+            EXE,
+        )
+        .unwrap();
+        assert_eq!(moved, out);
+        assert!(merge_gemini_settings(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
+    fn opencode_plugin_bakes_in_the_path_and_protects_foreign_files() {
+        let out = opencode_plugin(None, r"C:\Users\luke\ember.exe").unwrap();
+        assert!(out.contains("const EMBER = \"C:/Users/luke/ember.exe\""));
+        assert!(!out.contains("__EMBER_EXE__"));
+        let moved = opencode_plugin(Some(&out), EXE).unwrap();
+        assert!(moved.contains("/usr/local/bin/ember") && !moved.contains("C:/Users"));
+        assert!(opencode_plugin(Some("export const Mine = 1"), EXE).is_err());
     }
 }

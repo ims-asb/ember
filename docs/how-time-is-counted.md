@@ -23,10 +23,16 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 1. Only the gap before one of your events can earn credit. A lone event earns nothing.
 2. Two of your events in the same project at most **2 minutes** apart: the whole gap counts.
 3. After the agent finishes, acting again within **5 minutes** counts as reading,
-   testing and deciding. This is reported as *inferred*.
+   testing and deciding. This is reported as *inferred*. If the next thing you do
+   is only a prompt (no edit, test or commit), the credit is capped at 60 s plus
+   3 s per word of that prompt, up to the 5 minutes.
 4. Time the agent runs with no sign of you is **AI alone**. It is shown and never counted.
 5. A generic prompt ("continue", "fix it") can claim at most **1 minute**.
-6. Time is never counted twice. When you switch projects, the new stretch starts
+6. A prompt sent while the agent is still running, straight after another prompt,
+   can claim at most **15 seconds**.
+7. At most one commit per project per **5 minutes** earns credit. Empty commits and
+   commits with an AI `Co-Authored-By` trailer are not logged as yours.
+8. Time is never counted twice. When you switch projects, the new stretch starts
    from your last action anywhere.
 
 ## Examples
@@ -38,19 +44,14 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 | Prompt, you edit by hand at 1:00 and 2:00, agent stops at 10:00 | 2 min. 8 min is AI alone |
 | Edit in project A, edit in B 60 s later, back to A | the switch itself is not credited to either |
 | Agent stops, you send "continue" 4 min later | 1 min (generic cap) |
+| Agent stops, you send a 10-word prompt 4 min later | 1.5 min (60 s + 10 x 3 s) |
+| Agent stops, you edit a file 4 min later | 4 min (inferred) |
 
 ## Missing stop events
 
 If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
 guess.
-
-## Pending change
-
-[PR #7](https://github.com/ims-asb/ember/pull/7) changes rule 3 for the case where
-the next thing you do is only a prompt: reading credit becomes 60 s plus 3 s per
-word of that prompt, up to the 5 minute window. An edit, test or commit still
-earns the full window. This page describes the rules as merged today.
 
 ## Why it is built this way
 
