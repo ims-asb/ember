@@ -20,7 +20,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git|browser> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember wakatime [on|off|status]
@@ -49,6 +49,7 @@ mod doctor;
 mod goals;
 mod hooks;
 mod journal;
+mod native_host;
 mod preview;
 mod setup;
 mod store;
@@ -74,7 +75,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|git|browser> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -121,6 +122,7 @@ fn main() -> ExitCode {
         ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["native-host", ..] => result(native_host::serve()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -173,6 +175,9 @@ fn run_hook(tool: &str) -> Result<(), String> {
 }
 
 fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        return native_host::setup(write);
+    }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
