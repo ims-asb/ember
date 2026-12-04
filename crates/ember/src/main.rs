@@ -6,10 +6,13 @@
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
 //!   ember verify                  check the local log has not been edited
+//!   ember journal [--project NAME] [--hours N] [--print]
+//!                                 draft a devlog entry from local data
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
 
 mod hooks;
+mod journal;
 mod setup;
 mod store;
 
@@ -23,6 +26,7 @@ const USAGE: &str = "usage:
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
+  ember journal [--project NAME] [--hours N] [--print]
   ember setup <claude-code|cursor|git> [--write]";
 
 fn main() -> ExitCode {
@@ -39,6 +43,7 @@ fn main() -> ExitCode {
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
         ["report", rest @ ..] => result(report(rest)),
         ["verify"] => result(verify()),
+        ["journal", rest @ ..] => result(write_journal(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -192,6 +197,61 @@ fn report(rest: &[&str]) -> Result<(), String> {
         );
     }
     println!("\nTotal credited: {}", duration(sum));
+    Ok(())
+}
+
+fn write_journal(rest: &[&str]) -> Result<(), String> {
+    let hours: i64 = match flag(rest, "--hours")? {
+        Some(h) => h
+            .parse()
+            .ok()
+            .filter(|h| *h > 0)
+            .ok_or(format!("--hours needs a positive number, got `{h}`"))?,
+        None => 24,
+    };
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let here = hooks::project_name(&cwd);
+    let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+
+    let now = store::now();
+    let since = now - hours * 3_600;
+    let events: Vec<Event> = store::load()?
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since && e.project == project)
+        .collect();
+    let totals = credit(&events, Rules::default())
+        .remove(&project)
+        .ok_or(format!(
+            "no tracked time for `{project}` in the last {hours} hours"
+        ))?;
+    // Commit messages only come from the repository you're standing in.
+    let commits = if project == here {
+        setup::git_dir(&cwd)
+            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let date = journal::utc_date(now);
+    let draft = journal::render(&journal::DraftInput {
+        project: &project,
+        date: &date,
+        hours,
+        totals,
+        commits: &commits,
+    });
+
+    if rest.contains(&"--print") {
+        print!("{draft}");
+        return Ok(());
+    }
+    let dir = store::data_dir()?.join("journal").join(&project);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = journal::draft_path(&dir, &date);
+    std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("Drafted your devlog: {}", path.display());
+    println!("Edit it, then post it wherever your program wants devlogs.");
     Ok(())
 }
 

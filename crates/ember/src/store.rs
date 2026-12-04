@@ -23,7 +23,7 @@ pub fn self_path() -> String {
         .unwrap_or_else(|_| "ember".into())
 }
 
-fn data_dir() -> Result<PathBuf, String> {
+pub fn data_dir() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("EMBER_DIR") {
         return Ok(PathBuf::from(dir));
     }
