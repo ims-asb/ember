@@ -21,7 +21,17 @@ pub struct Event {
 
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
-pub const KNOWN_TOOLS: &[&str] = &["claude-code", "codex", "cursor", "git", "vscode", "cli"];
+pub const KNOWN_TOOLS: &[&str] = &[
+    "claude-code",
+    "codex",
+    "copilot",
+    "cursor",
+    "gemini",
+    "git",
+    "opencode",
+    "vscode",
+    "cli",
+];
 
 /// Whether `tool` is one of [`KNOWN_TOOLS`].
 pub fn is_known_tool(tool: &str) -> bool {
@@ -149,7 +159,19 @@ mod tests {
 
     #[test]
     fn only_tools_ember_writes_are_known() {
-        for t in ["claude-code", "codex", "cursor", "git", "vscode", "cli"] {
+        let all = [
+            "claude-code",
+            "codex",
+            "copilot",
+            "cursor",
+            "gemini",
+            "git",
+            "opencode",
+            "vscode",
+            "cli",
+        ];
+        assert_eq!(all.len(), KNOWN_TOOLS.len());
+        for t in all {
             assert!(is_known_tool(t), "{t}");
         }
         assert!(!is_known_tool("Claude-Code"));
