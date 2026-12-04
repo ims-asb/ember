@@ -25,6 +25,8 @@ use ember_core::receipt::{self, Receipt, Seal};
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Open live-dashboard streams, woken when an account syncs.
+    pub(crate) hub: Arc<crate::live::Hub>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
     hackclub: Option<Arc<dyn auth::Provider>>,
@@ -41,8 +43,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
+        crate::live::init(&conn).expect("goals table can be created");
         AppState {
             conn: Arc::new(Mutex::new(conn)),
+            hub: Arc::new(crate::live::Hub::new()),
             open_signup,
             hackclub: None,
             states: Arc::default(),
@@ -119,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .merge(crate::program::routes())
+        .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))
@@ -168,6 +173,7 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
         // Plugins send a heartbeat every time you type after a pause, and
         // queue them up when offline, so this is looser than sync. One
@@ -242,13 +248,13 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
     }
 }
 
-type ApiResult = Result<Response, (StatusCode, String)>;
+pub(crate) type ApiResult = Result<Response, (StatusCode, String)>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
     (code, msg.into())
 }
 
-fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("server error: {e}"),
@@ -382,7 +388,7 @@ fn local_day_ms(ts: i64, offset_minutes: i32) -> (i64, i64) {
 }
 
 /// "UTC", "UTC+10" or "UTC-3:30".
-fn zone_label(offset_minutes: i64) -> String {
+pub(crate) fn zone_label(offset_minutes: i64) -> String {
     if offset_minutes == 0 {
         return "UTC".into();
     }
@@ -584,6 +590,8 @@ async fn sync(
         zone.as_ref(),
     )
     .map_err(internal)?;
+    // Wake anyone watching this profile live.
+    s.hub.notify(user);
     // The seal says: this server saw exactly this log state at this time.
     let seal = seal::make(
         &s.seal_key,
@@ -837,7 +845,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn hours(secs: i64) -> String {
+pub(crate) fn hours(secs: i64) -> String {
     let m = secs / 60;
     if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
@@ -935,7 +943,7 @@ const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2r
 const LIVE_JS: &str = "(function(){var b=document.body;\
 function hm(s){var m=Math.floor(s/60);return m>=60?Math.floor(m/60)+'h '+('0'+m%60).slice(-2)+'m':m+'m'}\
 function ago(s){s=Math.max(0,s);return s<90?'just now':s<5400?Math.floor(s/60)+' min ago':s<172800?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' days ago'}\
-setInterval(function(){fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
+setInterval(function(){if(b.dataset.live)return;fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
 document.getElementById('today').textContent=hm(d.today_credited_secs);\
 document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 }).catch(function(){})},30000)})()";
@@ -1025,19 +1033,22 @@ async fn profile_html(
     let body = format!(
         "<h1>{name}</h1>\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
-         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
+         <span id=synced>{synced}</span> Updates as they sync.</p>\
+         {live}\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}",
+         {editor}<script>{script}</script>",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
+        script = crate::live::SCRIPT,
     );
     let json_url = escape(&format!(
         "/api/users/{}?days={days}",
