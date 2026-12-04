@@ -22,9 +22,9 @@ mkdir -p "$home/proj"
 if [ $win = 1 ]; then
   whome="$(cygpath -w "$home")"
   # Real Windows users only have USERPROFILE.
-  wenv() { env -u HOME USERPROFILE="$whome" EMBER_DIR="$whome\\.ember" "$@"; }
+  wenv() { env -u HOME -u XDG_CONFIG_HOME USERPROFILE="$whome" EMBER_DIR="$whome\\.ember" "$@"; }
 else
-  wenv() { env HOME="$home" EMBER_DIR="$home/.ember" "$@"; }
+  wenv() { env -u XDG_CONFIG_HOME HOME="$home" EMBER_DIR="$home/.ember" "$@"; }
 fi
 em() { wenv "$EMBER" "$@"; }
 homeish="$home"
