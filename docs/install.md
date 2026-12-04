@@ -15,7 +15,10 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 ```
 
 The scripts download the binary for your system from the latest GitHub release and
-check it against the release's `SHA256SUMS`. They install to `~/.local/bin` (macOS
+check it against the release's `SHA256SUMS`. If that file or its line for your
+build is missing, the install stops. Each release binary also has signed build
+provenance: `gh attestation verify <file> --repo ims-asb/ember` checks it was built
+by this repository's release workflow. They install to `~/.local/bin` (macOS
 and Linux) or `%LOCALAPPDATA%\Ember\bin` (Windows). Set `EMBER_INSTALL_DIR` to
 choose another folder.
 
