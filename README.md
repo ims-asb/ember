@@ -16,6 +16,9 @@ Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
 | opencode | plugin (`ember setup opencode`) |
+| Qwen Code | hooks (`ember setup qwen`) |
+| Amp | plugin (`ember setup amp`) |
+| Antigravity | hooks (`ember setup antigravity`) |
 | git | post-commit hook (`ember setup git`) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 

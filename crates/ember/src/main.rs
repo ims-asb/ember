@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -20,7 +20,7 @@
 //!                                 turns that off)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember wakatime [on|off|status]
@@ -64,7 +64,7 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
@@ -74,7 +74,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git> [--write]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -163,6 +163,15 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_gemini(&input, store::now())?
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
+        "qwen" => {
+            println!("{}", hooks::qwen_reply());
+            hooks::from_qwen(&input, store::now())?
+        }
+        "antigravity" => {
+            println!("{}", hooks::antigravity_reply(&input));
+            hooks::from_antigravity(&input, store::now())?
+        }
+        "amp" => hooks::from_amp(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -220,6 +229,28 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
+        }
+        "qwen" => {
+            let path = setup::home()?.join(".qwen").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Qwen Code to pick it up.")
+        }
+        "antigravity" => {
+            let path = setup::antigravity_hooks_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Antigravity to pick it up.")
+        }
+        "amp" => {
+            let path = setup::amp_plugin_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::amp_plugin(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Run `plugins: reload` in Amp (or restart it) to pick it up.",
+            )
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

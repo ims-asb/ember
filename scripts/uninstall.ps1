@@ -30,6 +30,7 @@ if ($userPath) {
 $home_ = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 foreach ($f in @(
     (Join-Path $home_ '.config\opencode\plugins\ember.js'),
+    (Join-Path $(if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $home_ '.config' }) 'amp\plugins\ember.js'),
     (Join-Path $(if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $home_ '.copilot' }) 'hooks\ember.json')
 )) {
     if (Test-Path $f) { Remove-Item -Force $f; Write-Host "Removed $f" }
@@ -42,6 +43,8 @@ Write-Host 'is missing is harmless, but your AI tool may print a warning):'
 Write-Host '  %USERPROFILE%\.claude\settings.json'
 Write-Host '  %USERPROFILE%\.cursor\hooks.json'
 Write-Host '  %USERPROFILE%\.gemini\settings.json'
+Write-Host '  %USERPROFILE%\.qwen\settings.json'
+Write-Host '  %USERPROFILE%\.gemini\config\hooks.json   (Antigravity: delete the "ember" entry)'
 Write-Host 'A copy of each file from before Ember changed it is next to it, named *.ember-backup.'
 
 $data = if ($env:EMBER_DIR) { $env:EMBER_DIR } else { Join-Path $home_ '.ember' }
