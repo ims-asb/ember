@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Calendar days and per-day totals, without a date library.
 
 use std::collections::BTreeMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! HTTP routes.
 
 use std::collections::{HashMap, HashSet};
@@ -74,6 +77,24 @@ impl AppState {
     }
 }
 
+/// AGPL-3.0 section 13: every user of this server can reach its source.
+const SOURCE_FOOTER: &str =
+    "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
+     (AGPL-3.0)</p>";
+
+async fn landing() -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Ember</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         .muted{{color:#666;font-size:.9rem}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
+         <h1>Ember</h1><p>Open source time tracking for AI-assisted coding.</p>\
+         <p><a href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}"
+    ))
+}
+
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
 /// so the routes live under both the Hackatime and the plain WakaTime prefix.
 fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
@@ -97,6 +118,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
+        .route("/", get(landing))
         .route("/healthz", get(|| async { "ok" }))
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
@@ -1041,7 +1063,7 @@ async fn profile_html(
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}<script>{script}</script>",
+         {editor}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
@@ -1788,7 +1810,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
          <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
          {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
-         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
+         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         tools = tools_html(&receipt),
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -1936,7 +1958,7 @@ async fn callback(
          <h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
-         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>"
+         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((
         [
@@ -3664,6 +3686,13 @@ mod tests {
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
         assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
+    }
+
+    #[tokio::test]
+    async fn landing_page_links_to_source() {
+        let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(body.contains("https://github.com/ims-asb/ember"));
     }
 
     const ODD: &str = "my game <script>alert(1)</script> & co";
