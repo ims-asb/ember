@@ -24,7 +24,10 @@
 //! 8. After [`Rules::prompt_streak_len`] prompts in a row with no edit, test or commit
 //!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
 //!    A person steering an AI still does hand work now and then; a script that only
-//!    sends prompts does not. Any edit, test or commit starts the count again.
+//!    sends prompts does not. A test or commit starts the count again, and so does
+//!    an edit, unless the edit is a token one: a measured edit of fewer than
+//!    [`Rules::streak_reset_lines`] lines, or one whose diffstat is exactly the
+//!    previous edit's (a script logging the same fake edit every time).
 //! 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
 //!    completely: it is not a sign of presence. (A cron job that logs an edit every
 //!    two minutes is the case this is for.)
@@ -59,6 +62,10 @@ pub struct Rules {
     /// normally. Every prompt after that is capped at `prompt_streak_cap`.
     pub prompt_streak_len: u32,
     pub prompt_streak_cap: i64,
+    /// An edit with a diffstat starts the prompt streak again only if it
+    /// changed at least this many lines, and not if its diffstat is exactly
+    /// the previous edit's.
+    pub streak_reset_lines: u64,
     /// More than this many edits in a row with no diffstat (and no other human
     /// event between) and each further one is capped at `blind_edit_cap`.
     pub blind_edit_limit: u32,
@@ -77,6 +84,7 @@ impl Default for Rules {
             commit_gap: 300,
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
+            streak_reset_lines: 3,
             blind_edit_limit: 10,
             blind_edit_cap: 15,
         }
@@ -107,6 +115,8 @@ struct ProjectState {
     last_credited_commit: Option<i64>,
     /// Prompts in a row since the last edit, test or commit.
     prompt_streak: u32,
+    /// The diffstat of the last edit that had one.
+    last_edit_diff: Option<crate::event::DiffStat>,
     /// Edits in a row with no diffstat since any other human event.
     blind_edits: u32,
 }
@@ -232,7 +242,18 @@ pub(crate) fn credit_spans(
         }
 
         if !matches!(e.kind, EventKind::Prompt(_)) {
-            state.prompt_streak = 0; // an edit, test or commit is hand work
+            // An edit, test or commit is hand work, unless the edit is a
+            // token one: too small to count, or the same fake diffstat again.
+            let token = matches!(e.kind, EventKind::HumanEdit)
+                && e.diff.is_some_and(|d| {
+                    d.lines() < rules.streak_reset_lines || state.last_edit_diff == Some(d)
+                });
+            if !token {
+                state.prompt_streak = 0;
+            }
+        }
+        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some() {
+            state.last_edit_diff = e.diff;
         }
 
         // Rule 10: a long run of edits nobody measured.
@@ -348,6 +369,7 @@ mod tests {
                 words: 8,
                 generic: false,
                 sim: None,
+                bag: None,
             }),
         )
     }
@@ -360,6 +382,7 @@ mod tests {
                 words: 1,
                 generic: true,
                 sim: None,
+                bag: None,
             }),
         )
     }
@@ -420,6 +443,7 @@ mod tests {
                     words: 80,
                     generic: false,
                     sim: None,
+                    bag: None,
                 }),
             )
         };
@@ -441,6 +465,43 @@ mod tests {
         // The first three prompts are normal, then 15s each.
         let t = run(prompt_script(290, 6));
         assert!(t["a"].credited <= 2 * 290 + 3 * 15, "{}", t["a"].credited);
+    }
+
+    fn measured(ts: i64, added: u32, bytes: u64) -> Event {
+        Event {
+            diff: Some(crate::event::DiffStat {
+                added,
+                removed: 0,
+                bytes,
+            }),
+            ..ev(ts, "game", EventKind::HumanEdit)
+        }
+    }
+
+    /// Two prompts every 100 s, then `between` where an edit goes after each pair.
+    fn pairs_with(between: impl Fn(i64, usize) -> Event) -> i64 {
+        let mut events = Vec::new();
+        let mut t = 1_000;
+        for i in 0..20 {
+            for _ in 0..2 {
+                events.push(prompt(t, "game"));
+                events.push(ev(t + 5, "game", EventKind::AgentStop));
+                t += 100;
+            }
+            events.push(between(t, i));
+            t += 100;
+        }
+        credit(&events, Rules::default())["game"].credited
+    }
+
+    #[test]
+    fn a_tiny_or_repeated_edit_does_not_reset_the_prompt_streak() {
+        let real = pairs_with(|t, i| measured(t, 8 + i as u32, 300 + i as u64));
+        let tiny = pairs_with(|t, i| measured(t, 2, 40 + i as u64));
+        let same = pairs_with(|t, _| measured(t, 8, 300));
+        assert!(tiny < real / 2, "tiny {tiny} vs real {real}");
+        // The first copy counts; the identical ones after it do not.
+        assert!(same < real * 3 / 4, "same {same} vs real {real}");
     }
 
     #[test]
@@ -529,6 +590,7 @@ mod tests {
                     words: n,
                     generic: false,
                     sim: None,
+                    bag: None,
                 }),
             )
         };

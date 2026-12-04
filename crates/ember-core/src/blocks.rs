@@ -162,6 +162,7 @@ mod tests {
             words: 8,
             generic: false,
             sim: None,
+            bag: None,
         };
         ev(ts, project, "claude-code", EventKind::Prompt(stats))
     }
