@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! This computer's UTC offset, so days are cut at the person's own midnight.
 //! No time zone database: the offset is asked for fresh each time, so summer
 //! time follows on its own.

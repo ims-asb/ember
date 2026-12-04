@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember-server keys ...`: program keys for Hack Club YSWS programs.
 //!
 //! A program key lets a program read many users' hours at once. The key is

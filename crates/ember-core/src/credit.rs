@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Credit rules: turn a stream of events into credited human time.
 //!
 //! The rules, in plain words:
@@ -22,8 +25,16 @@
 //!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
 //!    A person steering an AI still does hand work now and then; a script that only
 //!    sends prompts does not. Any edit, test or commit starts the count again.
-//! 9. Time is never counted twice: when you switch projects, the new project's
-//!    stretch starts from your last action anywhere.
+//! 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
+//!    completely: it is not a sign of presence. (A cron job that logs an edit every
+//!    two minutes is the case this is for.)
+//! 10. A hand edit with no diffstat is capped at [`Rules::blind_edit_cap`] once it
+//!     follows more than [`Rules::blind_edit_limit`] other no-diffstat edits with no
+//!     other human event (prompt, test, commit, or an edit with a diffstat) between.
+//!     Old logs and tools that can't measure edits are fine in short runs; a long
+//!     unbroken run of unmeasured edits is not.
+//! 11. Time is never counted twice: when you switch projects, the new project's
+//!     stretch starts from your last action anywhere.
 
 use std::collections::BTreeMap;
 
@@ -48,6 +59,10 @@ pub struct Rules {
     /// normally. Every prompt after that is capped at `prompt_streak_cap`.
     pub prompt_streak_len: u32,
     pub prompt_streak_cap: i64,
+    /// More than this many edits in a row with no diffstat (and no other human
+    /// event between) and each further one is capped at `blind_edit_cap`.
+    pub blind_edit_limit: u32,
+    pub blind_edit_cap: i64,
 }
 
 impl Default for Rules {
@@ -62,6 +77,8 @@ impl Default for Rules {
             commit_gap: 300,
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
+            blind_edit_limit: 10,
+            blind_edit_cap: 15,
         }
     }
 }
@@ -90,6 +107,8 @@ struct ProjectState {
     last_credited_commit: Option<i64>,
     /// Prompts in a row since the last edit, test or commit.
     prompt_streak: u32,
+    /// Edits in a row with no diffstat since any other human event.
+    blind_edits: u32,
 }
 
 /// Credit a set of events. They do not need to be sorted.
@@ -104,6 +123,17 @@ pub fn credit_with_tools(
     events: &[Event],
     rules: Rules,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    credit_spans(events, rules, &mut Vec::new())
+}
+
+/// [`credit_with_tools`] that also pushes every stretch of time it counted
+/// (or saw the agent run alone) into `spans`, for `blocks`.
+pub(crate) fn credit_spans(
+    events: &[Event],
+    rules: Rules,
+    spans: &mut Vec<crate::blocks::Span>,
+) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    use crate::blocks::{BlockKind, Span};
     let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.ts);
@@ -125,12 +155,26 @@ pub fn credit_with_tools(
                     total.agent_alone = total
                         .agent_alone
                         .saturating_add(e.ts.saturating_sub(from).max(0));
+                    if e.ts > from {
+                        spans.push(Span {
+                            start: from,
+                            end: e.ts,
+                            project: e.project.clone(),
+                            tool: e.tool.clone(),
+                            kind: BlockKind::Agent,
+                        });
+                    }
                 }
                 state.last_stop = Some(e.ts);
                 continue;
             }
             EventKind::AgentTool => continue,
             _ => {}
+        }
+
+        // Rule 9: an edit that changed nothing is not an event at all.
+        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() == 0) {
+            continue;
         }
 
         // Human event from here on.
@@ -191,6 +235,16 @@ pub fn credit_with_tools(
             state.prompt_streak = 0; // an edit, test or commit is hand work
         }
 
+        // Rule 10: a long run of edits nobody measured.
+        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_none() {
+            if state.blind_edits > rules.blind_edit_limit {
+                earned = earned.min(rules.blind_edit_cap);
+            }
+            state.blind_edits = state.blind_edits.saturating_add(1);
+        } else {
+            state.blind_edits = 0;
+        }
+
         if matches!(e.kind, EventKind::Commit) {
             let recent = state
                 .last_credited_commit
@@ -207,6 +261,17 @@ pub fn credit_with_tools(
         if earned > 0 {
             let tool = by_tool.entry(e.tool.clone()).or_default();
             *tool = tool.saturating_add(earned);
+            spans.push(Span {
+                start: e.ts.saturating_sub(earned),
+                end: e.ts,
+                project: e.project.clone(),
+                tool: e.tool.clone(),
+                kind: if inferred {
+                    BlockKind::Inferred
+                } else {
+                    BlockKind::Human
+                },
+            });
         }
         if inferred {
             total.inferred = total.inferred.saturating_add(earned);
@@ -238,6 +303,7 @@ mod tests {
             project: project.into(),
             tool: "test".into(),
             kind,
+            diff: None,
         }
     }
     fn prompt(ts: i64, project: &str) -> Event {
@@ -565,5 +631,124 @@ mod tests {
             commit(310, "a"),
         ]);
         assert_eq!(t["a"].credited, 310);
+    }
+
+    // ---- diffstat rules -------------------------------------------------------
+
+    fn edit_with(ts: i64, project: &str, added: u32, removed: u32) -> Event {
+        let mut e = edit(ts, project);
+        e.diff = Some(crate::event::DiffStat {
+            added,
+            removed,
+            bytes: u64::from(added + removed) * 40,
+        });
+        e
+    }
+
+    /// The cron attack: `ember event human_edit` every 119 s for 8 hours.
+    fn cron(n: i64, diff: Option<(u32, u32)>) -> Vec<Event> {
+        (0..n)
+            .map(|i| match diff {
+                Some((a, r)) => edit_with(i * 119, "a", a, r),
+                None => edit(i * 119, "a"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_119_second_cron_earns_nothing_when_edits_change_nothing() {
+        let t = run(cron(8 * 3600 / 119, Some((0, 0))));
+        assert!(t.get("a").is_none_or(|t| t.credited == 0), "{t:?}");
+        // The same cron before these rules: every gap counted.
+        let before = Rules {
+            blind_edit_limit: u32::MAX,
+            ..Rules::default()
+        };
+        let events: Vec<Event> = cron(8 * 3600 / 119, None);
+        assert!(credit(&events, before)["a"].credited > 8 * 3600 - 300);
+    }
+
+    #[test]
+    fn the_119_second_cron_with_no_diffstat_is_capped_after_ten() {
+        let n = 8 * 3600 / 119; // 242 edits
+        let t = run(cron(n, None));
+        // The first edit earns nothing, edits 2 to 11 earn their 119 s, and
+        // every edit after that earns 15 s.
+        let expected = 10 * 119 + (n - 11) * 15;
+        assert_eq!(t["a"].credited, expected);
+        assert!(t["a"].credited < 8 * 3600 / 5, "under a fifth of 8 hours");
+    }
+
+    #[test]
+    fn a_zero_edit_is_not_presence_for_the_edit_after_it() {
+        // A real edit at 0, a do-nothing edit at 100, a real edit at 200: the
+        // gap from 0 is too long, and the do-nothing edit doesn't bridge it.
+        let t = run(vec![
+            edit_with(0, "a", 3, 0),
+            edit_with(100, "a", 0, 0),
+            edit_with(200, "a", 2, 1),
+        ]);
+        assert!(t.get("a").is_none_or(|t| t.credited == 0), "{t:?}");
+    }
+
+    #[test]
+    fn a_real_session_is_unaffected() {
+        // An hour of real edits every 90 s with diffstats, a test run, and a commit.
+        let mut real: Vec<Event> = (0..40)
+            .map(|i| edit_with(i * 90, "a", 4 + (i % 5) as u32, 1))
+            .collect();
+        real.push(ev(40 * 90, "a", EventKind::TestRun));
+        real.push(commit(41 * 90, "a"));
+        let with_rules = run(real.clone());
+        let without = credit(
+            &real,
+            Rules {
+                blind_edit_limit: u32::MAX,
+                ..Rules::default()
+            },
+        );
+        assert_eq!(with_rules, without);
+        assert_eq!(with_rules["a"].credited, 41 * 90);
+    }
+
+    #[test]
+    fn short_runs_without_a_diffstat_and_old_logs_still_earn_in_full() {
+        // Eleven edits with no diffstat in a row: ten gaps, all earn in full.
+        let t = run((0..11).map(|i| edit(i * 100, "a")).collect());
+        assert_eq!(t["a"].credited, 1_000);
+        // A test run between starts the count over, so long sessions of
+        // unmeasured edits with tests in them are never capped.
+        let mut events = Vec::new();
+        for round in 0..3 {
+            let base = round * 2_000;
+            events.extend((0..8).map(|i| edit(base + i * 100, "a")));
+            events.push(ev(base + 800, "a", EventKind::TestRun));
+        }
+        let t = run(events);
+        assert_eq!(t["a"].credited, 3 * 800, "no gap spans a round");
+    }
+
+    #[test]
+    fn an_edit_with_a_diffstat_resets_the_blind_run() {
+        let mut events: Vec<Event> = (0..11).map(|i| edit(i * 100, "a")).collect();
+        events.push(edit_with(1_100, "a", 1, 0));
+        events.push(edit(1_200, "a"));
+        let t = run(events);
+        // Nothing is capped: the 12th edit has a diffstat and the 13th starts a new run.
+        assert_eq!(t["a"].credited, 1_200);
+    }
+
+    #[test]
+    fn the_new_limits_are_rules_fields() {
+        let r = Rules::default();
+        assert_eq!((r.blind_edit_limit, r.blind_edit_cap), (10, 15));
+        let strict = Rules {
+            blind_edit_limit: 0,
+            blind_edit_cap: 5,
+            ..r
+        };
+        let t = credit(&[edit(0, "a"), edit(60, "a"), edit(120, "a")], strict);
+        // The 2nd edit follows one unmeasured edit (1 > 0), so it is capped too.
+        assert_eq!(t["a"].credited, 10);
     }
 }

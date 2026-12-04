@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! What `ember receipt --submit` shows before anything leaves the computer.
 
 use ember_core::receipt::Receipt;
