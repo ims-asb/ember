@@ -19,6 +19,7 @@ use crate::db::{self, DayRow};
 use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
 use crate::seal;
+use ember_core::intervals;
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt, Seal};
 
@@ -1403,27 +1404,25 @@ fn check_seals(key: &[u8], user: i64, seals: &[Seal]) -> (Vec<db::SyncHead>, Vec
     (valid, flags)
 }
 
-/// Overlap with earlier submissions from the same account. The same hours
-/// claimed for two projects is a problem; re-submitting a project is only a
-/// note, since overlapping time already counts once.
-fn overlap_flags(project: &str, earlier: &[(String, i64, i64)]) -> (Vec<String>, Vec<String>) {
-    let mut other: Vec<&str> = earlier
-        .iter()
-        .filter(|(p, _, _)| p != project)
-        .map(|(p, _, _)| p.as_str())
-        .collect();
-    other.sort();
-    other.dedup();
-    let flags = other
-        .iter()
-        .map(|p| format!("Overlaps an earlier submission from this account for another project (`{p}`): the same hours may be claimed twice."))
-        .collect();
-    let notes = if earlier.iter().any(|(p, _, _)| p == project) {
+/// Re-submitting a project whose window overlaps an earlier receipt is only a
+/// note: overlapping time counts once (see `check_receipt`).
+fn overlap_notes(project: &str, earlier: &[(String, i64, i64)]) -> Vec<String> {
+    if earlier.iter().any(|(p, _, _)| p == project) {
         vec!["Overlaps an earlier submission for this project; the overlap counts once.".into()]
     } else {
         Vec::new()
-    };
-    (flags, notes)
+    }
+}
+
+/// The note about time that an earlier receipt for another project already
+/// has. That time counts once, for the earlier receipt.
+fn other_project_note(overlap_secs: i64) -> Option<String> {
+    (overlap_secs > 0).then(|| {
+        format!(
+            "{} min overlap an earlier receipt for another project: that time is already counted there, so it is not counted again here.",
+            (overlap_secs + 59) / 60
+        )
+    })
 }
 
 /// Everything the server works out about a receipt.
@@ -1433,6 +1432,11 @@ struct Checked {
     sealed: usize,
     witnessed_secs: i64,
     verified_secs: i64,
+    /// The stretches of the clock this receipt's credit covers.
+    intervals: Vec<(i64, i64)>,
+    /// The part of them that counts as verified, after leaving out time an
+    /// earlier receipt (any project) already has.
+    verified_intervals: Vec<(i64, i64)>,
 }
 
 fn check_receipt(
@@ -1441,16 +1445,16 @@ fn check_receipt(
     key: &[u8],
     heads: &[db::SyncHead],
     earlier: &[(String, i64, i64)],
+    earlier_verified: &[db::EarlierVerified],
     now: i64,
 ) -> Checked {
     let mut review = receipt::review(r);
     let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
     let anchors = anchor_flags(&r.entries, heads, &valid, now);
-    let (mut overlap, overlap_notes) = overlap_flags(&r.project, earlier);
+    let overlap_notes = overlap_notes(&r.project, earlier);
 
     review.flags.extend(anchors.flags);
     review.flags.append(&mut seal_flags);
-    review.flags.append(&mut overlap);
     let clean = review.chain_ok && review.flags.is_empty();
     // Notes from the review (scripted-looking rhythm, a very long day) are for
     // a person to judge: shown with the other notes, they don't block.
@@ -1458,6 +1462,24 @@ fn check_receipt(
     review.flags.extend(review_notes);
     review.flags.extend(anchors.notes);
     review.flags.extend(overlap_notes);
+
+    // Time is counted once across all of an account's receipts and projects.
+    // Earlier receipts keep the minutes they already have; this one gets the rest.
+    let intervals = receipt::credited_intervals(r);
+    let merged = |keep: &dyn Fn(&str) -> bool| {
+        let all = earlier_verified
+            .iter()
+            .filter(|(p, _)| keep(p))
+            .flat_map(|(_, v)| v.iter().copied())
+            .collect();
+        intervals::merge(all)
+    };
+    let before_all = merged(&|_| true);
+    let before_other = merged(&|p| p != r.project);
+    review.flags.extend(other_project_note(intervals::overlap(
+        &intervals,
+        &before_other,
+    )));
     if anchors.matched == 0 && valid.is_empty() {
         review
             .flags
@@ -1470,24 +1492,26 @@ fn check_receipt(
     for e in &mut witnessed.entries {
         if let SegmentEntry::Full(full) = e {
             if anchors.unwitnessed.contains(&full.seq) {
-                *e = SegmentEntry::redact(full);
+                *e = SegmentEntry::redact_bare(full);
             }
         }
     }
     let witnessed_secs = receipt::recompute(&witnessed).credited;
-    let verified_secs = if clean {
-        witnessed_secs
-            .min(r.claimed_secs)
-            .min(review.recomputed_secs)
+    let verified_intervals = if clean {
+        let fresh = intervals::subtract(&receipt::credited_intervals(&witnessed), &before_all);
+        let cap = r.claimed_secs.min(review.recomputed_secs);
+        intervals::trim_to(&fresh, cap)
     } else {
-        0
+        Vec::new()
     };
     Checked {
         review,
         anchored: anchors.matched,
         sealed: valid.len(),
         witnessed_secs,
-        verified_secs,
+        verified_secs: intervals::total(&verified_intervals),
+        intervals,
+        verified_intervals,
     }
 }
 
@@ -1497,7 +1521,7 @@ async fn submit(
     Json(r): Json<Receipt>,
 ) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
-    if r.version != receipt::VERSION {
+    if !(receipt::MIN_VERSION..=receipt::VERSION).contains(&r.version) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "unsupported receipt version: update ember and make the receipt again",
@@ -1519,7 +1543,7 @@ async fn submit(
         return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
     }
     let span = r.event_span();
-    let (user, username, heads, earlier) = {
+    let (user, username, heads, earlier, earlier_verified) = {
         let conn = db::lock(&s.conn);
         let (user, username) = db::user_for_token(&conn, token)
             .map_err(internal)?
@@ -1529,14 +1553,15 @@ async fn submit(
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
             None => Vec::new(),
         };
-        (user, username, heads, earlier)
+        let earlier_verified = db::verified_intervals(&conn, user).map_err(internal)?;
+        (user, username, heads, earlier, earlier_verified)
     };
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
     let (rr, key) = (Arc::clone(&r), Arc::clone(&s.seal_key));
     let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(&rr, user, &key, &heads, &earlier, now())
+        check_receipt(&rr, user, &key, &heads, &earlier, &earlier_verified, now())
     })
     .await
     .map_err(internal)?;
@@ -1546,6 +1571,8 @@ async fn submit(
         sealed,
         witnessed_secs,
         verified_secs,
+        intervals,
+        verified_intervals,
     } = checked;
     let id = random_hex(16)?;
     let review_json = json!({
@@ -1568,6 +1595,8 @@ async fn submit(
         verified_secs,
         first_ts: span.map_or(0, |s| s.0),
         last_ts: span.map_or(0, |s| s.1),
+        intervals: Some(&intervals),
+        verified_intervals: Some(&verified_intervals),
     };
     let conn = db::lock(&s.conn);
     db::save_submission(&conn, &new, now()).map_err(internal)?;
@@ -2426,28 +2455,209 @@ mod tests {
         assert_eq!(code, StatusCode::BAD_REQUEST, "in the future");
     }
 
+    /// A ledger of human edits: each `(project, offset)` is one event, `offset`
+    /// seconds after an hour ago. Events must be given in time order.
+    fn edits_ledger(events: &[(&str, i64)]) -> (i64, Vec<ember_core::Entry>) {
+        use ember_core::{Entry, Event, EventKind};
+        let base = now() - 3_600;
+        let mut ledger: Vec<Entry> = Vec::new();
+        for (project, offset) in events {
+            let e = Event {
+                ts: base + offset,
+                project: project.to_string(),
+                tool: "cursor".into(),
+                kind: EventKind::HumanEdit,
+            };
+            let next = Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+        (base, ledger)
+    }
+
+    fn receipt_for(
+        ledger: &[ember_core::Entry],
+        project: &str,
+        from: i64,
+        to: i64,
+    ) -> serde_json::Value {
+        serde_json::to_value(receipt::build(ledger, project, from, to, vec![])).unwrap()
+    }
+
+    async fn submit_ok(app: &Router, token: &str, r: serde_json::Value) -> serde_json::Value {
+        let (code, body) = call(app, "POST", "/api/submissions", Some(token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        reply(&body)
+    }
+
+    async fn verified_of(app: &Router, uri: &str) -> i64 {
+        let (code, body) = call(app, "GET", uri, None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["verified_secs"]
+            .as_i64()
+            .or_else(|| v["data"]["verified_secs"].as_i64())
+            .unwrap()
+    }
+
     #[tokio::test]
-    async fn the_same_hours_claimed_for_two_projects_are_flagged() {
+    async fn the_same_half_hour_under_five_project_names_counts_once() {
+        // RT-13: one real half hour, claimed as five projects. Each receipt is
+        // honest-looking on its own (the other four are redacted), but the
+        // clock only had 30 minutes in it.
         let app = app();
         let token = signup_token(&app, "luke").await;
-        let (r, ledger) = receipt_json();
-        sync_ledger(&app, &token, &ledger).await;
-        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
-        assert_eq!(reply(&body)["review"]["flags"], json!([]));
-
-        // The same events, now submitted under another project name.
-        let mut other = r;
-        other["project"] = json!("secret-twin");
-        for e in other["entries"].as_array_mut().unwrap() {
-            if e["event"]["project"] == "game" {
-                e["event"]["project"] = json!("secret-twin");
+        let names = ["p1", "p2", "p3", "p4", "p5"];
+        let mut events = Vec::new();
+        for minute in 0..=30 {
+            for n in names {
+                events.push((n, minute * 60));
             }
         }
-        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), other).await;
-        assert_eq!(code, StatusCode::CREATED, "{body}");
-        let reply = reply(&body);
-        let flags = reply["review"]["flags"].to_string();
-        assert!(flags.contains("for another project (`game`)"), "{flags}");
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        let mut replies = Vec::new();
+        for n in names {
+            let r = receipt_for(&ledger, n, base, base + 1_800);
+            assert_eq!(r["claimed_secs"], 1_800, "each claims the whole half hour");
+            replies.push(submit_ok(&app, &token, r).await);
+        }
+        assert_eq!(
+            replies[0]["verified_secs"],
+            json!(null),
+            "reply has no such field"
+        );
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 1_800);
+        assert_eq!(
+            verified_of(&app, "/api/users/luke/projects/p1").await,
+            1_800
+        );
+        for n in &names[1..] {
+            assert_eq!(
+                verified_of(&app, &format!("/api/users/luke/projects/{n}")).await,
+                0
+            );
+        }
+        assert_eq!(verified_of(&app, "/api/v1/users/luke/stats").await, 1_800);
+        // The later receipts say why.
+        let note = replies[4]["review"]["flags"].to_string();
+        assert!(
+            note.contains("30 min overlap an earlier receipt for another project"),
+            "{note}"
+        );
+        assert!(!replies[0]["review"]["flags"]
+            .to_string()
+            .contains("overlap"));
+    }
+
+    #[tokio::test]
+    async fn alternating_projects_every_minute_cannot_double_an_hour() {
+        // RT-07: one hour, minute by minute in project a, then b, then a...
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..60)
+            .map(|m| (if m % 2 == 0 { "a" } else { "b" }, m * 60))
+            .collect();
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        for n in ["a", "b"] {
+            submit_ok(&app, &token, receipt_for(&ledger, n, base, base + 3_600)).await;
+        }
+        let total = verified_of(&app, "/api/users/luke").await;
+        assert!(
+            total > 0 && total <= 3_600,
+            "an hour of clock, not two: {total}"
+        );
+        let (a, b) = (
+            verified_of(&app, "/api/users/luke/projects/a").await,
+            verified_of(&app, "/api/users/luke/projects/b").await,
+        );
+        assert_eq!(a + b, total);
+        assert!(
+            a > 1_000 && b > 1_000,
+            "both still keep their own time: {a} {b}"
+        );
+    }
+
+    #[tokio::test]
+    async fn partly_overlapping_receipts_get_only_the_remainder() {
+        // a covers minutes 0-20, b covers 10-30: b keeps its last ten minutes.
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut events = Vec::new();
+        for minute in 0..=30 {
+            if minute <= 20 {
+                events.push(("a", minute * 60));
+            }
+            if minute >= 10 {
+                events.push(("b", minute * 60));
+            }
+        }
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        submit_ok(&app, &token, receipt_for(&ledger, "a", base, base + 1_800)).await;
+        let second = submit_ok(&app, &token, receipt_for(&ledger, "b", base, base + 1_800)).await;
+        assert!(second["review"]["flags"]
+            .to_string()
+            .contains("10 min overlap an earlier receipt"));
+        assert_eq!(verified_of(&app, "/api/users/luke/projects/a").await, 1_200);
+        assert_eq!(verified_of(&app, "/api/users/luke/projects/b").await, 600);
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 1_800);
+    }
+
+    #[tokio::test]
+    async fn an_old_style_receipt_is_still_accepted_and_still_counted_once() {
+        // Version 2: redacted entries have only their links. Stripping the
+        // hints from a version 3 receipt gives exactly that.
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..30)
+            .flat_map(|m| [("a", m * 60), ("b", m * 60)])
+            .collect();
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        let old_style = |project: &str| {
+            let mut r = receipt_for(&ledger, project, base, base + 1_800);
+            r["version"] = json!(2);
+            for e in r["entries"].as_array_mut().unwrap() {
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("ts");
+                    o.remove("human");
+                }
+            }
+            r
+        };
+        for n in ["a", "b"] {
+            submit_ok(&app, &token, old_style(n)).await;
+        }
+        let total = verified_of(&app, "/api/users/luke").await;
+        assert!(total > 1_000 && total <= 1_800, "{total}");
+    }
+
+    #[tokio::test]
+    async fn receipt_versions_outside_the_supported_range_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        for version in [0, 1, receipt::VERSION + 1] {
+            let mut r = receipt_json().0;
+            r["version"] = json!(version);
+            let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "version {version}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_receipt_does_not_use_up_the_time() {
+        // A receipt with nothing seen by the server verifies 0, so it must not
+        // hold the minutes: the same hours can be submitted again after syncing.
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=10).map(|m| ("a", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        submit_ok(&app, &token, receipt_for(&ledger, "a", base, base + 600)).await;
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 0);
+        sync_ledger(&app, &token, &ledger).await;
+        submit_ok(&app, &token, receipt_for(&ledger, "a", base, base + 600)).await;
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 600);
     }
 
     const BASE: i64 = 1_700_000_000;
@@ -2580,18 +2790,18 @@ mod tests {
         let key = b"test key";
         // Everything seen in time: all of it counts.
         let all = [point(5, r.entries[4].hash(), BASE + 400)];
-        let full = check_receipt(&r, 1, key, &all, &[], BASE + 500);
+        let full = check_receipt(&r, 1, key, &all, &[], &[], BASE + 500);
         assert_eq!(full.review.flags, Vec::<String>::new());
         assert_eq!(full.verified_secs, r.claimed_secs);
         assert!(full.verified_secs > 0);
         // Only the first three entries were seen: less counts, and nothing is
         // called a problem.
         let some = [point(3, r.entries[2].hash(), BASE + 300)];
-        let part = check_receipt(&r, 1, key, &some, &[], BASE + 500);
+        let part = check_receipt(&r, 1, key, &some, &[], &[], BASE + 500);
         assert!(part.verified_secs < full.verified_secs);
         assert!(part.review.chain_ok);
         // Nothing seen: a neutral note, and nothing verified.
-        let none = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        let none = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
         assert_eq!(none.verified_secs, 0);
         assert!(none.review.flags.contains(
             &"Nothing in this receipt was seen by the server before it was submitted.".to_string()
@@ -2620,7 +2830,7 @@ mod tests {
         let r = receipt::build(&ledger, "game", BASE, BASE + 3_100, vec![]);
         let head = ledger.last().unwrap().hash.clone();
         let heads = [point(25, &head, BASE + 3_000)];
-        let c = check_receipt(&r, 1, b"k", &heads, &[], BASE + 3_100);
+        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], BASE + 3_100);
         assert!(
             c.review.flags.iter().any(|f| f.contains("looks scripted")),
             "{:?}",
@@ -2635,7 +2845,7 @@ mod tests {
         let key = b"test key";
         let good = seal::make(key, 1, 5, r.entries[4].hash(), BASE + 400);
         r.seals = vec![good.clone()];
-        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
         assert_eq!(c.sealed, 1);
         assert_eq!(
             c.review.flags,
@@ -2647,7 +2857,7 @@ mod tests {
         let mut tampered = good.clone();
         tampered.entries = 4;
         r.seals = vec![tampered];
-        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
         assert_eq!(c.sealed, 0);
         assert!(c
             .review
@@ -2658,7 +2868,7 @@ mod tests {
 
         // A genuine seal for a different log than the receipt shows.
         r.seals = vec![seal::make(key, 1, 5, &"e".repeat(64), BASE + 400)];
-        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
         assert!(c.review.flags.iter().any(|f| f.contains("rewritten")));
     }
 

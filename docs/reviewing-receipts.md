@@ -38,12 +38,22 @@ A flag is a question, not a verdict.
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
-| Many generic prompts | 6+ prompts and over a third were "continue" or "fix it". |
+| Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). |
+| N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. |
 | No hand edits at all | 20+ actions and every change came through the AI. Fine for some work, worth asking about. |
 | Entry N differs from the one this account synced earlier | The log was rewritten after a sync. Serious. |
 | Entries timestamped after the server had received them, or in the future | The computer's clock was changed. |
+
+## Time claimed twice
+
+Verified time counts each real minute once across all of the account's receipts and
+projects. A note like "N min overlap an earlier receipt for another project" means
+those minutes are already counted on the earlier receipt and are not counted again
+here. It is not a flag: the totals are right. Receipts submitted in a different
+order, or the same hours under new project names, cannot add up to more than the
+clock had.
 
 ## A quick audit
 

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use ember_core::{Event, EventKind, PromptStats};
+use ember_core::{Event, EventKind};
 use serde_json::Value;
 
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
@@ -20,7 +20,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
     let kind = match name {
         "UserPromptSubmit" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(PromptStats::from_text(text))
+            EventKind::Prompt(crate::store::prompt_stats(text))
         }
         "Stop" => EventKind::AgentStop,
         "PostToolUse" => EventKind::AgentTool,
@@ -67,7 +67,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
     let kind = match name {
         "beforeSubmitPrompt" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-            EventKind::Prompt(PromptStats::from_text(text))
+            EventKind::Prompt(crate::store::prompt_stats(text))
         }
         "stop" => EventKind::AgentStop,
         "afterFileEdit" => EventKind::AgentTool,
@@ -175,7 +175,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
 
 fn prompt_kind(v: &Value) -> EventKind {
     let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
-    EventKind::Prompt(PromptStats::from_text(text))
+    EventKind::Prompt(crate::store::prompt_stats(text))
 }
 
 fn project_from_cwd(v: &Value) -> String {
@@ -186,6 +186,7 @@ fn project_from_cwd(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_core::PromptStats;
 
     #[test]
     fn prompt_hook_keeps_counts_not_text() {
@@ -193,14 +194,19 @@ mod tests {
         let e = from_claude_code(input, 42).unwrap().unwrap();
         assert_eq!(e.ts, 42);
         assert_eq!(e.project, "my-game");
+        let EventKind::Prompt(stats) = e.kind else {
+            panic!("a prompt");
+        };
         assert_eq!(
             e.kind,
             EventKind::Prompt(PromptStats {
                 chars: 25,
                 words: 5,
-                generic: false
+                generic: false,
+                sim: stats.sim,
             })
         );
+        assert!(stats.sim.is_some(), "prompts get a salted SimHash");
         let stored = serde_json::to_string(&e).unwrap();
         assert!(
             !stored.contains("floaty"),

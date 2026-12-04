@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use ember_core::{parse_rfc3339, Event, EventKind, PromptStats};
+use ember_core::{parse_rfc3339, Event, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -224,7 +224,7 @@ fn prompt(
     // Only counts are kept; the text itself is dropped here.
     Some(event(
         ts,
-        EventKind::Prompt(PromptStats::from_text(text)),
+        EventKind::Prompt(crate::store::prompt_stats(text)),
         fp,
         project_of,
     ))

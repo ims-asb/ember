@@ -227,7 +227,7 @@ mod tests {
         }
         // A full stop at the end of a sentence is not a dotted name.
         assert!(PromptStats::from_text("fix it.").generic);
-        assert!(PromptStats::from_text("ok.thanks").generic == false);
+        assert!(!PromptStats::from_text("ok.thanks").generic);
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
         assert!(PromptStats::from_text(&padded).generic);
         // One-letter filler and repeated words don't add length.
         assert!(PromptStats::from_text("continue a b c d e f").generic);
-        assert!(PromptStats::from_text(&vec!["continue"; 12].join(" ")).generic);
+        assert!(PromptStats::from_text(&["continue"; 12].join(" ")).generic);
         // Five different real words are not generic.
         assert!(!PromptStats::from_text("please make the footer sticky").generic);
     }

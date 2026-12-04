@@ -1180,6 +1180,8 @@ mod tests {
                 verified_secs: secs,
                 first_ts: from,
                 last_ts: to,
+                intervals: None,
+                verified_intervals: None,
             }
         };
         let t = now();
@@ -1659,6 +1661,8 @@ mod tests {
                 verified_secs: verified,
                 first_ts: 0,
                 last_ts: 0,
+                intervals: None,
+                verified_intervals: None,
             };
             db::save_submission(&conn, &s, 0).unwrap();
         };

@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::credit::{credit, credit_detail, credit_with_tools, ProjectTotals, Rules};
-use crate::intervals;
 use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
+use crate::intervals;
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,7 +553,10 @@ mod tests {
             secs_a + secs_b <= 3_600,
             "an hour of clock, not two: {secs_a} + {secs_b}"
         );
-        assert!(secs_a > 1_500 && secs_b > 1_400, "each still earns its own time");
+        assert!(
+            secs_a > 1_500 && secs_b > 1_400,
+            "each still earns its own time"
+        );
         assert_eq!(a.claimed_secs, secs_a, "the honest claim matches");
         // Their credited stretches never overlap.
         let (ia, ib) = (credited_intervals(&a), credited_intervals(&b));
@@ -592,7 +595,12 @@ mod tests {
             .iter()
             .find(|e| e.get("event").is_none())
             .unwrap();
-        let mut keys: Vec<&str> = hidden.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = hidden
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         keys.sort_unstable();
         assert_eq!(keys, ["hash", "human", "prev", "seq", "ts"]);
         assert_eq!(hidden["human"], true);
@@ -648,7 +656,11 @@ mod tests {
             events.push(ev(i as i64 * 100 + 50, "game", EventKind::AgentStop));
         }
         let rev = review(&build(&ledger(events), "game", 0, 2_000, vec![]));
-        assert!(!rev.flags.iter().any(|f| f.contains("near-duplicates")), "{:?}", rev.flags);
+        assert!(
+            !rev.flags.iter().any(|f| f.contains("near-duplicates")),
+            "{:?}",
+            rev.flags
+        );
 
         // Old events have no SimHash: nothing to compare, nothing flagged.
         let mut events = Vec::new();
@@ -666,9 +678,17 @@ mod tests {
                     keep the frame rate at twelve, make the landing feel heavy, and update the \
                     tests for the player controller so they cover the new animation states";
         let mut events: Vec<Event> = (0..4)
-            .map(|i| salted(i, &base.replace("twelve", if i % 2 == 0 { "ten" } else { "twelve" })))
+            .map(|i| {
+                salted(
+                    i,
+                    &base.replace("twelve", if i % 2 == 0 { "ten" } else { "twelve" }),
+                )
+            })
             .collect();
-        events.push(salted(9, "something else entirely about the audio mixer and its buffers"));
+        events.push(salted(
+            9,
+            "something else entirely about the audio mixer and its buffers",
+        ));
         assert_eq!(near_duplicate_prompts(&events), (4, 5));
     }
 

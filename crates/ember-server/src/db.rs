@@ -430,8 +430,9 @@ pub struct NewSubmission<'a> {
     /// The stretches of the clock the receipt's credit covers, and the part of
     /// them that counts as verified (after leaving out time an earlier receipt
     /// already has).
-    pub intervals: &'a [(i64, i64)],
-    pub verified_intervals: &'a [(i64, i64)],
+    /// `None` stores nothing: a receipt in the old style (only used by tests).
+    pub intervals: Option<&'a [(i64, i64)]>,
+    pub verified_intervals: Option<&'a [(i64, i64)]>,
 }
 
 fn intervals_json(v: &[(i64, i64)]) -> String {
@@ -442,13 +443,13 @@ fn parse_intervals(text: Option<String>) -> Option<Vec<(i64, i64)>> {
     serde_json::from_str(&text?).ok()
 }
 
+/// An earlier submission's project and its verified stretches of the clock.
+pub type EarlierVerified = (String, Vec<(i64, i64)>);
+
 /// The verified stretches of every earlier submission from this user, with
 /// each one's project, oldest first. Receipts from before intervals were kept
 /// are not included.
-pub fn verified_intervals(
-    conn: &Connection,
-    user: i64,
-) -> rusqlite::Result<Vec<(String, Vec<(i64, i64)>)>> {
+pub fn verified_intervals(conn: &Connection, user: i64) -> rusqlite::Result<Vec<EarlierVerified>> {
     let mut stmt = conn.prepare(
         "SELECT project, verified_intervals FROM submissions
          WHERE user_id = ?1 AND verified_intervals IS NOT NULL ORDER BY created_at, id",
@@ -501,8 +502,8 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
             s.verified_secs,
             s.first_ts,
             s.last_ts,
-            intervals_json(s.intervals),
-            intervals_json(s.verified_intervals)
+            s.intervals.map(intervals_json),
+            s.verified_intervals.map(intervals_json)
         ],
     )?;
     Ok(())

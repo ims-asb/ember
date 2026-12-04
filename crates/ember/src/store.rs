@@ -68,6 +68,46 @@ pub fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// The secret that salts prompt SimHashes: 16 random bytes in `simhash_salt`,
+/// made on first use. It stays on this computer (it is not in the config that
+/// `ember login` saves, and nothing sends it), so a SimHash can only be
+/// compared with others from the same ledger. `None` if it can't be read or
+/// made; the prompt is then logged without a SimHash.
+pub fn load_or_create_salt(dir: &std::path::Path) -> Option<Vec<u8>> {
+    let path = dir.join("simhash_salt");
+    if let Ok(text) = fs::read_to_string(&path) {
+        let bytes: Vec<u8> = (0..text.trim().len() / 2)
+            .filter_map(|i| u8::from_str_radix(text.trim().get(2 * i..2 * i + 2)?, 16).ok())
+            .collect();
+        if bytes.len() >= 16 {
+            return Some(bytes);
+        }
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    fs::create_dir_all(dir).ok()?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    write_private(&path, &hex).ok()?;
+    Some(bytes.to_vec())
+}
+
+/// Prompt stats for `text`, with a salted SimHash when the salt is available.
+/// The text is not kept.
+pub fn prompt_stats(text: &str) -> ember_core::PromptStats {
+    #[cfg(test)]
+    let salt = Some(b"test-salt".to_vec());
+    #[cfg(not(test))]
+    let salt = {
+        static SALT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        SALT.get_or_init(|| data_dir().ok().and_then(|d| load_or_create_salt(&d)))
+            .clone()
+    };
+    match salt {
+        Some(salt) => ember_core::PromptStats::from_text_salted(text, &salt),
+        None => ember_core::PromptStats::from_text(text),
+    }
+}
+
 fn ledger_path() -> Result<PathBuf, String> {
     Ok(data_dir()?.join("ledger.jsonl"))
 }
@@ -213,6 +253,39 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_simhash_salt_is_made_once_and_kept_private() {
+        let dir = std::env::temp_dir().join(format!("ember-salt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = load_or_create_salt(&dir).unwrap();
+        assert!(first.len() >= 16);
+        assert_eq!(
+            load_or_create_salt(&dir).unwrap(),
+            first,
+            "kept, not remade"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("simhash_salt"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A damaged file is replaced; a second computer gets a different salt.
+        fs::write(dir.join("simhash_salt"), "nonsense").unwrap();
+        let again = load_or_create_salt(&dir).unwrap();
+        assert_ne!(again, first);
+        let other = std::env::temp_dir().join(format!("ember-salt2-{}", std::process::id()));
+        assert_ne!(load_or_create_salt(&other).unwrap(), again);
+        // Prompts logged with it carry a SimHash but no text.
+        let stats = prompt_stats("add a jump animation to the player sprite");
+        assert!(stats.sim.is_some());
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
 
     #[test]
     fn a_lock_is_stale_only_when_old_and_orphaned() {

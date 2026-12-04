@@ -19,14 +19,16 @@ never part of an event.
 
 | Kind | Who | Extra fields | Earns credit? |
 | --- | --- | --- | --- |
-| `prompt` | You sent a prompt | `chars`, `words`, `generic` | Yes |
+| `prompt` | You sent a prompt | `chars`, `words`, `generic`, `sim` | Yes |
 | `agent_stop` | The agent finished its turn | | No |
 | `agent_tool` | The agent used a tool | | No |
 | `human_edit` | You edited code yourself | | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | | Yes |
 
-`generic` is true for low-effort prompts such as "continue" or "fix it".
+`generic` is true for low-effort prompts: 4 words or fewer, with no path,
+`snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
+better"). `sim` is an optional salted SimHash of the prompt's words (see below).
 If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
 `words` is counted as `chars / 5`.
 
@@ -126,8 +128,13 @@ it. Entries for that project are included whole. Every other entry is cut down
 to its `seq`, `prev` and `hash`, so the chain still links up but your other
 projects stay private. (Receipt version 2 no longer includes a digest of the
 hidden event, because a digest of a small, guessable event can be tested
-against guesses.) Events outside the receipt's time window are shown but never
-counted.
+against guesses.) Receipt version 3 adds two more things to each hidden
+entry: its time (`ts`) and `human: true/false` (whether a person was acting).
+No project name, tool, kind or prompt detail. This lets the credit rules see
+that you were busy in another project, so the same minutes are not credited
+twice inside one receipt. Receipts are made as version 3; the server still
+accepts version 2 (which has no such hints). Events outside the receipt's time
+window are shown but never counted.
 
 `--out FILE` saves it; `--submit` sends it to your server. Before it sends
 anything, `--submit` prints what will become public: the project, the window,
@@ -140,7 +147,8 @@ no `--yes`, it refuses instead of guessing. The server:
 3. checks the entries against every ledger head you synced earlier (a log
    rebuilt after the fact won't match),
 4. counts only entries it saw in time (below), and
-5. lists anything a human reviewer should look at: generic-prompt spam, long
+5. lists anything a human reviewer should look at: generic-prompt spam, the same
+   prompt sent over and over (below), long
    stretches with no commits, the AI running alone far longer than you worked,
    no hand edits at all.
 
@@ -174,9 +182,43 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex excepted), before 2020 or in the future; and a receipt whose hours
-overlap an earlier submission for a different project from the same account.
-Receipts older than version 2 are refused.
+up (Codex excepted), before 2020 or in the future. Receipts older than
+version 2, or newer than the server knows, are refused.
+
+### The same time is counted once
+
+The server keeps, for every receipt, the stretches of the clock its credit
+covers (`[start, end]` pairs worked out from the recomputed receipt: each
+credited gap ends at the event that earned it). Verified time is the size of
+the **union** of those stretches across all of an account's receipts and all
+its projects. So the same real hour claimed under five project names (or from
+two devices, or on two receipts) counts once.
+
+When a new receipt overlaps verified time an earlier receipt already has, the
+earliest receipt keeps those seconds and the new one gets only the remainder.
+Its page says "N min overlap an earlier receipt for another project", and an
+overlap with the same project says "the overlap counts once". Neither is a
+flag, since the account's totals are already right. A receipt that verified
+nothing (no sync yet, or flagged) holds no time, so the same hours can be
+submitted again later. The profile, project page and Hackatime-style
+`verified_secs` all use this union. Receipts from before this existed are
+counted by their stored seconds, with the old per-project overlap rule.
+
+### Prompts that look the same
+
+A prompt is *generic* when it has 4 words or fewer and nothing in it names a
+specific thing: no path, `snake_case`, `camelCase`, dotted name (`main.rs`),
+digit or backtick. Repeating a word or adding one-letter filler doesn't make a
+prompt longer. A generic prompt can claim at most 1 minute. This replaces an
+exact phrase list that a paraphrase ("please carry on") slipped past.
+
+Each prompt event also carries `sim`: a 64-bit SimHash of its words, mixed
+with a random salt kept in `~/.ember/simhash_salt` (mode 0600). The salt never
+leaves your computer and is not in the config, so the hash can only be compared
+with others from the same ledger, and it holds no text. A receipt is flagged when
+more than 30% of its prompts (at least 6 with a hash) have a near-duplicate:
+another prompt whose SimHash differs in 3 bits or fewer. Events from before
+this existed have no `sim` and are skipped.
 
 ## Server seals
 
