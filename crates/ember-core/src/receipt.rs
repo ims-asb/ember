@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Session receipts: the proof that goes with submitted hours.
 //!
 //! A receipt is a run of consecutive ledger entries plus the git commits made in

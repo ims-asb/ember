@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Ember core: the event format, the credit rules and the hash-chained ledger.
 //!
 //! This crate has no I/O so the same rules can run in the local agent and,

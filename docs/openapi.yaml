@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: Ember read API
+  version: "1.0"
+  summary: Hackatime-shaped hours API and WakaTime heartbeat intake.
+  description: |
+    Ember counts human-credited time (never the AI's time alone) and serves it
+    with Hackatime's field names, so a Hack Club YSWS program that reads hours
+    from Hackatime can switch by changing the host.
+
+    Ranges are whole UTC days, both ends included. Dates take `YYYY-MM-DD` or a
+    full RFC 3339 time (only its UTC day is used). With no start the range reaches
+    back 10 years; with no end it stops today.
+
+    Per-user routes are public and take a username only; a Slack id, Hack Club
+    id or number finds nothing there. Routes marked with a program key read many
+    users at once, accept a username, Slack id, Hack Club id or numeric id, and
+    show identity fields (`hca_id`, `slack_uid`); make a key with
+    `ember-server keys create <program-name>`.
+
+    Not supported: Hackatime OAuth, `heartbeats/spans`, `user_email` lookups,
+    and the editor, language, machine, OS, branch and entity breakdowns (these
+    are empty because Ember never sees them).
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: /
+tags:
+  - name: Stats
+    description: Public, per user.
+  - name: Programs
+    description: Needs a program key.
+  - name: Heartbeats
+    description: WakaTime plugin intake. Needs the user's own token.
+components:
+  securitySchemes:
+    programKey:
+      type: http
+      scheme: bearer
+      description: A program key from `ember-server keys create`.
+    userToken:
+      type: http
+      scheme: bearer
+      description: >-
+        The user's Ember token. WakaTime plugins send it as `Basic` (base64 of
+        the token); both forms are accepted.
+  parameters:
+    user:
+      name: username
+      in: path
+      required: true
+      description: Username (any case). Ids are not accepted on public routes.
+      schema: { type: string }
+    startDate:
+      name: start_date
+      in: query
+      schema: { type: string, examples: ["2026-12-01"] }
+    endDate:
+      name: end_date
+      in: query
+      schema: { type: string, examples: ["2026-12-04"] }
+  responses:
+    Error:
+      description: An error.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    TrustFactor:
+      type: object
+      description: >-
+        blue 0 = unscored; red 1 = a receipt's log chain is broken; green 2 =
+        a receipt with no flags that the server's own seals back.
+      required: [trust_level, trust_value]
+      properties:
+        trust_level: { type: string, enum: [blue, red, green] }
+        trust_value: { type: integer, enum: [0, 1, 2] }
+    Project:
+      type: object
+      description: >-
+        One project row. `id` and `repo_url` are missing for private projects,
+        which show as "Private project".
+      required: [name, total_seconds, text, hours, minutes, percent, digital]
+      properties:
+        name: { type: string }
+        total_seconds: { type: integer }
+        text: { type: string, description: "Hackatime short_time_simple, like 1h 30m" }
+        hours: { type: integer }
+        minutes: { type: integer }
+        percent: { type: number }
+        digital: { type: string, description: "HH:MM:SS" }
+        id: { type: integer, description: "Stable: a hash of the account and project name." }
+        repo_url: { type: [string, "null"] }
+    Stats:
+      type: object
+      required: [data, trust_factor]
+      properties:
+        data:
+          type: object
+          required: [username, user_id, status, start, end, total_seconds]
+          properties:
+            username: { type: string }
+            user_id: { type: string }
+            is_coding_activity_visible: { type: boolean }
+            is_other_usage_visible: { type: boolean }
+            status: { type: string }
+            start: { type: string, format: date-time }
+            end: { type: string, format: date-time }
+            range: { type: string, enum: [all_time, custom] }
+            human_readable_range: { type: string }
+            total_seconds: { type: integer }
+            daily_average: { type: number }
+            human_readable_total: { type: string }
+            human_readable_daily_average: { type: string }
+            streak: { type: integer }
+            verified_secs:
+              type: integer
+              description: Time backed by clean receipts inside the range. Ember only.
+            unique_total_seconds: { type: integer }
+            languages: { type: array, items: {}, description: Always empty. }
+            projects:
+              type: array
+              items: { $ref: "#/components/schemas/Project" }
+        trust_factor: { $ref: "#/components/schemas/TrustFactor" }
+    ProgramUser:
+      type: object
+      properties:
+        user_id: { type: integer }
+        username: { type: string }
+        hca_id: { type: [string, "null"], description: Hack Club identity id. }
+        slack_uid: { type: [string, "null"] }
+        total_seconds: { type: integer }
+        verified_secs: { type: integer }
+        trust_factor: { $ref: "#/components/schemas/TrustFactor" }
+        projects:
+          type: array
+          items: { $ref: "#/components/schemas/Project" }
+    Heartbeat:
+      type: object
+      description: >-
+        A WakaTime heartbeat. Only `time`, `project`, `category` and `is_write`
+        are kept. File paths (`entity`), line numbers and branches are read and
+        dropped. AI and browser heartbeats are accepted but not stored.
+      required: [time]
+      properties:
+        time: { type: number, description: "Unix seconds, fractions allowed." }
+        project: { type: string, maxLength: 100 }
+        category: { type: string, examples: [coding] }
+        is_write: { type: boolean }
+        entity: { type: string, description: Read and discarded. }
+    Duration:
+      type: object
+      properties:
+        total_seconds: { type: integer }
+        hours: { type: integer }
+        minutes: { type: integer }
+        seconds: { type: integer }
+        digital: { type: string }
+        decimal: { type: string }
+        text: { type: string }
+paths:
+  /api/v1/users/{username}/stats:
+    get:
+      tags: [Stats]
+      summary: Hours for one user (Hackatime user_stats).
+      parameters:
+        - $ref: "#/components/parameters/user"
+        - $ref: "#/components/parameters/startDate"
+        - $ref: "#/components/parameters/endDate"
+        - name: features
+          in: query
+          description: Comma list of `projects`, `languages`. Default `languages`.
+          schema: { type: string }
+        - name: filter_by_project
+          in: query
+          description: Comma list of project names.
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer }
+        - name: total_seconds
+          in: query
+          description: 'With `true`, answer only {"total_seconds": n}.'
+          schema: { type: string }
+      responses:
+        "200":
+          description: Stats.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}/trust_factor:
+    get:
+      tags: [Stats]
+      summary: Trust factor for one user.
+      parameters:
+        - $ref: "#/components/parameters/user"
+      responses:
+        "200":
+          description: Trust factor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TrustFactor" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}/projects:
+    get:
+      tags: [Stats]
+      summary: Project names (`projects`) and, with ids and repos, `project_list`.
+      parameters:
+        - $ref: "#/components/parameters/user"
+      responses:
+        "200":
+          description: Names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects: { type: array, items: { type: string } }
+                  project_list:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        id: { type: integer }
+                        repo_url: { type: [string, "null"] }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}/projects/details:
+    get:
+      tags: [Stats]
+      summary: Per-project totals with verified time, id and repo.
+      parameters:
+        - $ref: "#/components/parameters/user"
+        - $ref: "#/components/parameters/startDate"
+        - $ref: "#/components/parameters/endDate"
+        - name: projects
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        total_seconds: { type: integer }
+                        verified_secs: { type: integer }
+                        id: { type: integer }
+                        repo_url: { type: [string, "null"] }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}/project/{project}:
+    get:
+      tags: [Stats]
+      summary: One project's totals.
+      parameters:
+        - $ref: "#/components/parameters/user"
+        - name: project
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/startDate"
+        - $ref: "#/components/parameters/endDate"
+      responses:
+        "200":
+          description: The project.
+        "404": { $ref: "#/components/responses/Error" }
+  /api/summary:
+    get:
+      tags: [Stats]
+      summary: WakaTime-style summary (Hackatime SummaryController).
+      parameters:
+        - name: user
+          in: query
+          schema: { type: string }
+        - name: user_id
+          in: query
+          schema: { type: string }
+        - name: interval
+          in: query
+          description: today, yesterday, week, last_7_days, month, last_30_days, 6_months, last_6_months, year, last_12_months, all_time.
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string }
+        - name: to
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Summary. Breakdowns Ember can't see are empty objects.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: string }
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        total: { type: integer }
+                        id: { type: integer }
+                        repo_url: { type: [string, "null"] }
+                  languages: { type: array, items: {} }
+                  editors: { type: object }
+                  operating_systems: { type: object }
+                  machines: { type: object }
+                  categories: { type: object }
+                  branches: { type: object }
+                  entities: { type: object }
+                  labels: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/hackatime/v1/users/{id}/summaries:
+    get:
+      tags: [Stats]
+      summary: WakaTime daily summaries. `id` may be `current` (needs the user's token).
+      security: [{}, { userToken: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: start
+          in: query
+          schema: { type: string }
+        - name: end
+          in: query
+          schema: { type: string }
+        - name: project
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: One entry per day, at most 366.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        grand_total: { $ref: "#/components/schemas/Duration" }
+                        projects: { type: array, items: { type: object } }
+                        range: { type: object }
+                  cumulative_total: { type: object }
+                  daily_average: { type: object }
+                  start: { type: string }
+                  end: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/stats:
+    get:
+      tags: [Programs]
+      summary: Seconds as plain text, for one user or everyone (Hackatime stats#show).
+      security: [{ programKey: [] }]
+      parameters:
+        - $ref: "#/components/parameters/startDate"
+        - $ref: "#/components/parameters/endDate"
+        - name: username
+          in: query
+          description: Username, Slack id, Hack Club id or numeric id. Omit for everyone.
+          schema: { type: string }
+        - name: format
+          in: query
+          description: With `json`, answer an object with identity fields.
+          schema: { type: string, enum: [json] }
+      responses:
+        "200":
+          description: A number, or JSON with `format=json`.
+          content:
+            text/plain:
+              schema: { type: string }
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_seconds: { type: integer }
+                  user_id: { type: integer }
+                  username: { type: string }
+                  hca_id: { type: [string, "null"] }
+                  slack_uid: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/programs/users/stats:
+    get:
+      tags: [Programs]
+      summary: Up to 200 users in one call. Ember only.
+      security: [{ programKey: [] }]
+      parameters:
+        - name: usernames
+          in: query
+          required: true
+          description: Comma list of usernames, Slack ids, Hack Club ids or numeric ids.
+          schema: { type: string }
+        - $ref: "#/components/parameters/startDate"
+        - $ref: "#/components/parameters/endDate"
+        - name: filter_by_project
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Users found, and the names that weren't.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  start: { type: string, format: date-time }
+                  end: { type: string, format: date-time }
+                  users:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProgramUser" }
+                  not_found: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/users/lookup_slack_uid/{slack_uid}:
+    get:
+      tags: [Programs]
+      summary: Find an account by Slack id (Hackatime users#lookup_slack_uid).
+      security: [{ programKey: [] }]
+      parameters:
+        - name: slack_uid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: integer }
+                  slack_uid: { type: string }
+                  username: { type: string }
+                  hca_id: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Error" }
+        "404":
+          description: No such account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  slack_uid: { type: string }
+  /api/hackatime/v1/users/{id}/heartbeats:
+    post:
+      tags: [Heartbeats]
+      summary: Send one heartbeat. Also served at /api/v1/users/{id}/heartbeats.
+      security: [{ userToken: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "`current`, or your username."
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Heartbeat" }
+      responses:
+        "202":
+          description: Saved (or skipped as AI work; answered as saved so plugins don't retry).
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/hackatime/v1/users/{id}/heartbeats.bulk:
+    post:
+      tags: [Heartbeats]
+      summary: Send many heartbeats. Also served at /api/v1/users/{id}/heartbeats.bulk.
+      security: [{ userToken: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: "#/components/schemas/Heartbeat" }
+      responses:
+        "201":
+          description: One `[body, status]` pair per heartbeat, in order.
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /openapi.yaml:
+    get:
+      summary: This file.
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/yaml:
+              schema: { type: string }

@@ -241,53 +241,100 @@ UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
-lookups are public too). Usernames are case-insensitive. Errors are
-`{"error": "..."}`.
+lookups are public too). Public routes take a **username only**
+(case-insensitive). A Slack id, Hack Club id or number never finds an account
+there, so knowing someone's Slack id can't unmask their Ember account, and public
+routes never show those ids. Errors are `{"error": "..."}`.
 
 | Route | Like Hackatime's |
 |---|---|
-| `GET /api/v1/users/{username}/stats` | `Api::V1::StatsController#user_stats` |
-| `GET /api/v1/users/{username}/projects` | `#user_projects` |
-| `GET /api/v1/users/{username}/projects/details?projects=a,b` | `#user_projects_details` |
-| `GET /api/v1/users/{username}/project/{name}` | `#user_project` |
+| `GET /api/v1/users/{user}/stats` | `Api::V1::StatsController#user_stats` |
+| `GET /api/v1/users/{user}/trust_factor` | `#trust_factor` |
+| `GET /api/v1/users/{user}/projects` | `#user_projects` |
+| `GET /api/v1/users/{user}/projects/details?projects=a,b` | `#user_projects_details` |
+| `GET /api/v1/users/{user}/project/{name}` | `#user_project` |
 | `GET /api/summary?user=NAME&interval=last_7_days` | `Api::SummaryController#index` (WakaTime style) |
+| `GET /api/hackatime/v1/users/{user}/summaries?start=&end=` | `WakatimeService#generate_daily_summaries` (WakaTime daily summaries, up to 366 days; `current` needs the user's own token) |
 
-The stats route takes `start_date`, `end_date`, `features=projects`,
-`filter_by_project=a,b`, `limit` and `total_seconds=true`:
+The stats route takes `start_date`, `end_date`, `features=projects,languages`
+(default `languages`, as in Hackatime), `filter_by_project=a,b`, `limit` and
+`total_seconds=true`:
 
 ```
 GET /api/v1/users/luke/stats?features=projects&filter_by_project=my-game&start_date=2026-12-01
 ```
 ```json
-{"data": {"username": "luke", "user_id": "1", "status": "ok",
+{"data": {"username": "luke", "user_id": "1", "is_coding_activity_visible": true,
+  "is_other_usage_visible": true, "status": "ok",
   "start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
   "range": "custom", "human_readable_range": "Custom",
   "total_seconds": 5400, "daily_average": 1350.0,
   "human_readable_total": "1h 30m", "human_readable_daily_average": "22m 30s",
   "streak": 2, "verified_secs": 3000, "unique_total_seconds": 5400,
   "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
-                "hours": 1, "minutes": 30, "percent": 100.0, "digital": "1:30"}]}}
+                "hours": 1, "minutes": 30, "percent": 100.0, "digital": "01:30:00",
+                "id": 2468222420549400, "repo_url": "https://github.com/luke/my-game"}]},
+ "trust_factor": {"trust_level": "green", "trust_value": 2}}
 ```
 
+The `text`, `digital`, `human_readable_*` and `duration` fields use the same
+rules as Hackatime's helpers (`short_time_simple`, `short_time_detailed`,
+`digital_time`, `duration_text`), so `digital` is `HH:MM:SS` and a total of
+zero has an empty `human_readable_total`. `daily_average` divides by
+`(end - start) / 86400` with the end at 23:59:59, as Hackatime does.
+
+**Projects.** Every public project has a stable `id` (a hash of the account and
+the project name, so it does not change when the project is hidden or shown
+again) and a `repo_url` (the linked GitHub repo, or `null`). They appear in
+`stats` project rows, `projects/details`, `project/{name}`, the summary's
+`projects` rows and, as `project_list`, next to the plain name list that
+`projects` keeps for Hackatime clients. A **private** project keeps its hours
+but shows as "Private project" with no `id` and no `repo_url`, on every route.
+
+**Trust factor.** Hackatime's `trust_factor` is `{trust_level, trust_value}` with
+blue 0 (unscored), red 1 (convicted) and green 2 (trusted). Ember has no human
+convictions, so it derives the level from a user's receipts:
+
+| Level | When |
+|---|---|
+| green 2 | a receipt with no flags that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
+| blue 0 | everything else: no receipts yet, flagged receipts, or clean receipts nothing sealed |
+
+Red wins over green. It is a read of the receipts, not a verdict, and any program
+should still look at the receipt page.
+
 **Needs a program key** (`Authorization: Bearer <key>`; a user's own token does
-not work here). These read many users at once:
+not work here). These read many users at once and are the only routes that show
+identity fields: `user_id`, `hca_id` (the Hack Club identity id) and `slack_uid`,
+both `null` for an account that never signed in with Hack Club. Ember stores the
+Slack id Hack Club reports at sign-in (accounts made earlier get it the next
+time their owner signs in).
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username` |
-| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call, each with `total_seconds`, `verified_secs` and a project list. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back in `not_found` |
+| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
+| `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
+| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
 ```
-GET /api/v1/programs/users/stats?usernames=luke,ada,ghost&start_date=2026-12-01
+GET /api/v1/programs/users/stats?usernames=luke,U0ADA,ghost&start_date=2026-12-01
 Authorization: Bearer ember_pk_...
 ```
 ```json
 {"start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
- "users": [{"username": "luke", "total_seconds": 6000, "verified_secs": 3000,
-            "projects": [{"name": "my-game", "total_seconds": 5400},
-                         {"name": "site", "total_seconds": 600}]},
-           {"username": "ada", "total_seconds": 900, "verified_secs": 0,
-            "projects": [{"name": "lab", "total_seconds": 900}]}],
+ "users": [{"user_id": 1, "username": "luke", "hca_id": "ident!abc", "slack_uid": "U0LUKE",
+            "total_seconds": 6000, "verified_secs": 3000,
+            "trust_factor": {"trust_level": "green", "trust_value": 2},
+            "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
+                          "hours": 1, "minutes": 30, "percent": 90.0, "digital": "01:30:00",
+                          "id": 2468222420549400, "repo_url": null},
+                         {"name": "Private project", "total_seconds": 600, "text": "10m",
+                          "hours": 0, "minutes": 10, "percent": 10.0, "digital": "00:10:00"}]},
+           {"user_id": 2, "username": "ada", "hca_id": null, "slack_uid": "U0ADA",
+            "total_seconds": 900, "verified_secs": 0,
+            "trust_factor": {"trust_level": "blue", "trust_value": 0},
+            "projects": []}],
  "not_found": ["ghost"]}
 ```
 
@@ -302,26 +349,39 @@ ember-server keys revoke <program-name>   # the key stops working at once
 Limits: 240 requests a minute per address, and 120 a minute per program key.
 Over that, you get `429` with a `Retry-After` header.
 
-**Switching Hackatime-reading code.** Change the host to your Ember server and
-the user lookup to Ember usernames. `data.total_seconds`, `data.projects[].name`,
-`data.projects[].total_seconds` and `GET /api/summary` read the same. Then,
-if you check hours for a whole cohort, call the bulk route instead of one
-request per person. What Ember can't fill in:
+**The spec.** `GET /openapi.yaml` serves [openapi.yaml](openapi.yaml), a
+hand-written OpenAPI 3.1 description of every route above and of the WakaTime
+heartbeat routes (`/api/hackatime/v1/users/{id}/heartbeats` and `.bulk`).
+
+**Switching Hackatime-reading code.** Change the host to your Ember server. If your
+code names users by Slack id or Hack Club id (Hackatime accepts those on its
+public routes), first turn each id into a username with the program-key routes
+(`lookup_slack_uid`, or the bulk route, which returns `username`), then call the
+public routes with the username. `data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
+daily summaries and `lookup_slack_uid`. If you check a whole cohort, call the
+bulk route instead of one request per person. What Ember leaves empty because
+it can't know it:
 
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
-  `branches`, `entities`, `labels`: Ember never sees these. `features=languages`
-  gives `[]`, and the summary route gives empty objects.
-- `user_email` and `lookup_email`, `lookup_slack_uid`: Ember stores no email.
-- `trust_factor`: Ember has no trust levels; use `verified_secs` instead.
-- `users/current` and `users/my`: Ember has no per-request user login on these
-  routes. Name the user.
+  `branches`, `entities`, `labels` (and the matching lists in daily
+  summaries): Ember never sees these, so they are `[]` or `{}`.
+- `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
+- `ai_input_tokens` and other AI fields in daily summaries: Ember never
+  counts the AI's work as time.
 - Times inside a day: ranges are whole days, the way each person's days are cut.
-- `GET /api/v1/users/{u}/heartbeats/spans` and `/api/hackatime/v1/*`
-  (WakaTime plugin endpoints): Ember doesn't keep heartbeats.
 
-Field names were copied from Hackatime's `app/controllers/api/v1/stats_controller.rb`,
-`app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb`
-(`build_summary`, `generate_summary_chunk`) and `config/routes.rb`.
+Not supported, on purpose: Hackatime OAuth (`/api/v1/authenticated/*`, `users/my`),
+`GET /api/v1/users/{u}/heartbeats/spans`, and the other WakaTime plugin reads
+(`/users/:id`, `stats/last_7_days`; `statusbar/today` is supported, see
+"Editor time").
+
+Field names, formats and routes were copied from Hackatime's
+`config/routes.rb`, `app/controllers/api/v1/stats_controller.rb`,
+`app/controllers/api/v1/users_controller.rb`,
+`app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb` and
+`app/helpers/application_helper.rb` (the time helpers), and the trust levels
+from `app/models/user.rb`. Hackatime's `ProjectStatsQuery` could not be found, so
+the `projects/details` shape is Ember's own.
 
 ## Signing in
 

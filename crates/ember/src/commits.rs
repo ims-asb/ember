@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Deciding whether a commit seen by the git hook was really made by a person.
 //!
 //! The hook can't know who ran `git commit`, so we look at the commit itself:

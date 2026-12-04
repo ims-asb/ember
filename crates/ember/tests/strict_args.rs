@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! The real `ember` binary: a mistyped flag or a stray word is an error with
 //! exit code 2, and nothing runs.
 
