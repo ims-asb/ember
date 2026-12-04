@@ -212,6 +212,9 @@ ember-server keys list
 ember-server keys revoke <program-name>   # the key stops working at once
 ```
 
+To deal with cheaters or abuse (suspend, rename, a log of what you did), see
+[Moderation in api.md](api.md#moderation-for-whoever-runs-the-server).
+
 Limits: 240 requests a minute per address, and 120 a minute per program key.
 Over that, you get `429` with a `Retry-After` header.
 

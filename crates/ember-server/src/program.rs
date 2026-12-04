@@ -226,10 +226,15 @@ fn streak(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     Ok(count)
 }
 
+/// For the public routes: a suspended account is "not found", like no account.
 fn user_or_404(conn: &Connection, username: &str) -> Result<i64, (StatusCode, Json<Value>)> {
-    db::user_id(conn, &username.to_lowercase())
+    let user = db::user_id(conn, &username.to_lowercase())
         .map_err(internal)?
-        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))
+        .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))?;
+    if db::is_suspended(conn, user).map_err(internal)? {
+        return Err(fail(StatusCode::NOT_FOUND, "User not found"));
+    }
+    Ok(user)
 }
 
 // ---- GET /api/v1/users/{username}/stats ------------------------------------------
@@ -515,10 +520,17 @@ async fn total_stats(
     let conn = db::lock(&s.conn);
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
-            let user = user_or_404(&conn, name)?;
-            let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
-                .map_err(internal)?;
-            rows.iter().map(|r| r.1).sum()
+            let user = db::user_id(&conn, &name.to_lowercase())
+                .map_err(internal)?
+                .ok_or(fail(StatusCode::NOT_FOUND, "User not found"))?;
+            // A program key still sees the account, with no time.
+            if db::is_suspended(&conn, user).map_err(internal)? {
+                0
+            } else {
+                let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
+                    .map_err(internal)?;
+                rows.iter().map(|r| r.1).sum()
+            }
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
     };
@@ -563,6 +575,16 @@ async fn bulk_stats(
             missing.push(name);
             continue;
         };
+        if db::is_suspended(&conn, user).map_err(internal)? {
+            users.push(json!({
+                "username": name,
+                "total_seconds": 0,
+                "verified_secs": 0,
+                "projects": [],
+                "suspended": true,
+            }));
+            continue;
+        }
         let private = private_of(&conn, user)?;
         let only = public_filter(only.clone(), &private);
         let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &only)
@@ -579,6 +601,7 @@ async fn bulk_stats(
             "total_seconds": total,
             "verified_secs": verified,
             "projects": projects,
+            "suspended": false,
         }));
     }
     Ok(Json(json!({
@@ -654,10 +677,18 @@ mod tests {
     /// An app with a key for program "sleepover", and users luke (my-game 3600
     /// today + 1800 yesterday, site 600 today) and ada (lab 900 today).
     async fn setup() -> (Router, String) {
+        let (app, key, _) = setup_shared().await;
+        (app, key)
+    }
+
+    /// `setup`, plus the database, so a test can act as the operator.
+    async fn setup_shared() -> (Router, String, std::sync::Arc<std::sync::Mutex<Connection>>) {
         let conn = db::open(":memory:").unwrap();
         let key = "ember_pk_testkey";
         db::create_program_key(&conn, "sleepover", key, 0).unwrap();
-        let app = router(AppState::new(conn, true));
+        let state = AppState::new(conn, true);
+        let shared = state.conn.clone();
+        let app = router(state);
         for (name, rows) in [
             (
                 "luke",
@@ -684,7 +715,59 @@ mod tests {
             .await;
             assert_eq!(code, StatusCode::OK, "{v}");
         }
-        (app, key.to_string())
+        (app, key.to_string(), shared)
+    }
+
+    fn suspend(conn: &std::sync::Arc<std::sync::Mutex<Connection>>, name: &str) {
+        let args = ["suspend".to_string(), name.to_string()];
+        crate::users::run(&db::lock(conn), &args, now()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_suspended_user_is_not_found_on_public_routes() {
+        let (app, _, conn) = setup_shared().await;
+        suspend(&conn, "luke");
+        for uri in [
+            "/api/v1/users/luke/stats",
+            "/api/v1/users/luke/projects",
+            "/api/v1/users/luke/projects/details?projects=my-game",
+            "/api/v1/users/luke/project/my-game",
+            "/api/summary?user=luke&interval=last_7_days",
+        ] {
+            let (code, _) = get_as(&app, uri, None).await;
+            assert_eq!(code, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let (code, _) = get_as(&app, "/api/v1/users/ada/stats", None).await;
+        assert_eq!(code, StatusCode::OK, "other users are untouched");
+    }
+
+    #[tokio::test]
+    async fn program_keys_see_a_suspended_user_with_no_time_and_a_flag() {
+        let (app, key, conn) = setup_shared().await;
+        suspend(&conn, "luke");
+        let (_, body) = get_as(&app, "/api/v1/stats?username=luke", Some(&key)).await;
+        assert_eq!(body, "0");
+        let (_, body) = get_as(&app, "/api/v1/stats", Some(&key)).await;
+        assert_eq!(body, "900", "everyone's total leaves out luke's 6000");
+
+        let uri = "/api/v1/programs/users/stats?usernames=luke,ada,ghost";
+        let (code, v) = get_json(&app, uri, Some(&key)).await;
+        assert_eq!(code, StatusCode::OK);
+        let luke = &v["users"][0];
+        assert_eq!(luke["username"], "luke");
+        assert_eq!(luke["suspended"], true);
+        assert_eq!(luke["total_seconds"], 0);
+        assert_eq!(luke["verified_secs"], 0);
+        assert_eq!(luke["projects"], json!([]));
+        assert_eq!(v["users"][1]["suspended"], false);
+        assert_eq!(v["users"][1]["total_seconds"], 900);
+        assert_eq!(v["not_found"], json!(["ghost"]));
+
+        // Lifted: the time is back, nothing was lost.
+        let args = ["unsuspend".to_string(), "luke".to_string()];
+        crate::users::run(&db::lock(&conn), &args, now()).unwrap();
+        let (_, body) = get_as(&app, "/api/v1/stats?username=luke", Some(&key)).await;
+        assert_eq!(body, "6000");
     }
 
     #[tokio::test]
