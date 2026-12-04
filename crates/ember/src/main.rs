@@ -23,6 +23,8 @@
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
+//!   ember wakatime [on|off|status]
+//!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -33,6 +35,8 @@
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
+//!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember token rotate            get a new token (the old one stops working)
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
@@ -53,8 +57,10 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tokens;
 mod tz;
 mod update;
+mod wakatime;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -76,11 +82,14 @@ const USAGE: &str = "usage:
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember tokens <on|off>
+  ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
   ember doctor
   ember update [--check]
-  ember import";
+  ember import
+  ember wakatime [on|off|status]";
 
 fn main() -> ExitCode {
     update::cleanup_old_binary();
@@ -111,9 +120,11 @@ fn main() -> ExitCode {
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
         ["doctor"] => doctor::run_cli(),
+        ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
+        ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
