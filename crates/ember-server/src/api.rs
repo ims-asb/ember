@@ -22,7 +22,7 @@ use ember_core::receipt::{self, Receipt};
 
 #[derive(Clone)]
 pub struct AppState {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
     hackclub: Option<Arc<dyn auth::Provider>>,
@@ -75,6 +75,7 @@ pub fn router(state: AppState) -> Router {
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
+        .merge(crate::program::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .with_state(state)
@@ -90,6 +91,13 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
+        // The Hackatime-shaped API. A program key gets its own limit, so one
+        // busy program can't use up everyone's.
+        p if p.starts_with("/api/v1/") || p == "/api/summary" => (
+            "hackatime",
+            Rate::per_minute(240),
+            Some(Rate::per_minute(120)),
+        ),
         _ => ("read", Rate::per_minute(240), None),
     }
 }
@@ -140,7 +148,7 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     )
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -195,7 +203,7 @@ struct SyncBody {
     days: Vec<DayRow>,
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("authorization")?
         .to_str()

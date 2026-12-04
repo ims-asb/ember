@@ -40,6 +40,13 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              claimed_secs INTEGER NOT NULL,
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS program_keys (
+             id         INTEGER PRIMARY KEY,
+             name       TEXT NOT NULL UNIQUE,
+             key_hash   TEXT NOT NULL UNIQUE,
+             created_at INTEGER NOT NULL,
+             revoked    INTEGER NOT NULL DEFAULT 0
          );",
     )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
@@ -377,6 +384,18 @@ pub fn credited_on(
 /// count once: a later receipt whose window overlaps one already counted is
 /// skipped.
 pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    verified_secs_in(conn, user, &[], 0, i64::MAX)
+}
+
+/// Like `verified_secs`, but only receipts whose whole window lies inside
+/// `from..=to` (unix seconds) and, when `projects` isn't empty, only those projects.
+pub fn verified_secs_in(
+    conn: &Connection,
+    user: i64,
+    projects: &[String],
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
         "SELECT project, win_from, win_to, verified_secs FROM submissions
          WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
@@ -392,14 +411,124 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     let mut counted: Vec<(String, i64, i64)> = Vec::new();
     let mut total = 0;
     for row in rows {
-        let (project, from, to, secs) = row?;
+        let (project, win_from, win_to, secs) = row?;
+        if win_from < from || win_to > to {
+            continue;
+        }
+        if !projects.is_empty() && !projects.contains(&project) {
+            continue;
+        }
         let overlaps = counted
             .iter()
-            .any(|(p, f, t)| *p == project && from <= *t && *f <= to);
+            .any(|(p, f, t)| *p == project && win_from <= *t && *f <= win_to);
         if !overlaps {
             total += secs;
-            counted.push((project, from, to));
+            counted.push((project, win_from, win_to));
         }
     }
     Ok(total)
+}
+
+/// Per-project credited seconds between two `YYYY-MM-DD` dates (both included),
+/// most time first. When `only` isn't empty, just those projects.
+pub fn project_secs_between(
+    conn: &Connection,
+    user: i64,
+    from: &str,
+    to: &str,
+    only: &[String],
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(credited_secs) FROM days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3
+         GROUP BY project ORDER BY SUM(credited_secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row: (String, i64) = row?;
+        if only.is_empty() || only.contains(&row.0) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Credited seconds of every user between two dates (both included).
+pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date >= ?1 AND date <= ?2",
+        params![from, to],
+        |r| r.get(0),
+    )
+}
+
+/// Every project name a user has logged time on, A to Z.
+pub fn project_names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT project FROM days WHERE user_id = ?1 ORDER BY project")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Dates a user was active (credited time above zero), newest first.
+pub fn active_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT date FROM days WHERE user_id = ?1 GROUP BY date
+         HAVING SUM(credited_secs) > 0 ORDER BY date DESC",
+    )?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub struct ProgramKey {
+    pub name: String,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+/// Save a program key. Only its hash is stored.
+pub fn create_program_key(
+    conn: &Connection,
+    name: &str,
+    key: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO program_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)",
+        params![name, hash_token(key), now],
+    )?;
+    Ok(())
+}
+
+pub fn list_program_keys(conn: &Connection) -> rusqlite::Result<Vec<ProgramKey>> {
+    let mut stmt =
+        conn.prepare("SELECT name, created_at, revoked FROM program_keys ORDER BY created_at, id")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ProgramKey {
+            name: r.get(0)?,
+            created_at: r.get(1)?,
+            revoked: r.get::<_, i64>(2)? != 0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Turn a key off. False when no key has that name.
+pub fn revoke_program_key(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE program_keys SET revoked = 1 WHERE name = ?1",
+        params![name],
+    )?;
+    Ok(n > 0)
+}
+
+/// The program a live (not revoked) key belongs to.
+pub fn program_for_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT name FROM program_keys WHERE key_hash = ?1 AND revoked = 0",
+        params![hash_token(key)],
+        |r| r.get(0),
+    )
+    .optional()
 }
