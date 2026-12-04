@@ -679,7 +679,10 @@ mod tests {
         let mut ts = DAY;
         let mut i: i64 = 0;
         while ts < DAY + 17 * 3_600 {
-            events.push(ev(ts, "game", EventKind::HumanEdit));
+            // Measured edits: a long run of unmeasured ones is capped.
+            let mut edit = ev(ts, "game", EventKind::HumanEdit);
+            edit.diff = stat(3);
+            events.push(edit);
             ts += 60 + (i * 37) % 60;
             i += 1;
         }
@@ -695,5 +698,89 @@ mod tests {
             !notes.iter().any(|n| n.contains("unusually regular")),
             "{notes:?}"
         );
+    }
+
+    // ---- changed lines ----------------------------------------------------------
+
+    fn stat(added: u32) -> Option<crate::event::DiffStat> {
+        Some(crate::event::DiffStat {
+            added,
+            removed: 0,
+            bytes: 10,
+        })
+    }
+
+    /// Two hours of test runs (one every 100 s), plus one measured edit that
+    /// changed `lines` lines, or none when `lines` is `None`.
+    fn two_hours(lines: Option<u32>) -> Vec<Event> {
+        let mut events: Vec<Event> = (0..72)
+            .map(|i| ev(DAY + 100 + i * 100, "game", EventKind::TestRun))
+            .collect();
+        if let Some(n) = lines {
+            let mut edit = ev(DAY + 50, "game", EventKind::HumanEdit);
+            edit.diff = stat(n);
+            events.insert(0, edit);
+        }
+        events
+    }
+
+    #[test]
+    fn hours_of_credit_for_a_handful_of_lines_is_noted_not_flagged() {
+        let events = two_hours(Some(1));
+        let last = events.last().unwrap().ts;
+        let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
+        let result = review(&r);
+        let note = result
+            .notes
+            .iter()
+            .find(|n| n.contains("changed lines"))
+            .unwrap_or_else(|| panic!("{:?}", result.notes));
+        assert!(note.contains("for 1 changed lines"), "{note}");
+        assert!(note.contains("over 10 min a line"), "{note}");
+        assert!(
+            !result.flags.iter().any(|f| f.contains("changed lines")),
+            "a note, never a flag"
+        );
+    }
+
+    #[test]
+    fn a_plausible_amount_of_code_gets_no_line_note() {
+        // 20 lines for about 2 hours is 6 min a line.
+        let notes = notes_for(two_hours(Some(20)));
+        assert!(
+            !notes.iter().any(|n| n.contains("changed lines")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn no_line_note_without_a_diffstat_or_under_an_hour() {
+        let notes = notes_for(two_hours(None));
+        assert!(
+            !notes.iter().any(|n| n.contains("changed lines")),
+            "{notes:?}"
+        );
+        let short: Vec<Event> = two_hours(Some(1)).into_iter().take(20).collect();
+        assert!(short.len() == 20);
+        let notes = notes_for(short);
+        assert!(
+            !notes.iter().any(|n| n.contains("changed lines")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn the_receipt_cron_attack_is_now_nearly_worthless() {
+        // 8 hours of edits every 119 s, none changing anything.
+        let events: Vec<Event> = (0..(8 * 3600 / 119))
+            .map(|i| {
+                let mut e = ev(DAY + 100 + i * 119, "game", EventKind::HumanEdit);
+                e.diff = Some(crate::event::DiffStat::default());
+                e
+            })
+            .collect();
+        let last = events.last().unwrap().ts;
+        let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
+        assert_eq!(recompute(&r).credited, 0);
     }
 }

@@ -217,4 +217,35 @@ mod tests {
         let back: Event = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
     }
+
+    #[test]
+    fn old_events_without_a_diffstat_still_load_and_serialize_the_same() {
+        let old = r#"{"ts":5,"project":"game","tool":"cli","kind":"human_edit"}"#;
+        let e: Event = serde_json::from_str(old).unwrap();
+        assert_eq!(e.diff, None);
+        assert_eq!(e.kind, EventKind::HumanEdit);
+        assert_eq!(serde_json::to_string(&e).unwrap(), old, "hashes stay valid");
+    }
+
+    #[test]
+    fn a_diffstat_round_trips_and_holds_only_counts() {
+        let e = Event {
+            ts: 5,
+            project: "game".into(),
+            tool: "cli".into(),
+            kind: EventKind::HumanEdit,
+            diff: Some(DiffStat {
+                added: 3,
+                removed: 1,
+                bytes: 120,
+            }),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            json,
+            r#"{"ts":5,"project":"game","tool":"cli","kind":"human_edit","diff":{"added":3,"removed":1,"bytes":120}}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), e);
+        assert_eq!(e.diff.unwrap().lines(), 4);
+    }
 }

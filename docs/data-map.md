@@ -33,7 +33,7 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 ## Sent on receipt submit (`ember receipt --submit` only)
 
-- Chosen project: every event with timestamp, kind and prompt counts.
+- Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts).
 - Seals from earlier syncs.
