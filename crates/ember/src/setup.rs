@@ -118,6 +118,75 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+/// Merge Ember's hooks into the text of a Copilot hooks file
+/// (`~/.copilot/hooks/ember.json`, read by VS Code and Copilot CLI).
+pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Copilot hooks file")?;
+    root.entry("version").or_insert(json!(1));
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in the Copilot hooks file is not an object")?;
+    let cmd = hook_cmd(exe, "copilot");
+    // PascalCase names make Copilot send `hook_event_name` in each payload.
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Copilot hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "copilot", &cmd) | found
+        });
+        if !found {
+            list.push(json!({ "type": "command", "command": cmd, "timeoutSec": 10 }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Ember's hooks into the text of `~/.gemini/settings.json`.
+pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Gemini CLI settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Gemini CLI settings is not an object")?;
+    let cmd = hook_cmd(exe, "gemini");
+    for event in ["BeforeAgent", "AfterAgent", "AfterTool"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Gemini hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "gemini", &cmd) | found
+        });
+        if !found {
+            list.push(json!({
+                "matcher": "*",
+                "hooks": [{ "name": "ember", "type": "command", "command": cmd, "timeout": 5000 }]
+            }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+const OPENCODE_MARKER: &str = "// Added by Ember";
+
+/// The text of Ember's opencode plugin. `existing` is only checked so a
+/// plugin file of the user's own is never overwritten.
+pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    if let Some(old) = existing {
+        if !old.trim().is_empty() && !old.starts_with(OPENCODE_MARKER) {
+            return Err(
+                "an opencode plugin named ember.js exists and is not Ember's; not touching it"
+                    .into(),
+            );
+        }
+    }
+    let exe = serde_json::to_string(&portable(exe)).expect("json");
+    Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
+}
+
 const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
 
 /// Wrap a path in single quotes for sh. A `'` inside becomes `'\''`, so the
@@ -375,5 +444,59 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "b");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copilot_hooks_merge() {
+        let out = merge_copilot_hooks(None, EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(
+            v["hooks"]["UserPromptSubmit"][0]["command"],
+            "\"/usr/local/bin/ember\" hook copilot"
+        );
+        assert_eq!(v["hooks"]["Stop"][0]["type"], "command");
+        assert_eq!(merge_copilot_hooks(Some(&out), EXE).unwrap(), out);
+        let moved =
+            merge_copilot_hooks(Some(&merge_copilot_hooks(None, "/old/ember").unwrap()), EXE)
+                .unwrap();
+        assert_eq!(moved, out);
+        let theirs = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let v: Value =
+            serde_json::from_str(&merge_copilot_hooks(Some(theirs), EXE).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert!(merge_copilot_hooks(Some("[1]"), EXE).is_err());
+    }
+
+    #[test]
+    fn gemini_settings_merge() {
+        let existing = r#"{"theme":"dark","hooks":{"AfterAgent":[{"matcher":"*","hooks":[{"type":"command","command":"./mine.sh"}]}]}}"#;
+        let out = merge_gemini_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["AfterAgent"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/ember\" hook gemini"
+        );
+        assert_eq!(v["hooks"]["AfterTool"][0]["matcher"], "*");
+        assert_eq!(merge_gemini_settings(Some(&out), EXE).unwrap(), out);
+        let moved = merge_gemini_settings(
+            Some(&merge_gemini_settings(Some(existing), "/old/ember").unwrap()),
+            EXE,
+        )
+        .unwrap();
+        assert_eq!(moved, out);
+        assert!(merge_gemini_settings(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
+    fn opencode_plugin_bakes_in_the_path_and_protects_foreign_files() {
+        let out = opencode_plugin(None, r"C:\Users\luke\ember.exe").unwrap();
+        assert!(out.contains("const EMBER = \"C:/Users/luke/ember.exe\""));
+        assert!(!out.contains("__EMBER_EXE__"));
+        let moved = opencode_plugin(Some(&out), EXE).unwrap();
+        assert!(moved.contains("/usr/local/bin/ember") && !moved.contains("C:/Users"));
+        assert!(opencode_plugin(Some("export const Mine = 1"), EXE).is_err());
     }
 }
