@@ -66,6 +66,7 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `ember verify` | checks your local log was not edited |
+| `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits `~/.wakatime.cfg`; `off` puts the old settings back) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
