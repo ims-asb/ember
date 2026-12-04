@@ -5054,10 +5054,11 @@ mod tests {
                 project: "game".into(),
                 tool: tool.into(),
                 kind: EventKind::HumanEdit,
+                // Real edits differ in size (identical diffstats are flagged).
                 diff: Some(ember_core::event::DiffStat {
-                    added: 4,
-                    removed: 1,
-                    bytes: 120,
+                    added: 1 + (i as u32 * 7) % 9,
+                    removed: (i as u32 * 3) % 5,
+                    bytes: 80 + i as u64 * 13 + (i as u64 * 5) % 11,
                 }),
             };
             let next = Entry::next(ledger.last(), e);
@@ -5160,6 +5161,12 @@ mod tests {
             )
             .await;
             assert_eq!(code, StatusCode::CREATED, "{text}");
+            assert!(
+                !reply(&text)["review"]["flags"]
+                    .to_string()
+                    .contains("Held out"),
+                "an honest receipt is not held: {text}"
+            );
             assert!(
                 reply(&text)["review"]["flags"]
                     .to_string()
