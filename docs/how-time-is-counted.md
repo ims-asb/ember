@@ -27,7 +27,8 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
    is only a prompt (no edit, test or commit), the credit is capped at 60 s plus
    3 s per word of that prompt, up to the 5 minutes.
 4. Time the agent runs with no sign of you is **AI alone**. It is shown and never counted.
-5. A generic prompt ("continue", "fix it") can claim at most **1 minute**.
+5. A generic prompt (4 words or fewer, naming no file or code: "continue", "make it
+   better") can claim at most **1 minute**.
 6. A prompt sent while the agent is still running, straight after another prompt,
    can claim at most **15 seconds**.
 7. At most one commit per project per **5 minutes** earns credit. Empty commits and

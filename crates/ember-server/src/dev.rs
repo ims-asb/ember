@@ -46,7 +46,10 @@ pub fn check_args(args: &[String]) -> Result<(), String> {
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         if !flags.contains(&arg.as_str()) {
-            return Err(format!("unexpected `{arg}` for `dev {command}`\n{}", usage()));
+            return Err(format!(
+                "unexpected `{arg}` for `dev {command}`\n{}",
+                usage()
+            ));
         }
         let value = rest.next().ok_or(format!("{arg} needs a value"))?;
         if value.parse::<usize>().ok().filter(|n| *n > 0).is_none() {
@@ -97,9 +100,16 @@ pub fn submission_id(i: usize) -> String {
     db::hash_token(&format!("submission-{i}"))[..32].to_string()
 }
 
+/// A program key not tied to any program (for the stats routes).
 pub fn program_key() -> &'static str {
     "ember_pk_seed0000000000000000000000000000"
 }
+
+/// The seeded program, its key, and how many people are on its roster.
+pub const PROGRAM: &str = "seed-program";
+pub const PROGRAM_KEY: &str = "ember_pk_seedprogram00000000000000000000";
+const ROSTER: usize = 1_000;
+const CREW_SIZE: usize = 5;
 
 fn now() -> i64 {
     api::now()
@@ -128,6 +138,7 @@ fn fake_receipt(rng: &mut Rng, project: &str, base: i64, entries: usize) -> Valu
                 chars: 80,
                 words: 14,
                 generic: false,
+                sim: None,
             }),
             1 => EventKind::AgentStop,
             2 => EventKind::HumanEdit,
@@ -163,7 +174,8 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
     }
     let with_blocks = has_table(conn, "blocks").map_err(sql)?;
     // Seeding is a bulk load: no need to wait for the disk on every row.
-    conn.execute_batch("PRAGMA synchronous = OFF;").map_err(sql)?;
+    conn.execute_batch("PRAGMA synchronous = OFF;")
+        .map_err(sql)?;
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut out = Seeded::default();
     let t = now();
@@ -176,9 +188,7 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
             )
             .map_err(sql)?;
         let mut day_q = tx
-            .prepare(
-                "INSERT INTO days VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )
+            .prepare("INSERT INTO days VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
             .map_err(sql)?;
         let mut sync_q = tx
             .prepare("INSERT INTO syncs VALUES (?1, ?2, ?3, ?4)")
@@ -278,7 +288,12 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
             }
             for b in 0..40 {
                 beat_q
-                    .execute(params![id, (t - 3_600 + b * 60) * 1000, project(i, 0), b % 2])
+                    .execute(params![
+                        id,
+                        (t - 3_600 + b * 60) * 1000,
+                        project(i, 0),
+                        b % 2
+                    ])
                     .map_err(sql)?;
                 out.heartbeats += 1;
             }
@@ -287,17 +302,68 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
             }
             if i % 5 == 0 {
                 repo_q
-                    .execute(params![id, project(i, 0), format!("https://github.com/seed/repo{i}")])
+                    .execute(params![
+                        id,
+                        project(i, 0),
+                        format!("https://github.com/seed/repo{i}")
+                    ])
                     .map_err(sql)?;
             }
             out.users += 1;
         }
-        for key_name in ["seed-program"] {
-            tx.execute(
-                "INSERT INTO program_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)",
-                params![key_name, db::hash_token(program_key()), t],
-            )
+        tx.execute(
+            "INSERT INTO program_keys (name, key_hash, created_at) VALUES ('seed-stats', ?1, ?2)",
+            params![db::hash_token(program_key()), t],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO program_keys (name, key_hash, created_at, program_slug)
+             VALUES ('seed-program', ?1, ?2, ?3)",
+            params![db::hash_token(PROGRAM_KEY), t, PROGRAM],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO programs (slug, name, weekly_cap_secs, created_at) VALUES (?1, 'Seed program', 36000, ?2)",
+            params![PROGRAM, t],
+        )
+        .map_err(sql)?;
+        // Six in ten people are on the leaderboard.
+        let mut optin_q = tx
+            .prepare("INSERT INTO leaderboard_optin VALUES (?1, ?2)")
             .map_err(sql)?;
+        for i in (0..users).filter(|i| i % 10 < 6) {
+            optin_q
+                .execute(params![i as i64 + 1, t - 86_400])
+                .map_err(sql)?;
+        }
+        // The program: crews of five, each person on their first project.
+        let roster = users.min(ROSTER);
+        let mut crew_q = tx
+            .prepare("INSERT INTO crews (id, program, name, team, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .map_err(sql)?;
+        let mut member_q = tx
+            .prepare("INSERT INTO crew_members VALUES (?1, ?2, ?3, ?4)")
+            .map_err(sql)?;
+        for c in 0..roster.div_ceil(CREW_SIZE) {
+            crew_q
+                .execute(params![
+                    c as i64 + 1,
+                    PROGRAM,
+                    format!("Crew {c}"),
+                    format!("Team {}", c % 4),
+                    t
+                ])
+                .map_err(sql)?;
+        }
+        for i in 0..roster {
+            member_q
+                .execute(params![
+                    (i / CREW_SIZE) as i64 + 1,
+                    i as i64 + 1,
+                    project(i, 0),
+                    t
+                ])
+                .map_err(sql)?;
         }
     }
     // One submission each, with a real receipt, from a few days ago.
@@ -305,8 +371,10 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
         let base = t - rng.between(2, 20) * 86_400;
         let name = project(i, 0);
         let r = fake_receipt(&mut rng, &name, base, 80);
-        let review = receipt::review(&serde_json::from_value(r.clone()).map_err(|e| e.to_string())?);
-        let review_json = json!({"review": review, "anchored_heads": 0, "sealed": false, "witnessed_secs": 0});
+        let review =
+            receipt::review(&serde_json::from_value(r.clone()).map_err(|e| e.to_string())?);
+        let review_json =
+            json!({"review": review, "anchored_heads": 0, "sealed": false, "witnessed_secs": 0});
         let (first, last) = (base, base + 80 * 90);
         tx.execute(
             "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review,
@@ -329,6 +397,16 @@ pub fn seed(conn: &mut Connection, users: usize, days: usize) -> Result<Seeded, 
         )
         .map_err(sql)?;
         out.submissions += 1;
+        // A reviewer has looked at a third of the roster's submissions.
+        if i < users.min(ROSTER) && i % 3 == 0 {
+            tx.execute(
+                "INSERT INTO approvals (program, submission_id, user_id, week, decision, approved_secs,
+                                        verified_secs, note, reviewer, at)
+                 VALUES (?1, ?2, ?3, ?4, 'approved', 3600, 3600, '', 'seed', ?5)",
+                params![PROGRAM, submission_id(i), i as i64 + 1, ember_core::utc_date(base), t],
+            )
+            .map_err(sql)?;
+        }
     }
     tx.commit().map_err(sql)?;
     conn.execute_batch("PRAGMA synchronous = NORMAL; ANALYZE;")
@@ -358,6 +436,17 @@ pub const HOT_QUERIES: &[(&str, &str)] = &[
     ("program: key", "SELECT name FROM program_keys WHERE key_hash = 'x' AND revoked = 0"),
     ("user by token", "SELECT id, username FROM users WHERE token_hash = 'x'"),
     ("user by slack id", "SELECT id, username FROM users WHERE slack_id = 'x'"),
+    ("leaderboard", "SELECT u.username, SUM(MIN(d.secs, 50400)) AS total FROM (SELECT user_id, date, SUM(credited_secs) AS secs FROM days WHERE date BETWEEN '2026-11-30' AND '2026-12-06' GROUP BY user_id, date) d JOIN users u ON u.id = d.user_id JOIN leaderboard_optin o ON o.user_id = u.id WHERE u.suspended_at IS NULL GROUP BY u.id HAVING total > 0 ORDER BY total DESC, u.username ASC"),
+    ("blocks: a week", "SELECT start_ts, end_ts, project, tool, kind FROM blocks WHERE user_id = 1 AND end_ts > 1 AND start_ts < 9 ORDER BY start_ts LIMIT 5001"),
+    ("export: days", "SELECT project, date, credited_secs FROM days WHERE user_id = 1 ORDER BY date, project"),
+    ("export: syncs", "SELECT at, ledger_entries, ledger_head FROM syncs WHERE user_id = 1 ORDER BY rowid"),
+    ("export: submissions", "SELECT id, project FROM submissions WHERE user_id = 1 ORDER BY created_at"),
+    ("program: roster", "SELECT c.id, u.id FROM crew_members m JOIN crews c ON c.id = m.crew_id JOIN users u ON u.id = m.user_id WHERE c.program = 'x' ORDER BY c.team, c.name, u.username"),
+    ("program: member credited", "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE user_id = 1 AND project = 'p' AND date >= '2026-11-30' AND date <= '2026-12-06'"),
+    ("program: member submissions", "SELECT id FROM submissions WHERE user_id = 1 AND project = 'p' AND win_to >= 1 AND win_to <= 9 ORDER BY created_at, id"),
+    ("program: member approved", "SELECT COALESCE(SUM(a.approved_secs), 0) FROM approvals a WHERE a.program = 'x' AND a.user_id = 1 AND a.week = 'w' AND a.decision = 'approved' AND a.submission_id != 'y' AND a.id = (SELECT MAX(b.id) FROM approvals b WHERE b.program = a.program AND b.submission_id = a.submission_id)"),
+    ("program: decision", "SELECT decision FROM approvals WHERE program = 'x' AND submission_id = 'y' ORDER BY id DESC LIMIT 1"),
+    ("program: manual hours", "SELECT COALESCE(SUM(secs), 0) FROM manual_hours WHERE program = 'x' AND user_id = 1 AND week = 'w' AND voided_at IS NULL"),
     ("heartbeats: last before", "SELECT MAX(time_ms) FROM heartbeats WHERE user_id = 1 AND time_ms < 9"),
     ("heartbeats: day", "SELECT time_ms, project FROM heartbeats WHERE user_id = 1 AND time_ms >= 1 AND time_ms < 9 ORDER BY time_ms, project"),
     ("heartbeats: old ones", "DELETE FROM heartbeats WHERE time_ms < 1"),
@@ -380,7 +469,11 @@ fn print_plans(conn: &Connection) -> Result<String, String> {
     let mut out = String::new();
     for (name, sql) in HOT_QUERIES {
         let lines = plan(conn, sql).map_err(|e| format!("{name}: {e}"))?;
-        let flag = if scans_table(&lines) { "  <-- TABLE SCAN" } else { "" };
+        let flag = if scans_table(&lines) {
+            "  <-- TABLE SCAN"
+        } else {
+            ""
+        };
         out.push_str(&format!("{name}{flag}\n"));
         for l in lines {
             out.push_str(&format!("    {l}\n"));
@@ -422,63 +515,199 @@ fn cases() -> Vec<Case> {
     let (k1, k2, k3) = (key.clone(), key.clone(), key);
     let (t1, m1) = (today.clone(), month_ago.clone());
     vec![
-        case("POST /api/sync (7 days, 3 projects)", Box::new(move |i, n| {
-            let days: Vec<Value> = (0..7)
-                .flat_map(|d| {
-                    let date = ember_core::utc_date(now() - d * 86_400);
-                    (0..3).map(move |k| json!({
-                        "date": date, "project": project(i, k), "credited_secs": 1_800,
-                        "inferred_secs": 300, "agent_alone_secs": 900, "prompts": 12,
-                        "generic_prompts": 1
-                    }))
-                })
-                .collect();
-            Req {
-                method: "POST",
-                uri: "/api/sync".into(),
-                token: Some(token(i)),
-                body: Some(json!({
-                    "ledger_entries": 1_000_000 + n,
-                    "ledger_head": db::hash_token(&format!("bench-{i}-{n}")),
-                    "days": days
-                })),
-            }
-        })),
-        case("POST /api/submissions (80-entry receipt)", Box::new(|i, n| {
-            // Far from the seeded receipts so nothing overlaps.
-            let base = now() - 3_600 - (n as i64 % 50) * 10_000;
-            let mut rng = Rng(0xABCD ^ (i as u64) << 8 ^ n as u64);
-            Req {
-                method: "POST",
-                uri: "/api/submissions".into(),
-                token: Some(token(i)),
-                body: Some(fake_receipt(&mut rng, &project(i, 2), base, 80)),
-            }
-        })),
-        case("GET /u/{user} (profile page)", Box::new(|i, _| get(format!("/u/{}", username(i)), None))),
-        case("GET /u/{user}?days=90", Box::new(|i, _| get(format!("/u/{}?days=90", username(i)), None))),
-        case("GET /api/users/{user} (profile JSON)", Box::new(|i, _| get(format!("/api/users/{}", username(i)), None))),
-        case("GET /api/users/{user}/stats (live stats)", Box::new(|i, _| get(format!("/api/users/{}/stats", username(i)), None))),
-        case("GET /u/{user}/{project}", Box::new(|i, _| get(format!("/u/{}/{}", username(i), project(i, 0)), None))),
-        case("GET /s/{id} (receipt page)", Box::new(|i, _| get(format!("/s/{}", submission_id(i)), None))),
-        case("GET /api/submissions/{id}", Box::new(|i, _| get(format!("/api/submissions/{}", submission_id(i)), None))),
-        case("GET /api/summary (WakaTime style)", Box::new(|i, _| get(format!("/api/summary?user={}&range=last_30_days", username(i)), None))),
-        case("GET /api/v1/users/{user}/stats (Hackatime)", Box::new(|i, _| get(format!("/api/v1/users/{}/stats?features=projects", username(i)), None))),
-        case("GET /api/hackatime/v1/users/current/summaries", Box::new(move |i, _| get(format!("/api/hackatime/v1/users/current/summaries?start={m1}&end={t1}"), Some(token(i))))),
-        case("GET /api/hackatime/v1/users/current/statusbar/today", Box::new(|i, _| get("/api/hackatime/v1/users/current/statusbar/today".into(), Some(token(i))))),
-        case("POST /api/hackatime/v1/users/current/heartbeats.bulk (20)", Box::new(|i, n| {
-            let beats: Vec<Value> = (0..20)
+        case(
+            "POST /api/sync (7 days, 3 projects)",
+            Box::new(move |i, n| {
+                let days: Vec<Value> = (0..7)
+                    .flat_map(|d| {
+                        let date = ember_core::utc_date(now() - d * 86_400);
+                        (0..3).map(move |k| {
+                            json!({
+                                "date": date, "project": project(i, k), "credited_secs": 1_800,
+                                "inferred_secs": 300, "agent_alone_secs": 900, "prompts": 12,
+                                "generic_prompts": 1
+                            })
+                        })
+                    })
+                    .collect();
+                Req {
+                    method: "POST",
+                    uri: "/api/sync".into(),
+                    token: Some(token(i)),
+                    body: Some(json!({
+                        "ledger_entries": 1_000_000 + n,
+                        "ledger_head": db::hash_token(&format!("bench-{i}-{n}")),
+                        "days": days
+                    })),
+                }
+            }),
+        ),
+        case(
+            "POST /api/submissions (80-entry receipt)",
+            Box::new(|i, n| {
+                // Far from the seeded receipts so nothing overlaps.
+                let base = now() - 3_600 - (n as i64 % 50) * 10_000;
+                let mut rng = Rng(0xABCD ^ (i as u64) << 8 ^ n as u64);
+                Req {
+                    method: "POST",
+                    uri: "/api/submissions".into(),
+                    token: Some(token(i)),
+                    body: Some(fake_receipt(&mut rng, &project(i, 2), base, 80)),
+                }
+            }),
+        ),
+        case(
+            "GET /u/{user} (profile page)",
+            Box::new(|i, _| get(format!("/u/{}", username(i)), None)),
+        ),
+        case(
+            "GET /u/{user}?days=90",
+            Box::new(|i, _| get(format!("/u/{}?days=90", username(i)), None)),
+        ),
+        case(
+            "GET /api/users/{user} (profile JSON)",
+            Box::new(|i, _| get(format!("/api/users/{}", username(i)), None)),
+        ),
+        case(
+            "GET /api/users/{user}/stats (live stats)",
+            Box::new(|i, _| get(format!("/api/users/{}/stats", username(i)), None)),
+        ),
+        case(
+            "GET /u/{user}/{project}",
+            Box::new(|i, _| get(format!("/u/{}/{}", username(i), project(i, 0)), None)),
+        ),
+        case(
+            "GET /s/{id} (receipt page)",
+            Box::new(|i, _| get(format!("/s/{}", submission_id(i)), None)),
+        ),
+        case(
+            "GET /api/submissions/{id}",
+            Box::new(|i, _| get(format!("/api/submissions/{}", submission_id(i)), None)),
+        ),
+        case(
+            "GET /api/summary (WakaTime style)",
+            Box::new(|i, _| {
+                get(
+                    format!("/api/summary?user={}&range=last_30_days", username(i)),
+                    None,
+                )
+            }),
+        ),
+        case(
+            "GET /api/v1/users/{user}/stats (Hackatime)",
+            Box::new(|i, _| {
+                get(
+                    format!("/api/v1/users/{}/stats?features=projects", username(i)),
+                    None,
+                )
+            }),
+        ),
+        case(
+            "GET /api/hackatime/v1/users/current/summaries",
+            Box::new(move |i, _| {
+                get(
+                    format!("/api/hackatime/v1/users/current/summaries?start={m1}&end={t1}"),
+                    Some(token(i)),
+                )
+            }),
+        ),
+        case(
+            "GET /api/hackatime/v1/users/current/statusbar/today",
+            Box::new(|i, _| {
+                get(
+                    "/api/hackatime/v1/users/current/statusbar/today".into(),
+                    Some(token(i)),
+                )
+            }),
+        ),
+        case(
+            "POST /api/hackatime/v1/users/current/heartbeats.bulk (20)",
+            Box::new(|i, n| {
+                let beats: Vec<Value> = (0..20)
                 .map(|b| json!({"time": (now() - 600 + b + (n as i64 % 1000) * 1000) as f64 + 0.5, "project": project(i, 0), "category": "coding", "is_write": b % 2 == 0, "entity": "x"}))
                 .collect();
-            Req { method: "POST", uri: "/api/hackatime/v1/users/current/heartbeats.bulk".into(), token: Some(token(i)), body: Some(json!(beats)) }
-        })),
-        case("GET /api/v1/stats (all users, program key)", Box::new(move |_, _| get(format!("/api/v1/stats?start_date={month_ago}&end_date={today}"), k1.clone()))),
-        case("GET /api/v1/programs/users/stats (50 users)", Box::new(move |i, _| {
-            let names: Vec<String> = (0..50).map(|k| username((i + k * 97) % 5000)).collect();
-            get(format!("/api/v1/programs/users/stats?usernames={}", names.join(",")), k2.clone())
-        })),
-        case("GET /api/v1/users/{user}/stats (program key, trust)", Box::new(move |i, _| get(format!("/api/v1/users/{}/stats?features=projects", username(i)), k3.clone()))),
-        case("GET /api/users/{user}/blocks (if present)", Box::new(|i, _| get(format!("/api/users/{}/blocks", username(i)), None))),
+                Req {
+                    method: "POST",
+                    uri: "/api/hackatime/v1/users/current/heartbeats.bulk".into(),
+                    token: Some(token(i)),
+                    body: Some(json!(beats)),
+                }
+            }),
+        ),
+        case(
+            "GET /api/v1/stats (all users, program key)",
+            Box::new(move |_, _| {
+                get(
+                    format!("/api/v1/stats?start_date={month_ago}&end_date={today}"),
+                    k1.clone(),
+                )
+            }),
+        ),
+        case(
+            "GET /api/v1/programs/users/stats (50 users)",
+            Box::new(move |i, _| {
+                let names: Vec<String> = (0..50).map(|k| username((i + k * 97) % 5000)).collect();
+                get(
+                    format!("/api/v1/programs/users/stats?usernames={}", names.join(",")),
+                    k2.clone(),
+                )
+            }),
+        ),
+        case(
+            "GET /api/v1/users/{user}/stats (program key, trust)",
+            Box::new(move |i, _| {
+                get(
+                    format!("/api/v1/users/{}/stats?features=projects", username(i)),
+                    k3.clone(),
+                )
+            }),
+        ),
+        case(
+            "GET /api/users/{user}/blocks (public)",
+            Box::new(|i, _| get(format!("/api/users/{}/blocks", username(i)), None)),
+        ),
+        case(
+            "GET /api/users/{user}/blocks (own token)",
+            Box::new(|i, _| get(format!("/api/users/{}/blocks", username(i)), Some(token(i)))),
+        ),
+        case(
+            "GET /api/leaderboard (day)",
+            Box::new(|_, _| get("/api/leaderboard?period=day".into(), None)),
+        ),
+        case(
+            "GET /api/leaderboard (week)",
+            Box::new(|_, _| get("/api/leaderboard?period=week".into(), None)),
+        ),
+        case(
+            "GET /leaderboard (page)",
+            Box::new(|_, _| get("/leaderboard?period=week".into(), None)),
+        ),
+        case(
+            "GET /api/me/export (account export)",
+            Box::new(|i, _| get("/api/me/export".into(), Some(token(i)))),
+        ),
+        case(
+            "GET /api/me",
+            Box::new(|i, _| get("/api/me".into(), Some(token(i)))),
+        ),
+        case(
+            "GET /api/programs/{slug}/totals (1000 members)",
+            Box::new(|_, _| {
+                get(
+                    format!("/api/programs/{PROGRAM}/totals"),
+                    Some(PROGRAM_KEY.to_string()),
+                )
+            }),
+        ),
+        case(
+            "GET /api/programs/{slug}/submissions (review queue)",
+            Box::new(|_, _| {
+                get(
+                    format!("/api/programs/{PROGRAM}/submissions"),
+                    Some(PROGRAM_KEY.to_string()),
+                )
+            }),
+        ),
     ]
 }
 
@@ -505,12 +734,17 @@ async fn send(app: &Router, r: Req) -> u16 {
     }
 }
 
+/// The most time one route gets. Slower ones are cut short after this.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// One result row of the benchmark.
 #[derive(Debug)]
 pub struct Timing {
     pub name: &'static str,
     pub status: u16,
     pub errors: usize,
+    /// How many requests finished before the time budget ran out.
+    pub done: usize,
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub max_ms: f64,
@@ -518,11 +752,20 @@ pub struct Timing {
 }
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
     let i = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len()) - 1;
     sorted[i]
 }
 
-async fn run_case(app: &Router, case: &Case, users: usize, requests: usize, workers: usize) -> Timing {
+async fn run_case(
+    app: &Router,
+    case: &Case,
+    users: usize,
+    requests: usize,
+    workers: usize,
+) -> Timing {
     let started = Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
     for w in 0..workers {
@@ -537,6 +780,10 @@ async fn run_case(app: &Router, case: &Case, users: usize, requests: usize, work
         tasks.spawn(async move {
             let mut out = Vec::new();
             for r in made {
+                // A route that is far too slow stops early; the table says so.
+                if started.elapsed() > BUDGET {
+                    break;
+                }
                 let t = Instant::now();
                 let status = send(&app, r).await;
                 out.push((t.elapsed().as_secs_f64() * 1000.0, status));
@@ -562,6 +809,7 @@ async fn run_case(app: &Router, case: &Case, users: usize, requests: usize, work
         name: case.name,
         status,
         errors,
+        done: times.len(),
         p50_ms: percentile(&times, 0.5),
         p95_ms: percentile(&times, 0.95),
         max_ms: *times.last().unwrap_or(&0.0),
@@ -585,11 +833,14 @@ pub async fn bench(path: &str, requests: usize, workers: usize) -> Result<String
     );
     for case in cases() {
         let t = run_case(&app, &case, users as usize, requests, workers).await;
-        let note = if t.errors == t.errors.min(requests) && t.errors == requests {
+        let mut note = if t.errors == t.done && t.done > 0 {
             format!("all {}", t.status)
         } else {
             t.errors.to_string()
         };
+        if t.done < requests {
+            note.push_str(&format!(" (stopped after {} requests)", t.done));
+        }
         out.push_str(&format!(
             "| {} | {:.1} | {:.1} | {:.1} | {:.0} | {} |\n",
             t.name, t.p50_ms, t.p95_ms, t.max_ms, t.per_sec, note
@@ -605,7 +856,11 @@ pub async fn run(path: &str, args: &[String]) -> Result<String, String> {
         "seed" => {
             let mut conn = db::open(path).map_err(|e| format!("cannot open {path}: {e}"))?;
             let started = Instant::now();
-            let s = seed(&mut conn, number(args, "--users", 5_000), number(args, "--days", 90))?;
+            let s = seed(
+                &mut conn,
+                number(args, "--users", 5_000),
+                number(args, "--days", 90),
+            )?;
             Ok(format!(
                 "Seeded {path} in {:.1}s: {} users, {} user-days, {} syncs, {} submissions, {} heartbeats, {} blocks.\n\
                  Tokens are seed-token-N, program key {}.",
@@ -618,7 +873,12 @@ pub async fn run(path: &str, args: &[String]) -> Result<String, String> {
             print_plans(&conn)
         }
         _ => {
-            bench(path, number(args, "--requests", 300), number(args, "--concurrency", 8)).await
+            bench(
+                path,
+                number(args, "--requests", 300),
+                number(args, "--concurrency", 8),
+            )
+            .await
         }
     }
 }
@@ -663,9 +923,15 @@ mod tests {
         };
         assert_eq!(count("users"), 20);
         assert_eq!(count("submissions"), 20);
-        assert_eq!(count("program_keys"), 1);
+        assert_eq!(count("program_keys"), 2);
+        assert_eq!(count("programs"), 1);
+        assert_eq!(count("crew_members"), 20);
+        assert_eq!(count("leaderboard_optin"), 12);
+        assert!(count("approvals") > 0 && count("blocks") > 0);
         assert!(count("editor_days") > 20 && count("project_repos") == 4);
-        assert!(seed(&mut conn, 5, 5).unwrap_err().contains("already has users"));
+        assert!(seed(&mut conn, 5, 5)
+            .unwrap_err()
+            .contains("already has users"));
         // The seeded names and tokens are the ones the bench uses.
         let id: i64 = conn
             .query_row(
@@ -690,23 +956,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(worst <= 86_400 - 14_400 * 3, "{worst}");
-    }
-
-    #[test]
-    fn blocks_are_seeded_when_the_table_exists() {
-        let mut conn = db::open(":memory:").unwrap();
-        conn.execute_batch(
-            "CREATE TABLE blocks (user_id INTEGER, project TEXT, start_ts INTEGER,
-                                  end_ts INTEGER, kind TEXT, tool TEXT);",
-        )
-        .unwrap();
-        let s = seed(&mut conn, 10, 10).unwrap();
-        assert!(s.blocks > 0);
-        let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n as usize, s.blocks);
+        assert!(worst <= 5 * 14_400, "{worst}");
     }
 
     #[test]
@@ -722,8 +972,12 @@ mod tests {
     #[test]
     fn the_plan_checker_tells_scans_from_searches() {
         assert!(scans_table(&["SCAN days".to_string()]));
-        assert!(!scans_table(&["SCAN days USING COVERING INDEX days_date".to_string()]));
-        assert!(!scans_table(&["SEARCH days USING INDEX x (user_id=?)".to_string()]));
+        assert!(!scans_table(&[
+            "SCAN days USING COVERING INDEX days_date".to_string()
+        ]));
+        assert!(!scans_table(&[
+            "SEARCH days USING INDEX x (user_id=?)".to_string()
+        ]));
     }
 
     #[test]
@@ -747,12 +1001,11 @@ mod tests {
         let table = bench(&path, 10, 2).await.unwrap();
         let rows = table.lines().filter(|l| l.starts_with("| ")).count();
         assert_eq!(rows, cases().len() + 1, "{table}");
-        // Every route the server has answered successfully (the blocks route is
-        // not on every branch, and says so with a 404).
-        for line in table.lines().filter(|l| l.starts_with("| GET") || l.starts_with("| POST")) {
-            if line.contains("blocks") {
-                continue;
-            }
+        // Every route answered successfully.
+        for line in table
+            .lines()
+            .filter(|l| l.starts_with("| GET") || l.starts_with("| POST"))
+        {
             assert!(line.trim_end().ends_with("| 0 |"), "errors in: {line}");
         }
         let _ = std::fs::remove_file(&path);

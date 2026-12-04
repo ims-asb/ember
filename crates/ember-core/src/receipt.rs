@@ -13,9 +13,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::credit::{credit, credit_with_tools, ProjectTotals, Rules};
+use crate::credit::{credit, credit_detail, credit_with_tools, ProjectTotals, Rules};
 use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
+use crate::intervals;
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +28,13 @@ pub struct Commit {
 }
 
 /// The receipt format. Version 2 left the event digest out of redacted entries.
-pub const VERSION: u32 = 2;
+/// Version 3 adds the time and a "person was acting" flag to redacted entries
+/// (so time in other projects is never counted twice). Receipts are made as
+/// version 3; the server still accepts version 2.
+pub const VERSION: u32 = 3;
+
+/// The oldest receipt version the server still accepts.
+pub const MIN_VERSION: u32 = 2;
 
 /// A note signed by the server when it accepted a sync: it saw a log with
 /// `entries` entries ending in `head` at `time` (server clock). Only the server
@@ -156,17 +163,52 @@ fn backwards_entries(r: &Receipt) -> usize {
     count
 }
 
+/// The project's events plus a stand-in event for every time the receipt says
+/// a person acted in another project. The stand-ins earn nothing for this
+/// project; they only stop time being counted twice (rule 9), the same as
+/// when the whole log is at hand.
+fn credit_input(r: &Receipt) -> (Vec<Event>, String) {
+    let mut events = project_events(r);
+    // A project name no real one can have, so the stand-ins stay apart.
+    let other = format!("{}\0other", r.project);
+    for ts in r.entries.iter().filter_map(SegmentEntry::human_time) {
+        if ts >= r.from && ts <= r.to {
+            events.push(Event {
+                ts,
+                project: other.clone(),
+                tool: "other-project".into(),
+                kind: EventKind::HumanEdit,
+                diff: None,
+            });
+        }
+    }
+    (events, other)
+}
+
 /// Re-run the credit rules on what the receipt shows.
 pub fn recompute(r: &Receipt) -> ProjectTotals {
-    credit(&project_events(r), Rules::default())
+    let (events, _) = credit_input(r);
+    credit(&events, Rules::default())
         .remove(&r.project)
         .unwrap_or_default()
+}
+
+/// The stretches of wall-clock time this receipt's credit covers, merged and
+/// sorted, as half-open `(start, end)` unix seconds. Their total is exactly
+/// the recomputed credit. The server keeps these so the same real time isn't
+/// counted again under another receipt or project name.
+pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
+    let (events, _) = credit_input(r);
+    let mut detail = credit_detail(&events, Rules::default());
+    intervals::merge(detail.intervals.remove(&r.project).unwrap_or_default())
 }
 
 /// Credited seconds per tool, most time first (ties by name). Tools that
 /// earned nothing are left out. The numbers add up to `recompute(r).credited`.
 pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
-    let (_, by_tool) = credit_with_tools(&project_events(r), Rules::default());
+    let (events, _) = credit_input(r);
+    let (_, mut by_tool) = credit_with_tools(&events, Rules::default());
+    by_tool.remove("other-project");
     let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows
@@ -186,7 +228,8 @@ pub struct Review {
     /// Things a human reviewer should look at. Empty means nothing stood out.
     pub flags: Vec<String>,
     /// Softer things to look at. They don't stop the hours counting as
-    /// verified; a reviewer decides.
+    /// verified; a reviewer decides. (Scripted-looking rhythm and very long
+    /// days used to be notes; they are flags now, so they hold the time.)
     #[serde(default)]
     pub notes: Vec<String>,
 }
@@ -229,8 +272,14 @@ pub fn review(r: &Receipt) -> Review {
     }
     if t.prompts >= 6 && t.generic_prompts * 3 > t.prompts {
         flags.push(format!(
-            "{} of {} prompts were generic (\"continue\", \"fix it\").",
+            "{} of {} prompts were generic (4 words or fewer, naming no file or code, like \"continue\" or \"make it better\").",
             t.generic_prompts, t.prompts
+        ));
+    }
+    let (similar, with_sim) = near_duplicate_prompts(&events);
+    if with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3 {
+        flags.push(format!(
+            "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
     }
     if t.credited >= 3_600 && r.commits.is_empty() {
@@ -247,6 +296,7 @@ pub fn review(r: &Receipt) -> Review {
     if humans >= 20 && edits == 0 && t.prompts > 0 {
         flags.push("No hand edits at all: every change came through the AI.".into());
     }
+    flags.extend(hold_flags(r));
     Review {
         chain_ok,
         recomputed_secs: t.credited,
@@ -262,35 +312,127 @@ pub fn review(r: &Receipt) -> Review {
     }
 }
 
-/// A day claiming more than this much credit gets a note.
+/// Two prompts whose SimHashes differ in at most this many bits are
+/// near-duplicates.
+const NEAR_BITS: u32 = 3;
+
+/// How many prompts (with a SimHash) a receipt needs before repeats are flagged.
+const MIN_PROMPTS_FOR_REPEATS: usize = 6;
+
+/// Most prompts looked at for repeats, so a huge receipt can't make this slow.
+const MAX_PROMPTS_FOR_REPEATS: usize = 20_000;
+
+/// How many prompts have a near-duplicate among the others, and how many
+/// prompts have a SimHash at all (up to a limit).
+///
+/// Two hashes within 3 bits of each other agree on at least one of four
+/// 16-bit quarters, so only hashes that share a quarter are compared.
+fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
+    use std::collections::HashMap;
+    let sims: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Prompt(p) => p.sim,
+            _ => None,
+        })
+        .take(MAX_PROMPTS_FOR_REPEATS)
+        .collect();
+    let mut similar = vec![false; sims.len()];
+    for quarter in 0..4 {
+        let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, sim) in sims.iter().enumerate() {
+            buckets
+                .entry(sim >> (16 * quarter) & 0xffff)
+                .or_default()
+                .push(i);
+        }
+        for group in buckets.values().filter(|g| g.len() > 1) {
+            for (n, &i) in group.iter().enumerate() {
+                for &j in &group[n + 1..] {
+                    if similar[i] && similar[j] {
+                        continue;
+                    }
+                    if crate::event::hamming(sims[i], sims[j]) <= NEAR_BITS {
+                        similar[i] = true;
+                        similar[j] = true;
+                    }
+                }
+            }
+        }
+    }
+    (similar.iter().filter(|s| **s).count(), sims.len())
+}
+
+/// A day claiming more than this much credit is held for a reviewer.
 const LONG_DAY_SECS: i64 = 16 * 3_600;
 
 /// How many gaps in a row it takes to call activity regular.
 const REGULAR_GAPS: usize = 20;
 
-/// Notes for a reviewer that are not problems on their own.
-fn notes(r: &Receipt) -> Vec<String> {
-    let mut notes = Vec::new();
+/// Credited time with no break of at least `BREAK_SECS` longer than this is
+/// held for a reviewer: people stop for food and rest, scripts don't.
+const UNBROKEN_SECS: i64 = 6 * 3_600;
+const BREAK_SECS: i64 = 20 * 60;
+
+/// Signs of scripted or implausible activity. Each one is a flag: the server
+/// holds the receipt's time out of verified time until a reviewer clears it.
+/// They are not accusations; an honest marathon can trip one, and a person
+/// looks before anything is paid.
+fn hold_flags(r: &Receipt) -> Vec<String> {
+    let mut flags = Vec::new();
     let events = project_events(r);
-    if let Some((count, secs)) = regular_rhythm(&events) {
-        notes.push(format!(
-            "Activity is unusually regular ({count} events about {secs} s apart): this looks scripted. Reviewers should check."
-        ));
+    match regular_rhythm(&events) {
+        Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
+            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time until a reviewer clears it."
+        )),
+        Some(Rhythm { events, secs, cycle }) => flags.push(format!(
+            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time until a reviewer clears it."
+        )),
+        None => {}
     }
     let mut per_day: BTreeMap<String, i64> = BTreeMap::new();
     for ((date, _), t) in credit_by_day(&events, Rules::default()) {
         *per_day.entry(date).or_default() += t.credited;
     }
-    if let Some(note) = few_lines_note(&events, recompute(r).credited) {
-        notes.push(note);
-    }
     for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
-        notes.push(format!(
-            "{date} claims {} hours of credit in one day (over 16): reviewers should check.",
+        flags.push(format!(
+            "{date} claims {} hours of credit in one day (over 16). Held out of verified time until a reviewer clears it.",
             secs / 3_600
         ));
     }
-    notes
+    if let Some(secs) = longest_unbroken(&credited_intervals(r)) {
+        if secs > UNBROKEN_SECS {
+            flags.push(format!(
+                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time until a reviewer clears it.",
+                secs / 3_600
+            ));
+        }
+    }
+    flags
+}
+
+/// The longest stretch of credited time (start of its first interval to end of
+/// its last) where no gap between intervals reaches `BREAK_SECS`.
+fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
+    let mut iter = intervals.iter();
+    let &(mut start, mut end) = iter.next()?;
+    let mut best = end - start;
+    for &(s, e) in iter {
+        if s - end >= BREAK_SECS {
+            start = s;
+        }
+        end = end.max(e);
+        best = best.max(end - start);
+    }
+    Some(best)
+}
+
+/// Notes for a reviewer that are not problems on their own.
+fn notes(r: &Receipt) -> Vec<String> {
+    let events = project_events(r);
+    few_lines_note(&events, recompute(r).credited)
+        .into_iter()
+        .collect()
 }
 
 /// Over this many seconds of credit per changed line is implausible...
@@ -332,28 +474,66 @@ fn few_lines_note(events: &[Event], credited: i64) -> Option<String> {
     ))
 }
 
-/// If the gaps between human events are suspiciously even, returns the number
-/// of events and the usual gap in seconds. "Even" means at least 20 gaps in a
-/// row where either the standard deviation is under 3 s, or over 80% of them
-/// are within 2 s of one value. Gaps under 10 s are ignored: bursts of fast
-/// edits are normal for a person.
-fn regular_rhythm(events: &[Event]) -> Option<(usize, i64)> {
+/// What `regular_rhythm` found: how many events, the usual time in seconds
+/// that one cycle takes, and how many gaps make up a cycle (1 = every gap the
+/// same).
+#[derive(Debug, PartialEq, Eq)]
+struct Rhythm {
+    events: usize,
+    secs: i64,
+    cycle: usize,
+}
+
+/// Longest repeating pattern looked for: a loop of up to this many events
+/// (say two prompts and an edit) that comes round at the same pace.
+const MAX_CYCLE: usize = 4;
+
+/// If the gaps between human events are suspiciously even, says so. "Even"
+/// means at least 20 gaps in a row where either the standard deviation is
+/// under 3 s, or over 80% of them are within 2 s of one value. Gaps under 10 s
+/// don't count as a rhythm: bursts of fast edits are normal for a person.
+///
+/// A script can vary single gaps (100 s, 100 s, 130 s, ...) and still loop. So
+/// the same test runs on the time across 2, 3 and 4 gaps: a loop shows up as
+/// one value there, while a person's spans of a few events still scatter.
+/// Cycles must take at least a minute, so typing bursts don't count.
+fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
     let mut times: Vec<i64> = events
         .iter()
         .filter(|e| e.kind.is_human())
         .map(|e| e.ts)
         .collect();
     times.sort_unstable();
-    let gaps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    if gaps.len() < REGULAR_GAPS {
+    for cycle in 1..=MAX_CYCLE {
+        let spans: Vec<i64> = times.windows(cycle + 1).map(|w| w[cycle] - w[0]).collect();
+        let min_secs = if cycle == 1 { 10 } else { 60 };
+        if let Some(secs) = even(&spans, cycle == 1).filter(|s| *s >= min_secs) {
+            return Some(Rhythm {
+                events: times.len(),
+                secs,
+                cycle,
+            });
+        }
+    }
+    None
+}
+
+/// The usual value of `spans` if they are suspiciously even (see
+/// `regular_rhythm`). `by_spread` also accepts a standard deviation under 3 s.
+fn even(spans: &[i64], by_spread: bool) -> Option<i64> {
+    if spans.len() < REGULAR_GAPS {
         return None;
     }
-    let n = gaps.len() as f64;
-    let mean = gaps.iter().sum::<i64>() as f64 / n;
-    let var = gaps.iter().map(|g| (*g as f64 - mean).powi(2)).sum::<f64>() / n;
-    let mut sorted = gaps.clone();
+    let n = spans.len() as f64;
+    let mean = spans.iter().sum::<i64>() as f64 / n;
+    let var = spans
+        .iter()
+        .map(|g| (*g as f64 - mean).powi(2))
+        .sum::<f64>()
+        / n;
+    let mut sorted = spans.to_vec();
     sorted.sort_unstable();
-    // The most gaps inside any window of 4 s (within 2 s either side of one value).
+    // The most spans inside any window of 4 s (within 2 s either side of one value).
     let (mut best, mut best_at, mut lo) = (0, 0, 0);
     for hi in 0..sorted.len() {
         while sorted[hi] - sorted[lo] > 4 {
@@ -364,14 +544,13 @@ fn regular_rhythm(events: &[Event]) -> Option<(usize, i64)> {
             best_at = sorted[(lo + hi) / 2];
         }
     }
-    let by_spread = var.sqrt() < 3.0;
-    let by_mode = best * 10 > gaps.len() * 8;
-    let usual = if by_spread {
-        mean.round() as i64
+    if by_spread && var.sqrt() < 3.0 {
+        Some(mean.round() as i64)
+    } else if best * 10 > spans.len() * 8 {
+        Some(best_at)
     } else {
-        best_at
-    };
-    ((by_spread || by_mode) && usual >= 10).then_some((times.len(), usual))
+        None
+    }
 }
 
 #[cfg(test)]
@@ -406,6 +585,7 @@ mod tests {
                 chars: 30,
                 words: 6,
                 generic,
+                sim: None,
             }),
         )
     }
@@ -460,6 +640,190 @@ mod tests {
             tools.iter().map(|t| t.1).sum::<i64>(),
             recompute(&r).credited
         );
+    }
+
+    /// One ledger that alternates between two projects every minute for an hour.
+    fn alternating() -> Vec<Entry> {
+        let mut events = Vec::new();
+        for i in 0..60 {
+            let project = if i % 2 == 0 { "a" } else { "b" };
+            let mut e = ev(i * 60, project, EventKind::HumanEdit);
+            // A real change, so the "no diffstat" cap doesn't apply.
+            e.diff = Some(crate::event::DiffStat {
+                added: 2,
+                removed: 1,
+                bytes: 40,
+            });
+            events.push(e);
+        }
+        ledger(events)
+    }
+
+    fn strip_hints(r: &mut Receipt) {
+        for e in &mut r.entries {
+            if let SegmentEntry::Full(full) = e {
+                if full.event.project != r.project {
+                    *e = SegmentEntry::redact_bare(full);
+                }
+            }
+        }
+        for e in &mut r.entries {
+            if let SegmentEntry::Redacted { ts, human, .. } = e {
+                *ts = None;
+                *human = None;
+            }
+        }
+    }
+
+    #[test]
+    fn alternating_projects_cannot_each_claim_the_whole_hour() {
+        // RT-07: one hour of wall time, every other minute in each project.
+        let log = alternating();
+        let a = build(&log, "a", 0, 3_600, vec![]);
+        let b = build(&log, "b", 0, 3_600, vec![]);
+        assert_eq!(a.version, VERSION);
+        let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
+        assert!(
+            secs_a + secs_b <= 3_600,
+            "an hour of clock, not two: {secs_a} + {secs_b}"
+        );
+        assert!(
+            secs_a > 1_500 && secs_b > 1_400,
+            "each still earns its own time"
+        );
+        assert_eq!(a.claimed_secs, secs_a, "the honest claim matches");
+        // Their credited stretches never overlap.
+        let (ia, ib) = (credited_intervals(&a), credited_intervals(&b));
+        assert_eq!(intervals::overlap(&ia, &ib), 0);
+        assert_eq!(intervals::total(&ia), secs_a);
+    }
+
+    #[test]
+    fn without_the_hints_the_same_log_double_counts_which_is_why_the_server_dedups() {
+        let log = alternating();
+        let mut a = build(&log, "a", 0, 3_600, vec![]);
+        let mut b = build(&log, "b", 0, 3_600, vec![]);
+        strip_hints(&mut a);
+        strip_hints(&mut b);
+        // A version 2 receipt looks like this: it still verifies...
+        assert!(review(&a).chain_ok);
+        let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
+        assert!(secs_a + secs_b > 3_600 + 1_000, "{secs_a} + {secs_b}");
+        // ...but the real time they cover overlaps, and that is what the
+        // server counts once.
+        let (ia, ib) = (credited_intervals(&a), credited_intervals(&b));
+        let overlap = intervals::overlap(&ia, &ib);
+        assert!(overlap > 3_000, "{overlap}");
+        let union = intervals::total(&intervals::merge([ia, ib].concat()));
+        assert!(union <= 3_600, "{union}");
+    }
+
+    #[test]
+    fn redacted_entries_carry_only_a_time_and_a_flag() {
+        let log = alternating();
+        let r = build(&log, "a", 0, 3_600, vec![]);
+        let json = serde_json::to_value(&r).unwrap();
+        let hidden = json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e.get("event").is_none())
+            .unwrap();
+        let mut keys: Vec<&str> = hidden
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["hash", "human", "prev", "seq", "ts"]);
+        assert_eq!(hidden["human"], true);
+        // A version 2 entry (links only) still reads.
+        let old: SegmentEntry =
+            serde_json::from_str(r#"{"seq":1,"prev":"aa","hash":"bb"}"#).unwrap();
+        assert_eq!(old.human_time(), None);
+        assert_eq!(old.seq(), 1);
+    }
+
+    fn salted(ts: i64, text: &str) -> Event {
+        ev(
+            ts,
+            "game",
+            EventKind::Prompt(PromptStats::from_text_salted(text, b"salt")),
+        )
+    }
+
+    #[test]
+    fn the_same_prompt_over_and_over_is_flagged() {
+        // RT-04: events hold counts only, so repeats were invisible.
+        let mut events = Vec::new();
+        for i in 0..12 {
+            events.push(salted(
+                i * 100,
+                "Refactor the whole renderer so that every draw call goes through the new batching queue",
+            ));
+            events.push(ev(i * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let r = build(&ledger(events), "game", 0, 2_000, vec![]);
+        let rev = review(&r);
+        assert!(
+            rev.flags.iter().any(|f| f.contains("near-duplicates")),
+            "{:?}",
+            rev.flags
+        );
+    }
+
+    #[test]
+    fn different_prompts_and_prompts_without_a_hash_are_not_flagged() {
+        let texts = [
+            "add a jump animation to the player sprite using the existing sprite sheet",
+            "the database migration fails on the second run because the column already exists",
+            "write a short readme section that explains how to run the tests locally",
+            "profile the level loader, it spends most of its time parsing the tile json",
+            "replace the hand written vector math with the glam crate throughout the physics code",
+            "why does the camera jitter when the player stands on a moving platform",
+            "turn the score counter into a component and show it in the top right corner",
+        ];
+        let mut events = Vec::new();
+        for (i, t) in texts.iter().enumerate() {
+            events.push(salted(i as i64 * 100, t));
+            events.push(ev(i as i64 * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let rev = review(&build(&ledger(events), "game", 0, 2_000, vec![]));
+        assert!(
+            !rev.flags.iter().any(|f| f.contains("near-duplicates")),
+            "{:?}",
+            rev.flags
+        );
+
+        // Old events have no SimHash: nothing to compare, nothing flagged.
+        let mut events = Vec::new();
+        for i in 0..12 {
+            events.push(prompt(i * 100, "game", false));
+            events.push(ev(i * 100 + 50, "game", EventKind::AgentStop));
+        }
+        let rev = review(&build(&ledger(events), "game", 0, 2_000, vec![]));
+        assert!(!rev.flags.iter().any(|f| f.contains("near-duplicates")));
+    }
+
+    #[test]
+    fn near_duplicates_are_found_without_comparing_everything() {
+        let base = "add a jump animation to the player sprite using the existing sprite sheet, \
+                    keep the frame rate at twelve, make the landing feel heavy, and update the \
+                    tests for the player controller so they cover the new animation states";
+        let mut events: Vec<Event> = (0..4)
+            .map(|i| {
+                salted(
+                    i,
+                    &base.replace("twelve", if i % 2 == 0 { "ten" } else { "twelve" }),
+                )
+            })
+            .collect();
+        events.push(salted(
+            9,
+            "something else entirely about the audio mixer and its buffers",
+        ));
+        assert_eq!(near_duplicate_prompts(&events), (4, 5));
     }
 
     #[test]
@@ -607,14 +971,21 @@ mod tests {
         review(&r).notes
     }
 
+    /// The flags that hold time for a reviewer (see `hold_flags`).
+    fn holds_for(events: Vec<Event>) -> Vec<String> {
+        let last = events.last().map_or(0, |e| e.ts);
+        let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
+        hold_flags(&r)
+    }
+
     #[test]
     fn an_edit_every_119_seconds_looks_scripted() {
         let events = (0..60)
             .map(|i| ev(DAY + 100 + i * 119, "game", EventKind::HumanEdit))
             .collect();
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
-            notes.iter().any(|n| n.starts_with("Activity is unusually regular (60 events about 119 s apart): this looks scripted. Reviewers should check.")),
+            notes.iter().any(|n| n.starts_with("Activity is unusually regular (60 events about 119 s apart): this looks scripted. Held out of verified time")),
             "{notes:?}"
         );
     }
@@ -626,7 +997,7 @@ mod tests {
             events.push(prompt(DAY + i * 290, "game", false));
             events.push(ev(DAY + i * 290 + 10, "game", EventKind::AgentStop));
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes
                 .iter()
@@ -644,7 +1015,7 @@ mod tests {
             events.push(ev(ts, "game", EventKind::HumanEdit));
             ts += if i % 10 == 9 { 900 } else { 99 + (i % 3) };
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes.iter().any(|n| n.contains("about 100 s apart")),
             "{notes:?}"
@@ -668,11 +1039,14 @@ mod tests {
             events.push(ev(ts, "game", kind));
             ts += g;
         }
-        let notes = notes_for(events);
+        let notes = notes_for(events.clone());
         assert!(notes.is_empty(), "{notes:?}");
+        let holds = holds_for(events);
+        assert!(holds.is_empty(), "{holds:?}");
         // The honest sample session from the other tests is fine too.
         let r = build(&session(), "game", 0, 600, commit());
         assert!(review(&r).notes.is_empty());
+        assert!(hold_flags(&r).is_empty());
     }
 
     #[test]
@@ -689,7 +1063,7 @@ mod tests {
             ts += 60 + (i * 37) % 60;
             i += 1;
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes.iter().any(
                 |n| n.contains("claims 16 hours of credit in one day (over 16)")
@@ -701,6 +1075,76 @@ mod tests {
             !notes.iter().any(|n| n.contains("unusually regular")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn a_loop_of_two_prompts_and_an_edit_looks_scripted() {
+        // Gaps of 100, 100, 130 s: no single gap dominates, but the loop
+        // comes round every 330 s.
+        let mut events = Vec::new();
+        for i in 0..30 {
+            let t = DAY + i * 330;
+            events.push(prompt(t, "game", false));
+            events.push(ev(t + 1, "game", EventKind::AgentStop));
+            events.push(ev(t + 100, "game", EventKind::HumanEdit));
+            events.push(prompt(t + 200, "game", false));
+            events.push(ev(t + 201, "game", EventKind::AgentStop));
+        }
+        let holds = holds_for(events);
+        assert!(
+            holds
+                .iter()
+                .any(|n| n.contains("same pattern of 3 events every 330 s")),
+            "{holds:?}"
+        );
+    }
+
+    #[test]
+    fn six_hours_without_a_real_break_is_held() {
+        // Irregular edits (60-119 s apart) for 7 hours, never a 20 min break.
+        let mut events = Vec::new();
+        let mut ts = DAY;
+        let mut i: i64 = 0;
+        while ts < DAY + 7 * 3_600 {
+            let mut edit = ev(ts, "game", EventKind::HumanEdit);
+            edit.diff = stat(3);
+            events.push(edit);
+            ts += 60 + (i * 37) % 60;
+            i += 1;
+        }
+        let holds = holds_for(events);
+        assert!(
+            holds.iter().any(|n| n.contains("no break of 20 minutes")),
+            "{holds:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_day_with_breaks_is_not_held() {
+        // Three 3 h blocks of irregular edits with an hour off between them.
+        let mut events = Vec::new();
+        let mut i: i64 = 0;
+        for block in 0..3 {
+            let start = DAY + block * 4 * 3_600;
+            let mut ts = start;
+            while ts < start + 3 * 3_600 {
+                let mut edit = ev(ts, "game", EventKind::HumanEdit);
+                edit.diff = stat(3);
+                events.push(edit);
+                ts += 60 + (i * 37) % 60;
+                i += 1;
+            }
+        }
+        let holds = holds_for(events);
+        assert!(holds.is_empty(), "{holds:?}");
+    }
+
+    #[test]
+    fn longest_unbroken_joins_short_pauses_only() {
+        assert_eq!(longest_unbroken(&[]), None);
+        // 10 min pause joins; 20 min pause splits.
+        let iv = [(0, 3_600), (4_200, 7_200), (8_400, 9_000)];
+        assert_eq!(longest_unbroken(&iv), Some(7_200));
     }
 
     // ---- changed lines ----------------------------------------------------------

@@ -23,7 +23,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn new_key() -> Result<String, String> {
+pub fn new_key() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
