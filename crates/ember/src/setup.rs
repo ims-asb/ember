@@ -231,6 +231,72 @@ pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
     }
 }
 
+/// Whether a hook is in place, as `ember doctor` sees it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Install {
+    /// Nothing of Ember's is there.
+    No,
+    /// Ember is there and points at this binary.
+    Current,
+    /// Ember is there but points at another path (the binary moved).
+    Stale,
+}
+
+fn collect_commands(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(Value::String(c)) = map.get("command") {
+                out.push(c.clone());
+            }
+            map.values().for_each(|c| collect_commands(c, out));
+        }
+        Value::Array(items) => items.iter().for_each(|c| collect_commands(c, out)),
+        _ => {}
+    }
+}
+
+/// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
+pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return Install::No;
+    };
+    let mut commands = Vec::new();
+    collect_commands(&v, &mut commands);
+    let want = hook_cmd(exe, tool);
+    if commands.contains(&want) {
+        Install::Current
+    } else if commands.iter().any(|c| is_ember_command(c, tool)) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of a git `post-commit` hook.
+pub fn post_commit_state(text: &str, exe: &str) -> Install {
+    let want = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
+    if text.lines().any(|l| l.trim() == want) {
+        Install::Current
+    } else if text.lines().any(is_ember_hook_line) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of Ember's opencode plugin.
+pub fn opencode_state(text: &str, exe: &str) -> Install {
+    if !text.starts_with(OPENCODE_MARKER) {
+        return Install::No;
+    }
+    let quoted = serde_json::to_string(&portable(exe)).expect("json");
+    if text.contains(&quoted) {
+        Install::Current
+    } else {
+        Install::Stale
+    }
+}
+
 /// Where the user's home folder is.
 pub fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
@@ -429,6 +495,30 @@ mod tests {
         assert!(again.contains("'/new/ember' event commit"));
         assert!(again.contains("\necho event commit --tool git\n"));
         assert!(!again.contains("/home/a b"));
+    }
+
+    #[test]
+    fn install_states() {
+        let ok = merge_claude_settings(None, EXE).unwrap();
+        assert_eq!(json_hook_state(&ok, "claude-code", EXE), Install::Current);
+        assert_eq!(
+            json_hook_state(&ok, "claude-code", "/moved/ember"),
+            Install::Stale
+        );
+        assert_eq!(json_hook_state(&ok, "cursor", EXE), Install::No);
+        assert_eq!(json_hook_state("not json", "cursor", EXE), Install::No);
+        let theirs = r#"{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}"#;
+        assert_eq!(json_hook_state(theirs, "claude-code", EXE), Install::No);
+
+        let hook = merge_post_commit(None, EXE);
+        assert_eq!(post_commit_state(&hook, EXE), Install::Current);
+        assert_eq!(post_commit_state(&hook, "/it's/new"), Install::Stale);
+        assert_eq!(post_commit_state("#!/bin/sh\necho hi\n", EXE), Install::No);
+
+        let plugin = opencode_plugin(None, EXE).unwrap();
+        assert_eq!(opencode_state(&plugin, EXE), Install::Current);
+        assert_eq!(opencode_state(&plugin, "/moved/ember"), Install::Stale);
+        assert_eq!(opencode_state("// mine", EXE), Install::No);
     }
 
     #[test]

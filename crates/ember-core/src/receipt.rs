@@ -6,9 +6,12 @@
 //! showing your other projects. A reviewer (or the server) re-runs the same
 //! credit rules on the receipt and gets the same hours, or sees why not.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::credit::{credit, ProjectTotals, Rules};
+use crate::credit::{credit, credit_with_tools, ProjectTotals, Rules};
+use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
 
@@ -157,6 +160,15 @@ pub fn recompute(r: &Receipt) -> ProjectTotals {
         .unwrap_or_default()
 }
 
+/// Credited seconds per tool, most time first (ties by name). Tools that
+/// earned nothing are left out. The numbers add up to `recompute(r).credited`.
+pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
+    let (_, by_tool) = credit_with_tools(&project_events(r), Rules::default());
+    let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     pub chain_ok: bool,
@@ -170,6 +182,10 @@ pub struct Review {
     pub events: usize,
     /// Things a human reviewer should look at. Empty means nothing stood out.
     pub flags: Vec<String>,
+    /// Softer things to look at. They don't stop the hours counting as
+    /// verified; a reviewer decides.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// Check a receipt and point out anything a reviewer should look at.
@@ -239,7 +255,78 @@ pub fn review(r: &Receipt) -> Review {
         commits: r.commits.len(),
         events: events.len(),
         flags,
+        notes: notes(r),
     }
+}
+
+/// A day claiming more than this much credit gets a note.
+const LONG_DAY_SECS: i64 = 16 * 3_600;
+
+/// How many gaps in a row it takes to call activity regular.
+const REGULAR_GAPS: usize = 20;
+
+/// Notes for a reviewer that are not problems on their own.
+fn notes(r: &Receipt) -> Vec<String> {
+    let mut notes = Vec::new();
+    let events = project_events(r);
+    if let Some((count, secs)) = regular_rhythm(&events) {
+        notes.push(format!(
+            "Activity is unusually regular ({count} events about {secs} s apart): this looks scripted. Reviewers should check."
+        ));
+    }
+    let mut per_day: BTreeMap<String, i64> = BTreeMap::new();
+    for ((date, _), t) in credit_by_day(&events, Rules::default()) {
+        *per_day.entry(date).or_default() += t.credited;
+    }
+    for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
+        notes.push(format!(
+            "{date} claims {} hours of credit in one day (over 16): reviewers should check.",
+            secs / 3_600
+        ));
+    }
+    notes
+}
+
+/// If the gaps between human events are suspiciously even, returns the number
+/// of events and the usual gap in seconds. "Even" means at least 20 gaps in a
+/// row where either the standard deviation is under 3 s, or over 80% of them
+/// are within 2 s of one value. Gaps under 10 s are ignored: bursts of fast
+/// edits are normal for a person.
+fn regular_rhythm(events: &[Event]) -> Option<(usize, i64)> {
+    let mut times: Vec<i64> = events
+        .iter()
+        .filter(|e| e.kind.is_human())
+        .map(|e| e.ts)
+        .collect();
+    times.sort_unstable();
+    let gaps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    if gaps.len() < REGULAR_GAPS {
+        return None;
+    }
+    let n = gaps.len() as f64;
+    let mean = gaps.iter().sum::<i64>() as f64 / n;
+    let var = gaps.iter().map(|g| (*g as f64 - mean).powi(2)).sum::<f64>() / n;
+    let mut sorted = gaps.clone();
+    sorted.sort_unstable();
+    // The most gaps inside any window of 4 s (within 2 s either side of one value).
+    let (mut best, mut best_at, mut lo) = (0, 0, 0);
+    for hi in 0..sorted.len() {
+        while sorted[hi] - sorted[lo] > 4 {
+            lo += 1;
+        }
+        if hi + 1 - lo > best {
+            best = hi + 1 - lo;
+            best_at = sorted[(lo + hi) / 2];
+        }
+    }
+    let by_spread = var.sqrt() < 3.0;
+    let by_mode = best * 10 > gaps.len() * 8;
+    let usual = if by_spread {
+        mean.round() as i64
+    } else {
+        best_at
+    };
+    ((by_spread || by_mode) && usual >= 10).then_some((times.len(), usual))
 }
 
 #[cfg(test)]
@@ -307,6 +394,26 @@ mod tests {
         assert_eq!(rev.claimed_secs, rev.recomputed_secs);
         assert!(rev.recomputed_secs > 0);
         assert!(rev.flags.is_empty(), "{:?}", rev.flags);
+    }
+
+    #[test]
+    fn tool_time_adds_up_and_ignores_other_projects() {
+        let mut events = vec![
+            prompt(0, "game", false),
+            ev(60, "game", EventKind::HumanEdit),
+            ev(100, "game", EventKind::Commit),
+            ev(130, "secret-project", EventKind::HumanEdit),
+        ];
+        events[1].tool = "cursor".into();
+        events[2].tool = "git".into();
+        events[3].tool = "evil-tool".into();
+        let r = build(&ledger(events), "game", 0, 600, vec![]);
+        let tools = tool_secs(&r);
+        assert_eq!(tools, vec![("cursor".into(), 60), ("git".into(), 40)]);
+        assert_eq!(
+            tools.iter().map(|t| t.1).sum::<i64>(),
+            recompute(&r).credited
+        );
     }
 
     #[test]
@@ -444,5 +551,106 @@ mod tests {
         let back: Receipt = serde_json::from_value(json).unwrap();
         assert!(back.seals.is_empty());
         assert_eq!(back.entries, r.entries);
+    }
+
+    const DAY: i64 = 1_700_006_400; // a UTC midnight
+
+    fn notes_for(events: Vec<Event>) -> Vec<String> {
+        let last = events.last().map_or(0, |e| e.ts);
+        let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
+        review(&r).notes
+    }
+
+    #[test]
+    fn an_edit_every_119_seconds_looks_scripted() {
+        let events = (0..60)
+            .map(|i| ev(DAY + 100 + i * 119, "game", EventKind::HumanEdit))
+            .collect();
+        let notes = notes_for(events);
+        assert!(
+            notes.iter().any(|n| n.starts_with("Activity is unusually regular (60 events about 119 s apart): this looks scripted. Reviewers should check.")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_every_4m50_looks_scripted() {
+        let mut events = Vec::new();
+        for i in 0..40 {
+            events.push(prompt(DAY + i * 290, "game", false));
+            events.push(ev(DAY + i * 290 + 10, "game", EventKind::AgentStop));
+        }
+        let notes = notes_for(events);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("40 events about 290 s apart")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn mostly_even_gaps_with_a_few_odd_ones_are_still_noticed() {
+        // 90% of gaps within 2 s of 100, but a wide spread overall.
+        let mut ts = DAY;
+        let mut events = Vec::new();
+        for i in 0..30 {
+            events.push(ev(ts, "game", EventKind::HumanEdit));
+            ts += if i % 10 == 9 { 900 } else { 99 + (i % 3) };
+        }
+        let notes = notes_for(events);
+        assert!(
+            notes.iter().any(|n| n.contains("about 100 s apart")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_human_session_is_not_called_regular() {
+        // Irregular gaps, bursts of quick edits, thinking pauses and a break.
+        let gaps = [
+            4, 7, 35, 12, 90, 3, 5, 61, 118, 9, 22, 47, 6, 3, 75, 110, 15, 8, 29, 52, 5, 4, 96, 31,
+            18, 7, 64, 11, 105, 26, 13, 58, 6, 44, 20, 87, 9, 33, 70, 16,
+        ];
+        let mut ts = DAY + 3_600;
+        let mut events = Vec::new();
+        for (i, g) in gaps.iter().enumerate() {
+            let kind = match i % 5 {
+                0 => EventKind::TestRun,
+                _ => EventKind::HumanEdit,
+            };
+            events.push(ev(ts, "game", kind));
+            ts += g;
+        }
+        let notes = notes_for(events);
+        assert!(notes.is_empty(), "{notes:?}");
+        // The honest sample session from the other tests is fine too.
+        let r = build(&session(), "game", 0, 600, commit());
+        assert!(review(&r).notes.is_empty());
+    }
+
+    #[test]
+    fn a_day_with_over_16_hours_of_credit_is_noted() {
+        // Irregular but constant work: an edit every 60-119 s for 17 hours.
+        let mut events = Vec::new();
+        let mut ts = DAY;
+        let mut i: i64 = 0;
+        while ts < DAY + 17 * 3_600 {
+            events.push(ev(ts, "game", EventKind::HumanEdit));
+            ts += 60 + (i * 37) % 60;
+            i += 1;
+        }
+        let notes = notes_for(events);
+        assert!(
+            notes.iter().any(
+                |n| n.contains("claims 16 hours of credit in one day (over 16)")
+                    || n.contains("claims 17 hours of credit in one day (over 16)")
+            ),
+            "{notes:?}"
+        );
+        assert!(
+            !notes.iter().any(|n| n.contains("unusually regular")),
+            "{notes:?}"
+        );
     }
 }

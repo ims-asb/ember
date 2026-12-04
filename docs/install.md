@@ -111,3 +111,14 @@ ember sync
 On a public server you get the token by signing in with Hack Club at
 `/auth/login`. Once logged in, hooks sync on their own at most every 5 minutes.
 Set `EMBER_AUTO_SYNC=0` to turn that off. See [api.md](api.md).
+
+If your token leaks, `ember token rotate` gets a new one (saved for you, the old one
+stops working), and `ember logout` removes it here (it still works on the server). `ember logout --revoke`
+also revokes it on the server. An account made with plain sign-up can't sign back in
+after that, so it gets a warning and needs a typed `yes` (or `--yes`); use `rotate`
+there instead. If the server can't be reached, `--revoke` still removes the token here
+and says so.
+
+`ember receipt --submit` prints what will become public (project, window, claimed
+time, every commit subject) and asks `Submit? [y/N]`. `--yes` skips the question;
+with no terminal and no `--yes` it refuses.
