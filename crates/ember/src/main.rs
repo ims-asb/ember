@@ -6,9 +6,11 @@
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
 //!   ember verify                  check the local log has not been edited
-//!   ember setup claude-code       print the Claude Code hooks to install
+//!   ember setup <claude-code|cursor|git> [--write]
+//!                                 show (or install) Ember's hooks
 
 mod hooks;
+mod setup;
 mod store;
 
 use std::io::Read;
@@ -17,11 +19,11 @@ use std::process::ExitCode;
 use ember_core::{credit, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook claude-code
+  ember hook <claude-code|cursor>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
   ember report [--days N]
   ember verify
-  ember setup claude-code";
+  ember setup <claude-code|cursor|git> [--write]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,10 +39,7 @@ fn main() -> ExitCode {
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
         ["report", rest @ ..] => result(report(rest)),
         ["verify"] => result(verify()),
-        ["setup", "claude-code"] => {
-            println!("{}", hooks::claude_code_settings(&store::self_path()));
-            ExitCode::SUCCESS
-        }
+        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -65,10 +64,66 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let event = match tool {
         "claude-code" => hooks::from_claude_code(&input, store::now())?,
+        "cursor" => {
+            // Answer Cursor first so a logging problem can never block a prompt.
+            if let Some(reply) = hooks::cursor_reply(&input) {
+                println!("{reply}");
+            }
+            hooks::from_cursor(&input, store::now())?
+        }
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
         store::append(event)?;
+    }
+    Ok(())
+}
+
+fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    let exe = store::self_path();
+    let (path, new, after) = match target {
+        "claude-code" => {
+            let path = setup::home()?.join(".claude").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_claude_settings(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Restart Claude Code (or run /hooks) to pick it up.",
+            )
+        }
+        "cursor" => {
+            let path = setup::home()?.join(".cursor").join("hooks.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Cursor to pick it up.")
+        }
+        "git" => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let git = setup::git_dir(&cwd).ok_or("not inside a git repository")?;
+            let path = git.join("hooks").join("post-commit");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_post_commit(old.as_deref(), &exe);
+            (
+                path,
+                new,
+                "Your commits in this repository now count as your own work.",
+            )
+        }
+        other => return Err(format!("unknown setup target `{other}`\n{USAGE}")),
+    };
+    if !write {
+        println!("Ember would write {}:\n\n{new}", path.display());
+        println!("Run again with --write to install it (the old file is backed up).");
+        return Ok(());
+    }
+    if setup::write_with_backup(&path, &new)? {
+        if target == "git" {
+            setup::make_executable(&path)?;
+        }
+        println!("Installed Ember into {}. {after}", path.display());
+    } else {
+        println!("Ember is already installed in {}.", path.display());
     }
     Ok(())
 }
