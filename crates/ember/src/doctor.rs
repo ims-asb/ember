@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! `ember doctor`: one line per thing that has to work for tracking, each with a
 //! plain fix. Every check is quick (the network one gives up after 5 seconds).
 
@@ -710,6 +713,7 @@ mod tests {
                 project: "p".into(),
                 tool: "t".into(),
                 kind: ember_core::EventKind::HumanEdit,
+                diff: None,
             },
         );
         let line = serde_json::to_string(&e1).unwrap();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Checking a command line before anything runs: unknown flags and stray
 //! arguments are an error (exit 2) instead of being silently ignored, so a
 //! typo like `--projct` can't quietly do the wrong thing.
@@ -81,6 +84,12 @@ const COMMANDS: &[Command] = &[
         positional: &[],
         valued: &[],
         switches: &[],
+    },
+    Command {
+        name: "goal",
+        positional: &["[set|clear]", "[HOURS]"],
+        valued: &[("--project", "NAME")],
+        switches: &["--daily", "--weekly"],
     },
     Command {
         name: "private",
@@ -272,6 +281,10 @@ mod tests {
             &["link", "https://github.com/a/b", "--project", "p"],
             &["link"],
             &["private", "on", "--project", "p"],
+            &["goal"],
+            &["goal", "set", "2", "--daily"],
+            &["goal", "set", "10", "--weekly", "--project", "p"],
+            &["goal", "clear", "--weekly", "--project", "p"],
             &["receipt"],
             &["receipt", "--out", "r.json"],
             &[

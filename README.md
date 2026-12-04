@@ -69,12 +69,16 @@ Other commands:
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
-| `ember login`, `ember sync` | connect to a server and send daily totals |
+| `ember login`, `ember sync` | connect to a server and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
+| `ember goal` | shows progress; `ember goal set 2` sets 2 hours a day, `--weekly` and `--project NAME` change that, `ember goal clear` removes goals (kept on this computer) |
 | `ember private on\|off` | hide a project's name on your public profile |
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
 | `ember receipt` | builds proof for submitted hours (`--submit` shows what will be public and asks first) |
 | `ember token rotate` | get a new token; the old one stops working |
 | `ember logout [--revoke]` | forget your token here; `--revoke` also turns it off on the server |
+
+The server shows when you worked at `GET /api/users/{user}/blocks?from=YYYY-MM-DD&to=YYYY-MM-DD`
+(public, but times are rounded to 15 minutes and `tool` is left out; your own token or a program key gets exact times; private projects show as "Private project"). See `docs/events.md`.
 
 ## Troubleshooting
 
@@ -107,3 +111,13 @@ docs/                documentation
 ## License
 
 [AGPL-3.0](LICENSE)
+
+## Live dashboard, streaks and goals
+
+`/u/{user}` updates the moment that account syncs (server-sent events, no polling).
+It shows a streak (days with 10 minutes or more of your own time, in your own time zone),
+optional daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
+
+- `GET /api/users/{user}/live` event stream, one `stats` event per update
+- `GET /api/users/{user}/stats` the same numbers as JSON
+- `PUT /api/goals` with a token: `{"daily_secs": 7200, "weekly_secs": 36000}`; 0 turns a goal off

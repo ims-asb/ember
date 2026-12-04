@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! HTTP routes.
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +28,8 @@ use ember_core::receipt::{self, Receipt, Seal};
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Open live-dashboard streams, woken when an account syncs.
+    pub(crate) hub: Arc<crate::live::Hub>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
     hackclub: Option<Arc<dyn auth::Provider>>,
@@ -41,8 +46,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
+        crate::live::init(&conn).expect("goals table can be created");
         AppState {
             conn: Arc::new(Mutex::new(conn)),
+            hub: Arc::new(crate::live::Hub::new()),
             open_signup,
             hackclub: None,
             states: Arc::default(),
@@ -70,6 +77,24 @@ impl AppState {
     }
 }
 
+/// AGPL-3.0 section 13: every user of this server can reach its source.
+const SOURCE_FOOTER: &str =
+    "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
+     (AGPL-3.0)</p>";
+
+async fn landing() -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Ember</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         .muted{{color:#666;font-size:.9rem}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
+         <h1>Ember</h1><p>Open source time tracking for AI-assisted coding.</p>\
+         <p><a href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}"
+    ))
+}
+
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
 /// so the routes live under both the Hackatime and the plain WakaTime prefix.
 fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
@@ -93,15 +118,21 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
+        .route("/", get(landing))
         .route("/healthz", get(|| async { "ok" }))
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
-        .route("/api/sync", post(sync))
+        // Blocks make a sync bigger than the usual body limit allows.
+        .route(
+            "/api/sync",
+            post(sync).layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT)),
+        )
         .route("/api/me", get(me))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
         .route("/api/users/{username}", get(profile_json))
+        .route("/api/users/{username}/blocks", get(crate::blocks::list))
         .route("/u/{username}", get(profile_html))
         .route(
             "/api/users/{username}/projects/{project}",
@@ -119,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .merge(crate::program::routes())
+        .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))
@@ -168,6 +200,7 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
         // Plugins send a heartbeat every time you type after a pause, and
         // queue them up when offline, so this is looser than sync. One
@@ -242,20 +275,36 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
     }
 }
 
-type ApiResult = Result<Response, (StatusCode, String)>;
+pub(crate) type ApiResult = Result<Response, (StatusCode, String)>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
     (code, msg.into())
 }
 
-fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("server error: {e}"),
     )
 }
 
+// Tests run on a frozen clock (13:30 UTC today), so none of them depends on
+// how far into the day they happen to run. At that time it is also at least
+// an hour into the day anywhere from UTC-12 to UTC+14.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLOCK: std::cell::Cell<i64> = std::cell::Cell::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64 / 86_400 * 86_400 + 13 * 3_600 + 1_800)
+            .unwrap_or(0),
+    );
+}
+
 pub(crate) fn now() -> i64 {
+    #[cfg(test)]
+    return CLOCK.with(|c| c.get());
+    #[cfg(not(test))]
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -356,6 +405,13 @@ struct SyncBody {
     ledger_entries: i64,
     ledger_head: String,
     days: Vec<DayRow>,
+    /// Session blocks for the window the sync covers. Old clients leave both
+    /// out, and then the stored blocks stay as they are.
+    #[serde(default)]
+    blocks: Option<Vec<crate::blocks::BlockIn>>,
+    /// Unix time the window starts at; the server replaces blocks from here on.
+    #[serde(default)]
+    blocks_from: Option<i64>,
     /// Minutes east of UTC. Days in `days` are cut at this offset's midnight.
     /// Older clients don't send it, which means UTC.
     #[serde(default)]
@@ -382,7 +438,7 @@ fn local_day_ms(ts: i64, offset_minutes: i32) -> (i64, i64) {
 }
 
 /// "UTC", "UTC+10" or "UTC-3:30".
-fn zone_label(offset_minutes: i64) -> String {
+pub(crate) fn zone_label(offset_minutes: i64) -> String {
     if offset_minutes == 0 {
         return "UTC".into();
     }
@@ -394,6 +450,9 @@ fn zone_label(offset_minutes: i64) -> String {
         format!("UTC{sign}{h}:{m:02}")
     }
 }
+
+/// A sync with 5000 blocks is about half a megabyte.
+const SYNC_BODY_LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -438,19 +497,73 @@ fn valid_date(d: &str) -> bool {
 /// The most project-days one sync may carry (a year or so of one project).
 const MAX_DAY_ROWS: usize = 400;
 
-/// Reject numbers that can't be real. This is a sanity check, not the trust
-/// model: submitted hours get their own audit.
-fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
+/// How much time a day row can honestly hold. The client's numbers are not
+/// believed: a date can't hold more seconds than have passed since that local
+/// midnight, so today is capped at the time so far and tomorrow holds nothing.
+/// Time from before the account existed (less one day, the same slack sync
+/// allows) isn't counted either, so a new account can't claim more than the
+/// day that has gone by since it was made.
+struct DayLimits {
+    offset_minutes: i32,
+    created: i64,
+    now: i64,
+}
+
+impl DayLimits {
+    /// The first date the server takes: nothing from before the account
+    /// existed (one day of slack) or from over a month back.
+    fn earliest_date(&self) -> String {
+        ember_core::utc_date(self.created.max(self.now - 31 * 86_400) - 86_400)
+    }
+
+    /// The latest date a row may have: the user's today, with `SLACK` for
+    /// clocks that run a little ahead.
+    fn latest_date(&self) -> String {
+        local_date(self.now + SLACK, self.offset_minutes)
+    }
+
+    /// One project can't hold more than `allowed` on a date. All projects
+    /// together can hold twice that: two computers with their own logs can
+    /// honestly overlap in time, but no more than two are assumed.
+    fn allowed_total(&self, date: &str) -> i64 {
+        2 * self.allowed(date)
+    }
+
+    /// Seconds of local date `date` that fall between the earliest moment the
+    /// server takes time from and now.
+    fn allowed(&self, date: &str) -> i64 {
+        let Some(midnight) = ember_core::parse_rfc3339(&format!("{date}T00:00:00Z")) else {
+            return 0;
+        };
+        let start = midnight - i64::from(self.offset_minutes) * 60;
+        let from = start.max(self.created - 86_400);
+        let to = (start + 86_400).min(self.now + SLACK);
+        (to - from).max(0)
+    }
+}
+
+/// Reject numbers that can't be real. Day rows are the client's word, so this
+/// holds each date to the time that could have passed (see `DayLimits`);
+/// submitted hours get their own audit.
+fn check_rows(rows: &[DayRow], limits: &DayLimits) -> Result<(), String> {
     if rows.len() > MAX_DAY_ROWS {
         return Err(format!("too many rows: at most {MAX_DAY_ROWS} per sync"));
     }
     let mut per_date: HashMap<&str, i64> = HashMap::new();
+    let mut per_project: HashMap<(&str, &str), i64> = HashMap::new();
     for r in rows {
         if !valid_date(&r.date) {
             return Err(format!("bad date `{}`", r.date));
         }
-        if r.date.as_str() > today {
+        if r.date > limits.latest_date() {
             return Err(format!("date {} is in the future", r.date));
+        }
+        let earliest = limits.earliest_date();
+        if r.date < earliest {
+            return Err(format!(
+                "{} is too far back: this server takes days from {earliest} on",
+                r.date
+            ));
         }
         if r.project.is_empty() || r.project.len() > 100 {
             return Err("project names must be 1-100 bytes".into());
@@ -473,8 +586,18 @@ fn check_rows(rows: &[DayRow], today: &str) -> Result<(), String> {
         }
         let day = per_date.entry(r.date.as_str()).or_default();
         *day += r.credited_secs;
-        if *day > 86_400 || r.agent_alone_secs > 86_400 {
-            return Err(format!("more than 24 hours on {}", r.date));
+        let one = per_project
+            .entry((r.date.as_str(), r.project.as_str()))
+            .or_default();
+        *one += r.credited_secs;
+        if *one > limits.allowed(&r.date)
+            || *day > limits.allowed_total(&r.date)
+            || r.agent_alone_secs > 86_400
+        {
+            return Err(format!(
+                "more time than has passed on {}: a day can't hold more than the time since its midnight",
+                r.date
+            ));
         }
     }
     Ok(())
@@ -532,22 +655,19 @@ async fn sync(
         }),
         None => None,
     };
-    // One day of slack for time zones.
-    let today = ember_core::utc_date(now() + 86_400);
-    check_rows(&body.days, &today).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
-    // Days from before the account existed (or over a month back) can't be
-    // added: the server only vouches for time it could have seen arrive.
     let created = db::user_created_at(&conn, user).map_err(internal)?;
-    let earliest = ember_core::utc_date(created.max(now() - 31 * 86_400) - 86_400);
-    if let Some(r) = body.days.iter().find(|r| r.date < earliest) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "{} is too far back: this server takes days from {earliest} on",
-                r.date
-            ),
-        ));
-    }
+    // Days are the user's own, cut at the offset this sync reports (or the one
+    // on file).
+    let offset_minutes = match &zone {
+        Some(z) => z.offset_minutes,
+        None => db::user_offset(&conn, user).map_err(internal)?,
+    };
+    let limits = DayLimits {
+        offset_minutes,
+        created,
+        now: now(),
+    };
+    check_rows(&body.days, &limits).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     // The 24-hour cap holds across syncs too: rows replace the same project
     // and day, so add what's already stored for the day's other projects.
     let mut per_date: HashMap<&str, (i64, Vec<&str>)> = HashMap::new();
@@ -565,15 +685,31 @@ async fn sync(
         } else {
             db::credited_on(&conn, user, date, &projects).map_err(internal)?
         };
-        if secs + others > 86_400 {
+        if secs + others > limits.allowed_total(date) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                format!("more than 24 hours on {date}"),
+                format!("more time than has passed on {date}"),
             ));
         }
     }
 
+    // Blocks follow the same limits as the days. Checked before anything is saved.
+    let blocks = match &body.blocks {
+        Some(list) => {
+            let earliest_ts = created.max(now() - 31 * 86_400) - 86_400;
+            let checked = crate::blocks::check(list, body.blocks_from, now(), earliest_ts)
+                .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+            Some(checked)
+        }
+        None => None,
+    };
+    let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
+
     let at = now();
+    // This log state now belongs to this account. A receipt from another
+    // account that carries the same hash is a copy (see `submit`).
+    db::record_claims(&conn, user, "", std::slice::from_ref(&body.ledger_head))
+        .map_err(internal)?;
     db::save_sync(
         &mut conn,
         user,
@@ -582,8 +718,11 @@ async fn sync(
         &body.ledger_head,
         at,
         zone.as_ref(),
+        blocks,
     )
     .map_err(internal)?;
+    // Wake anyone watching this profile live.
+    s.hub.notify(user);
     // The seal says: this server saw exactly this log state at this time.
     let seal = seal::make(
         &s.seal_key,
@@ -837,7 +976,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn hours(secs: i64) -> String {
+pub(crate) fn hours(secs: i64) -> String {
     let m = secs / 60;
     if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
@@ -935,7 +1074,7 @@ const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2r
 const LIVE_JS: &str = "(function(){var b=document.body;\
 function hm(s){var m=Math.floor(s/60);return m>=60?Math.floor(m/60)+'h '+('0'+m%60).slice(-2)+'m':m+'m'}\
 function ago(s){s=Math.max(0,s);return s<90?'just now':s<5400?Math.floor(s/60)+' min ago':s<172800?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' days ago'}\
-setInterval(function(){fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
+setInterval(function(){if(b.dataset.live)return;fetch(b.dataset.json,{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){\
 document.getElementById('today').textContent=hm(d.today_credited_secs);\
 document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 }).catch(function(){})},30000)})()";
@@ -1025,19 +1164,22 @@ async fn profile_html(
     let body = format!(
         "<h1>{name}</h1>\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
-         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
+         <span id=synced>{synced}</span> Updates as they sync.</p>\
+         {live}\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}",
+         {editor}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
+        script = crate::live::SCRIPT,
     );
     let json_url = escape(&format!(
         "/api/users/{}?days={days}",
@@ -1225,6 +1367,54 @@ async fn link_repo(
 
 // Five minutes of slack for ordinary clock drift.
 const SLACK: i64 = 300;
+/// For the account that came second: its log was already synced elsewhere first.
+const COPIED_CHAIN_FLAG: &str = "Another account synced this same log first (it shares entries with this one): this looks copied. It is held out of verified time until a person has looked.";
+/// When neither account's syncs ever covered the shared entries (say, two
+/// forged receipts), there is no owner to prefer.
+const SHARED_CHAIN_FLAG: &str = "Another account presented the same log and neither account's syncs covered it: one of them is a copy. Both are held out of verified time until a person has looked.";
+
+/// When the server first saw this receipt's log from `heads`: the earliest
+/// sync whose last entry is one of the receipt's entries, with a matching
+/// hash. Syncs of some other log don't count.
+/// Two syncs in the same second are ordered by when they were recorded.
+fn first_cover(
+    conn: &rusqlite::Connection,
+    user: i64,
+    heads: &[db::SyncHead],
+    entries: &[SegmentEntry],
+) -> Option<(i64, i64)> {
+    let by_seq: HashMap<i64, &SegmentEntry> = entries.iter().map(|e| (e.seq() as i64, e)).collect();
+    heads
+        .iter()
+        .filter(|h| {
+            by_seq
+                .get(&(h.entries - 1))
+                .is_some_and(|e| e.hash() == h.head)
+        })
+        .map(|h| {
+            let order = db::sync_claim_order(conn, user, &h.head).ok().flatten();
+            (h.at, order.unwrap_or(i64::MAX))
+        })
+        .min()
+}
+
+#[derive(Debug, PartialEq)]
+enum Owner {
+    Me,
+    Them,
+    Neither,
+}
+
+/// Whose log this is, by who synced it first. A tie counts as neither.
+fn owner(mine: Option<(i64, i64)>, theirs: Option<(i64, i64)>) -> Owner {
+    match (mine, theirs) {
+        (Some(a), Some(b)) if a < b => Owner::Me,
+        (Some(a), Some(b)) if b < a => Owner::Them,
+        (Some(_), None) => Owner::Me,
+        (None, Some(_)) => Owner::Them,
+        _ => Owner::Neither,
+    }
+}
 /// An entry only counts as witnessed if the server first saw it within this
 /// long after its timestamp.
 const WITNESS_WINDOW: i64 = 6 * 3_600;
@@ -1524,6 +1714,16 @@ async fn submit(
         let (user, username) = db::user_for_token(&conn, token)
             .map_err(internal)?
             .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+        // Same rule as sync: the server only vouches for time it could have
+        // seen arrive, so a window can't start before the account existed
+        // (less one day of slack).
+        let created = db::user_created_at(&conn, user).map_err(internal)?;
+        if r.from < created - 86_400 {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "the receipt's window starts before this account existed: make a receipt for a later window",
+            ));
+        }
         let heads = db::sync_heads(&conn, user).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -1534,20 +1734,55 @@ async fn submit(
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
-    let (rr, key) = (Arc::clone(&r), Arc::clone(&s.seal_key));
-    let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(&rr, user, &key, &heads, &earlier, now())
-    })
-    .await
-    .map_err(internal)?;
+    let my_heads = heads.clone();
+    let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
+    let checked =
+        tokio::task::spawn_blocking(move || check_receipt(&rr, user, &key, &heads, &earlier, at))
+            .await
+            .map_err(internal)?;
     let Checked {
-        review,
+        mut review,
         anchored,
         sealed,
         witnessed_secs,
-        verified_secs,
+        mut verified_secs,
     } = checked;
     let id = random_hex(16)?;
+    // One chain, one account. If another account already presented any entry
+    // of this chain (in a receipt or as a synced head), one of them is a copy.
+    // The account whose sync first covered the log owns it: only the other one
+    // is flagged and zeroed. Copying someone's public receipt can't hurt them.
+    // With no synced owner (two forgeries), both are flagged.
+    let hashes: Vec<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
+    let conn = db::lock(&s.conn);
+    let clashes = db::claim_conflicts(&conn, user, &hashes).map_err(internal)?;
+    let mine = first_cover(&conn, user, &my_heads, &r.entries);
+    let mut others: Vec<i64> = clashes.iter().map(|c| c.0).collect();
+    others.dedup();
+    for other in others {
+        let heads = db::sync_heads(&conn, other).map_err(internal)?;
+        let who = owner(mine, first_cover(&conn, other, &heads, &r.entries));
+        let flag = if who == Owner::Neither {
+            SHARED_CHAIN_FLAG
+        } else {
+            COPIED_CHAIN_FLAG
+        };
+        if who != Owner::Me {
+            if !review.flags.iter().any(|f| f == flag) {
+                review.flags.push(flag.into());
+            }
+            verified_secs = 0;
+        }
+        if who != Owner::Them {
+            for (_, submission) in clashes
+                .iter()
+                .filter(|(u, sub)| *u == other && !sub.is_empty())
+            {
+                db::flag_submission(&conn, submission, flag).map_err(internal)?;
+            }
+        }
+    }
+    db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
     let review_json = json!({
         "review": review,
         "anchored_heads": anchored,
@@ -1569,7 +1804,6 @@ async fn submit(
         first_ts: span.map_or(0, |s| s.0),
         last_ts: span.map_or(0, |s| s.1),
     };
-    let conn = db::lock(&s.conn);
     db::save_submission(&conn, &new, now()).map_err(internal)?;
     Ok((
         StatusCode::CREATED,
@@ -1777,7 +2011,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
          <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
          {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
-         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
+         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         tools = tools_html(&receipt),
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -1925,7 +2159,7 @@ async fn callback(
          <h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
-         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>"
+         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((
         [
@@ -2147,6 +2381,7 @@ mod tests {
             project: project.into(),
             tool: "t".into(),
             kind,
+            diff: None,
         };
         let prompt = || {
             EventKind::Prompt(PromptStats {
@@ -2248,6 +2483,7 @@ mod tests {
                 project: "game".into(),
                 tool: tool.to_string(),
                 kind: EventKind::HumanEdit,
+                diff: None,
             };
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
@@ -2612,6 +2848,7 @@ mod tests {
                 project: "game".into(),
                 tool: "t".into(),
                 kind: EventKind::HumanEdit,
+                diff: None,
             };
             let next = Entry::next(ledger.last(), event);
             ledger.push(next);
@@ -2948,17 +3185,27 @@ mod tests {
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("a", 50_000)])),
+            sync(json!([day("a", 40_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::OK);
-        // A second sync for another project can't push the day past 24 h...
+        // A second computer's project may overlap the first, up to twice what
+        // has passed today in all, but a third can't push past that...
         let (code, body) = call(
             &app,
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("b", 50_000)])),
+            sync(json!([day("b", 40_000)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&t),
+            sync(json!([day("c", 40_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
@@ -2968,7 +3215,7 @@ mod tests {
             "POST",
             "/api/sync",
             Some(&t),
-            sync(json!([day("a", 60_000)])),
+            sync(json!([day("a", 45_000)])),
         )
         .await;
         assert_eq!(code, StatusCode::OK);
@@ -3649,10 +3896,214 @@ mod tests {
         assert_eq!(profile(&app, "luke").await["total_credited_secs"], 900);
     }
 
+    // ---- RT-09: day rows are the client's word ----
+
+    fn limits(offset_minutes: i32, created_ago: i64) -> DayLimits {
+        DayLimits {
+            offset_minutes,
+            created: now() - created_ago,
+            now: now(),
+        }
+    }
+
+    #[test]
+    fn a_date_holds_only_the_time_that_has_passed() {
+        // The test clock reads 13:30 UTC.
+        let l = limits(0, 0);
+        assert_eq!(l.allowed(&today()), 13 * 3600 + 1800 + SLACK);
+        // Yesterday: only from one day before the account existed (13:30).
+        let yesterday = ember_core::utc_date(now() - 86_400);
+        assert_eq!(l.allowed(&yesterday), 86_400 - (13 * 3600 + 1800));
+        // Older days and tomorrow hold nothing.
+        assert_eq!(l.allowed(&ember_core::utc_date(now() - 2 * 86_400)), 0);
+        assert_eq!(l.allowed(&ember_core::utc_date(now() + 86_400)), 0);
+        // An older account has whole past days.
+        assert_eq!(limits(0, 30 * 86_400).allowed(&yesterday), 86_400);
+        // At +14:00 it is 03:30 the next morning; the date is the UTC tomorrow.
+        let east = limits(840, 0);
+        let tomorrow = ember_core::utc_date(now() + 86_400);
+        assert_eq!(east.latest_date(), tomorrow);
+        assert_eq!(east.allowed(&tomorrow), 3 * 3600 + 1800 + SLACK);
+        // At -12:00 it is 01:30 on the same date, and UTC's tomorrow is refused.
+        let west = limits(-720, 0);
+        assert_eq!(west.latest_date(), today());
+        assert_eq!(west.allowed(&today()), 3600 + 1800 + SLACK);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_account_cannot_store_more_than_a_day_in_one_request() {
+        let app = app();
+        let token = signup_token(&app, "mallory").await;
+        let date = |back: i64| ember_core::utc_date(now() - back * 86_400);
+        let row = |back: i64, secs: i64| {
+            let mut r = day("p", secs);
+            r["date"] = json!(date(back));
+            r
+        };
+        let send = |days: serde_json::Value| json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days});
+        // 24 h on each of three days: refused.
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(2, 86_400), row(1, 86_400), row(0, 86_400)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        // One second more than today holds: refused. Exactly what it holds: fine.
+        let today_max = 13 * 3600 + 1800 + SLACK;
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(0, today_max + 1)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let yesterday_max = 86_400 - (13 * 3600 + 1800);
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([row(0, today_max), row(1, yesterday_max)])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/users/mallory?days=3", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        // Together that is a day and five minutes of slack, never 72 h.
+        assert_eq!(v["total_credited_secs"], today_max + yesterday_max);
+        assert!(today_max + yesterday_max <= 86_400 + SLACK);
+        // A second project (a second computer) can overlap, but nothing past
+        // twice the time that has passed: a date is never more than two devices'
+        // worth.
+        let mut other = day("q", today_max);
+        other["date"] = json!(today());
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([other])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let mut third = day("r", 1);
+        third["date"] = json!(today());
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            send(json!([third])),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn tomorrow_is_only_allowed_where_it_is_tomorrow() {
+        let app = app();
+        let tomorrow = ember_core::utc_date(now() + 86_400);
+        for (name, minutes, ok) in [
+            ("utc", 0, false),
+            ("baker", -720, false),
+            ("kiri", 840, true),
+        ] {
+            let token = signup_token(&app, name).await;
+            let mut row = day("p", 60);
+            row["date"] = json!(tomorrow);
+            let (code, body) = call(
+                &app,
+                "POST",
+                "/api/sync",
+                Some(&token),
+                json!({"ledger_entries": 1, "ledger_head": HEAD, "utc_offset_minutes": minutes,
+                       "days": [row]}),
+            )
+            .await;
+            let want = if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            assert_eq!(code, want, "{name}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_receipt_window_before_the_account_existed_is_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        r["from"] = json!(now() - 3 * 86_400);
+        r["to"] = json!(now() - 2 * 86_400);
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("before this account existed"), "{body}");
+    }
+
+    /// Who owns a log: whoever synced it first. Same-second syncs are ordered.
+    #[test]
+    fn the_first_account_to_sync_a_log_owns_it() {
+        assert_eq!(owner(Some((5, 1)), Some((9, 2))), Owner::Me);
+        assert_eq!(owner(Some((9, 2)), Some((5, 1))), Owner::Them);
+        assert_eq!(owner(Some((5, 2)), Some((5, 1))), Owner::Them);
+        assert_eq!(owner(Some((5, 1)), Some((5, 2))), Owner::Me);
+        assert_eq!(owner(Some((5, 1)), None), Owner::Me);
+        assert_eq!(owner(None, Some((5, 1))), Owner::Them);
+        assert_eq!(owner(None, None), Owner::Neither);
+        assert_eq!(owner(Some((5, 1)), Some((5, 1))), Owner::Neither);
+    }
+
+    /// An honest user with two computers, each with its own log and project:
+    /// both can sync a busy day without being refused, and neither's log is
+    /// treated as a copy of the other's (their chains share no hashes).
+    #[tokio::test]
+    async fn two_computers_with_their_own_logs_are_not_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        // Laptop: 11 h so far today, in project `laptop`.
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 50, "ledger_head": HEAD, "days": [day("laptop", 40_000)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        // Desktop (a different log, a different head), working in parallel.
+        let other = "1".repeat(64);
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 60, "ledger_head": other, "days": [day("desktop", 30_000)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        // Together they pass the time that has passed (13.5 h), but not twice it.
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=3", None, json!(null)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["total_credited_secs"], 70_000);
+    }
+
     #[tokio::test]
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
         assert_eq!((code, body.as_str()), (StatusCode::OK, "ok"));
+    }
+
+    #[tokio::test]
+    async fn landing_page_links_to_source() {
+        let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(body.contains("https://github.com/ims-asb/ember"));
     }
 
     const ODD: &str = "my game <script>alert(1)</script> & co";
@@ -4022,7 +4473,12 @@ mod tests {
         .await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("too many rows"), "{body}");
-        assert!(check_rows(&[], &today()).is_ok());
+        let limits = DayLimits {
+            offset_minutes: 0,
+            created: now(),
+            now: now(),
+        };
+        assert!(check_rows(&[], &limits).is_ok());
     }
 
     #[test]
@@ -4334,5 +4790,453 @@ mod tests {
         assert_eq!(v["editor_secs"], 120, "still counted");
         let (_, html) = call(&app, "GET", "/u/luke?days=3", None, json!(null)).await;
         assert!(!html.contains("secret-editor"));
+    }
+
+    fn block(start: i64, end: i64, project: &str) -> serde_json::Value {
+        json!({"start": start, "end": end, "project": project, "tool": "vscode", "kind": "human"})
+    }
+
+    async fn sync_blocks(
+        app: &Router,
+        token: &str,
+        from: i64,
+        blocks: Vec<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        let body = json!({
+            "ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+            "blocks_from": from, "blocks": blocks,
+        });
+        call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    async fn blocks_of(app: &Router, uri: &str) -> serde_json::Value {
+        blocks_for(app, uri, None).await
+    }
+
+    async fn blocks_for(app: &Router, uri: &str, token: Option<&str>) -> serde_json::Value {
+        let (code, body) = call(app, "GET", uri, token, json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn synced_blocks_are_public_and_a_resync_replaces_them() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 7_200;
+        let first = vec![
+            block(t - 3_000, t - 2_900, "web"),
+            block(t - 2_000, t - 1_900, "web"),
+        ];
+        let (code, body) = sync_blocks(&app, &token, from, first).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 2);
+        assert_eq!(got["blocks"][0]["project"], "web");
+        assert_eq!(got["blocks"][0]["kind"], "human");
+        assert_eq!(got["blocks"][0]["tool"], "vscode");
+        assert_eq!(got["truncated"], false);
+
+        // The same window again, with one block moved: no duplicates.
+        let second = vec![
+            block(t - 3_000, t - 2_900, "web"),
+            block(t - 1_000, t - 900, "web"),
+        ];
+        sync_blocks(&app, &token, from, second).await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        let starts: Vec<i64> = got["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["start"].as_i64().unwrap())
+            .collect();
+        assert_eq!(starts, vec![t - 3_000, t - 1_000]);
+
+        // An empty list clears the window.
+        sync_blocks(&app, &token, from, vec![]).await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        assert!(got["blocks"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn blocks_before_the_window_are_kept() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 10_000,
+            vec![block(t - 9_000, t - 8_900, "old")],
+        )
+        .await;
+        sync_blocks(
+            &app,
+            &token,
+            t - 5_000,
+            vec![block(t - 4_000, t - 3_900, "new")],
+        )
+        .await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn old_clients_without_blocks_still_sync_and_keep_blocks() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        let old = json!({"ledger_entries": 2, "ledger_head": "b".repeat(64), "days": []});
+        let (code, body) = call(&app, "POST", "/api/sync", Some(&token), old).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bad_blocks_are_refused_and_nothing_is_stored() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 7_200;
+        sync_blocks(
+            &app,
+            &token,
+            from,
+            vec![block(t - 3_000, t - 2_900, "keep")],
+        )
+        .await;
+        let overlap = vec![
+            block(t - 2_000, t - 1_500, "a"),
+            block(t - 1_600, t - 1_000, "b"),
+        ];
+        let future = vec![block(t, t + 7_200, "a")];
+        let early = vec![block(from - 10, from + 10, "a")];
+        let backwards = vec![block(t - 100, t - 200, "a")];
+        for bad in [overlap, future, early, backwards] {
+            let (code, body) = sync_blocks(&app, &token, from, bad).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // blocks_from is needed, and no block can come from before the account
+        // existed (one day of slack) or from more than 31 days back.
+        let body = json!({"ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+                          "blocks": [block(t - 100, t - 50, "a")]});
+        let (code, _) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let early = vec![block(t - 3 * 86_400, t - 3 * 86_400 + 60, "a")];
+        let (code, body) = sync_blocks(&app, &token, t - 3 * 86_400, early).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too far back"), "{body}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(
+            got["blocks"].as_array().unwrap().len(),
+            1,
+            "earlier blocks survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_block_cap_and_a_big_request_body() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 80_000;
+        let make = |n: i64| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|i| {
+                    block(
+                        from + i * 10,
+                        from + i * 10 + 5,
+                        "a-fairly-long-project-name",
+                    )
+                })
+                .collect()
+        };
+        // 5000 blocks is more than the usual 256 KB body, and is accepted.
+        let big = make(5000);
+        assert!(json!(big).to_string().len() > 256 * 1024);
+        let (code, body) = sync_blocks(&app, &token, from, big).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, body) = sync_blocks(&app, &token, from, make(5001)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too many blocks"), "{body}");
+        // A read returns at most 5000 rows, and says so when it cut some.
+        let day = ember_core::utc_date(t);
+        let (_, _) = sync_blocks(&app, &token, from, make(5000)).await;
+        let uri = format!("/api/users/luke/blocks?from={day}&to={day}");
+        let got = blocks_of(&app, &uri).await;
+        assert!(got["blocks"].as_array().unwrap().len() <= 5000);
+    }
+
+    #[tokio::test]
+    async fn blocks_of_private_projects_show_the_generic_name() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let blocks = vec![
+            block(t - 3_000, t - 2_900, "secret"),
+            block(t - 2_000, t - 1_900, "open"),
+        ];
+        sync_blocks(&app, &token, t - 7_200, blocks).await;
+        let uri = "/api/projects/secret/visibility";
+        call(&app, "PUT", uri, Some(&token), json!({"private": true})).await;
+        let (code, text) = call(&app, "GET", "/api/users/luke/blocks", None, json!({})).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!text.contains("secret"), "{text}");
+        let got: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(got["blocks"][0]["project"], "Private project");
+        assert_eq!(got["blocks"][1]["project"], "open");
+        // Shown again once it is public.
+        call(&app, "PUT", uri, Some(&token), json!({"private": false})).await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"][0]["project"], "secret");
+    }
+
+    #[tokio::test]
+    async fn the_blocks_route_filters_by_day_and_refuses_bad_asks() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        let day = ember_core::utc_date(t - 3_000);
+        let uri = format!("/api/users/luke/blocks?from={day}&to={day}");
+        assert_eq!(
+            blocks_of(&app, &uri).await["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let other = ember_core::utc_date(t - 10 * 86_400);
+        let uri = format!("/api/users/luke/blocks?from={other}&to={other}");
+        assert!(blocks_of(&app, &uri).await["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        for bad in [
+            "/api/users/luke/blocks?from=nope",
+            "/api/users/luke/blocks?from=2026-12-02&to=2026-12-01",
+            "/api/users/luke/blocks?from=2025-01-01&to=2026-12-01",
+        ] {
+            let (code, _) = call(&app, "GET", bad, None, json!({})).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let (code, _) = call(&app, "GET", "/api/users/nobody/blocks", None, json!({})).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn each_user_has_their_own_blocks() {
+        let app = app();
+        let luke = signup_token(&app, "luke").await;
+        let ann = signup_token(&app, "ann").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &luke,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        sync_blocks(&app, &ann, t - 7_200, vec![]).await;
+        assert_eq!(
+            blocks_of(&app, "/api/users/luke/blocks").await["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(blocks_of(&app, "/api/users/ann/blocks").await["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn reading_blocks_stops_at_the_cap_and_says_so() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let rows: Vec<_> = (0..5001)
+            .map(|i| crate::blocks::Checked {
+                start: t - 80_000 + i * 10,
+                end: t - 80_000 + i * 10 + 5,
+                project: "p".into(),
+                tool: "vscode".into(),
+                kind: ember_core::BlockKind::Human,
+            })
+            .collect();
+        {
+            let mut conn = db::lock(&state.conn);
+            let user = db::user_id(&conn, "luke").unwrap().unwrap();
+            crate::blocks::replace(&mut conn, user, 0, &rows).unwrap();
+        }
+        let from = ember_core::utc_date(t - 86_400);
+        let to = ember_core::utc_date(t);
+        let uri = format!("/api/users/luke/blocks?from={from}&to={to}");
+        // The cap applies before blurring; the owner sees every row it kept.
+        let got = blocks_for(&app, &uri, Some(&token)).await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 5000);
+        assert_eq!(got["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn blocks_days_follow_the_users_utc_offset() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let body = json!({
+            "ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+            "utc_offset_minutes": 600, "blocks_from": t - 7_200,
+            "blocks": [block(t - 3_000, t - 2_900, "web")],
+        });
+        let (code, text) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["utc_offset_minutes"], 600);
+        assert_eq!(got["to"], local_date(t, 600));
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn public_blocks_are_rounded_merged_and_have_no_tool() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now() / 900 * 900 - 3_600; // a quarter-hour boundary an hour ago
+        let blocks = vec![
+            block(t + 100, t + 200, "web"),
+            block(t + 700, t + 1_000, "web"),
+            block(t + 5_000, t + 5_100, "web"),
+        ];
+        sync_blocks(&app, &token, t - 600, blocks).await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["precision"], "15min");
+        let list = got["blocks"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "the first two touch after rounding");
+        assert_eq!(list[0]["start"], t);
+        assert_eq!(list[0]["end"], t + 1_800);
+        assert_eq!(list[1]["start"], t + 4_500);
+        assert_eq!(list[1]["end"], t + 5_400);
+        for b in list {
+            assert!(b.get("tool").is_none(), "{b}");
+            assert_eq!(b["start"].as_i64().unwrap() % 900, 0);
+            assert_eq!(b["end"].as_i64().unwrap() % 900, 0);
+        }
+        // Someone else's token and a made-up one don't help.
+        let ann = signup_token(&app, "ann").await;
+        for who in [Some(ann.as_str()), Some("nope")] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", who).await;
+            assert_eq!(got["precision"], "15min");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_and_program_keys_get_exact_blocks() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_001, t - 2_903, "web")],
+        )
+        .await;
+        let key = {
+            let conn = db::lock(&state.conn);
+            crate::keys::run(&conn, &["create".into(), "prog".into()], now()).unwrap()
+        };
+        let key = key
+            .split_whitespace()
+            .find(|w| w.starts_with("ember_pk_"))
+            .expect("the create command prints the key")
+            .to_string();
+        for who in [token.as_str(), key.as_str()] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", Some(who)).await;
+            assert_eq!(got["precision"], "exact");
+            assert_eq!(got["blocks"][0]["start"], t - 3_001);
+            assert_eq!(got["blocks"][0]["end"], t - 2_903);
+            assert_eq!(got["blocks"][0]["tool"], "vscode");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_and_days_are_saved_together_or_not_at_all() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let day = DayRow {
+            date: ember_core::utc_date(t),
+            project: "web".into(),
+            credited_secs: 600,
+            inferred_secs: 0,
+            agent_alone_secs: 0,
+            prompts: 0,
+            generic_prompts: 0,
+        };
+        let good = crate::blocks::Checked {
+            start: t - 200,
+            end: t - 100,
+            project: "web".into(),
+            tool: "vscode".into(),
+            kind: ember_core::BlockKind::Human,
+        };
+        let mut conn = db::lock(&state.conn);
+        let user = db::user_id(&conn, "luke").unwrap().unwrap();
+        // Make the block insert fail: a table that refuses rows.
+        conn.execute_batch(
+            "CREATE TRIGGER no_blocks BEFORE INSERT ON blocks
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+        let head = "c".repeat(64);
+        let list = [good.clone()];
+        let blocks = Some((t - 600, &list[..]));
+        let r = db::save_sync(
+            &mut conn,
+            user,
+            std::slice::from_ref(&day),
+            5,
+            &head,
+            t,
+            None,
+            blocks,
+        );
+        assert!(r.is_err());
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let syncs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM syncs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, syncs), (0, 0), "the days were rolled back too");
+        // Without the trigger both are saved.
+        conn.execute_batch("DROP TRIGGER no_blocks").unwrap();
+        db::save_sync(&mut conn, user, &[day], 5, &head, t, None, blocks).unwrap();
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, n), (1, 1));
+        let _ = token;
     }
 }

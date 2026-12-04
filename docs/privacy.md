@@ -25,8 +25,9 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 
 - `ledger.jsonl`: one line per event. Each line has a timestamp, the project
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
-  agent stop, commit, ...) and, for prompts only, character count, word count and
-  whether it was generic ("continue", "fix it"). Lines are hash-chained, so edits
+  agent stop, commit, ...), for prompts only, character count, word count and
+  whether it was generic ("continue", "fix it"), and for edits and commits the
+  number of lines added, lines removed and bytes changed (no file names or code). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
@@ -60,7 +61,7 @@ day, no text.
 
 **Receipt.** Only when you run `ember receipt --submit`. It contains:
 
-- the chosen project's events (timestamps, kinds, prompt counts),
+- the chosen project's events (timestamps, kinds, prompt counts, edit sizes as line and byte counts),
 - that project's git commits in the window: hash, time and commit subject line,
 - every other entry in the same stretch of log reduced to hash links, so your
   other projects stay private and the chain still verifies,

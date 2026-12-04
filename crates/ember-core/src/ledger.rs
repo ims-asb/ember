@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! An append-only, hash-chained log of events.
 //!
 //! Each line is one JSON entry holding the event, the previous entry's hash and its
@@ -230,6 +233,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         }
     }
 
