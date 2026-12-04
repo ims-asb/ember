@@ -36,7 +36,8 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 ```
 
 Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
-Details and status: [docs/install.md](docs/install.md).
+Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
+(`ember update --check` just looks).
 
 ## Use
 
@@ -90,6 +91,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 - [Privacy: what is and isn't stored](docs/privacy.md)
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
 - [Server and API](docs/api.md)
+- [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)
 
