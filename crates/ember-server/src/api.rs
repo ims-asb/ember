@@ -316,7 +316,10 @@ const SUSPENDED_WRITE: &str = "This account is suspended, so it can't send new d
     Contact whoever runs this server.";
 
 /// The account behind a token, for routes that write. A suspended account gets 403.
-pub(crate) fn writer(conn: &Connection, token: &str) -> Result<(i64, String), (StatusCode, String)> {
+pub(crate) fn writer(
+    conn: &Connection,
+    token: &str,
+) -> Result<(i64, String), (StatusCode, String)> {
     let (user, name) = db::user_for_token(conn, token)
         .map_err(internal)?
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
