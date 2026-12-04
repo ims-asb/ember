@@ -18,15 +18,24 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
     format!("\"{}\" hook {tool}", portable(exe))
 }
 
+/// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
+/// A user's own wrapper script that merely mentions it does not match.
+fn is_ember_command(command: &str, tool: &str) -> bool {
+    let suffix = format!("\" hook {tool}");
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+        .is_some_and(|path| !path.is_empty() && !path.contains('"'))
+}
+
 /// Point every existing Ember command for `tool` at `cmd` (the binary may have
 /// moved since the last install). Returns whether any was found.
 fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
-    let needle = format!(" hook {tool}");
     match v {
         Value::Object(map) => {
             let mut found = false;
             if let Some(Value::String(c)) = map.get_mut("command") {
-                if c.contains(&needle) {
+                if is_ember_command(c, tool) {
                     *c = cmd.to_string();
                     found = true;
                 }
@@ -109,18 +118,32 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
+
+/// Wrap a path in single quotes for sh. A `'` inside becomes `'\''`, so the
+/// path can never end the quotes or run anything (`$`, backticks and `"` are
+/// plain text inside single quotes).
+fn sh_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Whether a hook line is exactly Ember's own line (quoted path, then our tail),
+/// so a user's own line that mentions `event commit` is never rewritten.
+fn is_ember_hook_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_suffix(COMMIT_TAIL)
+        .is_some_and(|path| path.starts_with('\'') || path.starts_with('"'))
+}
+
 /// The text of a git `post-commit` hook with Ember's line added.
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
-    let line = format!(
-        "\"{}\" event commit --tool git >/dev/null 2>&1 || true",
-        portable(exe)
-    );
+    let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
     match existing {
         // Already installed: refresh our line in case the binary moved.
-        Some(text) if text.contains("event commit --tool git") => text
+        Some(text) if text.lines().any(is_ember_hook_line) => text
             .split_inclusive('\n')
             .map(|l| {
-                if l.contains("event commit --tool git") {
+                if is_ember_hook_line(l) {
                     let end = if l.ends_with('\n') { "\n" } else { "" };
                     format!("{line}{end}")
                 } else {
@@ -265,8 +288,9 @@ mod tests {
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
             "\"C:/Users/luke/.ember/ember.exe\" hook claude-code"
         );
-        assert!(merge_post_commit(None, exe)
-            .contains("\"C:/Users/luke/.ember/ember.exe\" event commit"));
+        assert!(
+            merge_post_commit(None, exe).contains("'C:/Users/luke/.ember/ember.exe' event commit")
+        );
     }
 
     #[test]
@@ -292,6 +316,50 @@ mod tests {
         assert!(merged.starts_with(theirs.trim_end()));
         assert!(merged.contains("event commit --tool git"));
         assert_eq!(merge_post_commit(Some(&merged), EXE), merged);
+    }
+
+    #[test]
+    fn only_ember_shaped_commands_are_rewritten() {
+        // A user's wrapper that mentions our command is left alone.
+        let existing = r#"{"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"my-wrapper.sh \"/x/ember\" hook claude-code"},
+            {"type":"command","command":"\"/old/ember\" hook claude-code && echo hi"}]}]}}"#;
+        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "we add our own group instead");
+        assert!(out.contains("my-wrapper.sh \\\"/x/ember\\\" hook claude-code"));
+        assert!(out.contains("/old/ember"));
+        assert!(is_ember_command("\"/a b/ember\" hook cursor", "cursor"));
+        assert!(!is_ember_command("\"/a/ember\" hook cursor", "claude-code"));
+        assert!(!is_ember_command("ember hook cursor", "cursor"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn post_commit_path_with_special_characters_is_quoted() {
+        let exe = "/home/a b/$HOME/it's \"x\"/`id`/ember";
+        let hook = merge_post_commit(None, exe);
+        assert!(hook.contains("'/home/a b/$HOME/it'\\''s \"x\"/`id`/ember' event commit"));
+        // Running it through sh proves nothing is expanded or executed.
+        let line = hook
+            .lines()
+            .last()
+            .unwrap()
+            .strip_suffix(COMMIT_TAIL)
+            .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {line}"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), exe);
+        // Refreshing replaces our line and keeps a user's own line.
+        let theirs = format!("{hook}echo event commit --tool git\n");
+        let again = merge_post_commit(Some(&theirs), "/new/ember");
+        assert!(again.contains("'/new/ember' event commit"));
+        assert!(again.contains("\necho event commit --tool git\n"));
+        assert!(!again.contains("/home/a b"));
     }
 
     #[test]
