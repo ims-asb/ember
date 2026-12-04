@@ -23,6 +23,9 @@ pub struct Rules {
     pub heartbeat_gap: i64,
     pub reply_window: i64,
     pub generic_cap: i64,
+    /// Reading time after the AI stops, when the next thing you do is only
+    /// another prompt. The full `reply_window` needs an edit, test or commit.
+    pub prompt_read_cap: i64,
 }
 
 impl Default for Rules {
@@ -31,6 +34,7 @@ impl Default for Rules {
             heartbeat_gap: 120,
             reply_window: 300,
             generic_cap: 60,
+            prompt_read_cap: 120,
         }
     }
 }
@@ -101,6 +105,9 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
                 earned = gap;
                 inferred = true;
+                if matches!(e.kind, EventKind::Prompt(_)) {
+                    earned = earned.min(rules.prompt_read_cap);
+                }
             }
         } else if let Some(prev) = state.last_human {
             // Rule 2: ordinary working gap.
@@ -220,6 +227,16 @@ mod tests {
         assert_eq!(t["a"].credited, 120);
         assert_eq!(t["a"].inferred, 120);
         assert_eq!(t["a"].agent_alone, 1200);
+    }
+
+    #[test]
+    fn reading_then_only_prompting_is_capped() {
+        // 4 minutes of reading earns 2 when you only prompt again,
+        // and the full 4 when you edit.
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), prompt(300, "a")]);
+        assert_eq!(t["a"].credited, 120);
+        let t = run(vec![prompt(0, "a"), stop(60, "a"), edit(300, "a")]);
+        assert_eq!(t["a"].credited, 240);
     }
 
     #[test]

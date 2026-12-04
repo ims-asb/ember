@@ -65,7 +65,7 @@ Hack Club sign-in, projects linked to GitHub repos and a live dashboard are next
 ## How time is counted
 
 See [docs/events.md](docs/events.md). In short: your actions earn the time between
-them, reading the agent's answer counts for up to 5 minutes, and time the agent
+them, reading the agent's answer counts for up to 5 minutes (2 if you only prompt again), and time the agent
 runs alone never counts.
 
 ## Layout
