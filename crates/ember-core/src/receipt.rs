@@ -25,6 +25,18 @@ pub struct Commit {
     /// Unix seconds (committer time).
     pub time: i64,
     pub subject: String,
+    /// How much the commit changed: counts only, no file names or content.
+    /// Older receipts and tools that can't measure it have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat: Option<CommitStat>,
+}
+
+/// The size of one commit: lines added, lines removed, files changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitStat {
+    pub added: u32,
+    pub removed: u32,
+    pub files: u32,
 }
 
 /// The receipt format. Version 2 left the event digest out of redacted entries.
@@ -282,10 +294,25 @@ pub fn review(r: &Receipt) -> Review {
             "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
     }
+    let missing = prompts_missing_bag(&events);
+    if missing > 0 {
+        flags.push(format!(
+            "{missing} prompts have a SimHash but no MinHash (bag): the client is too old to send it, or it was stripped to dodge the reworded-prompt check. Held out of verified time until a reviewer clears it."
+        ));
+    }
+    if let Some(flag) = commit_evidence_flag(r, &events, t.credited) {
+        flags.push(flag);
+    }
+    let (headless, prompts_seen) = headless_prompts(&events);
+    if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
+        flags.push(format!(
+            "{headless} of {prompts_seen} prompts came from non-interactive runs (like `claude -p` or no terminal): a script, not a person at a keyboard. Held out of verified time until a reviewer clears it."
+        ));
+    }
     let (reworded, with_bag) = reworded_prompts(&events);
     if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
         flags.push(format!(
-            "{reworded} of {with_bag} prompts chain together by reusing each other's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
+            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
         ));
     }
     if let Some((n, spread)) = uniform_lengths(&events) {
@@ -379,9 +406,61 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
     (similar.iter().filter(|s| **s).count(), sims.len())
 }
 
+/// How many prompts a receipt needs before non-interactive ones are counted.
+const MIN_PROMPTS_FOR_HEADLESS: usize = 10;
+
+/// How many prompts came from non-interactive runs, and how many prompts
+/// there are.
+fn headless_prompts(events: &[Event]) -> (usize, usize) {
+    let mut headless = 0;
+    let mut total = 0;
+    for e in events {
+        if let EventKind::Prompt(p) = &e.kind {
+            total += 1;
+            headless += usize::from(p.headless);
+        }
+    }
+    (headless, total)
+}
+
+/// A flag when the edits claim far more change than the commits show. Only
+/// commits that report a size count (older ones and tools that can't measure
+/// say nothing), and a receipt with none of those is never flagged for this.
+/// The sizes are the client's word, but each commit carries its hash, so a
+/// reviewer can check one against the repository.
+fn commit_evidence_flag(r: &Receipt, events: &[Event], credited: i64) -> Option<String> {
+    let rules = Rules::default();
+    let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
+    if stats.is_empty() {
+        return None;
+    }
+    let commit_lines: u64 = stats
+        .iter()
+        .map(|s| u64::from(s.added) + u64::from(s.removed))
+        .sum();
+    let commit_files: u64 = stats.iter().map(|s| u64::from(s.files)).sum();
+    let edit_lines: u64 = events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::HumanEdit))
+        .filter_map(|e| e.diff.map(|d| d.lines()))
+        .sum();
+    let many_lines = edit_lines >= rules.commit_min_edit_lines
+        && edit_lines > commit_lines.saturating_mul(rules.commit_ratio);
+    let many_hours = credited >= rules.commit_min_secs
+        && (commit_lines as i64).saturating_mul(rules.commit_secs_per_line) < credited;
+    if !many_lines && !many_hours {
+        return None;
+    }
+    Some(format!(
+        "Claims {edit_lines} edited lines and {} h of credit, but the {} commits show only {commit_lines} changed lines in {commit_files} files: the edits don't match what was committed. Held out of verified time until a reviewer clears it.",
+        credited / 3_600,
+        stats.len()
+    ))
+}
+
 /// Two prompts whose MinHash bags agree in at least this many of their 16
-/// slots share roughly 40% or more of their subject words.
-const BAG_MATCH: usize = 6;
+/// slots share about half of their subject words or more.
+const BAG_MATCH: usize = 8;
 
 /// How many prompts (with a bag) a receipt needs before rewording is flagged.
 const MIN_PROMPTS_FOR_REWORDS: usize = 10;
@@ -389,11 +468,17 @@ const MIN_PROMPTS_FOR_REWORDS: usize = 10;
 /// Most prompts compared pairwise for rewording.
 const MAX_PROMPTS_FOR_REWORDS: usize = 3_000;
 
-/// The biggest group of prompts that chain together by shared subject words
-/// (each one close to another in the group), and how many prompts have a bag
-/// at all (up to a limit). One group holding most of a receipt's prompts
-/// means one request, reworded. Habitual phrasing ("can you look at ...")
-/// pairs up some prompts, but not most of a receipt in a single group.
+/// Prompts logged after this time (unix seconds, 14 days after bags shipped)
+/// are expected to carry a bag whenever they carry a SimHash.
+const BAG_REQUIRED_AFTER: i64 = 1_797_552_000;
+
+/// The biggest group of prompts that are all close to one prompt (the
+/// centre), and how many prompts have a bag at all (up to a limit). Prompts
+/// with too few content words to compare never join a group. Only prompts
+/// close to the centre itself count: a prompt close to a prompt close to the
+/// centre does not, so a long session drifting from one subject to the next
+/// doesn't chain into one group. One group holding most of a receipt's prompts
+/// means one request, reworded.
 fn reworded_prompts(events: &[Event]) -> (usize, usize) {
     let bags: Vec<&[u16; crate::event::BAG_SLOTS]> = events
         .iter()
@@ -403,27 +488,29 @@ fn reworded_prompts(events: &[Event]) -> (usize, usize) {
         })
         .take(MAX_PROMPTS_FOR_REWORDS)
         .collect();
-    let mut parent: Vec<usize> = (0..bags.len()).collect();
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    for i in 0..bags.len() {
-        for j in i + 1..bags.len() {
-            if crate::event::bag_matches(bags[i], bags[j]) >= BAG_MATCH {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                parent[a] = b;
-            }
+    let mut best = 0;
+    for (i, a) in bags.iter().enumerate() {
+        let near = bags
+            .iter()
+            .enumerate()
+            .filter(|(j, b)| *j != i && crate::event::bag_matches(a, b) >= BAG_MATCH)
+            .count();
+        if near > 0 {
+            best = best.max(near + 1);
         }
     }
-    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
-    for i in 0..bags.len() {
-        *sizes.entry(find(&mut parent, i)).or_default() += 1;
-    }
-    (sizes.values().copied().max().unwrap_or(0), bags.len())
+    (best, bags.len())
+}
+
+/// Prompts logged since [`BAG_REQUIRED_AFTER`] that have a SimHash but no
+/// bag: a client that strips the bag to dodge the reworded check, or one too
+/// old to send it.
+fn prompts_missing_bag(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| e.ts > BAG_REQUIRED_AFTER)
+        .filter(|e| matches!(&e.kind, EventKind::Prompt(p) if p.sim.is_some() && p.bag.is_none()))
+        .count()
 }
 
 /// Prompts needed before their lengths are compared.
@@ -701,6 +788,7 @@ mod tests {
                 generic,
                 sim: None,
                 bag: None,
+                headless: false,
             }),
         )
     }
@@ -722,6 +810,7 @@ mod tests {
             hash: "abc".into(),
             time: 560,
             subject: "Add jump".into(),
+            stat: None,
         }]
     }
 
@@ -768,6 +857,7 @@ mod tests {
                 added: 2,
                 removed: 1,
                 bytes: 40,
+                ..Default::default()
             });
             events.push(e);
         }
@@ -1102,6 +1192,7 @@ mod tests {
                 added: 0,
                 removed: 0,
                 bytes: 0,
+                ..Default::default()
             });
             events.push(e);
         }
@@ -1284,6 +1375,7 @@ mod tests {
             added,
             removed: 0,
             bytes: 10,
+            ..Default::default()
         })
     }
 

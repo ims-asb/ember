@@ -33,6 +33,19 @@ pub struct DiffStat {
     pub added: u32,
     pub removed: u32,
     pub bytes: u64,
+    /// How many files changed, when the source could count them. For a
+    /// `test_run` this (or `secs`) is the evidence that someone really ran
+    /// something.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub files: u32,
+    /// How long the thing ran, in seconds (a test run's duration). 0 when
+    /// unknown.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub secs: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 impl DiffStat {
@@ -118,6 +131,11 @@ pub struct PromptStats {
     /// salt, same rules as `sim`: hashes only, no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bag: Option<[u16; BAG_SLOTS]>,
+    /// The prompt came from a non-interactive run (`claude -p`, `codex exec`
+    /// and the like: no person at a keyboard). Only a yes/no; false is not
+    /// stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
 }
 
 impl PromptStats {
@@ -138,6 +156,7 @@ impl PromptStats {
             generic: is_generic(trimmed, words),
             sim: None,
             bag: None,
+            headless: false,
         }
     }
 
@@ -219,34 +238,241 @@ pub fn simhash(text: &str, salt: &[u8]) -> Option<u64> {
 /// How many MinHash slots a prompt's `bag` has.
 pub const BAG_SLOTS: usize = 16;
 
+/// The `bag` of a prompt with too few content words to compare: every slot at
+/// its maximum. It says "a prompt was here, nothing to match", which keeps a
+/// short "please continue" from ever grouping with another one.
+pub const EMPTY_BAG: [u16; BAG_SLOTS] = [u16::MAX; BAG_SLOTS];
+
+/// A prompt needs at least this many distinct content words (after dropping
+/// short and common ones) for its bag to be compared with others.
+pub const MIN_CONTENT_WORDS: usize = 3;
+
+/// Words that say nothing about the subject: politeness, glue words and the
+/// verbs and nouns every coding session is full of ("please", "this", "make",
+/// "test", "code", "continue"). They would make honest prompts look alike.
+/// Only words of four letters or more can be in the bag at all, so shorter
+/// ones are not listed.
+const STOPWORDS: &[&str] = &[
+    "about",
+    "above",
+    "actually",
+    "after",
+    "again",
+    "also",
+    "always",
+    "another",
+    "anything",
+    "around",
+    "away",
+    "back",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "best",
+    "better",
+    "both",
+    "build",
+    "call",
+    "calls",
+    "can't",
+    "change",
+    "changes",
+    "check",
+    "clean",
+    "code",
+    "come",
+    "complete",
+    "continue",
+    "could",
+    "currently",
+    "didn",
+    "does",
+    "doing",
+    "done",
+    "don't",
+    "down",
+    "each",
+    "else",
+    "enough",
+    "error",
+    "errors",
+    "even",
+    "ever",
+    "every",
+    "everything",
+    "explain",
+    "fail",
+    "file",
+    "files",
+    "find",
+    "finish",
+    "first",
+    "fine",
+    "following",
+    "from",
+    "function",
+    "functions",
+    "give",
+    "going",
+    "gone",
+    "good",
+    "great",
+    "have",
+    "here",
+    "implement",
+    "into",
+    "issue",
+    "issues",
+    "just",
+    "keep",
+    "kind",
+    "know",
+    "last",
+    "later",
+    "least",
+    "less",
+    "let's",
+    "like",
+    "line",
+    "lines",
+    "list",
+    "little",
+    "long",
+    "look",
+    "looks",
+    "lint",
+    "linter",
+    "make",
+    "makes",
+    "many",
+    "maybe",
+    "might",
+    "more",
+    "most",
+    "much",
+    "must",
+    "need",
+    "needs",
+    "never",
+    "next",
+    "nice",
+    "nothing",
+    "now",
+    "okay",
+    "once",
+    "only",
+    "other",
+    "over",
+    "part",
+    "pass",
+    "passes",
+    "please",
+    "problem",
+    "proceed",
+    "really",
+    "remaining",
+    "rest",
+    "right",
+    "same",
+    "should",
+    "show",
+    "simple",
+    "since",
+    "some",
+    "something",
+    "still",
+    "stuff",
+    "sure",
+    "take",
+    "tell",
+    "test",
+    "tests",
+    "testing",
+    "thanks",
+    "that",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "thing",
+    "things",
+    "think",
+    "this",
+    "those",
+    "through",
+    "time",
+    "today",
+    "try",
+    "trying",
+    "update",
+    "updates",
+    "used",
+    "using",
+    "very",
+    "want",
+    "wants",
+    "well",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "will",
+    "with",
+    "without",
+    "work",
+    "works",
+    "would",
+    "write",
+    "yeah",
+    "your",
+];
+
+/// Whether `word` is on the stop list.
+fn is_stopword(word: &str) -> bool {
+    STOPWORDS.contains(&word)
+}
+
 /// Salted MinHash of a prompt's content words. A SimHash only matches prompts
 /// that share nearly every word; a loop that rewords its request each time
-/// ("fix the failing parser tests", "repair broken tests in the parser")
-/// still reuses the subject words. Words of fewer than 4 letters are dropped
-/// (articles, "fix", "it"), and a trailing `s`, `ed` or `ing` is trimmed so
-/// "tests" and "test" agree. Each remaining word is hashed once with `salt`
-/// and the digest feeds all 16 slots; a slot keeps the smallest value any word
-/// gave it. The share of equal slots between two prompts estimates how many
-/// words they have in common. `None` when the text has no words at all.
+/// still reuses the subject words. Only words of 4 letters or more count, a
+/// trailing `s`, `ed` or `ing` is trimmed so "parsers" and "parser" agree,
+/// and common words ([`STOPWORDS`]) are dropped. A prompt with fewer than
+/// [`MIN_CONTENT_WORDS`] distinct words left gets [`EMPTY_BAG`]. Each
+/// remaining word is hashed once with `salt` and the digest feeds all 16
+/// slots; a slot keeps the smallest value any word gave it. The share of equal
+/// slots between two prompts estimates how many words they have in common.
+/// `None` when the text has no words at all.
 pub fn bag(text: &str, salt: &[u8]) -> Option<[u16; BAG_SLOTS]> {
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
     let lower = text.to_lowercase();
-    let all = || {
-        lower
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-    };
-    let long: BTreeSet<&str> = all().filter(|w| w.chars().count() >= 4).collect();
-    let words: BTreeSet<&str> = if long.is_empty() {
-        all().collect()
-    } else {
-        long
-    };
-    if words.is_empty() {
+    let mut any = false;
+    let mut stems: BTreeSet<&str> = BTreeSet::new();
+    for w in lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+    {
+        any = true;
+        if w.chars().count() < 4 || is_stopword(w) {
+            continue;
+        }
+        let st = stem(w);
+        if !is_stopword(st) {
+            stems.insert(st);
+        }
+    }
+    if !any {
         return None;
     }
-    let stems: BTreeSet<&str> = words.iter().map(|w| stem(w)).collect();
+    if stems.len() < MIN_CONTENT_WORDS {
+        return Some(EMPTY_BAG);
+    }
     let mut slots = [u16::MAX; BAG_SLOTS];
     for w in stems {
         let mut h = Sha256::new();
@@ -276,7 +502,11 @@ fn stem(w: &str) -> &str {
 }
 
 /// How many of two prompts' MinHash slots agree (out of [`BAG_SLOTS`]).
+/// A bag with too few words to compare matches nothing.
 pub fn bag_matches(a: &[u16; BAG_SLOTS], b: &[u16; BAG_SLOTS]) -> usize {
+    if *a == EMPTY_BAG || *b == EMPTY_BAG {
+        return 0;
+    }
     a.iter().zip(b).filter(|(x, y)| x == y).count()
 }
 
@@ -366,27 +596,45 @@ mod tests {
     #[test]
     fn reworded_prompts_share_bag_slots_and_unrelated_ones_do_not() {
         let salt = b"salt";
-        let a = bag("fix the failing parser tests please", salt).unwrap();
-        let b = bag("please repair the broken parser tests", salt).unwrap();
-        let c = bag("the failing parser test needs repair, please", salt).unwrap();
+        let a = bag("repair the unicode escape handling in the lexer", salt).unwrap();
+        let b = bag("the lexer unicode escapes need repair", salt).unwrap();
+        let c = bag("unicode escape handling, lexer, repair", salt).unwrap();
         let other = bag("add a dark theme toggle to the settings page", salt).unwrap();
-        assert!(bag_matches(&a, &b) >= 6, "{}", bag_matches(&a, &b));
-        assert!(bag_matches(&a, &c) >= 8, "{}", bag_matches(&a, &c));
+        assert!(bag_matches(&a, &b) >= 8, "{}", bag_matches(&a, &b));
+        assert!(bag_matches(&a, &c) >= 12, "{}", bag_matches(&a, &c));
         assert!(bag_matches(&a, &other) < 4, "{}", bag_matches(&a, &other));
         // The salt keeps hashes from comparing across ledgers, and case and
         // punctuation don't matter.
-        let salted = bag("fix the failing parser tests please", b"other").unwrap();
-        assert_ne!(a, salted);
+        let text = "repair the unicode escape handling in the lexer";
+        assert_ne!(a, bag(text, b"other").unwrap());
         assert_eq!(
-            bag("FIX the failing, parser tests! please", salt).unwrap(),
+            bag("REPAIR the Unicode, escape handling in the lexer!", salt).unwrap(),
             a
         );
         assert_eq!(bag(" ... ", salt), None);
     }
 
     #[test]
+    fn prompts_with_few_content_words_never_match_anything() {
+        let salt = b"salt";
+        for text in [
+            "please continue",
+            "please run the tests again",
+            "ok now make it work",
+            "fix it",
+            "yes please go ahead with that",
+        ] {
+            assert_eq!(bag(text, salt), Some(EMPTY_BAG), "{text}");
+        }
+        let real = bag("rename the config loader module", salt).unwrap();
+        assert_eq!(bag_matches(&EMPTY_BAG, &real), 0);
+        assert_eq!(bag_matches(&EMPTY_BAG, &EMPTY_BAG), 0);
+    }
+
+    #[test]
     fn a_short_prompt_still_gets_a_bag_and_an_old_event_has_none() {
         assert!(bag("ok go", b"s").is_some());
+        assert_eq!(bag("ok go", b"s"), Some(EMPTY_BAG));
         let salted = PromptStats::from_text_salted("rename the config loader", b"s");
         assert!(salted.bag.is_some());
         assert_eq!(PromptStats::from_text("rename the config loader").bag, None);
@@ -495,6 +743,7 @@ mod tests {
                 generic: false,
                 sim: Some(u64::MAX),
                 bag: None,
+                headless: false,
             }),
             diff: None,
         };
@@ -524,6 +773,7 @@ mod tests {
                 added: 3,
                 removed: 1,
                 bytes: 120,
+                ..Default::default()
             }),
         };
         let json = serde_json::to_string(&e).unwrap();

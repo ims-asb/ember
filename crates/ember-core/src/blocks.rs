@@ -163,6 +163,7 @@ mod tests {
             generic: false,
             sim: None,
             bag: None,
+            headless: false,
         };
         ev(ts, project, "claude-code", EventKind::Prompt(stats))
     }
