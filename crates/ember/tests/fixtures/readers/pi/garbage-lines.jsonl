@@ -1,0 +1,17 @@
+{"type":"session","version":3,"id":"s1","timestamp":"2026-11-19T09:59:59Z","cwd":"/w/game"}
+this is not json at all
+123
+null
+[]
+"a string"
+{}
+{"type":"message"}
+{"type":"message","timestamp":"2026-11-19T10:00:01Z","message":null}
+{"type":"message","timestamp":"2026-11-19T10:00:01Z","message":{"content":"no role"}}
+{"type":"message","timestamp":"2026-11-19T10:00:01Z","message":{"role":"user","content":42}}
+{"type":"message","timestamp":"2026-11-19T10:00:01Z","message":{"role":"user","content":[1,null,"x",{"type":"text"}]}}
+{"type":"message","timestamp":["2026-11-19T10:00:01Z"],"message":{"role":"user","content":"timestamp is a list"}}
+{"type":"message","timestamp":true,"message":{"role":"user","content":"timestamp is a bool"}}
+{"type":"session","cwd":42,"timestamp":null}
+{"type":"message","id":"b","timestamp":"2026-11-19T10:00:02Z","message":{"role":"user","content":"fix the ÿþ jump height"}}
+{"type":"message","id":"d","timestamp":"2026-11-19T10:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}

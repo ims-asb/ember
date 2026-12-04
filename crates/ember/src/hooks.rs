@@ -224,7 +224,7 @@ pub fn copilot_reply() -> &'static str {
 /// Map one event from Ember's opencode plugin. The plugin sends
 /// `{"event":"prompt"|"stop"|"tool","cwd":...,"prompt":...}`.
 pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
-    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
         "prompt" => prompt_kind(&v),
         "stop" => EventKind::AgentStop,
@@ -244,7 +244,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
 /// that uses Claude Code's event names (`UserPromptSubmit`, `Stop`,
 /// `PostToolUse`); the payload carries `hook_event_name`, `cwd` and `prompt`.
 pub fn from_qwen(input: &str, now: i64) -> Result<Option<Event>, String> {
-    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v
         .get("hook_event_name")
         .and_then(Value::as_str)
@@ -279,12 +279,12 @@ pub fn qwen_reply() -> &'static str {
 /// call of a turn (`invocationNum` 0 or 1); later calls in the same turn are the
 /// agent working.
 pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> {
-    let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let name = match v.get("hookEventName").and_then(Value::as_str) {
         Some(n) => n,
-        None if v.get("terminationReason").is_some() || v.get("executionNum").is_some() => "Stop",
-        None if v.get("invocationNum").is_some() => "PreInvocation",
-        None if v.get("toolCall").is_some() || v.get("stepIdx").is_some() => "PostToolUse",
+        None if present(&v, "terminationReason") || present(&v, "executionNum") => "Stop",
+        None if present(&v, "invocationNum") => "PreInvocation",
+        None if present(&v, "toolCall") || present(&v, "stepIdx") => "PostToolUse",
         None => "",
     };
     let kind = match name {
@@ -310,8 +310,7 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
         .or_else(|| {
             v.get("workspacePaths")
                 .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_str)
+                .and_then(|a| a.iter().filter_map(Value::as_str).find(|p| !p.is_empty()))
         })
         .unwrap_or(".");
     Ok(Some(Event {
@@ -323,12 +322,18 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
     }))
 }
 
+/// Whether a payload has a field with a value. A field that is `null` isn't a
+/// sign of anything.
+fn present(v: &Value, key: &str) -> bool {
+    v.get(key).is_some_and(|x| !x.is_null())
+}
+
 /// What Antigravity expects on stdout: `Stop` needs a `decision`, where `stop`
 /// lets the agent finish; every other event takes `{}`.
 pub fn antigravity_reply(input: &str) -> &'static str {
-    let v: Value = serde_json::from_str(input).unwrap_or(Value::Null);
+    let v: Value = crate::logread::parse_json(input).unwrap_or(Value::Null);
     let stop = v.get("hookEventName").and_then(Value::as_str) == Some("Stop")
-        || v.get("terminationReason").is_some();
+        || present(&v, "terminationReason");
     if stop {
         r#"{"decision":"stop"}"#
     } else {

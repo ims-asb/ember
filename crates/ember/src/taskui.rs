@@ -134,7 +134,7 @@ pub fn read_new(
     read_new_at(crate::store::now(), file, fp, project_of)
 }
 
-fn read_new_at(
+pub(crate) fn read_new_at(
     now: i64,
     file: &TaskFile,
     fp: &mut FileProgress,
@@ -154,7 +154,7 @@ fn read_new_at(
         .map_or(now, |d| d.as_secs() as i64);
     let text = std::fs::read_to_string(&file.path)?;
     // A half-written file isn't valid JSON yet; try again next time.
-    let Ok(Value::Array(msgs)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(Value::Array(msgs)) = crate::logread::parse_json(&text) else {
         return Ok(Vec::new());
     };
     fp.len = meta.len();
@@ -224,7 +224,12 @@ fn working_folder(m: &Value) -> Option<String> {
     ] {
         if let Some(i) = text.find(marker) {
             let rest = &text[i + marker.len()..];
-            let end = rest.find(')')?;
+            // The line reads `(<folder>) Files`, and a folder's name can hold
+            // brackets of its own, so look for the end of the line first.
+            let end = rest
+                .find(") Files")
+                .filter(|e| !rest[..*e].contains('\n') && !rest[..*e].contains("\\n"))
+                .or_else(|| rest.find(')'))?;
             let path = rest[..end].trim();
             if !path.is_empty() {
                 return Some(path.to_string());

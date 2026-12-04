@@ -186,26 +186,52 @@ fn rows(c: &Connection, after: i64) -> rusqlite::Result<Vec<Row>> {
          WHERE m.id > ?1 ORDER BY m.id LIMIT {BATCH}"
     );
     let mut st = c.prepare(&sql)?;
+    // One odd value (a NULL role, a time kept as text) must not make the rest
+    // of the store unreadable, so every column is read as whatever it holds.
     let rows = st.query_map([after], |r| {
         Ok(Row {
             id: r.get(0)?,
-            session: r.get(1)?,
-            role: r.get(2)?,
-            content: r.get(3)?,
-            calls: r.get(4)?,
-            ts: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0) as i64,
-            display: r.get(6)?,
-            summary: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
-            source: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
-            cwd: r.get(9)?,
-            child: r.get::<_, Option<bool>>(10)?.unwrap_or(false),
-            copy: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
+            session: text_col(r, 1).unwrap_or_default(),
+            role: text_col(r, 2).unwrap_or_default(),
+            content: text_col(r, 3),
+            calls: text_col(r, 4),
+            ts: num_col(r, 5),
+            display: text_col(r, 6),
+            summary: num_col(r, 7) != 0,
+            source: text_col(r, 8).unwrap_or_default(),
+            cwd: text_col(r, 9),
+            child: num_col(r, 10) != 0,
+            copy: num_col(r, 11) != 0,
         })
     })?;
     rows.collect()
 }
 
-fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<Event>, String> {
+fn text_col(r: &rusqlite::Row, i: usize) -> Option<String> {
+    use rusqlite::types::ValueRef;
+    match r.get_ref(i).ok()? {
+        ValueRef::Text(b) | ValueRef::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(f) => Some(f.to_string()),
+        ValueRef::Null => None,
+    }
+}
+
+/// A number, however it is stored; 0 when it is missing or not a number.
+fn num_col(r: &rusqlite::Row, i: usize) -> i64 {
+    use rusqlite::types::ValueRef;
+    match r.get_ref(i) {
+        Ok(ValueRef::Integer(n)) => n,
+        Ok(ValueRef::Real(f)) => f as i64,
+        Ok(ValueRef::Text(b)) => std::str::from_utf8(b)
+            .ok()
+            .and_then(|t| t.trim().parse::<f64>().ok())
+            .map_or(0, |f| f as i64),
+        _ => 0,
+    }
+}
+
+pub(crate) fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<Event>, String> {
     let c = Connection::open_with_flags(
         db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -244,7 +270,7 @@ fn text(content: Option<&str>) -> (String, bool) {
     let Some(parts) = c.strip_prefix(JSON_CONTENT) else {
         return (c.to_string(), false);
     };
-    let Ok(v) = serde_json::from_str::<Value>(parts) else {
+    let Ok(v) = logread::parse_json(parts) else {
         return (String::new(), false);
     };
     let parts: Vec<&Value> = v
