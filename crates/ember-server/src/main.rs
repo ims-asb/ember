@@ -14,6 +14,7 @@ mod api;
 mod auth;
 mod db;
 mod limit;
+mod live;
 
 #[tokio::main]
 async fn main() {

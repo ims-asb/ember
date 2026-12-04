@@ -22,7 +22,9 @@ use ember_core::receipt::{self, Receipt};
 
 #[derive(Clone)]
 pub struct AppState {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Open live-dashboard streams, woken when an account syncs.
+    pub(crate) hub: Arc<crate::live::Hub>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
     hackclub: Option<Arc<dyn auth::Provider>>,
@@ -36,8 +38,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
+        crate::live::init(&conn).expect("goals table can be created");
         AppState {
             conn: Arc::new(Mutex::new(conn)),
+            hub: Arc::new(crate::live::Hub::new()),
             open_signup,
             hackclub: None,
             states: Arc::default(),
@@ -75,6 +79,7 @@ pub fn router(state: AppState) -> Router {
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
+        .merge(crate::live::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .with_state(state)
@@ -89,6 +94,7 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
         _ => ("read", Rate::per_minute(240), None),
     }
@@ -127,20 +133,20 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
     }
 }
 
-type ApiResult = Result<Response, (StatusCode, String)>;
+pub(crate) type ApiResult = Result<Response, (StatusCode, String)>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
     (code, msg.into())
 }
 
-fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("server error: {e}"),
     )
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -195,7 +201,7 @@ struct SyncBody {
     days: Vec<DayRow>,
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("authorization")?
         .to_str()
@@ -323,6 +329,8 @@ async fn sync(
         now(),
     )
     .map_err(internal)?;
+    // Wake anyone watching this profile live.
+    s.hub.notify(user);
     Ok(Json(json!({ "saved": body.days.len() })).into_response())
 }
 
@@ -380,7 +388,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn hours(secs: i64) -> String {
+pub(crate) fn hours(secs: i64) -> String {
     let m = secs / 60;
     if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
@@ -484,22 +492,28 @@ async fn profile_html(
     let page = format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <meta http-equiv=refresh content=60>\
+         <noscript><meta http-equiv=refresh content=60></noscript>\
          <title>{name} on Ember</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:6px;border-bottom:1px solid #ddd}}\
          .today{{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}}.muted{{color:#666;font-size:.9rem}}\
          svg{{width:100%;height:auto;margin:1rem 0}}.lbl{{font-size:12px;fill:#666}}.bar{{fill:#e8590c}}.alone{{fill:#ccc}}\
          @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}td,th{{border-color:#333}}.muted{{color:#999}}.alone{{fill:#444}}.lbl{{fill:#999}}}}</style>\
-         <h1>{name}</h1>\
-         <p class=today>{today}</p><p class=muted>of their own work today (UTC). {synced} This page refreshes every minute.</p>\
+         <body data-json='{json_url}'><h1>{name}</h1>\
+         <p class=today id=today>{today}</p><p class=muted>of their own work today (UTC). \
+         <span id=synced>{synced}</span> Updates as they sync.</p>\
+         {live}\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
          Time the AI ran alone (grey) is shown but never counted.</p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
-         <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>",
+         <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
+         <script>{script}</script>",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
+        json_url = escape(&format!("/api/users/{}?days={days}", auth::encode(&username))),
+        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
+        script = crate::live::SCRIPT,
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
     );
