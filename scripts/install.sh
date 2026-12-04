@@ -80,19 +80,19 @@ echo "Installed $dir/ember"
 
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) echo "Add $dir to your PATH to run \`ember\` from anywhere." ;;
+  *) echo "Add $dir to your PATH to run \`ember\` from anywhere, for example:"
+     echo "  export PATH=\"$dir:\$PATH\"   (put that line in ~/.zshrc or ~/.bashrc)" ;;
 esac
 
 cat <<'NEXT'
 
-Next, connect your AI tools (each shows the change first; add --write to apply):
-  ember setup claude-code
-  ember setup cursor
-  ember setup copilot
-  ember setup gemini
-  ember setup opencode
-  ember setup qwen
-  ember setup amp
-  ember setup antigravity
-  ember setup git        (run inside each project)
+Next step: connect your AI tools. This shows what it would change:
+  ember setup all
+and this applies it (Codex needs no setup):
+  ember setup all --write
+Then check that tracking works:
+  ember doctor
+
+Later, inside each project:  ember setup git --write
+To sign in (optional):       ember login --server URL --browser
 NEXT

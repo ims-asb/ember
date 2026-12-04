@@ -9,6 +9,12 @@ $ErrorActionPreference = 'Stop'
 
 $dir = if ($env:EMBER_INSTALL_DIR) { $env:EMBER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Ember\bin' }
 $exe = Join-Path $dir 'ember.exe'
+# Take Ember's hooks out of your AI tools first (it needs ember.exe, so it comes
+# before deleting it). Your own hooks are kept, and each file is backed up.
+if (Test-Path $exe) {
+    try { & $exe setup all --remove --write } catch { Write-Host 'Could not remove the hooks automatically; see the list below.' }
+}
+
 if (Test-Path $exe) {
     Remove-Item -Force $exe
     Write-Host "Removed $exe"

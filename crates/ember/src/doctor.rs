@@ -114,12 +114,37 @@ pub fn run(env: &Env) -> Vec<Check> {
     let hooks = hook_checks(env);
     let codex = codex_check(env);
     checks.push(tracking_summary(&hooks, &codex));
-    checks.extend(hooks);
+    checks.extend(fold_unused_tools(hooks));
     checks.push(codex);
     checks.push(ledger_check(&env.data_dir));
     checks.extend(sync_checks(env));
     checks.extend(folder_checks(&env.data_dir));
     checks
+}
+
+/// Tools that aren't set up are not a problem, so they share one line instead
+/// of one line (and one fix) each.
+fn fold_unused_tools(hooks: Vec<Check>) -> Vec<Check> {
+    let (unused, mut shown): (Vec<Check>, Vec<Check>) = hooks
+        .into_iter()
+        .partition(|c| c.mark == Mark::Skip && c.detail.starts_with("not installed"));
+    if !unused.is_empty() {
+        let names: Vec<&str> = unused
+            .iter()
+            .map(|c| c.label.trim_end_matches(" hook"))
+            .collect();
+        shown.push(
+            Check::skip(
+                "Other tools",
+                format!(
+                    "not set up: {} (fine if you don't use them)",
+                    names.join(", ")
+                ),
+            )
+            .with_fix("to track them, run `ember setup all --write`"),
+        );
+    }
+    shown
 }
 
 pub fn all_essentials_pass(checks: &[Check]) -> bool {
@@ -152,10 +177,15 @@ pub fn render(checks: &[Check]) -> String {
 fn config_checks(env: &Env) -> Vec<Check> {
     let label = "Login";
     let login_fix =
-        "run `ember login --server URL` (get your token by signing in on the Ember site)";
+        "run `ember login --server URL --browser` (the Ember site shows the server address)";
     let path = env.data_dir.join("config.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return vec![Check::bad(label, "you haven't logged in yet", login_fix).essential()];
+        // Tracking works on this computer without signing in, so this isn't a failure.
+        return vec![Check::skip(
+            label,
+            "not signed in (tracking still works on this computer; signing in adds your profile and receipts)",
+        )
+        .with_fix(login_fix)];
     };
     let cfg: sync::Config = match serde_json::from_str(&text) {
         Ok(c) => c,
@@ -248,32 +278,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
 
 /// Same places `ember setup` writes to, but under the given home folder.
 fn hook_file(env: &Env, tool: &str) -> PathBuf {
-    let h = &env.home;
-    match tool {
-        "claude-code" => h.join(".claude").join("settings.json"),
-        "cursor" => h.join(".cursor").join("hooks.json"),
-        "copilot" => match std::env::var_os("COPILOT_HOME") {
-            Some(c) => PathBuf::from(c),
-            None => h.join(".copilot"),
-        }
-        .join("hooks")
-        .join("ember.json"),
-        "gemini" => h.join(".gemini").join("settings.json"),
-        "qwen" => h.join(".qwen").join("settings.json"),
-        "antigravity" => h.join(".gemini").join("config").join("hooks.json"),
-        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x),
-            None => h.join(".config"),
-        }
-        .join("amp")
-        .join("plugins")
-        .join("ember.js"),
-        _ => h
-            .join(".config")
-            .join("opencode")
-            .join("plugins")
-            .join("ember.js"),
-    }
+    setup::hook_file_under(&env.home, tool)
 }
 
 fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> Install) -> Check {
@@ -555,14 +560,40 @@ mod tests {
     }
 
     #[test]
-    fn no_login_fails_with_a_fix() {
+    fn not_signed_in_is_a_note_not_a_failure() {
         let root = temp("nologin");
         let env = env_in(&root);
+        // A tool is hooked up, so local tracking works.
+        let claude = hook_file(&env, "claude-code");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(
+            &claude,
+            setup::merge_claude_settings(None, &env.exe).unwrap(),
+        )
+        .unwrap();
         let checks = run(&env);
         let c = find(&checks, "Login");
-        assert_eq!(c.mark, Mark::Bad);
+        assert_eq!(c.mark, Mark::Skip);
+        assert!(!c.essential);
         assert!(c.fix.as_ref().unwrap().contains("ember login"));
-        assert!(!all_essentials_pass(&checks));
+        assert!(all_essentials_pass(&checks), "local tracking is enough");
+        // Unused tools share one line.
+        let others = find(&checks, "Other tools");
+        assert!(others.detail.contains("Cursor") && others.detail.contains("Gemini CLI"));
+        assert!(others
+            .fix
+            .as_ref()
+            .unwrap()
+            .contains("ember setup all --write"));
+        assert!(!checks.iter().any(|c| c.label == "Cursor hook"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nothing_to_track_still_fails() {
+        let root = temp("nothing");
+        let env = env_in(&root);
+        assert!(!all_essentials_pass(&run(&env)));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

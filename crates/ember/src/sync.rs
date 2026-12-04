@@ -59,7 +59,7 @@ pub fn print_revoked_hint() {
 pub fn load_config() -> Result<Config, String> {
     let path = config_path()?;
     let text = std::fs::read_to_string(&path).map_err(|_| {
-        "not logged in yet: run `ember login --server URL --token TOKEN`".to_string()
+        "not logged in yet: run `ember login --server URL --browser` (tracking on this computer works without it)".to_string()
     })?;
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
@@ -139,6 +139,14 @@ pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let line = serde_json::to_string(seal).expect("seals serialize");
+    // The same seal can come back from several syncs; keep one copy.
+    if std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l == line)
+    {
+        return Ok(());
+    }
     writeln!(file, "{line}").map_err(|e| e.to_string())
 }
 
