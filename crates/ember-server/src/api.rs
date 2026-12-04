@@ -32,10 +32,12 @@ pub struct AppState {
     pub(crate) hub: Arc<crate::live::Hub>,
     open_signup: bool,
     /// Hack Club sign-in, when the server is configured for it.
-    hackclub: Option<Arc<dyn auth::Provider>>,
+    pub(crate) hackclub: Option<Arc<dyn auth::Provider>>,
     states: Arc<auth::States>,
+    /// `ember login --browser` pairings in flight.
+    pub(crate) devices: Arc<crate::device::Devices>,
     /// This server's own address, shown in the `ember login` command.
-    public_url: String,
+    pub(crate) public_url: String,
     limiter: Arc<limit::Limiter>,
     /// Behind Fly's proxy, the client's address is in `Fly-Client-IP`.
     trust_fly_ip: bool,
@@ -53,6 +55,7 @@ impl AppState {
             open_signup,
             hackclub: None,
             states: Arc::default(),
+            devices: Arc::default(),
             public_url: String::new(),
             limiter: Arc::default(),
             trust_fly_ip: false,
@@ -150,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
+        .merge(crate::device::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
@@ -199,9 +203,13 @@ async fn openapi_yaml() -> Response {
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
         "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
-        | "/api/me" | "/api/me/export" => ("signin", Rate::per_minute(10), None),
+        | "/api/me" | "/api/me/export" | "/api/device/start" => {
+            ("signin", Rate::per_minute(10), None)
+        }
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
+        // The terminal polls every 2 seconds for up to 10 minutes.
+        "/api/device/poll" => ("device-poll", Rate::per_minute(60), None),
         p if p.starts_with("/p/") && p.ends_with("/login") => {
             ("signin", Rate::per_minute(10), None)
         }
@@ -2157,10 +2165,24 @@ fn not_set_up() -> (StatusCode, String) {
 }
 
 /// Send the browser to Hack Club to sign in.
-async fn login(State(s): State<AppState>) -> ApiResult {
+#[derive(Deserialize)]
+struct LoginQuery {
+    /// The code `ember login --browser` shows, when the sign-in is for a terminal.
+    device: Option<String>,
+}
+
+async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult {
     let hc = s.hackclub.as_ref().ok_or_else(not_set_up)?;
     let state = random_hex(16)?;
     s.states.add(state.clone(), now());
+    if let Some(code) = q.device.as_deref() {
+        if !s.devices.bind(&state, code, now()) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "This terminal sign-in expired. Run `ember login --browser` again.",
+            ));
+        }
+    }
     let secure = if s.public_url.starts_with("https://") {
         "; Secure"
     } else {
@@ -2250,6 +2272,31 @@ async fn callback(
         }
     };
     drop(conn);
+
+    if s.devices.complete(&state, &token, now()) {
+        let name = escape(&username);
+        let page = format!(
+            "<!doctype html><html lang=en><meta charset=utf-8>\
+             <meta name=viewport content='width=device-width,initial-scale=1'>\
+             <title>Signed in to Ember</title>\
+             <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+             @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}}}</style>\
+             <h1>Signed in as {name}</h1>\
+             <p>Go back to your terminal. You can close this tab.</p>\
+             <p>This is a new token: any older one stops working.</p>{SOURCE_FOOTER}"
+        );
+        return Ok((
+            [
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (
+                    header::SET_COOKIE,
+                    format!("{STATE_COOKIE}=; Path=/auth; Max-Age=0"),
+                ),
+            ],
+            Html(page),
+        )
+            .into_response());
+    }
 
     let name = escape(&username);
     let command = escape(&format!(
@@ -3345,6 +3392,114 @@ mod tests {
 
     fn token_from(page: &str) -> String {
         page.split("--token ").nth(1).unwrap()[..64].to_string()
+    }
+
+    async fn post_json(
+        app: &Router,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn terminal_sign_in_hands_the_token_to_the_terminal_once() {
+        let app = hc_app();
+        let (st, v) = post_json(&app, "/api/device/start", serde_json::json!({})).await;
+        assert_eq!(st, StatusCode::OK);
+        let dc = v["device_code"].as_str().unwrap().to_string();
+        let uc = v["user_code"].as_str().unwrap().to_string();
+        assert!(v["verification_url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("device={uc}")));
+
+        let poll = serde_json::json!({ "device_code": dc });
+        assert_eq!(
+            post_json(&app, "/api/device/poll", poll.clone()).await.0,
+            StatusCode::ACCEPTED
+        );
+
+        // The browser signs in with the user code.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/auth/login?device={uc}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FOUND);
+        let loc = res.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let state = loc.split("state=").nth(1).unwrap().to_string();
+        let cookie = res.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let (status, page) = finish_login(
+            &app,
+            &format!("/auth/callback?code=c1&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !page.contains("--token"),
+            "token must not be shown in the browser"
+        );
+
+        let (st, v) = post_json(&app, "/api/device/poll", poll.clone()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["token"].as_str().unwrap().len(), 64);
+        // Handed over once.
+        assert_eq!(
+            post_json(&app, "/api/device/poll", poll).await.0,
+            StatusCode::GONE
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_sign_in_rejects_unknown_codes() {
+        let app = hc_app();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/auth/login?device=NOPE-NOPE")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let (st, _) = post_json(
+            &app,
+            "/api/device/poll",
+            serde_json::json!({"device_code": "x"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::GONE);
     }
 
     #[tokio::test]

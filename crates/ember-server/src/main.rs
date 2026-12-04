@@ -19,6 +19,7 @@ mod api;
 mod auth;
 mod blocks;
 mod db;
+mod device;
 mod heartbeats;
 mod keys;
 mod leaderboard;

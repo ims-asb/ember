@@ -12,6 +12,7 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
+//!   ember login --server URL --browser   (sign in with Hack Club in your browser)
 //!   ember login --server URL [--token TOKEN]
 //!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
@@ -76,6 +77,7 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
+  ember login --server URL --browser
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
@@ -796,6 +798,16 @@ fn ask_for_token() -> Result<String, String> {
 
 fn login(rest: &[&str]) -> Result<(), String> {
     let server = flag(rest, "--server")?.ok_or("--server is required")?;
+    if rest.contains(&"--browser") {
+        let server = server.trim_end_matches('/').to_string();
+        let token = sync::browser_login(&server)?;
+        sync::save_config(&sync::Config {
+            server: server.clone(),
+            token,
+        })?;
+        println!("Signed in. `ember sync` will send your daily totals to {server}.");
+        return Ok(());
+    }
     let env_token = std::env::var("EMBER_TOKEN").ok();
     let token = match token_for_login(flag(rest, "--token")?, env_token) {
         Some(t) => t,

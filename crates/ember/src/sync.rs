@@ -356,6 +356,84 @@ pub fn maybe_auto_sync() {
     let _ = cmd.spawn();
 }
 
+/// Sign in through the browser: ask the server for a pairing, open the
+/// sign-in page, and wait for the token. Nothing secret is in the URL.
+pub fn browser_login(server: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .into();
+    let mut res = agent
+        .post(format!("{server}/api/device/start"))
+        .send_json(serde_json::json!({}))
+        .map_err(|e| format!("could not reach {server}: {e}"))?;
+    let status = res.status();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("{server} said {status}: {}", body.trim()));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "the server's reply was not understood")?;
+    let device = v["device_code"]
+        .as_str()
+        .ok_or("the server's reply was not understood")?;
+    let url = v["verification_url"]
+        .as_str()
+        .ok_or("the server's reply was not understood")?;
+    let interval = v["interval"].as_u64().unwrap_or(2).clamp(1, 10);
+    let expires = v["expires_in"].as_u64().unwrap_or(600);
+
+    println!("Opening your browser to sign in. If it does not open, go to:\n  {url}");
+    open_in_browser(url);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(interval));
+        let mut res = agent
+            .post(format!("{server}/api/device/poll"))
+            .send_json(serde_json::json!({ "device_code": device }))
+            .map_err(|e| format!("could not reach {server}: {e}"))?;
+        let status = res.status().as_u16();
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        match status {
+            202 => continue,
+            200 => {
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                return v["token"]
+                    .as_str()
+                    .map(String::from)
+                    .ok_or_else(|| "the server's reply was not understood".into());
+            }
+            _ => return Err(format!("sign-in failed: {}", body.trim())),
+        }
+    }
+    Err("sign-in timed out. Run `ember login --browser` again.".into())
+}
+
+/// Best effort: the URL is printed too, so a failure here is fine.
+fn open_in_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    } else if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -42,7 +42,8 @@ try {
     } catch {
         Write-Error "Could not download SHA256SUMS; not installing."
     }
-    $line = Get-Content $sums | Where-Object { $_ -match " $([regex]::Escape($name))$" } | Select-Object -First 1
+    # `sha256sum` on Windows writes `hash *name` (binary mode); Linux writes `hash  name`.
+    $line = Get-Content $sums | Where-Object { $_ -match " \*?$([regex]::Escape($name))$" } | Select-Object -First 1
     if (-not $line) { Write-Error "SHA256SUMS has no line for $name; not installing." }
     $want = ($line -split ' ')[0].ToLower()
     $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
