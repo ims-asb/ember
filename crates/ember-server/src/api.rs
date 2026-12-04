@@ -94,6 +94,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
         .route("/healthz", get(|| async { "ok" }))
+        .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         .route("/api/sync", post(sync))
         .route("/api/me", get(me))
@@ -147,6 +148,15 @@ const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'
     script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
     base-uri 'none'; frame-ancestors 'none'";
 
+/// The hand-written OpenAPI description of the read API and heartbeats.
+async fn openapi_yaml() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/yaml; charset=utf-8")],
+        include_str!("../../../docs/openapi.yaml"),
+    )
+        .into_response()
+}
+
 /// How fast a client address may call each kind of route, and (for routes that
 /// take a token) how fast one account may. Both must allow a request. The
 /// address limit always applies, so making up new tokens doesn't help.
@@ -175,11 +185,16 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         ),
         // The Hackatime-shaped API. A program key gets its own limit, so one
         // busy program can't use up everyone's.
-        p if p.starts_with("/api/v1/") || p == "/api/summary" => (
-            "hackatime",
-            Rate::per_minute(240),
-            Some(Rate::per_minute(120)),
-        ),
+        p if p.starts_with("/api/v1/")
+            || p.starts_with("/api/hackatime/v1/")
+            || p == "/api/summary" =>
+        {
+            (
+                "hackatime",
+                Rate::per_minute(240),
+                Some(Rate::per_minute(120)),
+            )
+        }
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
@@ -341,6 +356,43 @@ struct SyncBody {
     ledger_entries: i64,
     ledger_head: String,
     days: Vec<DayRow>,
+    /// Minutes east of UTC. Days in `days` are cut at this offset's midnight.
+    /// Older clients don't send it, which means UTC.
+    #[serde(default)]
+    utc_offset_minutes: Option<i32>,
+    /// Unix time the window of days begins (the user's midnight).
+    #[serde(default)]
+    window_from: Option<i64>,
+}
+
+/// -12:00 (Baker Island) to +14:00 (Kiribati) are the real extremes.
+const MIN_OFFSET: i32 = -720;
+const MAX_OFFSET: i32 = 840;
+
+/// `YYYY-MM-DD` for a unix time on the user's clock.
+fn local_date(ts: i64, offset_minutes: i32) -> String {
+    ember_core::utc_date(ts + i64::from(offset_minutes) * 60)
+}
+
+/// Unix milliseconds where the user's day containing `ts` starts and ends.
+fn local_day_ms(ts: i64, offset_minutes: i32) -> (i64, i64) {
+    let off = i64::from(offset_minutes) * 60;
+    let start = (ts + off).div_euclid(86_400) * 86_400 - off;
+    (start * 1000, (start + 86_400) * 1000)
+}
+
+/// "UTC", "UTC+10" or "UTC-3:30".
+fn zone_label(offset_minutes: i64) -> String {
+    if offset_minutes == 0 {
+        return "UTC".into();
+    }
+    let sign = if offset_minutes < 0 { '-' } else { '+' };
+    let (h, m) = (offset_minutes.abs() / 60, offset_minutes.abs() % 60);
+    if m == 0 {
+        format!("UTC{sign}{h}")
+    } else {
+        format!("UTC{sign}{h}:{m:02}")
+    }
 }
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -355,7 +407,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// `YYYY-MM-DD` and a real day: 2026-02-31 and 0000-00-00 are refused.
 /// The token a request carries: `Bearer`, or the `Basic` form WakaTime
 /// plugins use.
-fn api_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn api_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     crate::heartbeats::token_from_authorization(value)
 }
@@ -465,6 +517,21 @@ async fn sync(
             "ledger_head must be a sha256 hex hash",
         ));
     }
+    let zone = match body.utc_offset_minutes {
+        Some(m) if !(MIN_OFFSET..=MAX_OFFSET).contains(&m) => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "utc_offset_minutes must be between -720 and 840",
+            ));
+        }
+        Some(m) => Some(db::Zone {
+            offset_minutes: m,
+            window_from: body
+                .window_from
+                .filter(|w| (0..=now() + 86_400).contains(w)),
+        }),
+        None => None,
+    };
     // One day of slack for time zones.
     let today = ember_core::utc_date(now() + 86_400);
     check_rows(&body.days, &today).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
@@ -489,8 +556,15 @@ async fn sync(
         e.0 += r.credited_secs;
         e.1.push(r.project.as_str());
     }
+    // A sync that changes the offset replaces the stored days from its window on.
+    let reset = db::reset_from(&conn, user, zone.as_ref()).map_err(internal)?;
     for (date, (secs, projects)) in per_date {
-        let others = db::credited_on(&conn, user, date, &projects).map_err(internal)?;
+        let replaced = reset.as_deref().is_some_and(|from| date >= from);
+        let others = if replaced {
+            0
+        } else {
+            db::credited_on(&conn, user, date, &projects).map_err(internal)?
+        };
         if secs + others > 86_400 {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -507,6 +581,7 @@ async fn sync(
         body.ledger_entries,
         &body.ledger_head,
         at,
+        zone.as_ref(),
     )
     .map_err(internal)?;
     // The seal says: this server saw exactly this log state at this time.
@@ -661,13 +736,15 @@ async fn statusbar_today(State(s): State<AppState>, headers: HeaderMap) -> ApiRe
     let (user, _) = db::user_for_token(&conn, &token)
         .map_err(internal)?
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
-    let today = ember_core::utc_date(now());
+    let offset = db::user_offset(&conn, user).map_err(internal)?;
+    let today = local_date(now(), offset);
     let ledger = db::daily(&conn, user, &today)
         .map_err(internal)?
         .iter()
         .find(|d| d.date == today)
         .map_or(0, |d| d.credited_secs);
-    let editor = db::editor_on(&conn, user, &today).map_err(internal)?;
+    let (from_ms, to_ms) = local_day_ms(now(), offset);
+    let editor = db::editor_between(&conn, user, from_ms, to_ms).map_err(internal)?;
     Ok(Json(json!({"data": {"grand_total": {
         "text": statusbar_text(ledger, editor),
         "total_seconds": ledger.max(editor),
@@ -689,7 +766,9 @@ fn profile_data(
     let user = db::user_id(&conn, username)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such user"))?;
-    let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
+    // "Today" and the day lines are the user's own (UTC until they sync an offset).
+    let offset = db::user_offset(&conn, user).map_err(internal)?;
+    let since = local_date(now() - days.clamp(1, 3650) * 86_400, offset);
     let mut projects = db::projects(&conn, user, &since).map_err(internal)?;
     // Private projects keep their hours (and count in the total) but not their name.
     let private = db::private_projects(&conn, user).map_err(internal)?;
@@ -700,7 +779,7 @@ fn profile_data(
     }
     let total: i64 = projects.iter().map(|p| p.credited_secs).sum();
     let daily = db::daily(&conn, user, &since).map_err(internal)?;
-    let today = ember_core::utc_date(now());
+    let today = local_date(now(), offset);
     let today_secs = daily
         .iter()
         .find(|d| d.date == today)
@@ -722,10 +801,14 @@ fn profile_data(
             json!({"project": name, "secs": secs})
         })
         .collect();
-    let editor_today = db::editor_on(&conn, user, &today).map_err(internal)?;
+    // Worked out from the heartbeats, so it follows the user's midnight. The
+    // per-day totals above stay on UTC days.
+    let (from_ms, to_ms) = local_day_ms(now(), offset);
+    let editor_today = db::editor_between(&conn, user, from_ms, to_ms).map_err(internal)?;
     Ok(json!({
         "username": username,
         "days": days,
+        "utc_offset_minutes": offset,
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "last_sync_at": last_sync,
@@ -772,7 +855,13 @@ fn ago(secs: i64) -> String {
     }
 }
 
-/// A bar per day for the last `days` days (UTC): your time in colour, the AI's
+/// Now on the clock of whoever the page is about, so the chart's last bar is
+/// their today.
+fn local_now(data: &serde_json::Value) -> i64 {
+    now() + data["utc_offset_minutes"].as_i64().unwrap_or(0) * 60
+}
+
+/// A bar per day for the last `days` days (the user's own days): your time in colour, the AI's
 /// time alone in grey behind it. Plain SVG, no scripts.
 fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     let mut by_date: HashMap<&str, (i64, i64)> = HashMap::new();
@@ -931,10 +1020,11 @@ async fn profile_html(
     }
     let editor = editor_html(&data, days);
     let name = escape(&username);
-    let chart = day_chart(&data, days.clamp(1, 60), now());
+    let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
+    let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
     let body = format!(
         "<h1>{name}</h1>\
-         <p class=today id=today>{today}</p><p class=muted>of their own work today (UTC). \
+         <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
          <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
          {chart}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
@@ -947,6 +1037,7 @@ async fn profile_html(
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
+        zone = zone,
     );
     let json_url = escape(&format!(
         "/api/users/{}?days={days}",
@@ -972,9 +1063,10 @@ fn project_data(
     let total = db::project_total(&conn, user, project)
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such project"))?;
-    let since = ember_core::utc_date(now() - days.clamp(1, 3650) * 86_400);
+    let offset = db::user_offset(&conn, user).map_err(internal)?;
+    let since = local_date(now() - days.clamp(1, 3650) * 86_400, offset);
     let daily = db::project_daily(&conn, user, project, &since).map_err(internal)?;
-    let today = ember_core::utc_date(now());
+    let today = local_date(now(), offset);
     let today_secs = daily
         .iter()
         .find(|d| d.date == today)
@@ -998,6 +1090,7 @@ fn project_data(
         "username": username,
         "project": project,
         "days": days,
+        "utc_offset_minutes": offset,
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "verified_secs": db::project_verified_secs(&conn, user, project).map_err(internal)?,
@@ -1064,7 +1157,7 @@ async fn project_html(
     };
     let body = format!(
         "<p class=muted><a href='/u/{user_enc}'>{user}</a> / project</p><h1>{name}</h1>{repo}\
-         <p class=today id=today>{today}</p><p class=muted>of their own work today (UTC). \
+         <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
          <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
          {chart}\
          <p><strong>{total}</strong> of their own work on this project, all time. \
@@ -1076,7 +1169,8 @@ async fn project_html(
         name = escape(&project),
         today = secs("today_credited_secs"),
         synced = synced_text(data["last_sync_at"].as_i64()),
-        chart = day_chart(&data, days.clamp(1, 60), now()),
+        chart = day_chart(&data, days.clamp(1, 60), local_now(&data)),
+        zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0)),
         total = secs("total_credited_secs"),
         verified = secs("verified_secs"),
         receipts = receipt_list(&data),
@@ -1506,16 +1600,28 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     let sub = load_submission(&s, &id)?;
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let private = {
+        let conn = db::lock(&s.conn);
+        db::is_private(&conn, sub.user, &sub.project).map_err(internal)?
+    };
+    // A private project's name, commit subjects and raw events (which carry the
+    // name) stay off the public JSON, like the HTML page. The review still shows.
+    let (project, receipt_json) = if private {
+        (PRIVATE_NAME.to_string(), serde_json::Value::Null)
+    } else {
+        (sub.project.clone(), json!(receipt))
+    };
     Ok(Json(json!({
         "id": id,
         "username": sub.username,
-        "project": sub.project,
+        "project": project,
+        "private": private,
         "created_at": sub.created_at,
         "review": review["review"],
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
-        "receipt": receipt,
+        "receipt": receipt_json,
     }))
     .into_response())
 }
@@ -1630,6 +1736,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     let commits: String = receipt
         .commits
         .iter()
+        .filter(|_| !private)
         .map(|c| {
             format!(
                 "<li>{} {}</li>",
@@ -1638,7 +1745,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             )
         })
         .collect();
-    let commits = if commits.is_empty() {
+    let commits = if private && !receipt.commits.is_empty() {
+        format!(
+            "<p>{} hidden: this is a private project.</p>",
+            receipt.commits.len()
+        )
+    } else if commits.is_empty() {
         "<p>None in this window.</p>".to_string()
     } else {
         format!("<ul>{commits}</ul>")
@@ -1774,6 +1886,7 @@ async fn callback(
     let (username, is_new) = match db::user_for_hc(&conn, &identity.id).map_err(internal)? {
         Some((user, username)) => {
             db::set_token(&conn, user, &token).map_err(internal)?;
+            db::set_slack_id(&conn, user, identity.slack_id.as_deref()).map_err(internal)?;
             (username, false)
         }
         None => {
@@ -1782,7 +1895,9 @@ async fn callback(
                 .chain((2..1000).map(|n| format!("{base}-{n}")))
                 .find(|u| matches!(db::user_id(&conn, u), Ok(None)))
                 .ok_or_else(|| internal("no free username"))?;
-            db::create_hc_user(&conn, &username, &identity.id, &token, now()).map_err(internal)?;
+            let slack = identity.slack_id.as_deref();
+            db::create_hc_user(&conn, &username, &identity.id, slack, &token, now())
+                .map_err(internal)?;
             (username, true)
         }
     };
@@ -2595,7 +2710,7 @@ mod tests {
                 _ => Ok(auth::Identity {
                     id: format!("ident!{code}"),
                     first_name: Some("Luke".into()),
-                    slack_id: None,
+                    slack_id: (code != "noslack").then(|| format!("U{}", code.to_uppercase())),
                 }),
             }
         }
@@ -2645,6 +2760,37 @@ mod tests {
 
     fn token_from(page: &str) -> String {
         page.split("--token ").nth(1).unwrap()[..64].to_string()
+    }
+
+    #[tokio::test]
+    async fn sign_in_stores_the_slack_id_and_keeps_it() {
+        let state = AppState::new(db::open(":memory:").unwrap(), false)
+            .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/");
+        let app = router(state.clone());
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        assert_eq!(finish_login(&app, &uri, &cookie).await.0, StatusCode::OK);
+        let found = {
+            let conn = db::lock(&state.conn);
+            db::user_by_identifier(&conn, "UC1").unwrap()
+        };
+        assert_eq!(found.map(|f| f.1).as_deref(), Some("luke"));
+
+        // An account made before Slack ids were stored gets one at its next sign-in.
+        {
+            let conn = db::lock(&state.conn);
+            conn.execute("UPDATE users SET slack_id = NULL", [])
+                .unwrap();
+            assert!(db::user_for_slack(&conn, "UC1").unwrap().is_none());
+        }
+        let (st, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={st}");
+        finish_login(&app, &uri, &cookie).await;
+        let conn = db::lock(&state.conn);
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
+        // A sign-in with no Slack id never erases the stored one.
+        db::set_slack_id(&conn, 1, None).unwrap();
+        assert!(db::user_for_slack(&conn, "UC1").unwrap().is_some());
     }
 
     #[tokio::test]
@@ -3308,6 +3454,202 @@ mod tests {
         );
     }
 
+    /// Sync one row on `date` (and an offset, when given).
+    async fn sync_day(
+        app: &Router,
+        token: &str,
+        date: &str,
+        project: &str,
+        secs: i64,
+        zone: Option<(i32, i64)>,
+    ) -> StatusCode {
+        let mut row = day(project, secs);
+        row["date"] = json!(date);
+        let mut body = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [row]});
+        if let Some((minutes, from)) = zone {
+            body["utc_offset_minutes"] = json!(minutes);
+            body["window_from"] = json!(from);
+        }
+        call(app, "POST", "/api/sync", Some(token), body).await.0
+    }
+
+    async fn profile(app: &Router, name: &str) -> serde_json::Value {
+        let (_, body) = call(
+            app,
+            "GET",
+            &format!("/api/users/{name}?days=3"),
+            None,
+            json!(null),
+        )
+        .await;
+        serde_json::from_str(&body).unwrap()
+    }
+
+    #[test]
+    fn local_days_at_the_edges_of_the_world() {
+        let ts = 1_796_360_508; // 2026-12-04 05:01 UTC
+        assert_eq!(local_date(ts, 0), "2026-12-04");
+        assert_eq!(local_date(ts, 14 * 60), "2026-12-04"); // 19:01 there
+        assert_eq!(local_date(ts, -12 * 60), "2026-12-03"); // 17:01 the day before
+        let (from, to) = local_day_ms(ts, 14 * 60);
+        assert_eq!(to - from, 86_400_000);
+        assert_eq!(from / 1000, 1_796_342_400 - 14 * 3600); // 00:00 at +14:00
+        let (from, _) = local_day_ms(ts, -12 * 60);
+        assert_eq!(from / 1000, 1_796_256_000 + 12 * 3600); // 00:00 on the 3rd at -12:00
+        assert_eq!(zone_label(0), "UTC");
+        assert_eq!(zone_label(840), "UTC+14");
+        assert_eq!(zone_label(-720), "UTC-12");
+        assert_eq!(zone_label(330), "UTC+5:30");
+        assert_eq!(zone_label(-210), "UTC-3:30");
+    }
+
+    #[tokio::test]
+    async fn today_is_the_users_own_day() {
+        let app = app();
+        let utc_today = ember_core::utc_date(now());
+        let mut differing = 0;
+        for (name, minutes) in [("kiri", 840), ("baker", -720), ("plain", 0)] {
+            let token = signup_token(&app, name).await;
+            let local = local_date(now(), minutes);
+            // A row for the user's own today counts as today. A row for UTC's
+            // today only does when the two days are the same day.
+            assert_eq!(
+                sync_day(&app, &token, &local, "game", 600, Some((minutes, 0))).await,
+                StatusCode::OK
+            );
+            let v = profile(&app, name).await;
+            assert_eq!(v["utc_offset_minutes"], minutes);
+            assert_eq!(v["today_credited_secs"], 600, "{name}");
+            if local != utc_today {
+                differing += 1;
+            }
+        }
+        // +14 and -12 are 26 hours apart: at least one is on another date than UTC.
+        assert!(differing >= 1);
+    }
+
+    #[tokio::test]
+    async fn without_an_offset_today_is_utc() {
+        let app = app();
+        let token = signup_token(&app, "old").await;
+        // An older client sends no offset at all.
+        assert_eq!(
+            sync_day(&app, &token, &today(), "game", 600, None).await,
+            StatusCode::OK
+        );
+        let v = profile(&app, "old").await;
+        assert_eq!(v["utc_offset_minutes"], 0);
+        assert_eq!(v["today_credited_secs"], 600);
+        let (_, html) = call(&app, "GET", "/u/old", None, json!(null)).await;
+        assert!(html.contains("today (UTC)"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn offsets_outside_the_real_range_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        for bad in [841, -721, 5000] {
+            let code = sync_day(&app, &token, &today(), "game", 60, Some((bad, 0))).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        for ok in [840, -720] {
+            let local = local_date(now(), ok);
+            let code = sync_day(&app, &token, &local, "game", 60, Some((ok, 0))).await;
+            assert_eq!(code, StatusCode::OK, "{ok}");
+        }
+    }
+
+    #[tokio::test]
+    async fn project_page_and_html_use_the_users_day() {
+        let app = app();
+        let token = signup_token(&app, "kiri").await;
+        let local = local_date(now(), 840);
+        sync_day(&app, &token, &local, "game", 900, Some((840, 0))).await;
+        let (code, body) = call(
+            &app,
+            "GET",
+            "/api/users/kiri/projects/game",
+            None,
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["today_credited_secs"], 900);
+        assert_eq!(v["utc_offset_minutes"], 840);
+        let (_, html) = call(&app, "GET", "/u/kiri/game", None, json!(null)).await;
+        assert!(html.contains("today (UTC+14)"), "{html}");
+        let (_, html) = call(&app, "GET", "/u/kiri", None, json!(null)).await;
+        assert!(html.contains("today (UTC+14)"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn statusbar_uses_the_users_day_for_both_kinds_of_time() {
+        for minutes in [840, -720] {
+            let state = AppState::new(db::open(":memory:").unwrap(), true);
+            let app = router(state.clone());
+            let token = signup_token(&app, "luke").await;
+            let local = local_date(now(), minutes);
+            sync_day(&app, &token, &local, "game", 3000, Some((minutes, 0))).await;
+            {
+                // Eleven heartbeats a minute apart, starting at the user's midnight.
+                let mut conn = db::lock(&state.conn);
+                let user = db::user_id(&conn, "luke").unwrap().unwrap();
+                let start = local_day_ms(now(), minutes).0;
+                let beats: Vec<_> = (0..=10)
+                    .map(|i| heartbeats::Beat {
+                        time_ms: start + i * 60_000,
+                        project: "game".into(),
+                        category: "coding".into(),
+                        is_write: false,
+                    })
+                    .collect();
+                db::save_heartbeats(&mut conn, user, &beats).unwrap();
+            }
+            let (code, v) = get_bar(&app, BAR, Some(&basic(&token))).await;
+            assert_eq!(code, StatusCode::OK);
+            assert_eq!(
+                v["data"]["grand_total"],
+                json!({"text": "50m AI-assisted \u{b7} 10m editor", "total_seconds": 3000}),
+                "{minutes}"
+            );
+            assert_eq!(profile(&app, "luke").await["editor_today_secs"], 600);
+        }
+    }
+
+    #[tokio::test]
+    async fn changing_offset_replaces_the_window_instead_of_doubling_it() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        // Old client: UTC days.
+        assert_eq!(
+            sync_day(&app, &token, &today(), "game", 600, None).await,
+            StatusCode::OK
+        );
+        // New client at an offset whose date differs from UTC's.
+        let minutes = if local_date(now(), 840) != today() {
+            840
+        } else {
+            -720
+        };
+        let local = local_date(now(), minutes);
+        assert_ne!(local, today());
+        let from = (now() / 86_400) * 86_400 - 86_400;
+        assert_eq!(
+            sync_day(&app, &token, &local, "game", 600, Some((minutes, from))).await,
+            StatusCode::OK
+        );
+        let v = profile(&app, "luke").await;
+        assert_eq!(v["total_credited_secs"], 600, "same time, counted once");
+        assert_eq!(v["today_credited_secs"], 600);
+        // Same offset again: ordinary replace, nothing is deleted.
+        assert_eq!(
+            sync_day(&app, &token, &local, "other", 300, Some((minutes, from))).await,
+            StatusCode::OK
+        );
+        assert_eq!(profile(&app, "luke").await["total_credited_secs"], 900);
+    }
+
     #[tokio::test]
     async fn healthz_answers() {
         let (code, body) = call(&app(), "GET", "/healthz", None, json!(null)).await;
@@ -3583,7 +3925,7 @@ mod tests {
         let conn = state.conn.clone();
         let app = router(state);
         let plain = signup_token(&app, "plain").await;
-        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", "hc-token", now()).unwrap();
+        db::create_hc_user(&db::lock(&conn), "hc", "hc-id-1", None, "hc-token", now()).unwrap();
 
         // Plain sign-up account: refused with a clear 409, token still works.
         let (code, body) = call(&app, "DELETE", "/api/token", Some(&plain), json!(null)).await;
@@ -3784,6 +4126,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_receipts_hide_name_commits_and_events() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let project = r["project"].as_str().unwrap().to_string();
+        let subjects: Vec<String> = r["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["subject"].as_str().map(String::from))
+            .collect();
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = reply(&body)["id"].as_str().unwrap().to_string();
+        let uri = format!("/api/projects/{}/visibility", ember_core::encode(&project));
+        let (code, _) = call(&app, "PUT", &uri, Some(&token), json!({"private": true})).await;
+        assert!(code.is_success());
+
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let j = reply(&body);
+        assert_eq!(j["project"], PRIVATE_NAME);
+        assert_eq!(j["private"], true);
+        assert!(j["receipt"].is_null());
+        assert!(!body.contains(&project), "{body}");
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains(&project));
+        for s in &subjects {
+            assert!(!html.contains(s.as_str()), "{s}");
+            assert!(!body.contains(s.as_str()), "{s}");
+        }
+    }
+
+    #[tokio::test]
     async fn receipt_page_says_commits_are_unchecked() {
         let app = app();
         let token = signup_token(&app, "luke").await;
@@ -3921,7 +4302,8 @@ mod tests {
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(html.contains("<h1>Private project</h1>"), "{html}");
         assert!(!html.contains("/commit/") && !html.contains("/u/luke/game"));
-        assert!(html.contains("<code>abc1234</code>"));
+        assert!(!html.contains("abc1234"), "commits are hidden too");
+        assert!(html.contains("hidden: this is a private project"));
 
         // Public again: the page is back.
         let uri = "/api/projects/secret-game/visibility";

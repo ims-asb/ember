@@ -144,10 +144,29 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     if !has_last_sync {
         conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
+    let has_offset: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'utc_offset_minutes'")?
+        .exists([])?;
+    if !has_offset {
+        // Minutes east of UTC, from the CLI's last sync. 0 (UTC) until one is sent.
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     if !has_hc {
         conn.execute_batch(
             "ALTER TABLE users ADD COLUMN hc_id TEXT;
              CREATE UNIQUE INDEX IF NOT EXISTS users_hc_id ON users(hc_id);",
+        )?;
+    }
+    // The Slack id Hack Club reports at sign-in. Only program-key routes show it.
+    let has_slack: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'slack_id'")?
+        .exists([])?;
+    if !has_slack {
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN slack_id TEXT;
+             CREATE INDEX IF NOT EXISTS users_slack_id ON users(slack_id);",
         )?;
     }
     Ok(conn)
@@ -230,6 +249,36 @@ pub struct DayRow {
     pub generic_prompts: i64,
 }
 
+/// The time zone a sync reports: minutes east of UTC, and where the window of
+/// days it sends begins (unix seconds).
+pub struct Zone {
+    pub offset_minutes: i32,
+    pub window_from: Option<i64>,
+}
+
+/// The user's UTC offset in minutes (0 until a sync has sent one).
+pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
+    conn.query_row(
+        "SELECT utc_offset_minutes FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
+}
+
+/// Dates from this one on are about to be replaced by a sync that changes the
+/// user's offset (see `save_sync`). `None` when it doesn't.
+pub fn reset_from(
+    conn: &Connection,
+    user: i64,
+    zone: Option<&Zone>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(z) = zone else { return Ok(None) };
+    if user_offset(conn, user)? == z.offset_minutes {
+        return Ok(None);
+    }
+    Ok(z.window_from.map(ember_core::utc_date))
+}
+
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
@@ -237,8 +286,25 @@ pub fn save_sync(
     entries: i64,
     head: &str,
     now: i64,
+    zone: Option<&Zone>,
 ) -> rusqlite::Result<()> {
+    // Days are cut at the user's midnight, so a new offset moves the day lines.
+    // Rows already stored from the sync's window were cut the old way and would
+    // count the same time again, so they go; the sync carries the whole window.
+    let reset = reset_from(conn, user, zone)?;
     let tx = conn.transaction()?;
+    if let Some(z) = zone {
+        if let Some(from) = &reset {
+            tx.execute(
+                "DELETE FROM days WHERE user_id = ?1 AND date >= ?2",
+                params![user, from],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET utc_offset_minutes = ?1 WHERE id = ?2",
+            params![z.offset_minutes, user],
+        )?;
+    }
     for r in rows {
         tx.execute(
             "INSERT INTO days (user_id, project, date, credited_secs, inferred_secs,
@@ -511,14 +577,123 @@ pub fn create_hc_user(
     conn: &Connection,
     username: &str,
     hc_id: &str,
+    slack_id: Option<&str>,
     token: &str,
     now: i64,
 ) -> rusqlite::Result<i64> {
     conn.execute(
-        "INSERT INTO users (username, token_hash, created_at, hc_id) VALUES (?1, ?2, ?3, ?4)",
-        params![username, hash_token(token), now, hc_id],
+        "INSERT INTO users (username, token_hash, created_at, hc_id, slack_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![username, hash_token(token), now, hc_id, slack_id],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Remember the Slack id Hack Club reported. A missing one never erases a stored one.
+pub fn set_slack_id(conn: &Connection, user: i64, slack_id: Option<&str>) -> rusqlite::Result<()> {
+    if let Some(id) = slack_id {
+        conn.execute(
+            "UPDATE users SET slack_id = ?1 WHERE id = ?2",
+            params![id, user],
+        )?;
+    }
+    Ok(())
+}
+
+/// The Hack Club identity id and Slack id behind an account (either may be unknown).
+pub fn identity_of(
+    conn: &Connection,
+    user: i64,
+) -> rusqlite::Result<(Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT hc_id, slack_id FROM users WHERE id = ?1",
+        params![user],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+/// Find an account the way Hackatime's `lookup_by_identifier` does: by username,
+/// Slack id, Hack Club id or numeric id (in that order).
+pub fn user_by_identifier(
+    conn: &Connection,
+    ident: &str,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    if ident.is_empty() {
+        return Ok(None);
+    }
+    let one = |sql: &str, p: &str| {
+        conn.query_row(sql, params![p], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+    };
+    if let Some(found) = one(
+        "SELECT id, username FROM users WHERE username = ?1",
+        &ident.to_lowercase(),
+    )? {
+        return Ok(Some(found));
+    }
+    for column in ["slack_id", "hc_id"] {
+        let sql = format!("SELECT id, username FROM users WHERE {column} = ?1");
+        if let Some(found) = one(&sql, ident)? {
+            return Ok(Some(found));
+        }
+    }
+    match ident.parse::<i64>() {
+        Ok(id) => conn
+            .query_row(
+                "SELECT id, username FROM users WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional(),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The account with this Slack id, if any.
+pub fn user_for_slack(
+    conn: &Connection,
+    slack_id: &str,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT id, username FROM users WHERE slack_id = ?1",
+        params![slack_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Credited seconds per day and project between two dates (both included):
+/// `(date, project, secs)`, oldest day first. `only` filters like `project_secs_between`.
+pub fn project_day_secs(
+    conn: &Connection,
+    user: i64,
+    from: &str,
+    to: &str,
+    only: &[String],
+) -> rusqlite::Result<Vec<(String, String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, project, credited_secs FROM days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3 ORDER BY date, project",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row: (String, String, i64) = row?;
+        if only.is_empty() || only.contains(&row.1) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// What each of a user's receipts looked like: (verified seconds, stored review JSON).
+pub fn receipt_reviews(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT verified_secs, review FROM submissions WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
 }
 
 /// Replace a user's token. The old one stops working.
@@ -890,13 +1065,30 @@ pub fn editor_projects(
     rows.collect()
 }
 
-/// Editor seconds on one UTC date, all projects.
-pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
-        params![user, date],
+/// Editor seconds between two times (unix milliseconds), worked out from the
+/// heartbeats themselves, so a day can start at the user's midnight. Only as
+/// far back as heartbeats are kept.
+pub fn editor_between(
+    conn: &Connection,
+    user: i64,
+    start_ms: i64,
+    end_ms: i64,
+) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start_ms, end_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end_ms],
         |r| r.get(0),
-    )
+    )?;
+    Ok(heartbeats::credit(&beats, next_after).values().sum())
 }
 
 /// A user's totals per day for one project, oldest first.

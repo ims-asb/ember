@@ -36,7 +36,8 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 ```
 
 Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
-Details and status: [docs/install.md](docs/install.md).
+Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
+(`ember update --check` just looks).
 
 ## Use
 
