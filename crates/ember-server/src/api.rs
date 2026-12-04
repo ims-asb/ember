@@ -122,12 +122,17 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
-        .route("/api/sync", post(sync))
+        // Blocks make a sync bigger than the usual body limit allows.
+        .route(
+            "/api/sync",
+            post(sync).layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT)),
+        )
         .route("/api/me", get(me))
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
         .route("/api/users/{username}", get(profile_json))
+        .route("/api/users/{username}/blocks", get(crate::blocks::list))
         .route("/u/{username}", get(profile_html))
         .route(
             "/api/users/{username}/projects/{project}",
@@ -400,6 +405,13 @@ struct SyncBody {
     ledger_entries: i64,
     ledger_head: String,
     days: Vec<DayRow>,
+    /// Session blocks for the window the sync covers. Old clients leave both
+    /// out, and then the stored blocks stay as they are.
+    #[serde(default)]
+    blocks: Option<Vec<crate::blocks::BlockIn>>,
+    /// Unix time the window starts at; the server replaces blocks from here on.
+    #[serde(default)]
+    blocks_from: Option<i64>,
     /// Minutes east of UTC. Days in `days` are cut at this offset's midnight.
     /// Older clients don't send it, which means UTC.
     #[serde(default)]
@@ -438,6 +450,9 @@ pub(crate) fn zone_label(offset_minutes: i64) -> String {
         format!("UTC{sign}{h}:{m:02}")
     }
 }
+
+/// A sync with 5000 blocks is about half a megabyte.
+const SYNC_BODY_LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -678,6 +693,18 @@ async fn sync(
         }
     }
 
+    // Blocks follow the same limits as the days. Checked before anything is saved.
+    let blocks = match &body.blocks {
+        Some(list) => {
+            let earliest_ts = created.max(now() - 31 * 86_400) - 86_400;
+            let checked = crate::blocks::check(list, body.blocks_from, now(), earliest_ts)
+                .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+            Some(checked)
+        }
+        None => None,
+    };
+    let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
+
     let at = now();
     // This log state now belongs to this account. A receipt from another
     // account that carries the same hash is a copy (see `submit`).
@@ -691,6 +718,7 @@ async fn sync(
         &body.ledger_head,
         at,
         zone.as_ref(),
+        blocks,
     )
     .map_err(internal)?;
     // Wake anyone watching this profile live.
@@ -4762,5 +4790,453 @@ mod tests {
         assert_eq!(v["editor_secs"], 120, "still counted");
         let (_, html) = call(&app, "GET", "/u/luke?days=3", None, json!(null)).await;
         assert!(!html.contains("secret-editor"));
+    }
+
+    fn block(start: i64, end: i64, project: &str) -> serde_json::Value {
+        json!({"start": start, "end": end, "project": project, "tool": "vscode", "kind": "human"})
+    }
+
+    async fn sync_blocks(
+        app: &Router,
+        token: &str,
+        from: i64,
+        blocks: Vec<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        let body = json!({
+            "ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+            "blocks_from": from, "blocks": blocks,
+        });
+        call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    async fn blocks_of(app: &Router, uri: &str) -> serde_json::Value {
+        blocks_for(app, uri, None).await
+    }
+
+    async fn blocks_for(app: &Router, uri: &str, token: Option<&str>) -> serde_json::Value {
+        let (code, body) = call(app, "GET", uri, token, json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn synced_blocks_are_public_and_a_resync_replaces_them() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 7_200;
+        let first = vec![
+            block(t - 3_000, t - 2_900, "web"),
+            block(t - 2_000, t - 1_900, "web"),
+        ];
+        let (code, body) = sync_blocks(&app, &token, from, first).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 2);
+        assert_eq!(got["blocks"][0]["project"], "web");
+        assert_eq!(got["blocks"][0]["kind"], "human");
+        assert_eq!(got["blocks"][0]["tool"], "vscode");
+        assert_eq!(got["truncated"], false);
+
+        // The same window again, with one block moved: no duplicates.
+        let second = vec![
+            block(t - 3_000, t - 2_900, "web"),
+            block(t - 1_000, t - 900, "web"),
+        ];
+        sync_blocks(&app, &token, from, second).await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        let starts: Vec<i64> = got["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["start"].as_i64().unwrap())
+            .collect();
+        assert_eq!(starts, vec![t - 3_000, t - 1_000]);
+
+        // An empty list clears the window.
+        sync_blocks(&app, &token, from, vec![]).await;
+        let got = blocks_for(&app, "/api/users/luke/blocks", Some(&token)).await;
+        assert!(got["blocks"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn blocks_before_the_window_are_kept() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 10_000,
+            vec![block(t - 9_000, t - 8_900, "old")],
+        )
+        .await;
+        sync_blocks(
+            &app,
+            &token,
+            t - 5_000,
+            vec![block(t - 4_000, t - 3_900, "new")],
+        )
+        .await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn old_clients_without_blocks_still_sync_and_keep_blocks() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        let old = json!({"ledger_entries": 2, "ledger_head": "b".repeat(64), "days": []});
+        let (code, body) = call(&app, "POST", "/api/sync", Some(&token), old).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bad_blocks_are_refused_and_nothing_is_stored() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 7_200;
+        sync_blocks(
+            &app,
+            &token,
+            from,
+            vec![block(t - 3_000, t - 2_900, "keep")],
+        )
+        .await;
+        let overlap = vec![
+            block(t - 2_000, t - 1_500, "a"),
+            block(t - 1_600, t - 1_000, "b"),
+        ];
+        let future = vec![block(t, t + 7_200, "a")];
+        let early = vec![block(from - 10, from + 10, "a")];
+        let backwards = vec![block(t - 100, t - 200, "a")];
+        for bad in [overlap, future, early, backwards] {
+            let (code, body) = sync_blocks(&app, &token, from, bad).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // blocks_from is needed, and no block can come from before the account
+        // existed (one day of slack) or from more than 31 days back.
+        let body = json!({"ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+                          "blocks": [block(t - 100, t - 50, "a")]});
+        let (code, _) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        let early = vec![block(t - 3 * 86_400, t - 3 * 86_400 + 60, "a")];
+        let (code, body) = sync_blocks(&app, &token, t - 3 * 86_400, early).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too far back"), "{body}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(
+            got["blocks"].as_array().unwrap().len(),
+            1,
+            "earlier blocks survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_block_cap_and_a_big_request_body() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let from = t - 80_000;
+        let make = |n: i64| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|i| {
+                    block(
+                        from + i * 10,
+                        from + i * 10 + 5,
+                        "a-fairly-long-project-name",
+                    )
+                })
+                .collect()
+        };
+        // 5000 blocks is more than the usual 256 KB body, and is accepted.
+        let big = make(5000);
+        assert!(json!(big).to_string().len() > 256 * 1024);
+        let (code, body) = sync_blocks(&app, &token, from, big).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, body) = sync_blocks(&app, &token, from, make(5001)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too many blocks"), "{body}");
+        // A read returns at most 5000 rows, and says so when it cut some.
+        let day = ember_core::utc_date(t);
+        let (_, _) = sync_blocks(&app, &token, from, make(5000)).await;
+        let uri = format!("/api/users/luke/blocks?from={day}&to={day}");
+        let got = blocks_of(&app, &uri).await;
+        assert!(got["blocks"].as_array().unwrap().len() <= 5000);
+    }
+
+    #[tokio::test]
+    async fn blocks_of_private_projects_show_the_generic_name() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let blocks = vec![
+            block(t - 3_000, t - 2_900, "secret"),
+            block(t - 2_000, t - 1_900, "open"),
+        ];
+        sync_blocks(&app, &token, t - 7_200, blocks).await;
+        let uri = "/api/projects/secret/visibility";
+        call(&app, "PUT", uri, Some(&token), json!({"private": true})).await;
+        let (code, text) = call(&app, "GET", "/api/users/luke/blocks", None, json!({})).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!text.contains("secret"), "{text}");
+        let got: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(got["blocks"][0]["project"], "Private project");
+        assert_eq!(got["blocks"][1]["project"], "open");
+        // Shown again once it is public.
+        call(&app, "PUT", uri, Some(&token), json!({"private": false})).await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"][0]["project"], "secret");
+    }
+
+    #[tokio::test]
+    async fn the_blocks_route_filters_by_day_and_refuses_bad_asks() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        let day = ember_core::utc_date(t - 3_000);
+        let uri = format!("/api/users/luke/blocks?from={day}&to={day}");
+        assert_eq!(
+            blocks_of(&app, &uri).await["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let other = ember_core::utc_date(t - 10 * 86_400);
+        let uri = format!("/api/users/luke/blocks?from={other}&to={other}");
+        assert!(blocks_of(&app, &uri).await["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        for bad in [
+            "/api/users/luke/blocks?from=nope",
+            "/api/users/luke/blocks?from=2026-12-02&to=2026-12-01",
+            "/api/users/luke/blocks?from=2025-01-01&to=2026-12-01",
+        ] {
+            let (code, _) = call(&app, "GET", bad, None, json!({})).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let (code, _) = call(&app, "GET", "/api/users/nobody/blocks", None, json!({})).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn each_user_has_their_own_blocks() {
+        let app = app();
+        let luke = signup_token(&app, "luke").await;
+        let ann = signup_token(&app, "ann").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &luke,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_900, "web")],
+        )
+        .await;
+        sync_blocks(&app, &ann, t - 7_200, vec![]).await;
+        assert_eq!(
+            blocks_of(&app, "/api/users/luke/blocks").await["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(blocks_of(&app, "/api/users/ann/blocks").await["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn reading_blocks_stops_at_the_cap_and_says_so() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let rows: Vec<_> = (0..5001)
+            .map(|i| crate::blocks::Checked {
+                start: t - 80_000 + i * 10,
+                end: t - 80_000 + i * 10 + 5,
+                project: "p".into(),
+                tool: "vscode".into(),
+                kind: ember_core::BlockKind::Human,
+            })
+            .collect();
+        {
+            let mut conn = db::lock(&state.conn);
+            let user = db::user_id(&conn, "luke").unwrap().unwrap();
+            crate::blocks::replace(&mut conn, user, 0, &rows).unwrap();
+        }
+        let from = ember_core::utc_date(t - 86_400);
+        let to = ember_core::utc_date(t);
+        let uri = format!("/api/users/luke/blocks?from={from}&to={to}");
+        // The cap applies before blurring; the owner sees every row it kept.
+        let got = blocks_for(&app, &uri, Some(&token)).await;
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 5000);
+        assert_eq!(got["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn blocks_days_follow_the_users_utc_offset() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let body = json!({
+            "ledger_entries": 1, "ledger_head": "a".repeat(64), "days": [],
+            "utc_offset_minutes": 600, "blocks_from": t - 7_200,
+            "blocks": [block(t - 3_000, t - 2_900, "web")],
+        });
+        let (code, text) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["utc_offset_minutes"], 600);
+        assert_eq!(got["to"], local_date(t, 600));
+        assert_eq!(got["blocks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn public_blocks_are_rounded_merged_and_have_no_tool() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let t = now() / 900 * 900 - 3_600; // a quarter-hour boundary an hour ago
+        let blocks = vec![
+            block(t + 100, t + 200, "web"),
+            block(t + 700, t + 1_000, "web"),
+            block(t + 5_000, t + 5_100, "web"),
+        ];
+        sync_blocks(&app, &token, t - 600, blocks).await;
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["precision"], "15min");
+        let list = got["blocks"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "the first two touch after rounding");
+        assert_eq!(list[0]["start"], t);
+        assert_eq!(list[0]["end"], t + 1_800);
+        assert_eq!(list[1]["start"], t + 4_500);
+        assert_eq!(list[1]["end"], t + 5_400);
+        for b in list {
+            assert!(b.get("tool").is_none(), "{b}");
+            assert_eq!(b["start"].as_i64().unwrap() % 900, 0);
+            assert_eq!(b["end"].as_i64().unwrap() % 900, 0);
+        }
+        // Someone else's token and a made-up one don't help.
+        let ann = signup_token(&app, "ann").await;
+        for who in [Some(ann.as_str()), Some("nope")] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", who).await;
+            assert_eq!(got["precision"], "15min");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_and_program_keys_get_exact_blocks() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_001, t - 2_903, "web")],
+        )
+        .await;
+        let key = {
+            let conn = db::lock(&state.conn);
+            crate::keys::run(&conn, &["create".into(), "prog".into()], now()).unwrap()
+        };
+        let key = key
+            .split_whitespace()
+            .find(|w| w.starts_with("ember_pk_"))
+            .expect("the create command prints the key")
+            .to_string();
+        for who in [token.as_str(), key.as_str()] {
+            let got = blocks_for(&app, "/api/users/luke/blocks", Some(who)).await;
+            assert_eq!(got["precision"], "exact");
+            assert_eq!(got["blocks"][0]["start"], t - 3_001);
+            assert_eq!(got["blocks"][0]["end"], t - 2_903);
+            assert_eq!(got["blocks"][0]["tool"], "vscode");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_and_days_are_saved_together_or_not_at_all() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let day = DayRow {
+            date: ember_core::utc_date(t),
+            project: "web".into(),
+            credited_secs: 600,
+            inferred_secs: 0,
+            agent_alone_secs: 0,
+            prompts: 0,
+            generic_prompts: 0,
+        };
+        let good = crate::blocks::Checked {
+            start: t - 200,
+            end: t - 100,
+            project: "web".into(),
+            tool: "vscode".into(),
+            kind: ember_core::BlockKind::Human,
+        };
+        let mut conn = db::lock(&state.conn);
+        let user = db::user_id(&conn, "luke").unwrap().unwrap();
+        // Make the block insert fail: a table that refuses rows.
+        conn.execute_batch(
+            "CREATE TRIGGER no_blocks BEFORE INSERT ON blocks
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+        let head = "c".repeat(64);
+        let list = [good.clone()];
+        let blocks = Some((t - 600, &list[..]));
+        let r = db::save_sync(
+            &mut conn,
+            user,
+            std::slice::from_ref(&day),
+            5,
+            &head,
+            t,
+            None,
+            blocks,
+        );
+        assert!(r.is_err());
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let syncs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM syncs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, syncs), (0, 0), "the days were rolled back too");
+        // Without the trigger both are saved.
+        conn.execute_batch("DROP TRIGGER no_blocks").unwrap();
+        db::save_sync(&mut conn, user, &[day], 5, &head, t, None, blocks).unwrap();
+        let days: i64 = conn
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((days, n), (1, 1));
+        let _ = token;
     }
 }

@@ -99,6 +99,17 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );
          -- Editor time rolled up from heartbeats. Kept apart from `days`, which
          -- holds ledger time, so the two are never added together.
+         -- Credited stretches of time (start, end, project, tool, kind). Times
+         -- and names only. A sync replaces the ones inside its window.
+         CREATE TABLE IF NOT EXISTS blocks (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT NOT NULL,
+             start_ts INTEGER NOT NULL,
+             end_ts   INTEGER NOT NULL,
+             kind     TEXT NOT NULL,
+             tool     TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS blocks_user_start ON blocks(user_id, start_ts);
          CREATE TABLE IF NOT EXISTS editor_days (
              user_id  INTEGER NOT NULL REFERENCES users(id),
              project  TEXT NOT NULL,
@@ -278,6 +289,8 @@ pub fn reset_from(
     Ok(z.window_from.map(ember_core::utc_date))
 }
 
+// One transaction saves everything a sync carries, so it takes it all.
+#[allow(clippy::too_many_arguments)]
 pub fn save_sync(
     conn: &mut Connection,
     user: i64,
@@ -286,6 +299,7 @@ pub fn save_sync(
     head: &str,
     now: i64,
     zone: Option<&Zone>,
+    blocks: Option<(i64, &[crate::blocks::Checked])>,
 ) -> rusqlite::Result<()> {
     // Days are cut at the user's midnight, so a new offset moves the day lines.
     // Rows already stored from the sync's window were cut the old way and would
@@ -347,6 +361,10 @@ pub fn save_sync(
         "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
         params![now, user],
     )?;
+    // Same transaction as the days: both are saved, or neither.
+    if let Some((from, list)) = blocks {
+        crate::blocks::replace_in(&tx, user, from, list)?;
+    }
     tx.commit()
 }
 
