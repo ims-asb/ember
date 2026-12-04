@@ -82,6 +82,10 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
             .route(
                 &format!("{prefix}/users/{{id}}/heartbeats.bulk"),
                 post(heartbeat_bulk).layer(DefaultBodyLimit::max(HEARTBEAT_BODY_LIMIT)),
+            )
+            .route(
+                &format!("{prefix}/users/{{id}}/statusbar/today"),
+                get(statusbar_today),
             );
     }
     router
@@ -157,6 +161,12 @@ fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             "heartbeat",
             Rate::per_minute(600),
             Some(Rate::per_minute(120)),
+        ),
+        // Editors ask for the status bar about once a minute.
+        p if is_statusbar_path(p) => (
+            "statusbar",
+            Rate::per_minute(600),
+            Some(Rate::per_minute(60)),
         ),
         // The Hackatime-shaped API. A program key gets its own limit, so one
         // busy program can't use up everyone's.
@@ -300,6 +310,10 @@ fn api_token(headers: &HeaderMap) -> Option<String> {
 fn is_heartbeat_path(path: &str) -> bool {
     path.starts_with("/api/")
         && (path.ends_with("/heartbeats") || path.ends_with("/heartbeats.bulk"))
+}
+
+fn is_statusbar_path(path: &str) -> bool {
+    path.starts_with("/api/") && path.ends_with("/statusbar/today")
 }
 
 fn valid_date(d: &str) -> bool {
@@ -535,6 +549,10 @@ fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -
         })
         .collect();
     db::save_heartbeats(&mut conn, user, &beats).map_err(internal)?;
+    // The heartbeats are saved. A failed clean-up must not fail the request.
+    if let Err(e) = db::prune_heartbeats(&mut conn, now()) {
+        eprintln!("could not prune old heartbeats: {e}");
+    }
 
     let answer = |v: &Verdict| match v {
         Verdict::Refused(m) => (json!({"error": m}), 400),
@@ -554,6 +572,44 @@ fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -
         Verdict::Refused(m) => Err(err(StatusCode::BAD_REQUEST, m.clone())),
         v => Ok((StatusCode::ACCEPTED, Json(heartbeat_reply(v))).into_response()),
     }
+}
+
+/// The text an editor shows in its status bar: ledger time and editor time
+/// side by side. They overlap, so they are never added.
+fn statusbar_text(ledger: i64, editor: i64) -> String {
+    let mut parts = Vec::new();
+    if ledger > 0 {
+        parts.push(format!("{} AI-assisted", hours(ledger)));
+    }
+    if editor > 0 {
+        parts.push(format!("{} editor", hours(editor)));
+    }
+    if parts.is_empty() {
+        return "0m".into();
+    }
+    parts.join(" \u{b7} ")
+}
+
+/// Same shape as WakaTime and Hackatime: `data.grand_total.text` is what the
+/// plugin shows. `total_seconds` is the larger of the two kinds of time.
+async fn statusbar_today(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = api_token(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, &token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let today = ember_core::utc_date(now());
+    let ledger = db::daily(&conn, user, &today)
+        .map_err(internal)?
+        .iter()
+        .find(|d| d.date == today)
+        .map_or(0, |d| d.credited_secs);
+    let editor = db::editor_on(&conn, user, &today).map_err(internal)?;
+    Ok(Json(json!({"data": {"grand_total": {
+        "text": statusbar_text(ledger, editor),
+        "total_seconds": ledger.max(editor),
+    }}}))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -2864,6 +2920,156 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("my&lt;game&gt;"));
+    }
+
+    const BAR: &str = "/api/hackatime/v1/users/current/statusbar/today";
+
+    async fn get_bar(
+        app: &Router,
+        uri: &str,
+        auth: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method("GET").uri(uri);
+        if let Some(a) = auth {
+            req = req.header("authorization", a);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(json!(null)),
+        )
+    }
+
+    /// Editor time today without going through the request window: `minutes`
+    /// of heartbeats a minute apart, from the start of today (UTC).
+    fn add_editor_minutes(state: &AppState, name: &str, minutes: i64) {
+        let mut conn = db::lock(&state.conn);
+        let user = db::user_id(&conn, name).unwrap().unwrap();
+        let start = (now() / 86_400) * 86_400 * 1000;
+        let beats: Vec<_> = (0..=minutes)
+            .map(|i| heartbeats::Beat {
+                time_ms: start + i * 60_000,
+                project: "game".into(),
+                category: "coding".into(),
+                is_write: false,
+            })
+            .collect();
+        db::save_heartbeats(&mut conn, user, &beats).unwrap();
+    }
+
+    #[tokio::test]
+    async fn statusbar_shows_both_times_and_total_is_the_larger() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let (code, v) = get_bar(&app, BAR, Some(&basic(&token))).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(
+            v["data"]["grand_total"],
+            json!({"text": "0m", "total_seconds": 0})
+        );
+
+        add_editor_minutes(&state, "luke", 45);
+        let (_, v) = get_bar(&app, BAR, Some(&basic(&token))).await;
+        assert_eq!(
+            v["data"]["grand_total"],
+            json!({"text": "45m editor", "total_seconds": 2700})
+        );
+
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("game", 4800)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let bearer = format!("Bearer {token}");
+        for uri in [BAR, "/api/v1/users/current/statusbar/today"] {
+            let (code, v) = get_bar(&app, uri, Some(&bearer)).await;
+            assert_eq!(code, StatusCode::OK, "{uri}");
+            assert_eq!(
+                v["data"]["grand_total"],
+                json!({"text": "1h 20m AI-assisted \u{b7} 45m editor", "total_seconds": 4800}),
+                "the larger of the two, never the sum"
+            );
+        }
+        // Editor time bigger than ledger time wins.
+        add_editor_minutes(&state, "luke", 120);
+        let (_, v) = get_bar(&app, BAR, Some(&basic(&token))).await;
+        assert_eq!(v["data"]["grand_total"]["total_seconds"], 7200);
+    }
+
+    #[tokio::test]
+    async fn statusbar_needs_a_good_key() {
+        let app = app();
+        signup_token(&app, "luke").await;
+        for auth in [Some(basic("wrong")), Some("Bearer wrong".to_string()), None] {
+            let (code, _) = get_bar(&app, BAR, auth.as_deref()).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED, "{auth:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn statusbar_has_its_own_rate_limit() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut codes = Vec::new();
+        for _ in 0..65 {
+            codes.push(get_bar(&app, BAR, Some(&basic(&token))).await.0);
+        }
+        assert_eq!(codes[59], StatusCode::OK);
+        assert_eq!(codes[64], StatusCode::TOO_MANY_REQUESTS);
+        // Heartbeats are counted separately.
+        let (code, _) = post_hb(&app, HB, Some(&basic(&token)), beat(0.0, "game")).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_request_prunes_old_rows_but_keeps_editor_days() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        let old_ms = (now() - 60 * 86_400) * 1000;
+        {
+            let conn = db::lock(&state.conn);
+            conn.execute(
+                "INSERT INTO heartbeats VALUES (1, ?1, 'old', 'coding', 0)",
+                [old_ms],
+            )
+            .unwrap();
+            // The editor time the old heartbeat earned on its day.
+            conn.execute(
+                "INSERT INTO editor_days VALUES (1, 'old', ?1, 600)",
+                [ember_core::utc_date(old_ms / 1000)],
+            )
+            .unwrap();
+        }
+        let (code, _) = post_hb(&app, HB, Some(&basic(&token)), beat(0.0, "game")).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        let conn = db::lock(&state.conn);
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT COUNT(*) FROM heartbeats WHERE project = 'old'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM heartbeats WHERE project = 'game'"),
+            1
+        );
+        // Saving a heartbeat re-counts the day of the one before it, so the
+        // number can change, but the day must stay.
+        assert_eq!(
+            count("SELECT COUNT(*) FROM editor_days WHERE project = 'old'"),
+            1
+        );
     }
 
     #[tokio::test]

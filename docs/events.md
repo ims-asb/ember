@@ -343,3 +343,24 @@ On the profile, editor time shows as its own line, "Editor time from WakaTime
 plugins", with its projects. It is never added to the logged time above it: you
 may have been typing while an agent ran, so the two overlap and are kept apart.
 It is also not backed by receipts, so it counts as logged, not verified.
+
+### Status bar
+
+WakaTime plugins ask the server for the text in the editor's status bar. Ember
+answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
+`/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
+
+```json
+{"data": {"grand_total": {"text": "1h 20m AI-assisted · 45m editor", "total_seconds": 4800}}}
+```
+
+`text` shows today's (UTC) logged time and editor time side by side. A part that
+is zero is left out, and `0m` shows when both are. They overlap, so
+`total_seconds` is the larger of the two, never their sum. Each account may ask 60
+times a minute, each address 600.
+
+### Clean-up
+
+Heartbeat rows are only needed to work out editor time, so rows older than 45
+days are deleted, at most once an hour, when a heartbeat request comes in. The
+per-day editor time that was already worked out stays.
