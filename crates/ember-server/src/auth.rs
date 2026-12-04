@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Sign in with Hack Club (auth.hackclub.com, OAuth 2 authorization code flow).
 //!
 //! `/auth/login` sends the browser to Hack Club; `/auth/callback` trades the code

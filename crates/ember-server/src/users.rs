@@ -172,7 +172,7 @@ mod tests {
     fn conn() -> Connection {
         let conn = db::open(":memory:").unwrap();
         db::create_user(&conn, "luke", "t1", 1_700_000_000).unwrap();
-        db::create_hc_user(&conn, "ada", "hc-1", "t2", 1_700_100_000).unwrap();
+        db::create_hc_user(&conn, "ada", "hc-1", None, "t2", 1_700_100_000).unwrap();
         conn
     }
 

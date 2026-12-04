@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Calendar days and per-day totals, without a date library.
 
 use std::collections::BTreeMap;
@@ -140,6 +143,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![
@@ -166,6 +170,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         };
         let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
         let events = vec![ev(midnight + 60), ev(midnight + 120)];

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! The real `ember` binary: a mistyped flag or a stray word is an error with
 //! exit code 2, and nothing runs.
 
@@ -19,6 +22,7 @@ const COMMANDS: &[&[&str]] = &[
     &["setup", "claude-code"],
     &["import"],
     &["private", "on"],
+    &["goal"],
     &["receipt"],
 ];
 
@@ -56,6 +60,10 @@ fn every_command_exits_2_on_a_stray_word() {
     for cmd in COMMANDS {
         let mut args = cmd.to_vec();
         args.push("stray-word");
+        if cmd[0] == "goal" {
+            // `goal` has two positional slots (`set 2`), so the stray one is the third.
+            args.extend(["1", "another-word"]);
+        }
         if cmd[0] == "link" {
             // `link` takes one optional address, so it needs two words.
             args.push("another-word");

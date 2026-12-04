@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
 //! Server seals: a signed note saying "I saw this log state at this time".
 //!
 //! The seal is an HMAC-SHA256 over `user id | ledger_entries | ledger_head |
