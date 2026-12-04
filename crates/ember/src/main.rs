@@ -38,6 +38,7 @@ mod preview;
 mod setup;
 mod store;
 mod sync;
+mod tz;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -518,11 +519,12 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
     }
 }
 
-/// The start of the UTC day `days` days ago. Windows start at midnight so the
-/// oldest day is never a partial day (a partial day would overwrite the full
-/// one on the server).
-fn window_start(now: i64, days: i64) -> i64 {
-    (now - days * 86_400).div_euclid(86_400) * 86_400
+/// The start of the day `days` days ago, where days begin `offset_secs` ahead
+/// of UTC (your own midnight). Windows start at midnight so the oldest day is
+/// never a partial day (a partial day would overwrite the full one on the
+/// server).
+fn window_start(now: i64, days: i64, offset_secs: i64) -> i64 {
+    (now + offset_secs - days * 86_400).div_euclid(86_400) * 86_400 - offset_secs
 }
 
 fn export_payload(days: i64) -> Result<serde_json::Value, String> {
@@ -533,30 +535,34 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
-    let since = window_start(store::now(), days);
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let since = window_start(store::now(), days, offset);
     let events: Vec<Event> = entries
         .into_iter()
         .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
-    let rows: Vec<serde_json::Value> = ember_core::credit_by_day(&events, Rules::default())
-        .into_iter()
-        .map(|((date, project), t)| {
-            serde_json::json!({
-                "date": date,
-                "project": project,
-                "credited_secs": t.credited,
-                "inferred_secs": t.inferred,
-                "agent_alone_secs": t.agent_alone,
-                "prompts": t.prompts,
-                "generic_prompts": t.generic_prompts,
+    let rows: Vec<serde_json::Value> =
+        ember_core::credit_by_day_at(&events, Rules::default(), offset)
+            .into_iter()
+            .map(|((date, project), t)| {
+                serde_json::json!({
+                    "date": date,
+                    "project": project,
+                    "credited_secs": t.credited,
+                    "inferred_secs": t.inferred,
+                    "agent_alone_secs": t.agent_alone,
+                    "prompts": t.prompts,
+                    "generic_prompts": t.generic_prompts,
+                })
             })
-        })
-        .collect();
+            .collect();
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
         "ledger_head": head,
+        "utc_offset_minutes": offset / 60,
+        "window_from": since,
         "days": rows,
     }))
 }
@@ -873,10 +879,27 @@ mod tests {
     #[test]
     fn windows_start_at_utc_midnight() {
         let now = 1_796_360_508; // 2026-12-04 05:01 UTC
-        let start = window_start(now, 1);
+        let start = window_start(now, 1, 0);
         assert_eq!(start % 86_400, 0);
         assert_eq!(ember_core::utc_date(start), "2026-12-03");
         assert!(start <= now - 86_400);
+    }
+
+    #[test]
+    fn windows_start_at_your_own_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        for minutes in [840, -720, 330, 0] {
+            let offset = minutes * 60;
+            let start = window_start(now, 1, offset);
+            assert_eq!((start + offset) % 86_400, 0, "{minutes}");
+            assert!(
+                start <= now - 86_400 && start > now - 2 * 86_400,
+                "{minutes}"
+            );
+        }
+        // +14:00: it is 19:01 on the 4th there, so one day back starts the 3rd.
+        let start = window_start(now, 1, 14 * 3600);
+        assert_eq!(ember_core::utc_date(start + 14 * 3600), "2026-12-03");
     }
 
     #[test]
