@@ -78,7 +78,7 @@ impl AppState {
 }
 
 /// AGPL-3.0 section 13: every user of this server can reach its source.
-const SOURCE_FOOTER: &str =
+pub(crate) const SOURCE_FOOTER: &str =
     "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
      (AGPL-3.0)</p>";
 
@@ -153,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
+        .merge(crate::leaderboard::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))

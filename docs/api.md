@@ -56,6 +56,9 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | DELETE | `/api/token` | token | revoke the token |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
+| GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
 | GET | `/s/{id}` | no | receipt page for reviewers |
