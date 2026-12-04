@@ -80,14 +80,43 @@ ember event commit --project my-game --tool git
 ## What a sync will send
 
 `ember export` prints exactly what a future sync to the server sends for logged
-hours: one row per project per UTC day with credited, inferred and AI-alone
-seconds and prompt counts, plus the ledger's entry count and head hash. No event
-details, no prompt text, no file names.
+hours: one row per project per day (your own day, see "Time zones" below) with
+credited, inferred and AI-alone seconds and prompt counts, plus the ledger's
+entry count and head hash, your UTC offset and where the window of days begins.
+No event details, no prompt text, no file names.
 
 ```json
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
+
+## Time zones
+
+"Today" means the person's own day. The CLI asks the computer for its UTC offset
+(`date +%z` on macOS and Linux, PowerShell on Windows; set
+`EMBER_UTC_OFFSET_MINUTES` to override it) and sends it with every sync as
+`utc_offset_minutes`, from -720 to +840 (UTC-12 to UTC+14). Only the offset is
+sent, never a place name, and it is asked for fresh each time, so summer time
+follows on its own. The server keeps the last one on the account.
+
+- **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
+  `date` is a local date. The window it sends starts at the person's midnight
+  too (`window_from`).
+- **Pages and JSON:** "today", the chart's last bar and the status bar use the
+  stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
+  pages say which zone "today" is in, like "today (UTC+14)".
+- **No offset sent** (an older CLI, or nothing synced yet): UTC.
+- **Editor time:** the per-day totals in `editor_days` stay on UTC days, and the
+  project list and totals use them. "Editor time today" (the profile's
+  `editor_today_secs` and the status bar) is worked out from the heartbeats
+  themselves, so it follows the person's midnight, as far back as heartbeats are
+  kept.
+- **When the offset changes** (a move, or the first sync from a newer CLI), days
+  are cut at a different midnight. The sync that brings the new offset replaces
+  every stored day from its window on, so the same time isn't counted under two
+  dates. Days older than the window keep the dates they had.
+- **Summer time:** one offset is used for the whole window, so an event from the
+  other side of a clock change can land up to an hour off its day edge.
 
 ## Receipts: proof for submitted hours
 
@@ -173,7 +202,7 @@ time** (`credited_secs`). The AI's time alone is never counted as work.
 `verified_secs` is an extra field: time backed by clean receipts, counting only
 receipts whose whole window falls inside the date range.
 
-Ember keeps time per UTC day, so ranges are whole days, both ends included.
+Ember keeps time per day (a person's own day, UTC if they never sent an offset), so ranges are whole days, both ends included.
 `start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
 UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
@@ -306,11 +335,12 @@ it can't know it:
 - `user_email` (answered with 400) and `lookup_email`: Ember stores no email.
 - `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
-- Times inside a day: ranges are whole UTC days.
+- Times inside a day: ranges are whole days, the way each person's days are cut.
 
 Not supported, on purpose: Hackatime OAuth (`/api/v1/authenticated/*`, `users/my`),
 `GET /api/v1/users/{u}/heartbeats/spans`, and the other WakaTime plugin reads
-(`/users/:id`, `statusbar/today`, `stats/last_7_days`).
+(`/users/:id`, `stats/last_7_days`; `statusbar/today` is supported, see
+"Editor time").
 
 Field names, formats and routes were copied from Hackatime's
 `config/routes.rb`, `app/controllers/api/v1/stats_controller.rb`,
@@ -431,7 +461,7 @@ and AI fields are not stored either.
   (the same timeout Hackatime uses). After a longer break, the last heartbeat
   before it is worth 2 minutes. The newest heartbeat is worth nothing until the
   next one arrives, so a total can grow a little after it was first shown.
-- The time goes to the heartbeat's project and to its UTC day. A day never counts
+- The time goes to the heartbeat's project and to its UTC day (see "Time zones"). A day never counts
   more than 24 hours.
 - The same time and project sent twice (plugins resend after errors) is stored
   once.
@@ -458,7 +488,8 @@ answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same unde
 {"data": {"grand_total": {"text": "1h 20m AI-assisted · 45m editor", "total_seconds": 4800}}}
 ```
 
-`text` shows today's (UTC) logged time and editor time side by side. A part that
+`text` shows today's logged time and editor time side by side. "Today" is the
+user's own day (UTC until they have synced an offset). A part that
 is zero is left out, and `0m` shows when both are. They overlap, so
 `total_seconds` is the larger of the two, never their sum. Each account may ask 60
 times a minute, each address 600.

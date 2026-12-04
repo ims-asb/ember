@@ -129,6 +129,22 @@ mod tests {
     }
 
     #[test]
+    fn unknown_flags_and_extra_words_get_the_usage_text() {
+        let c = conn();
+        for bad in [
+            &["list", "--all"][..],
+            &["create", "p", "--force"],
+            &["create", "p", "extra"],
+            &["revoke", "p", "--now"],
+            &["--list"],
+            &[],
+        ] {
+            let err = run(&c, &args(bad), 0).unwrap_err();
+            assert!(err.starts_with("usage"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
     fn bad_input_is_refused() {
         let c = conn();
         assert!(run(&c, &args(&["create", "bad name!"]), 0).is_err());
