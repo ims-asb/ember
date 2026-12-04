@@ -1,0 +1,56 @@
+# Event format
+
+Every plugin (a Claude Code hook, an editor extension, a browser extension) turns
+"something happened" into one small event and hands it to the local `ember` agent.
+Events hold counts and timestamps only. Prompt text, code and file contents are
+never part of an event.
+
+```json
+{"ts": 1796360508, "project": "my-game", "tool": "claude-code", "kind": "prompt",
+ "chars": 17, "words": 4, "generic": false}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `ts` | Unix time in seconds |
+| `project` | Project name, usually the git repository's folder name |
+| `tool` | Which plugin reported it (`claude-code`, `cursor`, `vscode`, `cli`, ...) |
+| `kind` | What happened (below) |
+
+| Kind | Who | Extra fields | Earns credit? |
+| --- | --- | --- | --- |
+| `prompt` | You sent a prompt | `chars`, `words`, `generic` | Yes |
+| `agent_stop` | The agent finished its turn | | No |
+| `agent_tool` | The agent used a tool | | No |
+| `human_edit` | You edited code yourself | | Yes |
+| `test_run` | You ran tests or the app | | Yes |
+| `commit` | You made a git commit | | Yes |
+
+`generic` is true for low-effort prompts such as "continue" or "fix it".
+
+## How time is credited
+
+The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
+
+1. Only the gap before a human event can earn credit. A lone event earns nothing.
+2. Two human events in the same project at most 2 minutes apart: the gap counts.
+3. After the agent finishes, acting again within 5 minutes counts as reading,
+   testing and deciding. This time is marked *inferred*.
+4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
+5. A generic prompt can claim at most 1 minute.
+6. Time is never counted twice across projects.
+
+## The local log
+
+Events are appended to `~/.ember/ledger.jsonl` (or `$EMBER_DIR/ledger.jsonl`).
+Each line links to the previous line's SHA-256 hash, so editing, removing or
+reordering a line is caught by `ember verify`.
+
+## Writing a plugin
+
+Call the agent with a JSON payload on stdin (`ember hook <tool>`), or log a human
+event directly:
+
+```sh
+ember event commit --project my-game --tool git
+```

@@ -1,0 +1,204 @@
+//! `ember`: the local agent and command line.
+//!
+//! Commands:
+//!   ember hook claude-code        read a Claude Code hook event from stdin and log it
+//!   ember event <kind> [--project NAME] [--tool NAME]
+//!                                 log a human event (human_edit, test_run, commit)
+//!   ember report [--days N]       credited time per project
+//!   ember verify                  check the local log has not been edited
+//!   ember setup claude-code       print the Claude Code hooks to install
+
+mod hooks;
+mod store;
+
+use std::io::Read;
+use std::process::ExitCode;
+
+use ember_core::{credit, Event, EventKind, Rules};
+
+const USAGE: &str = "usage:
+  ember hook claude-code
+  ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
+  ember report [--days N]
+  ember verify
+  ember setup claude-code";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["hook", tool] => {
+            // A hook must never break the AI tool, so errors are reported but never fatal.
+            if let Err(err) = run_hook(tool) {
+                eprintln!("ember: {err}");
+            }
+            ExitCode::SUCCESS
+        }
+        ["event", kind, rest @ ..] => result(log_event(kind, rest)),
+        ["report", rest @ ..] => result(report(rest)),
+        ["verify"] => result(verify()),
+        ["setup", "claude-code"] => {
+            println!("{}", hooks::claude_code_settings(&store::self_path()));
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn result(r: Result<(), String>) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("ember: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_hook(tool: &str) -> Result<(), String> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| e.to_string())?;
+    let event = match tool {
+        "claude-code" => hooks::from_claude_code(&input, store::now())?,
+        other => return Err(format!("unknown tool `{other}`")),
+    };
+    if let Some(event) = event {
+        store::append(event)?;
+    }
+    Ok(())
+}
+
+fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
+    let kind = match kind {
+        "human_edit" => EventKind::HumanEdit,
+        "test_run" => EventKind::TestRun,
+        "commit" => EventKind::Commit,
+        other => return Err(format!("unknown event kind `{other}`\n{USAGE}")),
+    };
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            hooks::project_name(&cwd)
+        }
+    };
+    let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    store::append(Event {
+        ts: store::now(),
+        project,
+        tool,
+        kind,
+    })
+}
+
+fn report(rest: &[&str]) -> Result<(), String> {
+    let days: Option<i64> = match flag(rest, "--days")? {
+        Some(d) => Some(
+            d.parse()
+                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
+        ),
+        None => None,
+    };
+    let entries = store::load()?;
+    let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
+    let events: Vec<Event> = entries
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since)
+        .collect();
+    let totals = credit(&events, Rules::default());
+    if totals.is_empty() {
+        println!("No tracked time yet.");
+        return Ok(());
+    }
+    let window = days
+        .map(|d| format!("last {d} days"))
+        .unwrap_or_else(|| "all time".into());
+    println!("Ember report ({window})\n");
+    println!(
+        "{:<24} {:>9} {:>9} {:>11} {:>8}",
+        "project", "you", "inferred", "AI alone", "prompts"
+    );
+    let mut sum = 0;
+    for (project, t) in &totals {
+        sum += t.credited;
+        println!(
+            "{:<24} {:>9} {:>9} {:>11} {:>8}",
+            truncate(project, 24),
+            duration(t.credited),
+            duration(t.inferred),
+            duration(t.agent_alone),
+            t.prompts
+        );
+    }
+    println!("\nTotal credited: {}", duration(sum));
+    Ok(())
+}
+
+fn verify() -> Result<(), String> {
+    let entries = store::load()?;
+    let head = entries
+        .last()
+        .map(|e| e.hash.as_str())
+        .unwrap_or(ember_core::ledger::GENESIS);
+    println!(
+        "ok: {} entries, chain intact, head {}",
+        entries.len(),
+        &head[..16]
+    );
+    Ok(())
+}
+
+fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+    match args.iter().position(|a| *a == name) {
+        Some(i) => args
+            .get(i + 1)
+            .copied()
+            .map(Some)
+            .ok_or(format!("{name} needs a value")),
+        None => Ok(None),
+    }
+}
+
+fn duration(secs: i64) -> String {
+    let m = secs / 60;
+    if m >= 60 {
+        format!("{}h {:02}m", m / 60, m % 60)
+    } else {
+        format!("{m}m")
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max - 1).collect();
+        t.push('…');
+        t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_well() {
+        assert_eq!(duration(59), "0m");
+        assert_eq!(duration(125), "2m");
+        assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn flags_parse() {
+        assert_eq!(flag(&["--days", "7"], "--days").unwrap(), Some("7"));
+        assert_eq!(flag(&[], "--days").unwrap(), None);
+        assert!(flag(&["--days"], "--days").is_err());
+    }
+}

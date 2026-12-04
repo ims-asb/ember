@@ -1,0 +1,143 @@
+//! The event format every plugin sends to the local agent.
+//!
+//! Events carry counts and timestamps only. Prompt text, code and file
+//! contents never become part of an event. See `docs/events.md`.
+
+use serde::{Deserialize, Serialize};
+
+/// One thing that happened while building.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// Unix time in seconds.
+    pub ts: i64,
+    /// Project name, usually the git repository's folder name.
+    pub project: String,
+    /// Which tool reported it, e.g. `claude-code`, `cursor`, `vscode`.
+    pub tool: String,
+    /// What happened.
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+/// What happened. Human events earn credit; agent events never do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EventKind {
+    /// The person sent a prompt. The agent starts working right after.
+    Prompt(PromptStats),
+    /// The agent finished its turn and is waiting for the person.
+    AgentStop,
+    /// The agent used a tool (edited a file, ran a command). Never credited.
+    AgentTool,
+    /// The person edited code themselves.
+    HumanEdit,
+    /// The person ran tests or the app.
+    TestRun,
+    /// The person made a git commit.
+    Commit,
+}
+
+impl EventKind {
+    /// Whether this event shows a human was present and doing something.
+    pub fn is_human(&self) -> bool {
+        matches!(
+            self,
+            EventKind::Prompt(_) | EventKind::HumanEdit | EventKind::TestRun | EventKind::Commit
+        )
+    }
+}
+
+/// Counts derived from a prompt. The text itself is dropped before this is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PromptStats {
+    pub chars: u32,
+    pub words: u32,
+    /// True for low-effort prompts like "continue" or "fix it".
+    pub generic: bool,
+}
+
+impl PromptStats {
+    /// Build stats from prompt text. The caller should drop the text afterwards.
+    pub fn from_text(text: &str) -> Self {
+        let trimmed = text.trim();
+        let words = trimmed.split_whitespace().count() as u32;
+        let chars = trimmed.chars().count() as u32;
+        PromptStats {
+            chars,
+            words,
+            generic: is_generic(trimmed),
+        }
+    }
+}
+
+const GENERIC_PROMPTS: &[&str] = &[
+    "continue",
+    "go on",
+    "keep going",
+    "go",
+    "next",
+    "yes",
+    "y",
+    "ok",
+    "okay",
+    "do it",
+    "fix it",
+    "fix",
+    "try again",
+    "again",
+    "retry",
+    "it doesnt work",
+    "it doesn't work",
+    "still broken",
+    "same error",
+    "proceed",
+    "k",
+];
+
+fn is_generic(text: &str) -> bool {
+    let normalized: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'')
+        .collect();
+    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    normalized.chars().count() < 4 || GENERIC_PROMPTS.contains(&normalized.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_prompts_are_flagged() {
+        assert!(PromptStats::from_text("continue").generic);
+        assert!(PromptStats::from_text("  Fix it!! ").generic);
+        assert!(PromptStats::from_text("ok").generic);
+        assert!(!PromptStats::from_text("the jump feels floaty, lower gravity to 18").generic);
+    }
+
+    #[test]
+    fn counts_words_and_chars() {
+        let s = PromptStats::from_text("make the button blue");
+        assert_eq!(s.words, 4);
+        assert_eq!(s.chars, 20);
+    }
+
+    #[test]
+    fn event_json_round_trips() {
+        let e = Event {
+            ts: 100,
+            project: "game".into(),
+            tool: "claude-code".into(),
+            kind: EventKind::Prompt(PromptStats {
+                chars: 10,
+                words: 2,
+                generic: false,
+            }),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"kind\":\"prompt\""));
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, e);
+    }
+}
