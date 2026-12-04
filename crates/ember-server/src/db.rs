@@ -42,6 +42,12 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              review      TEXT NOT NULL
          );",
     )?;
+    // Every sync reads this user's highest entry count; without the index that
+    // is a full scan, and a month of syncs at scale slows the server ~100x.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS syncs_user ON syncs(user_id, ledger_entries)",
+        [],
+    )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
     let has_hc: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'hc_id'")?
@@ -402,4 +408,20 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod index_tests {
+    #[test]
+    fn syncs_lookup_uses_the_index() {
+        let conn = super::open(":memory:").unwrap();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT MAX(ledger_entries) FROM syncs WHERE user_id = 1",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("syncs_user"), "{plan}");
+    }
 }
