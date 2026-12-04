@@ -8,8 +8,39 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+/// Forward slashes work everywhere hooks run (cmd, PowerShell, Git Bash, sh),
+/// while backslashes can be eaten by sh on Windows.
+fn portable(exe: &str) -> String {
+    exe.replace('\\', "/")
+}
+
 fn hook_cmd(exe: &str, tool: &str) -> String {
-    format!("\"{exe}\" hook {tool}")
+    format!("\"{}\" hook {tool}", portable(exe))
+}
+
+/// Point every existing Ember command for `tool` at `cmd` (the binary may have
+/// moved since the last install). Returns whether any was found.
+fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
+    let needle = format!(" hook {tool}");
+    match v {
+        Value::Object(map) => {
+            let mut found = false;
+            if let Some(Value::String(c)) = map.get_mut("command") {
+                if c.contains(&needle) {
+                    *c = cmd.to_string();
+                    found = true;
+                }
+            }
+            for child in map.values_mut() {
+                found |= refresh_commands(child, tool, cmd);
+            }
+            found
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |found, item| {
+            refresh_commands(item, tool, cmd) | found
+        }),
+        _ => false,
+    }
 }
 
 fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>, String> {
@@ -21,11 +52,6 @@ fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>
             Err(e) => Err(format!("{what} is not valid JSON ({e}); not touching it")),
         },
     }
-}
-
-/// Whether a hook entry already runs Ember for this tool.
-fn mentions_ember(v: &Value, tool: &str) -> bool {
-    v.to_string().contains(&format!(" hook {tool}"))
 }
 
 /// Merge Ember's hooks into the text of `~/.claude/settings.json`.
@@ -45,7 +71,9 @@ pub fn merge_claude_settings(existing: Option<&str>, exe: &str) -> Result<String
         let list = list
             .as_array_mut()
             .ok_or(format!("Claude Code hooks.{event} is not a list"))?;
-        if list.iter().any(|v| mentions_ember(v, "claude-code")) {
+        if list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "claude-code", &cmd) | found
+        }) {
             continue;
         }
         let mut group = json!({ "hooks": [{ "type": "command", "command": cmd }] });
@@ -71,7 +99,10 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
         let list = list
             .as_array_mut()
             .ok_or(format!("Cursor hooks.{event} is not a list"))?;
-        if !list.iter().any(|v| mentions_ember(v, "cursor")) {
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "cursor", &cmd) | found
+        });
+        if !found {
             list.push(json!({ "command": cmd }));
         }
     }
@@ -80,9 +111,23 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
 
 /// The text of a git `post-commit` hook with Ember's line added.
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
-    let line = format!("\"{exe}\" event commit --tool git >/dev/null 2>&1 || true");
+    let line = format!(
+        "\"{}\" event commit --tool git >/dev/null 2>&1 || true",
+        portable(exe)
+    );
     match existing {
-        Some(text) if text.contains("event commit --tool git") => text.to_string(),
+        // Already installed: refresh our line in case the binary moved.
+        Some(text) if text.contains("event commit --tool git") => text
+            .split_inclusive('\n')
+            .map(|l| {
+                if l.contains("event commit --tool git") {
+                    let end = if l.ends_with('\n') { "\n" } else { "" };
+                    format!("{line}{end}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect(),
         Some(text) if !text.trim().is_empty() => {
             let mut out = text.trim_end().to_string();
             out.push_str("\n\n# Added by Ember: log this commit as your own work.\n");
@@ -187,6 +232,41 @@ mod tests {
     fn broken_settings_are_left_alone() {
         assert!(merge_claude_settings(Some("{ not json"), EXE).is_err());
         assert!(merge_claude_settings(Some("[1,2]"), EXE).is_err());
+    }
+
+    #[test]
+    fn moved_binary_is_updated_not_duplicated() {
+        let old = merge_claude_settings(None, "/old/place/ember").unwrap();
+        let new = merge_claude_settings(Some(&old), EXE).unwrap();
+        assert!(!new.contains("/old/place"));
+        let v: Value = serde_json::from_str(&new).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/ember\" hook claude-code"
+        );
+
+        let hook = merge_post_commit(None, "/old/place/ember");
+        let hook = merge_post_commit(Some(&hook), EXE);
+        assert!(!hook.contains("/old/place"));
+        assert_eq!(hook.matches("event commit").count(), 1);
+
+        let cursor = merge_cursor_hooks(None, "/old/place/ember").unwrap();
+        let cursor = merge_cursor_hooks(Some(&cursor), EXE).unwrap();
+        assert!(!cursor.contains("/old/place"));
+    }
+
+    #[test]
+    fn windows_paths_use_forward_slashes() {
+        let exe = r"C:\Users\luke\.ember\ember.exe";
+        let out = merge_claude_settings(None, exe).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "\"C:/Users/luke/.ember/ember.exe\" hook claude-code"
+        );
+        assert!(merge_post_commit(None, exe)
+            .contains("\"C:/Users/luke/.ember/ember.exe\" event commit"));
     }
 
     #[test]
