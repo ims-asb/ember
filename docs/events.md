@@ -21,14 +21,33 @@ never part of an event.
 | --- | --- | --- | --- |
 | `prompt` | You sent a prompt | `chars`, `words`, `generic` | Yes |
 | `agent_stop` | The agent finished its turn | | No |
-| `agent_tool` | The agent used a tool | | No |
-| `human_edit` | You edited code yourself | | Yes |
+| `agent_tool` | The agent used a tool | `diff` (edits only) | No |
+| `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
-| `commit` | You made a git commit | | Yes |
+| `commit` | You made a git commit | `diff` (from the git hook) | Yes |
 
 `generic` is true for low-effort prompts such as "continue" or "fix it".
 If a prompt has fewer than 2 characters per word (padding like "a a a a"), its
 `words` is counted as `chars / 5`.
+
+**Diffstat.** Edits and commits can carry `"diff": {"added": 3, "removed": 1,
+"bytes": 120}`: lines added, lines removed and bytes changed, and nothing else
+(no file name, no code). It is optional. Old ledgers and tools that can't
+measure a change leave it out, and an event without it is written exactly as
+before, so old logs still verify. Each source gives what it cheaply can:
+
+| Source | What it measures |
+| --- | --- |
+| Claude Code `PostToolUse` for `Edit`, `MultiEdit`, `Write` | lines in the old and new text, and the larger of the two sizes in bytes |
+| Cursor `afterFileEdit` | the same, from its `edits` list |
+| the git commit hook | `git diff-tree --numstat` against the first parent, and the size of the patch in bytes |
+| `ember event human_edit` | how the working tree changed since the last `human_edit` (`git diff HEAD` and untracked file sizes). The first time, outside a git repository, or if git fails, the size is unknown |
+
+For `ember event human_edit` the last-seen state is kept in
+`~/.ember/worktree.json`: line counts, sizes and a hash. It stays on your
+computer and is never synced. If the tree is exactly as it was, the diffstat is
+zero lines. If something changed but the counts didn't (one line edited in
+place), it counts as one line.
 
 A commit made by a git hook is not logged when it is empty (no change from its
 parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
@@ -60,7 +79,16 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    further prompt can claim at most 15 seconds. People steering an AI still do
    hand work now and then; a script that only sends prompts does not. Any edit,
    test or commit starts the count again.
-9. Time is never counted twice across projects.
+9. A hand edit whose diffstat says **0 lines changed** earns nothing, and is
+   ignored completely: it does not count as being there, so it can't bridge a
+   gap for the next event. A cron job that logs an edit every 2 minutes earns 0.
+10. A hand edit with **no diffstat** is capped at 15 seconds once it follows more
+    than 10 other edits with no diffstat, with no other human event between them
+    (a prompt, test run, commit, or an edit with a diffstat starts the count
+    again). A cron job on a machine where the size can't be measured earns the
+    first ten gaps and 15 seconds a time after that. Both limits are fields of
+    `Rules` (`blind_edit_limit`, `blind_edit_cap`).
+11. Time is never counted twice across projects.
 
 ## The local log
 
@@ -184,7 +212,7 @@ know is shown as "unknown tool, reported by the client". Names are escaped and
 cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
 numbers as `tools: [{tool, secs, known}]`.
 
-Two notes help spot scripts. They are shown to the reviewer but do not stop the
+Three notes help spot scripts. They are shown to the reviewer but do not stop the
 hours counting as verified:
 
 - "Activity is unusually regular": over at least 20 gaps in a row between your
@@ -192,6 +220,11 @@ hours counting as verified:
   than 80% within 2 seconds of one value). People are not that steady. Gaps
   under 10 seconds are ignored, since quick bursts of edits are normal.
 - One UTC day claiming more than 16 hours of credit.
+- "Credited for N changed lines": the project has at least an hour of credit, at
+  least one edit or commit carried a diffstat, and the credit is more than 10
+  minutes per changed line. The lines are the larger of the total from hand edits
+  and the total from commits (they overlap, so they are not added). Nothing is
+  said when no diffstat was logged at all.
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
