@@ -103,6 +103,102 @@ event's SHA-256 rather than the event itself.)
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
 
+## For YSWS programs: reading hours
+
+Programs that read hours from [Hackatime](https://github.com/hackclub/hackatime)
+can read Ember hours with the same field names. Every number is **human-credited
+time** (`credited_secs`). The AI's time alone is never counted as work.
+`verified_secs` is an extra field: time backed by clean receipts, counting only
+receipts whose whole window falls inside the date range.
+
+Ember keeps time per UTC day, so ranges are whole days, both ends included.
+`start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
+UTC day is used). With no start the range reaches back 10 years; with no end it
+stops today.
+
+**Public, no key** (public profiles are already public; Hackatime's stats
+lookups are public too). Usernames are case-insensitive. Errors are
+`{"error": "..."}`.
+
+| Route | Like Hackatime's |
+|---|---|
+| `GET /api/v1/users/{username}/stats` | `Api::V1::StatsController#user_stats` |
+| `GET /api/v1/users/{username}/projects` | `#user_projects` |
+| `GET /api/v1/users/{username}/projects/details?projects=a,b` | `#user_projects_details` |
+| `GET /api/v1/users/{username}/project/{name}` | `#user_project` |
+| `GET /api/summary?user=NAME&interval=last_7_days` | `Api::SummaryController#index` (WakaTime style) |
+
+The stats route takes `start_date`, `end_date`, `features=projects`,
+`filter_by_project=a,b`, `limit` and `total_seconds=true`:
+
+```
+GET /api/v1/users/luke/stats?features=projects&filter_by_project=my-game&start_date=2026-12-01
+```
+```json
+{"data": {"username": "luke", "user_id": "1", "status": "ok",
+  "start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+  "range": "custom", "human_readable_range": "Custom",
+  "total_seconds": 5400, "daily_average": 1350.0,
+  "human_readable_total": "1h 30m", "human_readable_daily_average": "22m 30s",
+  "streak": 2, "verified_secs": 3000, "unique_total_seconds": 5400,
+  "projects": [{"name": "my-game", "total_seconds": 5400, "text": "1h 30m",
+                "hours": 1, "minutes": 30, "percent": 100.0, "digital": "1:30"}]}}
+```
+
+**Needs a program key** (`Authorization: Bearer <key>`; a user's own token does
+not work here). These read many users at once:
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username` |
+| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call, each with `total_seconds`, `verified_secs` and a project list. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back in `not_found` |
+
+```
+GET /api/v1/programs/users/stats?usernames=luke,ada,ghost&start_date=2026-12-01
+Authorization: Bearer ember_pk_...
+```
+```json
+{"start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
+ "users": [{"username": "luke", "total_seconds": 6000, "verified_secs": 3000,
+            "projects": [{"name": "my-game", "total_seconds": 5400},
+                         {"name": "site", "total_seconds": 600}]},
+           {"username": "ada", "total_seconds": 900, "verified_secs": 0,
+            "projects": [{"name": "lab", "total_seconds": 900}]}],
+ "not_found": ["ghost"]}
+```
+
+Whoever runs the server makes keys on the server's machine:
+
+```
+ember-server keys create <program-name>   # prints the key once; only its sha256 is stored
+ember-server keys list
+ember-server keys revoke <program-name>   # the key stops working at once
+```
+
+Limits: 240 requests a minute per address, and 120 a minute per program key.
+Over that, you get `429` with a `Retry-After` header.
+
+**Switching Hackatime-reading code.** Change the host to your Ember server and
+the user lookup to Ember usernames. `data.total_seconds`, `data.projects[].name`,
+`data.projects[].total_seconds` and `GET /api/summary` read the same. Then,
+if you check hours for a whole cohort, call the bulk route instead of one
+request per person. What Ember can't fill in:
+
+- `languages`, `editors`, `operating_systems`, `machines`, `categories`,
+  `branches`, `entities`, `labels`: Ember never sees these. `features=languages`
+  gives `[]`, and the summary route gives empty objects.
+- `user_email` and `lookup_email`, `lookup_slack_uid`: Ember stores no email.
+- `trust_factor`: Ember has no trust levels; use `verified_secs` instead.
+- `users/current` and `users/my`: Ember has no per-request user login on these
+  routes. Name the user.
+- Times inside a day: ranges are whole UTC days.
+- `GET /api/v1/users/{u}/heartbeats/spans` and `/api/hackatime/v1/*`
+  (WakaTime plugin endpoints): Ember doesn't keep heartbeats.
+
+Field names were copied from Hackatime's `app/controllers/api/v1/stats_controller.rb`,
+`app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb`
+(`build_summary`, `generate_summary_chunk`) and `config/routes.rb`.
+
 ## Signing in
 
 On a public server, people sign in with Hack Club at `/auth/login`. The server

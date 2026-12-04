@@ -114,14 +114,14 @@ const STATE_TTL: i64 = 600;
 
 impl States {
     pub fn add(&self, state: String, now: i64) {
-        let mut m = self.0.lock().expect("states lock");
+        let mut m = crate::db::lock(&self.0);
         m.retain(|_, at| now - *at < STATE_TTL);
         m.insert(state, now);
     }
 
     /// True (and forgets it) if `state` was issued in the last 10 minutes.
     pub fn take(&self, state: &str, now: i64) -> bool {
-        let mut m = self.0.lock().expect("states lock");
+        let mut m = crate::db::lock(&self.0);
         matches!(m.remove(state), Some(at) if now - at < STATE_TTL)
     }
 }

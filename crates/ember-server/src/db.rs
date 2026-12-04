@@ -1,8 +1,18 @@
 //! Storage: one SQLite file. Small on purpose; the server only ever sees
 //! per-project, per-day totals.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+
+/// Lock a mutex, even if a thread panicked while holding it. The data is
+/// still good (SQLite rolls back half-done work), and answering 500 forever
+/// would be worse.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 use crate::heartbeats::{self, Beat};
 
@@ -34,6 +44,11 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS private_projects (
+             user_id INTEGER NOT NULL REFERENCES users(id),
+             project TEXT NOT NULL,
+             PRIMARY KEY (user_id, project)
+         );
          CREATE TABLE IF NOT EXISTS submissions (
              id          TEXT PRIMARY KEY,
              user_id     INTEGER NOT NULL REFERENCES users(id),
@@ -42,6 +57,13 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              claimed_secs INTEGER NOT NULL,
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS program_keys (
+             id         INTEGER PRIMARY KEY,
+             name       TEXT NOT NULL UNIQUE,
+             key_hash   TEXT NOT NULL UNIQUE,
+             created_at INTEGER NOT NULL,
+             revoked    INTEGER NOT NULL DEFAULT 0
          );
          -- WakaTime heartbeats: only time, project, category and is_write.
          -- Never a file path, line number or branch.
@@ -76,6 +98,12 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN win_to INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE submissions ADD COLUMN verified_secs INTEGER NOT NULL DEFAULT 0;",
         )?;
+    }
+    let has_last_sync: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'last_sync_at'")?
+        .exists([])?;
+    if !has_last_sync {
+        conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
     if !has_hc {
         conn.execute_batch(
@@ -177,9 +205,25 @@ pub fn save_sync(
             ],
         )?;
     }
+    // Only store a row when the head changed since this user's last row, so
+    // the table doesn't grow every 5 minutes. The first row for a head keeps
+    // its time: receipt anchoring (anchor_flags) checks entries against `at`.
+    let last_head: Option<String> = tx
+        .query_row(
+            "SELECT ledger_head FROM syncs WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            params![user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last_head.as_deref() != Some(head) {
+        tx.execute(
+            "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
+            params![user, now, entries, head],
+        )?;
+    }
     tx.execute(
-        "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
-        params![user, now, entries, head],
+        "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
+        params![now, user],
     )?;
     tx.commit()
 }
@@ -321,10 +365,13 @@ pub fn daily(conn: &Connection, user: i64, since: &str) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
-/// When this user last synced (server clock), if ever.
+/// When this user last synced (server clock), if ever. Syncs with an
+/// unchanged head don't add a `syncs` row, so the time is kept on the user.
 pub fn last_sync_at(conn: &Connection, user: i64) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT MAX(at) FROM syncs WHERE user_id = ?1",
+        "SELECT COALESCE(
+             (SELECT last_sync_at FROM users WHERE id = ?1),
+             (SELECT MAX(at) FROM syncs WHERE user_id = ?1))",
         params![user],
         |r| r.get(0),
     )
@@ -398,6 +445,18 @@ pub fn credited_on(
 /// count once: a later receipt whose window overlaps one already counted is
 /// skipped.
 pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    verified_secs_in(conn, user, &[], 0, i64::MAX)
+}
+
+/// Like `verified_secs`, but only receipts whose whole window lies inside
+/// `from..=to` (unix seconds) and, when `projects` isn't empty, only those projects.
+pub fn verified_secs_in(
+    conn: &Connection,
+    user: i64,
+    projects: &[String],
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
         "SELECT project, win_from, win_to, verified_secs FROM submissions
          WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
@@ -413,16 +472,162 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
     let mut counted: Vec<(String, i64, i64)> = Vec::new();
     let mut total = 0;
     for row in rows {
-        let (project, from, to, secs) = row?;
+        let (project, win_from, win_to, secs) = row?;
+        if win_from < from || win_to > to {
+            continue;
+        }
+        if !projects.is_empty() && !projects.contains(&project) {
+            continue;
+        }
         let overlaps = counted
             .iter()
-            .any(|(p, f, t)| *p == project && from <= *t && *f <= to);
+            .any(|(p, f, t)| *p == project && win_from <= *t && *f <= win_to);
         if !overlaps {
             total += secs;
-            counted.push((project, from, to));
+            counted.push((project, win_from, win_to));
         }
     }
     Ok(total)
+}
+
+/// Whether this user hid the project's name on public pages. Other routes
+/// that show a project name publicly should call this.
+// Not called yet: the project page route (another branch) will use it.
+#[allow(dead_code)]
+pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+        .exists(params![user, project])
+}
+
+pub fn set_private(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    private: bool,
+) -> rusqlite::Result<()> {
+    if private {
+        conn.execute(
+            "INSERT OR IGNORE INTO private_projects (user_id, project) VALUES (?1, ?2)",
+            params![user, project],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM private_projects WHERE user_id = ?1 AND project = ?2",
+            params![user, project],
+        )?;
+    }
+    Ok(())
+}
+
+/// All of a user's private project names, for pages that list many projects.
+pub fn private_projects(conn: &Connection, user: i64) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT project FROM private_projects WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Per-project credited seconds between two `YYYY-MM-DD` dates (both included),
+/// most time first. When `only` isn't empty, just those projects.
+pub fn project_secs_between(
+    conn: &Connection,
+    user: i64,
+    from: &str,
+    to: &str,
+    only: &[String],
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(credited_secs) FROM days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3
+         GROUP BY project ORDER BY SUM(credited_secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row: (String, i64) = row?;
+        if only.is_empty() || only.contains(&row.0) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Credited seconds of every user between two dates (both included).
+pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date >= ?1 AND date <= ?2",
+        params![from, to],
+        |r| r.get(0),
+    )
+}
+
+/// Every project name a user has logged time on, A to Z.
+pub fn project_names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT project FROM days WHERE user_id = ?1 ORDER BY project")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Dates a user was active (credited time above zero), newest first.
+pub fn active_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT date FROM days WHERE user_id = ?1 GROUP BY date
+         HAVING SUM(credited_secs) > 0 ORDER BY date DESC",
+    )?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub struct ProgramKey {
+    pub name: String,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+/// Save a program key. Only its hash is stored.
+pub fn create_program_key(
+    conn: &Connection,
+    name: &str,
+    key: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO program_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)",
+        params![name, hash_token(key), now],
+    )?;
+    Ok(())
+}
+
+pub fn list_program_keys(conn: &Connection) -> rusqlite::Result<Vec<ProgramKey>> {
+    let mut stmt =
+        conn.prepare("SELECT name, created_at, revoked FROM program_keys ORDER BY created_at, id")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ProgramKey {
+            name: r.get(0)?,
+            created_at: r.get(1)?,
+            revoked: r.get::<_, i64>(2)? != 0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Turn a key off. False when no key has that name.
+pub fn revoke_program_key(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE program_keys SET revoked = 1 WHERE name = ?1",
+        params![name],
+    )?;
+    Ok(n > 0)
+}
+
+/// The program a live (not revoked) key belongs to.
+pub fn program_for_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT name FROM program_keys WHERE key_hash = ?1 AND revoked = 0",
+        params![hash_token(key)],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 const DAY_MS: i64 = 86_400_000;
