@@ -119,7 +119,7 @@ fn rt04_repeated_identical_prompt_is_invisible() {
     let a = PromptStats::from_text("refactor the parser so errors carry line numbers");
     let b = PromptStats::from_text("refactor the parser so errors carry line numbers");
     // Want a content-free fingerprint (e.g. salted hash) so reviewers can see repeats.
-    let json = serde_json::to_value(&a).unwrap();
+    let json = serde_json::to_value(a).unwrap();
     assert!(
         json.get("fingerprint").is_some() || a != b,
         "prompt events have no way to show repeats"
