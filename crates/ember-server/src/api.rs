@@ -2854,6 +2854,7 @@ mod tests {
                 words: 6,
                 generic: false,
                 sim: None,
+                bag: None,
             })
         };
         let events = vec![
@@ -3320,9 +3321,10 @@ mod tests {
                 kind: EventKind::HumanEdit,
                 // A real change, so the "no diffstat" cap doesn't apply.
                 diff: Some(ember_core::DiffStat {
-                    added: 3,
-                    removed: 1,
-                    bytes: 80,
+                    // Varied, since identical diffstats are a scripting flag.
+                    added: 3 + (offset % 7) as u32,
+                    removed: (offset % 3) as u32,
+                    bytes: 80 + (offset % 53) as u64,
                 }),
             };
             let next = Entry::next(ledger.last(), e);
@@ -5103,10 +5105,11 @@ mod tests {
                 project: "game".into(),
                 tool: tool.into(),
                 kind: EventKind::HumanEdit,
+                // Real edits differ in size (identical diffstats are flagged).
                 diff: Some(ember_core::event::DiffStat {
-                    added: 4,
-                    removed: 1,
-                    bytes: 120,
+                    added: 1 + (i as u32 * 7) % 9,
+                    removed: (i as u32 * 3) % 5,
+                    bytes: 80 + i as u64 * 13 + (i as u64 * 5) % 11,
                 }),
             };
             let next = Entry::next(ledger.last(), e);
@@ -5209,6 +5212,12 @@ mod tests {
             )
             .await;
             assert_eq!(code, StatusCode::CREATED, "{text}");
+            assert!(
+                !reply(&text)["review"]["flags"]
+                    .to_string()
+                    .contains("Held out"),
+                "an honest receipt is not held: {text}"
+            );
             assert!(
                 reply(&text)["review"]["flags"]
                     .to_string()

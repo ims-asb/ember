@@ -39,12 +39,24 @@ A flag is a question, not a verdict.
 | Events outside the submitted window | Usually imported history. Check the dates. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). |
+| N of M prompts chain together by reusing each other's subject words | Over half the prompts form one group of reworded versions of the same request (salted MinHash). Time is held until cleared. |
+| N prompts are all of similar length | 15 or more prompts within 20% of one length. Hand-written prompts vary far more. Time is held until cleared. |
+| N of M edits report the same diffstat down to the byte | Over 40% of 12 or more measured edits share one exact (added, removed, bytes). Real edits don't repeat. Time is held until cleared. |
 | N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. |
 | No hand edits at all | 20+ actions and every change came through the AI. Fine for some work, worth asking about. |
 | Entry N differs from the one this account synced earlier | The log was rewritten after a sync. Serious. |
 | Entries timestamped after the server had received them, or in the future | The computer's clock was changed. |
+| Activity is unusually regular, or repeats the same pattern every N s | Events on an even beat, or a loop of 2 to 4 actions. Looks scripted. |
+| A day claims over 16 hours of credit | Held until a reviewer clears it. Honest marathons can trip this. |
+| Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. Held. |
+| Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
+
+**Every flag holds.** While a receipt has any flag above, the server keeps its
+time out of verified time until a reviewer clears it. Flags are not accusations: an
+honest long day can trip the rhythm, 16-hour or no-break rows, and a person looks
+before anything is paid.
 
 ## Time claimed twice
 
