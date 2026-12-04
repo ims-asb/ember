@@ -543,6 +543,7 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
+    let (blocks_from, blocks) = block_window(&events, since);
     let rows: Vec<serde_json::Value> = ember_core::credit_by_day(&events, Rules::default())
         .into_iter()
         .map(|((date, project), t)| {
@@ -562,7 +563,25 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         "ledger_entries": count,
         "ledger_head": head,
         "days": rows,
+        "blocks_from": blocks_from,
+        "blocks": blocks,
     }))
+}
+
+/// The most blocks one sync carries. The server refuses more.
+const MAX_BLOCKS: usize = 5000;
+
+/// The blocks to send and the time they cover. The server replaces its own
+/// blocks from that time on. Past the cap the oldest blocks are left out and
+/// the window starts later, so what is sent still matches what is replaced.
+fn block_window(events: &[Event], since: i64) -> (i64, Vec<ember_core::Block>) {
+    let mut blocks = ember_core::blocks(events, Rules::default());
+    let mut from = since;
+    if blocks.len() > MAX_BLOCKS {
+        blocks.drain(..blocks.len() - MAX_BLOCKS);
+        from = blocks[0].start;
+    }
+    (from, blocks)
 }
 
 fn export(rest: &[&str]) -> Result<(), String> {
@@ -882,6 +901,44 @@ mod tests {
         assert_eq!(start % 86_400, 0);
         assert_eq!(ember_core::utc_date(start), "2026-12-03");
         assert!(start <= now - 86_400);
+    }
+
+    fn edit_at(ts: i64, project: &str) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+        }
+    }
+
+    #[test]
+    fn blocks_are_sent_with_the_window_they_cover() {
+        let events = [edit_at(1000, "a"), edit_at(1060, "a")];
+        let (from, blocks) = block_window(&events, 500);
+        assert_eq!(from, 500);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
+        // The wire shape the server reads.
+        let json = serde_json::to_value(&blocks[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"start":1000,"end":1060,"project":"a","tool":"vscode","kind":"human"})
+        );
+    }
+
+    #[test]
+    fn too_many_blocks_drop_the_oldest_and_move_the_window() {
+        // 20-minute gaps keep every pair of edits a separate block.
+        let mut events = Vec::new();
+        for i in 0..(MAX_BLOCKS as i64 + 10) {
+            events.push(edit_at(i * 1200, "a"));
+            events.push(edit_at(i * 1200 + 60, "a"));
+        }
+        let (from, blocks) = block_window(&events, 0);
+        assert_eq!(blocks.len(), MAX_BLOCKS);
+        assert_eq!(from, blocks[0].start);
+        assert!(from > 0);
     }
 
     #[test]

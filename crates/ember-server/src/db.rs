@@ -87,6 +87,17 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );
          -- Editor time rolled up from heartbeats. Kept apart from `days`, which
          -- holds ledger time, so the two are never added together.
+         -- Credited stretches of time (start, end, project, tool, kind). Times
+         -- and names only. A sync replaces the ones inside its window.
+         CREATE TABLE IF NOT EXISTS blocks (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT NOT NULL,
+             start_ts INTEGER NOT NULL,
+             end_ts   INTEGER NOT NULL,
+             kind     TEXT NOT NULL,
+             tool     TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS blocks_user_start ON blocks(user_id, start_ts);
          CREATE TABLE IF NOT EXISTS editor_days (
              user_id  INTEGER NOT NULL REFERENCES users(id),
              project  TEXT NOT NULL,

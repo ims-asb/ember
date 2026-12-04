@@ -3,6 +3,7 @@
 //! This crate has no I/O so the same rules can run in the local agent and,
 //! later, on the server to re-check submitted hours.
 
+pub mod blocks;
 pub mod credit;
 pub mod day;
 pub mod event;
@@ -10,6 +11,7 @@ pub mod ledger;
 pub mod link;
 pub mod receipt;
 
+pub use blocks::{blocks, Block, BlockKind};
 pub use credit::{credit, credit_with_tools, ProjectTotals, Rules};
 pub use day::{credit_by_day, parse_rfc3339, utc_date, utc_minute};
 pub use event::{is_known_tool, Event, EventKind, PromptStats, KNOWN_TOOLS};

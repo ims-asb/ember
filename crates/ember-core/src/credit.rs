@@ -104,6 +104,17 @@ pub fn credit_with_tools(
     events: &[Event],
     rules: Rules,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    credit_spans(events, rules, &mut Vec::new())
+}
+
+/// [`credit_with_tools`] that also pushes every stretch of time it counted
+/// (or saw the agent run alone) into `spans`, for `blocks`.
+pub(crate) fn credit_spans(
+    events: &[Event],
+    rules: Rules,
+    spans: &mut Vec<crate::blocks::Span>,
+) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    use crate::blocks::{BlockKind, Span};
     let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.ts);
@@ -125,6 +136,15 @@ pub fn credit_with_tools(
                     total.agent_alone = total
                         .agent_alone
                         .saturating_add(e.ts.saturating_sub(from).max(0));
+                    if e.ts > from {
+                        spans.push(Span {
+                            start: from,
+                            end: e.ts,
+                            project: e.project.clone(),
+                            tool: e.tool.clone(),
+                            kind: BlockKind::Agent,
+                        });
+                    }
                 }
                 state.last_stop = Some(e.ts);
                 continue;
@@ -207,6 +227,17 @@ pub fn credit_with_tools(
         if earned > 0 {
             let tool = by_tool.entry(e.tool.clone()).or_default();
             *tool = tool.saturating_add(earned);
+            spans.push(Span {
+                start: e.ts.saturating_sub(earned),
+                end: e.ts,
+                project: e.project.clone(),
+                tool: e.tool.clone(),
+                kind: if inferred {
+                    BlockKind::Inferred
+                } else {
+                    BlockKind::Human
+                },
+            });
         }
         if inferred {
             total.inferred = total.inferred.saturating_add(earned);

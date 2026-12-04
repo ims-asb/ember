@@ -14,6 +14,7 @@
 
 mod api;
 mod auth;
+mod blocks;
 mod db;
 mod heartbeats;
 mod keys;
