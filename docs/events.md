@@ -56,7 +56,11 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
    run keeps full credit.
 7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
-8. Time is never counted twice across projects.
+8. After 3 prompts in a row with no edit, test or commit between them, each
+   further prompt can claim at most 15 seconds. People steering an AI still do
+   hand work now and then; a script that only sends prompts does not. Any edit,
+   test or commit starts the count again.
+9. Time is never counted twice across projects.
 
 ## The local log
 
@@ -96,7 +100,11 @@ hidden event, because a digest of a small, guessable event can be tested
 against guesses.) Events outside the receipt's time window are shown but never
 counted.
 
-`--out FILE` saves it; `--submit` sends it to your server, which:
+`--out FILE` saves it; `--submit` sends it to your server. Before it sends
+anything, `--submit` prints what will become public: the project, the window,
+the claimed time and every commit subject, then asks `Submit? [y/N]` on stdin.
+Only `y` or `yes` goes ahead. `--yes` skips the question. With no terminal and
+no `--yes`, it refuses instead of guessing. The server:
 
 1. checks the chain,
 2. re-runs the credit rules itself and compares with the claim,
@@ -109,6 +117,23 @@ counted.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+The page also has a small table of credited time per tool (`claude-code`,
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `vscode`, `cli`). Each credited gap goes to the tool
+of the event that ended it, so the rows add up to the credited total. The tool
+name is whatever the client wrote in the event, so any name the server doesn't
+know is shown as "unknown tool, reported by the client". Names are escaped and
+cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
+numbers as `tools: [{tool, secs, known}]`.
+
+Two notes help spot scripts. They are shown to the reviewer but do not stop the
+hours counting as verified:
+
+- "Activity is unusually regular": over at least 20 gaps in a row between your
+  actions, the gaps are almost the same length (spread under 3 seconds, or more
+  than 80% within 2 seconds of one value). People are not that steady. Gaps
+  under 10 seconds are ignored, since quick bursts of edits are normal.
+- One UTC day claiming more than 16 hours of credit.
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
@@ -246,6 +271,26 @@ Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
 `EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
 `<EMBER_PUBLIC_URL>/auth/callback`.
 
+## Rotating and revoking your token
+
+Tokens are stored on the server only as SHA-256 hashes.
+
+- `POST /api/token/rotate` (bearer token) returns `{"token": "..."}`, a new
+  token. The one used for the request stops working at once.
+- `DELETE /api/token` (bearer token) turns the token off with nothing to
+  replace it. Hack Club sign-in makes a new one; accounts made with plain
+  sign-up can't sign back in, so they get `409` and a clear message unless the
+  request has `?force=1`.
+
+Both count against the sign-in rate limit (10 a minute per address), and a bad
+or old token gets `401`. `ember token rotate` saves the new token to the config;
+`ember logout` only removes the token from this computer (it says the token
+still works on the server). `ember logout --revoke` also revokes it on the
+server; for an account with no Hack Club sign-in it warns that this locks you
+out for good and needs a typed `yes` (or `--yes`). If the server can't be
+reached, `--revoke` still removes the token locally and says so. Anything using the old token sees the usual "Your token
+was replaced or revoked" hint.
+
 ## Codex
 
 Codex keeps a log of every session in `~/.codex/sessions` (or `$CODEX_HOME/sessions`),
@@ -343,3 +388,24 @@ On the profile, editor time shows as its own line, "Editor time from WakaTime
 plugins", with its projects. It is never added to the logged time above it: you
 may have been typing while an agent ran, so the two overlap and are kept apart.
 It is also not backed by receipts, so it counts as logged, not verified.
+
+### Status bar
+
+WakaTime plugins ask the server for the text in the editor's status bar. Ember
+answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
+`/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
+
+```json
+{"data": {"grand_total": {"text": "1h 20m AI-assisted · 45m editor", "total_seconds": 4800}}}
+```
+
+`text` shows today's (UTC) logged time and editor time side by side. A part that
+is zero is left out, and `0m` shows when both are. They overlap, so
+`total_seconds` is the larger of the two, never their sum. Each account may ask 60
+times a minute, each address 600.
+
+### Clean-up
+
+Heartbeat rows are only needed to work out editor time, so rows older than 45
+days are deleted, at most once an hour, when a heartbeat request comes in. The
+per-day editor time that was already worked out stays.
