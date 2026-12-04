@@ -58,6 +58,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              receipt     TEXT NOT NULL,
              review      TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS settings (
+             key   TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS project_repos (
              user_id   INTEGER NOT NULL REFERENCES users(id),
              project   TEXT NOT NULL,
@@ -105,6 +109,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN verified_secs INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    let has_span: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'first_ts'")?
+        .exists([])?;
+    if !has_span {
+        // The first and last event time of the submitted project (0 = unknown).
+        conn.execute_batch(
+            "ALTER TABLE submissions ADD COLUMN first_ts INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE submissions ADD COLUMN last_ts INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     let has_last_sync: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'last_sync_at'")?
         .exists([])?;
@@ -118,6 +132,24 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         )?;
     }
     Ok(conn)
+}
+
+pub fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }
 
 pub fn hash_token(token: &str) -> String {
@@ -307,13 +339,34 @@ pub struct NewSubmission<'a> {
     pub from: i64,
     pub to: i64,
     pub verified_secs: i64,
+    /// First and last event time of the project in this receipt.
+    pub first_ts: i64,
+    pub last_ts: i64,
+}
+
+/// Earlier submissions from this user (any project) whose event times overlap
+/// `first..=last`: (project, first_ts, last_ts).
+pub fn overlapping(
+    conn: &Connection,
+    user: i64,
+    first: i64,
+    last: i64,
+) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND last_ts > 0 AND first_ts <= ?3 AND ?2 <= last_ts",
+    )?;
+    let rows = stmt.query_map(params![user, first, last], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    rows.collect()
 }
 
 pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review,
-                                  win_from, win_to, verified_secs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                  win_from, win_to, verified_secs, first_ts, last_ts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             s.id,
             s.user,
@@ -324,7 +377,9 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
             s.review,
             s.from,
             s.to,
-            s.verified_secs
+            s.verified_secs,
+            s.first_ts,
+            s.last_ts
         ],
     )?;
     Ok(())

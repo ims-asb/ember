@@ -20,6 +20,21 @@ pub struct Commit {
     pub subject: String,
 }
 
+/// The receipt format. Version 2 left the event digest out of redacted entries.
+pub const VERSION: u32 = 2;
+
+/// A note signed by the server when it accepted a sync: it saw a log with
+/// `entries` entries ending in `head` at `time` (server clock). Only the server
+/// can make the `mac`, so a valid seal can't be forged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seal {
+    pub user: i64,
+    pub entries: i64,
+    pub head: String,
+    pub time: i64,
+    pub mac: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub version: u32,
@@ -31,6 +46,32 @@ pub struct Receipt {
     pub commits: Vec<Commit>,
     /// The hours being claimed.
     pub claimed_secs: i64,
+    /// Server seals for log states inside this receipt's run of entries.
+    /// Receipts made before seals existed don't have the field.
+    #[serde(default)]
+    pub seals: Vec<Seal>,
+}
+
+impl Receipt {
+    /// Keep the seals whose last entry is in this receipt's run, oldest first.
+    pub fn attach_seals(&mut self, all: &[Seal]) {
+        let (Some(first), Some(last)) = (self.entries.first(), self.entries.last()) else {
+            return;
+        };
+        let (first, last) = (first.seq() as i64, last.seq() as i64);
+        self.seals = all
+            .iter()
+            .filter(|s| (first..=last).contains(&(s.entries - 1)))
+            .cloned()
+            .collect();
+        self.seals.sort_by_key(|s| s.time);
+    }
+
+    /// First and last time of this project's events inside the window.
+    pub fn event_span(&self) -> Option<(i64, i64)> {
+        let times = project_events(self).into_iter().map(|e| e.ts);
+        times.clone().min().zip(times.max())
+    }
 }
 
 /// Build a receipt for `project` from a full ledger, covering `[from, to]`.
@@ -57,25 +98,56 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         })
         .collect();
     let mut receipt = Receipt {
-        version: 1,
+        version: VERSION,
         project: project.to_string(),
         from,
         to,
         entries,
         commits,
         claimed_secs: 0,
+        seals: Vec::new(),
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt
 }
 
-fn project_events(r: &Receipt) -> Vec<Event> {
+fn all_project_events(r: &Receipt) -> Vec<&Event> {
     r.entries
         .iter()
         .filter_map(SegmentEntry::event)
         .filter(|e| e.project == r.project)
+        .collect()
+}
+
+/// The project's events inside the submitted window. Anything outside it is
+/// left out of every total, not just flagged.
+fn project_events(r: &Receipt) -> Vec<Event> {
+    all_project_events(r)
+        .into_iter()
+        .filter(|e| e.ts >= r.from && e.ts <= r.to)
         .cloned()
         .collect()
+}
+
+/// How far a timestamp may fall behind an earlier entry's before it counts as
+/// going backwards (small clock jitter is normal).
+const JITTER: i64 = 120;
+
+/// Entries whose time is earlier than an entry before them. Codex events are
+/// skipped: Ember reads Codex's logs after the fact, so they arrive out of order.
+fn backwards_entries(r: &Receipt) -> usize {
+    let mut latest = i64::MIN;
+    let mut count = 0;
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        if e.tool == "codex" {
+            continue;
+        }
+        if e.ts < latest.saturating_sub(JITTER) {
+            count += 1;
+        }
+        latest = latest.max(e.ts);
+    }
+    count
 }
 
 /// Re-run the credit rules on what the receipt shows.
@@ -113,10 +185,21 @@ pub fn review(r: &Receipt) -> Review {
             false
         }
     };
-    let events = project_events(r);
-    if events.iter().any(|e| e.ts < r.from || e.ts > r.to) {
-        flags.push("Some events fall outside the submitted time window.".into());
+    if all_project_events(r)
+        .iter()
+        .any(|e| e.ts < r.from || e.ts > r.to)
+    {
+        flags.push(
+            "Some events fall outside the submitted time window (they are not counted).".into(),
+        );
     }
+    let backwards = backwards_entries(r);
+    if backwards > 0 {
+        flags.push(format!(
+            "{backwards} entries are timestamped earlier than entries before them: the clock went backwards or the log was assembled out of order."
+        ));
+    }
+    let events = project_events(r);
     let t = recompute(r);
     if r.claimed_secs > t.credited {
         flags.push(format!(
@@ -289,5 +372,77 @@ mod tests {
         let rev = review(&r);
         assert!(rev.chain_ok);
         assert!(rev.flags.is_empty(), "{:?}", rev.flags);
+    }
+
+    #[test]
+    fn events_outside_the_window_are_not_counted() {
+        let mut r = build(&session(), "game", 0, 600, commit());
+        let before = recompute(&r).credited;
+        // Shrink the window so the last stretch falls outside it. The entries
+        // are still shown, but the total drops them and a flag says so.
+        r.to = 280;
+        let after = recompute(&r).credited;
+        assert!(after < before, "{after} vs {before}");
+        let rev = review(&r);
+        assert!(rev.flags.iter().any(|f| f.contains("outside")));
+        assert_eq!(rev.recomputed_secs, after);
+    }
+
+    #[test]
+    fn clocks_running_backwards_are_flagged_except_for_codex() {
+        let mut events = vec![
+            prompt(1_000, "game", false),
+            ev(1_060, "game", EventKind::HumanEdit),
+            ev(1_100, "game", EventKind::HumanEdit),
+        ];
+        // Within the jitter allowance: fine.
+        events.push(ev(1_050, "game", EventKind::HumanEdit));
+        let r = build(&ledger(events.clone()), "game", 0, 9_999, vec![]);
+        assert!(review(&r).flags.is_empty(), "{:?}", review(&r).flags);
+
+        // Far behind: flagged.
+        events.push(ev(400, "game", EventKind::HumanEdit));
+        let r = build(&ledger(events.clone()), "game", 0, 9_999, vec![]);
+        let flags = review(&r).flags;
+        assert!(
+            flags.iter().any(|f| f.starts_with("1 entries")),
+            "{flags:?}"
+        );
+
+        // A late Codex import is allowed to be out of order.
+        let last = events.last_mut().unwrap();
+        last.tool = "codex".into();
+        let r = build(&ledger(events), "game", 0, 9_999, vec![]);
+        assert!(review(&r).flags.is_empty(), "{:?}", review(&r).flags);
+    }
+
+    fn seal(entries: i64, time: i64) -> Seal {
+        Seal {
+            user: 1,
+            entries,
+            head: "a".repeat(64),
+            time,
+            mac: "b".repeat(64),
+        }
+    }
+
+    #[test]
+    fn only_seals_inside_the_run_are_attached() {
+        let mut r = build(&session(), "game", 0, 600, commit());
+        assert_eq!(r.version, VERSION);
+        // The run is entries 0..=6; a seal for N entries ends at entry N-1.
+        r.attach_seals(&[seal(3, 20), seal(7, 10), seal(8, 30), seal(0, 5)]);
+        let kept: Vec<i64> = r.seals.iter().map(|s| s.entries).collect();
+        assert_eq!(kept, vec![7, 3], "oldest first, none outside the run");
+    }
+
+    #[test]
+    fn receipts_without_seals_still_parse() {
+        let r = build(&session(), "game", 0, 600, commit());
+        let mut json = serde_json::to_value(&r).unwrap();
+        json.as_object_mut().unwrap().remove("seals");
+        let back: Receipt = serde_json::from_value(json).unwrap();
+        assert!(back.seals.is_empty());
+        assert_eq!(back.entries, r.entries);
     }
 }

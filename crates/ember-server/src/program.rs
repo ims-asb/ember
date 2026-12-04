@@ -775,6 +775,8 @@ mod tests {
                 from,
                 to,
                 verified_secs: secs,
+                first_ts: from,
+                last_ts: to,
             }
         };
         let t = now();

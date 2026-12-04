@@ -1,6 +1,6 @@
 //! HTTP routes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,8 +18,9 @@ use crate::auth;
 use crate::db::{self, DayRow};
 use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
+use crate::seal;
 use ember_core::ledger::SegmentEntry;
-use ember_core::receipt::{self, Receipt};
+use ember_core::receipt::{self, Receipt, Seal};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -33,10 +34,13 @@ pub struct AppState {
     limiter: Arc<limit::Limiter>,
     /// Behind Fly's proxy, the client's address is in `Fly-Client-IP`.
     trust_fly_ip: bool,
+    /// Secret that signs seals.
+    seal_key: Arc<Vec<u8>>,
 }
 
 impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
+        let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
         AppState {
             conn: Arc::new(Mutex::new(conn)),
             open_signup,
@@ -45,7 +49,13 @@ impl AppState {
             public_url: String::new(),
             limiter: Arc::default(),
             trust_fly_ip: false,
+            seal_key: Arc::new(seal_key),
         }
+    }
+
+    pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
+        self.seal_key = Arc::new(key);
+        self
     }
 
     pub fn behind_fly(mut self, yes: bool) -> Self {
@@ -412,16 +422,25 @@ async fn sync(
         }
     }
 
+    let at = now();
     db::save_sync(
         &mut conn,
         user,
         &body.days,
         body.ledger_entries,
         &body.ledger_head,
-        now(),
+        at,
     )
     .map_err(internal)?;
-    Ok(Json(json!({ "saved": body.days.len() })).into_response())
+    // The seal says: this server saw exactly this log state at this time.
+    let seal = seal::make(
+        &s.seal_key,
+        user,
+        body.ledger_entries,
+        &body.ledger_head,
+        at,
+    );
+    Ok(Json(json!({ "saved": body.days.len(), "seal": seal })).into_response())
 }
 
 /// What public pages show instead of a private project's name.
@@ -991,51 +1010,268 @@ async fn link_repo(
     Ok(Json(json!({ "project": project, "repo_url": url })).into_response())
 }
 
-/// Check a receipt against what this account synced before, using the
-/// server's own clock and hashes:
-/// - a synced head pins the hash of one entry; a different hash there means
-///   the log was rebuilt after the fact;
+// Five minutes of slack for ordinary clock drift.
+const SLACK: i64 = 300;
+/// An entry only counts as witnessed if the server first saw it within this
+/// long after its timestamp.
+const WITNESS_WINDOW: i64 = 6 * 3_600;
+/// 2020-01-01 UTC. No honest event is older than this.
+const EARLIEST_TS: i64 = 1_577_836_800;
+/// More seals than this in one receipt is not a real log.
+const MAX_SEALS: usize = 1_000;
+
+/// When the server first saw each part of a log, from the syncs it recorded
+/// and the seals it signed.
+struct Witnesses {
+    /// Entry counts, ascending.
+    counts: Vec<i64>,
+    /// `earliest[i]` is the earliest time among points `i..`, so the first
+    /// sighting of an entry is one binary search away.
+    earliest: Vec<i64>,
+}
+
+impl Witnesses {
+    fn new(points: &[&db::SyncHead]) -> Self {
+        let mut points: Vec<(i64, i64)> = points.iter().map(|p| (p.entries, p.at)).collect();
+        points.sort();
+        let mut earliest = vec![0; points.len()];
+        let mut min = i64::MAX;
+        for (i, (_, at)) in points.iter().enumerate().rev() {
+            min = min.min(*at);
+            earliest[i] = min;
+        }
+        Witnesses {
+            counts: points.iter().map(|p| p.0).collect(),
+            earliest,
+        }
+    }
+
+    /// The first time the server saw a log long enough to hold entry `seq`.
+    fn first_seen(&self, seq: u64) -> Option<i64> {
+        let seq = i64::try_from(seq).ok()?;
+        let i = self.counts.partition_point(|n| *n <= seq);
+        self.earliest.get(i).copied()
+    }
+}
+
+/// What the anchor checks found.
+#[derive(Default)]
+struct Anchors {
+    /// Synced heads that matched an entry in the receipt.
+    matched: usize,
+    /// Problems: a verified total can't rest on a receipt with these.
+    flags: Vec<String>,
+    /// Things for a reviewer to judge. They don't cancel the receipt, but the
+    /// entries they count (`unwitnessed`) are left out of the verified total.
+    notes: Vec<String>,
+    unwitnessed: HashSet<u64>,
+}
+
+/// Compare a log's hash at one entry with what the server recorded.
+fn match_points(
+    by_seq: &HashMap<i64, &SegmentEntry>,
+    points: &[db::SyncHead],
+    flags: &mut Vec<String>,
+) -> usize {
+    let mut matched = 0;
+    for h in points {
+        let seq = h.entries - 1;
+        let Some(e) = by_seq.get(&seq) else { continue };
+        if e.hash() == h.head {
+            matched += 1;
+        } else {
+            flags.push(format!(
+                "Entry {seq} differs from the one this account synced earlier: the log was rewritten."
+            ));
+        }
+    }
+    matched
+}
+
+/// Check a receipt against what the server recorded for this account, using
+/// the server's own clock and hashes:
+/// - a synced (or sealed) head pins the hash of one entry; a different hash
+///   there means the log was rebuilt after the fact;
 /// - an entry the server had already counted at sync time can't carry a
-///   timestamp later than that sync, or the clock was faked.
+///   timestamp later than that sync, or the clock was faked;
+/// - an entry counts as witnessed only if the first sync that covered it came
+///   within 6 hours of its timestamp. Late ones (and ones no sync covered yet)
+///   are listed as unwitnessed. Codex events get their own softer wording,
+///   because Ember reads Codex's logs after the fact.
 fn anchor_flags(
     entries: &[SegmentEntry],
     heads: &[db::SyncHead],
+    sealed: &[db::SyncHead],
     now: i64,
-) -> (usize, Vec<String>) {
-    // Five minutes of slack for ordinary clock drift.
-    const SLACK: i64 = 300;
-    let mut matched = 0;
-    let mut flags = Vec::new();
-    for h in heads {
-        let seq = h.entries - 1;
-        if let Some(e) = entries.iter().find(|e| e.seq() as i64 == seq) {
-            if e.hash() == h.head {
-                matched += 1;
-            } else {
-                flags.push(format!(
-                    "Entry {seq} differs from the one this account synced earlier: the log was rewritten."
-                ));
-            }
+) -> Anchors {
+    let by_seq: HashMap<i64, &SegmentEntry> = entries.iter().map(|e| (e.seq() as i64, e)).collect();
+    let mut a = Anchors::default();
+    a.matched = match_points(&by_seq, heads, &mut a.flags);
+    match_points(&by_seq, sealed, &mut a.flags);
+
+    let seen = Witnesses::new(&heads.iter().chain(sealed).collect::<Vec<_>>());
+    let (mut late, mut codex_late, mut unsynced) = (0, 0, 0);
+    for e in entries {
+        let Some(ev) = e.event() else { continue };
+        if ev.ts > now.saturating_add(SLACK) {
+            a.flags
+                .push("Some entries are timestamped in the future.".into());
         }
-        let late = entries.iter().any(|e| {
-            (e.seq() as i64) < h.entries && e.event().is_some_and(|ev| ev.ts > h.at + SLACK)
-        });
-        if late {
-            flags.push(
+        if ev.ts < EARLIEST_TS {
+            a.flags
+                .push("Some entries are timestamped before 2020.".into());
+        }
+        let Some(at) = seen.first_seen(e.seq()) else {
+            unsynced += 1;
+            a.unwitnessed.insert(e.seq());
+            continue;
+        };
+        if ev.ts > at.saturating_add(SLACK) {
+            a.flags.push(
                 "Some entries are timestamped after the server had already received them: the clock was changed."
                     .into(),
             );
+        } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
+            a.unwitnessed.insert(e.seq());
+            if ev.tool == "codex" {
+                codex_late += 1;
+            } else {
+                late += 1;
+            }
         }
     }
-    if entries
-        .iter()
-        .any(|e| e.event().is_some_and(|ev| ev.ts > now + SLACK))
-    {
-        flags.push("Some entries are timestamped in the future.".into());
+    if late > 0 {
+        a.notes.push(format!(
+            "{late} entries were first seen by the server more than 6 hours after their timestamps: they are unwitnessed and not counted as verified time."
+        ));
     }
-    flags.sort();
-    flags.dedup();
-    (matched, flags)
+    if codex_late > 0 {
+        a.notes.push(format!(
+            "{codex_late} Codex events were imported more than 6 hours after they happened: they are unwitnessed and not counted as verified time. Codex logs are read after the fact, so a reviewer can judge whether this is normal."
+        ));
+    }
+    if unsynced > 0 {
+        a.notes.push(format!(
+            "{unsynced} entries had not been synced to the server when this receipt was submitted: they are unwitnessed and not counted as verified time."
+        ));
+    }
+    a.flags.sort();
+    a.flags.dedup();
+    a
+}
+
+/// Check each seal: only this server can make a valid one, and only for the
+/// account it was issued to. Returns the valid ones (as points in time the
+/// server saw the log) and a flag if any failed.
+fn check_seals(key: &[u8], user: i64, seals: &[Seal]) -> (Vec<db::SyncHead>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut valid = Vec::new();
+    let mut bad = 0;
+    for s in seals {
+        if !seen.insert(s.mac.as_str()) {
+            continue;
+        }
+        if seal::verify(key, user, s) {
+            valid.push(db::SyncHead {
+                entries: s.entries,
+                head: s.head.clone(),
+                at: s.time,
+            });
+        } else {
+            bad += 1;
+        }
+    }
+    let mut flags = Vec::new();
+    if bad > 0 {
+        flags.push(format!(
+            "{bad} seals did not verify: they were not issued by this server for this account."
+        ));
+    }
+    (valid, flags)
+}
+
+/// Overlap with earlier submissions from the same account. The same hours
+/// claimed for two projects is a problem; re-submitting a project is only a
+/// note, since overlapping time already counts once.
+fn overlap_flags(project: &str, earlier: &[(String, i64, i64)]) -> (Vec<String>, Vec<String>) {
+    let mut other: Vec<&str> = earlier
+        .iter()
+        .filter(|(p, _, _)| p != project)
+        .map(|(p, _, _)| p.as_str())
+        .collect();
+    other.sort();
+    other.dedup();
+    let flags = other
+        .iter()
+        .map(|p| format!("Overlaps an earlier submission from this account for another project (`{p}`): the same hours may be claimed twice."))
+        .collect();
+    let notes = if earlier.iter().any(|(p, _, _)| p == project) {
+        vec!["Overlaps an earlier submission for this project; the overlap counts once.".into()]
+    } else {
+        Vec::new()
+    };
+    (flags, notes)
+}
+
+/// Everything the server works out about a receipt.
+struct Checked {
+    review: receipt::Review,
+    anchored: usize,
+    sealed: usize,
+    witnessed_secs: i64,
+    verified_secs: i64,
+}
+
+fn check_receipt(
+    r: &Receipt,
+    user: i64,
+    key: &[u8],
+    heads: &[db::SyncHead],
+    earlier: &[(String, i64, i64)],
+    now: i64,
+) -> Checked {
+    let mut review = receipt::review(r);
+    let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
+    let anchors = anchor_flags(&r.entries, heads, &valid, now);
+    let (mut overlap, overlap_notes) = overlap_flags(&r.project, earlier);
+
+    review.flags.extend(anchors.flags);
+    review.flags.append(&mut seal_flags);
+    review.flags.append(&mut overlap);
+    let clean = review.chain_ok && review.flags.is_empty();
+    review.flags.extend(anchors.notes);
+    review.flags.extend(overlap_notes);
+    if anchors.matched == 0 && valid.is_empty() {
+        review
+            .flags
+            .push("Nothing in this receipt was seen by the server before it was submitted.".into());
+    }
+
+    // Verified time comes only from witnessed entries: take the others out of
+    // the log (keeping their links) and run the credit rules again.
+    let mut witnessed = r.clone();
+    for e in &mut witnessed.entries {
+        if let SegmentEntry::Full(full) = e {
+            if anchors.unwitnessed.contains(&full.seq) {
+                *e = SegmentEntry::redact(full);
+            }
+        }
+    }
+    let witnessed_secs = receipt::recompute(&witnessed).credited;
+    let verified_secs = if clean {
+        witnessed_secs
+            .min(r.claimed_secs)
+            .min(review.recomputed_secs)
+    } else {
+        0
+    };
+    Checked {
+        review,
+        anchored: anchors.matched,
+        sealed: valid.len(),
+        witnessed_secs,
+        verified_secs,
+    }
 }
 
 async fn submit(
@@ -1044,8 +1280,11 @@ async fn submit(
     Json(r): Json<Receipt>,
 ) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
-    if r.version != 1 {
-        return Err(err(StatusCode::BAD_REQUEST, "unsupported receipt version"));
+    if r.version != receipt::VERSION {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "unsupported receipt version: update ember and make the receipt again",
+        ));
     }
     if r.project.is_empty() || r.project.len() > 100 || r.from > r.to || r.entries.is_empty() {
         return Err(err(
@@ -1053,36 +1292,53 @@ async fn submit(
             "receipt is empty or malformed",
         ));
     }
-    let (user, username) = {
+    if r.from < EARLIEST_TS || r.to > now().saturating_add(SLACK) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the receipt's time window must be between 2020 and now",
+        ));
+    }
+    if r.seals.len() > MAX_SEALS {
+        return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
+    }
+    let span = r.event_span();
+    let (user, username, heads, earlier) = {
         let conn = db::lock(&s.conn);
-        db::user_for_token(&conn, token)
+        let (user, username) = db::user_for_token(&conn, token)
             .map_err(internal)?
-            .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?
+            .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+        let heads = db::sync_heads(&conn, user).map_err(internal)?;
+        let earlier = match span {
+            Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
+            None => Vec::new(),
+        };
+        (user, username, heads, earlier)
     };
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
-    let rr = Arc::clone(&r);
-    let mut review = tokio::task::spawn_blocking(move || receipt::review(&rr))
-        .await
-        .map_err(internal)?;
-    let conn = db::lock(&s.conn);
-    let heads = db::sync_heads(&conn, user).map_err(internal)?;
-    let (anchored, mut flags) = anchor_flags(&r.entries, &heads, now());
-    review.flags.append(&mut flags);
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(internal)?;
-    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let review_json = json!({ "review": review, "anchored_heads": anchored });
+    let (rr, key) = (Arc::clone(&r), Arc::clone(&s.seal_key));
+    let checked = tokio::task::spawn_blocking(move || {
+        check_receipt(&rr, user, &key, &heads, &earlier, now())
+    })
+    .await
+    .map_err(internal)?;
+    let Checked {
+        review,
+        anchored,
+        sealed,
+        witnessed_secs,
+        verified_secs,
+    } = checked;
+    let id = random_hex(16)?;
+    let review_json = json!({
+        "review": review,
+        "anchored_heads": anchored,
+        "sealed": sealed,
+        "witnessed_secs": witnessed_secs,
+    });
     let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
-    // Only a receipt whose chain holds and that nothing flagged counts as
-    // verified time on the profile.
-    let verified = if review.chain_ok && review.flags.is_empty() {
-        review.recomputed_secs.min(r.claimed_secs)
-    } else {
-        0
-    };
     let new = db::NewSubmission {
         id: &id,
         user,
@@ -1092,8 +1348,11 @@ async fn submit(
         review: &review_text,
         from: r.from,
         to: r.to,
-        verified_secs: verified,
+        verified_secs,
+        first_ts: span.map_or(0, |s| s.0),
+        last_ts: span.map_or(0, |s| s.1),
     };
+    let conn = db::lock(&s.conn);
     db::save_submission(&conn, &new, now()).map_err(internal)?;
     Ok((
         StatusCode::CREATED,
@@ -1103,6 +1362,8 @@ async fn submit(
             "username": username,
             "review": review,
             "anchored_heads": anchored,
+            "sealed": sealed,
+            "witnessed_secs": witnessed_secs,
         })),
     )
         .into_response())
@@ -1129,6 +1390,7 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "created_at": sub.created_at,
         "review": review["review"],
         "anchored_heads": review["anchored_heads"],
+        "sealed": review["sealed"],
         "receipt": receipt,
     }))
     .into_response())
@@ -1223,7 +1485,9 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
          <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
          <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
-         <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd></dl>\
+         <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd>\
+         <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
+         <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
          <h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}",
         user_enc = escape(&ember_core::encode(&sub.username)),
@@ -1234,6 +1498,8 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         prompts = n("prompts"),
         generic = n("generic_prompts"),
         anchored = review["anchored_heads"].as_i64().unwrap_or(0),
+        sealed = review["sealed"].as_i64().unwrap_or(0),
+        witnessed = hours(review["witnessed_secs"].as_i64().unwrap_or(0)),
     );
     Ok(Html(page).into_response())
 }
@@ -1566,11 +1832,13 @@ mod tests {
         assert_eq!(code, StatusCode::NOT_FOUND);
     }
 
-    fn receipt_json() -> (serde_json::Value, Vec<ember_core::Entry>) {
+    /// A receipt for "game" built from a small ledger whose events start at
+    /// `base`: five entries, one of them another project's.
+    fn receipt_at(base: i64) -> (serde_json::Value, Vec<ember_core::Entry>) {
         use ember_core::event::PromptStats;
         use ember_core::{Entry, Event, EventKind};
         let ev = |ts, project: &str, kind| Event {
-            ts,
+            ts: base + ts,
             project: project.into(),
             tool: "t".into(),
             kind,
@@ -1583,19 +1851,47 @@ mod tests {
             })
         };
         let events = vec![
-            ev(1_000, "game", prompt()),
-            ev(1_060, "<b>secret</b>", EventKind::HumanEdit),
-            ev(1_200, "game", EventKind::AgentStop),
-            ev(1_260, "game", EventKind::HumanEdit),
-            ev(1_300, "game", prompt()),
+            ev(0, "game", prompt()),
+            ev(60, "<b>secret</b>", EventKind::HumanEdit),
+            ev(200, "game", EventKind::AgentStop),
+            ev(260, "game", EventKind::HumanEdit),
+            ev(300, "game", prompt()),
         ];
         let mut ledger: Vec<Entry> = Vec::new();
         for e in events {
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
         }
-        let r = receipt::build(&ledger, "game", 1_000, 1_400, vec![]);
+        let r = receipt::build(&ledger, "game", base, base + 400, vec![]);
         (serde_json::to_value(&r).unwrap(), ledger)
+    }
+
+    /// The same, an hour ago by the real clock, so it is recent but over.
+    fn receipt_json() -> (serde_json::Value, Vec<ember_core::Entry>) {
+        receipt_at(now() - 3_600)
+    }
+
+    /// Sync the whole ledger and return the server's seal.
+    async fn sync_ledger(
+        app: &Router,
+        token: &str,
+        ledger: &[ember_core::Entry],
+    ) -> serde_json::Value {
+        let head = ledger.last().unwrap().hash.clone();
+        let (code, body) = call(
+            app,
+            "POST",
+            "/api/sync",
+            Some(token),
+            json!({"ledger_entries": ledger.len(), "ledger_head": head, "days": []}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["seal"].clone()
+    }
+
+    fn reply(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap()
     }
 
     #[tokio::test]
@@ -1608,7 +1904,7 @@ mod tests {
         r["claimed_secs"] = json!(claimed + 7_200);
         let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
         assert_eq!(code, StatusCode::CREATED, "{body}");
-        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let reply = reply(&body);
         let flags = reply["review"]["flags"].to_string();
         assert!(flags.contains("Claims"), "{flags}");
         let id = reply["id"].as_str().unwrap();
@@ -1623,9 +1919,11 @@ mod tests {
         .await;
         assert_eq!(code, StatusCode::OK);
         assert!(!body.contains("secret"), "other projects must stay hidden");
+        assert!(!body.contains("event_sha256"));
         let (code, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert_eq!(code, StatusCode::OK);
         assert!(html.contains("Claims"));
+        assert!(html.contains("Sealed checkpoints"));
         assert!(!html.contains("<b>"));
 
         let (code, _) = call(&app, "GET", "/s/nope", None, json!(null)).await;
@@ -1635,56 +1933,326 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_honest_receipt_has_no_flags_and_counts_as_verified() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        let claimed = r["claimed_secs"].as_i64().unwrap();
+        let seal = sync_ledger(&app, &token, &ledger).await;
+        // An old receipt (no `seals` field) still parses; a new one carries its seal.
+        let mut with_seal = r.clone();
+        with_seal["seals"] = json!([seal]);
+        let mut without = r;
+        without.as_object_mut().unwrap().remove("seals");
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), without).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let first = reply(&body);
+        assert_eq!(first["review"]["flags"], json!([]));
+        assert_eq!(first["anchored_heads"], 1);
+        assert_eq!(first["witnessed_secs"], claimed);
+
+        // The second repeats the first one's hours: only a note says so.
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), with_seal).await;
+        let second = reply(&body);
+        assert_eq!(second["sealed"], 1);
+        let flags = second["review"]["flags"].to_string();
+        assert!(flags.contains("overlap counts once"), "{flags}");
+        assert!(!flags.contains("did not verify"), "{flags}");
+        let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        assert_eq!(reply(&body)["verified_secs"], claimed);
+    }
+
+    #[tokio::test]
+    async fn a_first_honest_receipt_produces_no_flags_at_all() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        sync_ledger(&app, &token, &ledger).await;
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(reply(&body)["review"]["flags"], json!([]));
+    }
+
+    #[tokio::test]
     async fn rewritten_logs_dont_match_earlier_syncs() {
         let app = app();
         let token = signup_token(&app, "luke").await;
         let (r, ledger) = receipt_json();
-        // Sync the real head of entry 2, then submit a receipt from a rebuilt log.
-        let head = ledger[2].hash.clone();
-        let (code, body) = call(
-            &app,
-            "POST",
-            "/api/sync",
-            Some(&token),
-            json!({"ledger_entries": 3, "ledger_head": head, "days": []}),
-        )
-        .await;
-        assert_eq!(code, StatusCode::OK, "{body}");
-
-        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
-        assert_eq!(code, StatusCode::CREATED);
-        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(reply["anchored_heads"], 1);
-        assert_eq!(reply["review"]["flags"], json!([]));
+        sync_ledger(&app, &token, &ledger).await;
 
         let mut forged = r;
-        forged["entries"][2]["hash"] = json!("f".repeat(64));
+        forged["entries"][4]["hash"] = json!("f".repeat(64));
         let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), forged).await;
-        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let flags = reply["review"]["flags"].to_string();
+        let flags = reply(&body)["review"]["flags"].to_string();
         assert!(flags.contains("rewritten"), "{flags}");
+    }
+
+    #[tokio::test]
+    async fn the_sync_reply_carries_a_seal_the_receipt_can_present() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        let seal = sync_ledger(&app, &token, &ledger).await;
+        assert_eq!(seal["entries"], 5);
+        assert_eq!(seal["head"], ledger[4].hash);
+
+        let mut good = r.clone();
+        good["seals"] = json!([seal.clone(), seal.clone()]);
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), good).await;
+        let reply_good = reply(&body);
+        assert_eq!(reply_good["sealed"], 1, "a repeated seal counts once");
+        let flags = reply_good["review"]["flags"].to_string();
+        assert!(!flags.contains("did not verify"), "{flags}");
+
+        // Changing anything the seal covers makes it fail.
+        let mut bent = seal.clone();
+        bent["time"] = json!(seal["time"].as_i64().unwrap() - 7_200);
+        let mut bad = r.clone();
+        bad["seals"] = json!([bent]);
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), bad).await;
+        let reply_bad = reply(&body);
+        assert_eq!(reply_bad["sealed"], 0);
+        let flags = reply_bad["review"]["flags"].to_string();
+        assert!(flags.contains("1 seals did not verify"), "{flags}");
+        let id = reply_bad["id"].as_str().unwrap();
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains("did not verify"));
+
+        // Another account can't present it as its own.
+        let other = signup_token(&app, "mallory").await;
+        let mut stolen = r;
+        stolen["seals"] = json!([seal]);
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&other), stolen).await;
+        let flags = reply(&body)["review"]["flags"].to_string();
+        assert!(flags.contains("did not verify"), "{flags}");
+    }
+
+    #[tokio::test]
+    async fn bad_receipts_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, _) = receipt_json();
+        let mut v1 = r.clone();
+        v1["version"] = json!(1);
+        let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), v1).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "version 1 is retired");
+
+        let (old, _) = receipt_at(1_000);
+        let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), old).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "before 2020");
+
+        let (future, _) = receipt_at(now() + 86_400);
+        let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), future).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "in the future");
+    }
+
+    #[tokio::test]
+    async fn the_same_hours_claimed_for_two_projects_are_flagged() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        sync_ledger(&app, &token, &ledger).await;
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+        assert_eq!(reply(&body)["review"]["flags"], json!([]));
+
+        // The same events, now submitted under another project name.
+        let mut other = r;
+        other["project"] = json!("secret-twin");
+        for e in other["entries"].as_array_mut().unwrap() {
+            if e["event"]["project"] == "game" {
+                e["event"]["project"] = json!("secret-twin");
+            }
+        }
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), other).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let reply = reply(&body);
+        let flags = reply["review"]["flags"].to_string();
+        assert!(flags.contains("for another project (`game`)"), "{flags}");
+    }
+
+    const BASE: i64 = 1_700_000_000;
+
+    fn point(entries: i64, hash: &str, at: i64) -> db::SyncHead {
+        db::SyncHead {
+            entries,
+            head: hash.to_string(),
+            at,
+        }
+    }
+
+    fn parse(r: serde_json::Value) -> Receipt {
+        serde_json::from_value(r).unwrap()
     }
 
     #[test]
     fn faked_clocks_are_flagged() {
-        let (r, _) = receipt_json();
-        let r: Receipt = serde_json::from_value(r).unwrap();
-        // The server saw 3 entries at t=1100, but entry 2 claims t=1200.
-        let heads = vec![db::SyncHead {
-            entries: 3,
-            head: r.entries[2].hash().to_string(),
-            at: 600,
-        }];
-        let (matched, flags) = anchor_flags(&r.entries, &heads, 10_000);
-        assert_eq!(matched, 1);
+        let r = parse(receipt_at(BASE).0);
+        // The server saw 3 entries long before entry 2's timestamp.
+        let heads = [point(3, r.entries[2].hash(), BASE - 600)];
+        let a = anchor_flags(&r.entries, &heads, &[], BASE + 10_000);
+        assert_eq!(a.matched, 1);
         assert!(
-            flags.iter().any(|f| f.contains("clock was changed")),
-            "{flags:?}"
+            a.flags.iter().any(|f| f.contains("clock was changed")),
+            "{:?}",
+            a.flags
         );
-        let (_, flags) = anchor_flags(&r.entries, &[], 500);
-        assert!(flags.iter().any(|f| f.contains("future")), "{flags:?}");
-        let (_, flags) = anchor_flags(&r.entries, &[], 10_000);
-        assert!(flags.is_empty(), "{flags:?}");
+        let a = anchor_flags(&r.entries, &[], &[], BASE - 500);
+        assert!(
+            a.flags.iter().any(|f| f.contains("future")),
+            "{:?}",
+            a.flags
+        );
+        let a = anchor_flags(&r.entries, &[], &[], BASE + 10_000);
+        assert!(a.flags.is_empty(), "{:?}", a.flags);
+    }
+
+    #[test]
+    fn timestamps_before_2020_are_flagged() {
+        let r = parse(receipt_at(1_000).0);
+        let a = anchor_flags(&r.entries, &[], &[], BASE);
+        assert!(a.flags.iter().any(|f| f.contains("before 2020")));
+    }
+
+    #[test]
+    fn entries_first_seen_long_after_their_time_are_unwitnessed() {
+        let r = parse(receipt_at(BASE).0);
+        let day_later = BASE + 86_400;
+        let heads = [point(5, r.entries[4].hash(), day_later)];
+        let a = anchor_flags(&r.entries, &heads, &[], day_later + 60);
+        assert!(a.flags.is_empty(), "{:?}", a.flags);
+        assert!(
+            a.notes.iter().any(|n| n.contains("more than 6 hours")),
+            "{:?}",
+            a.notes
+        );
+        assert_eq!(a.unwitnessed.len(), 4, "the other project's is redacted");
+
+        // Within six hours is fine.
+        let heads = [point(5, r.entries[4].hash(), BASE + 3_600)];
+        let a = anchor_flags(&r.entries, &heads, &[], BASE + 4_000);
+        assert!(a.notes.is_empty() && a.unwitnessed.is_empty());
+    }
+
+    #[test]
+    fn the_first_sync_that_covers_an_entry_is_the_one_that_counts() {
+        let r = parse(receipt_at(BASE).0);
+        // Entries 0..3 were seen at once; entries 3 and 4 only a day later.
+        let heads = [
+            point(3, r.entries[2].hash(), BASE + 600),
+            point(5, r.entries[4].hash(), BASE + 86_400),
+        ];
+        let a = anchor_flags(&r.entries, &heads, &[], BASE + 90_000);
+        assert_eq!(a.matched, 2);
+        let mut late: Vec<u64> = a.unwitnessed.iter().copied().collect();
+        late.sort();
+        // Entries 3 and 4 are late; entry 1 is another project's (redacted).
+        assert_eq!(late, vec![3, 4]);
+    }
+
+    #[test]
+    fn codex_events_imported_late_get_the_softer_note() {
+        let (mut json, _) = receipt_at(BASE);
+        for e in json["entries"].as_array_mut().unwrap() {
+            if e["event"]["project"] == "game" {
+                e["event"]["tool"] = json!("codex");
+            }
+        }
+        let r = parse(json);
+        let day_later = BASE + 86_400;
+        let heads = [point(5, r.entries[4].hash(), day_later)];
+        let a = anchor_flags(&r.entries, &heads, &[], day_later + 60);
+        assert!(a.flags.is_empty(), "no accusation: {:?}", a.flags);
+        assert!(
+            a.notes.iter().any(|n| n
+                .starts_with("4 Codex events were imported more than 6 hours after they happened")),
+            "{:?}",
+            a.notes
+        );
+        assert!(
+            !a.notes
+                .iter()
+                .any(|n| n.contains("entries were first seen")),
+            "codex isn't also counted as ordinary lateness"
+        );
+        assert_eq!(a.unwitnessed.len(), 4, "still not counted as verified");
+    }
+
+    #[test]
+    fn entries_after_the_last_sync_are_unwitnessed() {
+        let r = parse(receipt_at(BASE).0);
+        let heads = [point(3, r.entries[2].hash(), BASE + 300)];
+        let a = anchor_flags(&r.entries, &heads, &[], BASE + 400);
+        assert!(
+            a.notes
+                .iter()
+                .any(|n| n.starts_with("2 entries had not been synced")),
+            "{:?}",
+            a.notes
+        );
+        let mut late: Vec<u64> = a.unwitnessed.iter().copied().collect();
+        late.sort();
+        assert_eq!(late, vec![3, 4]);
+    }
+
+    #[test]
+    fn verified_time_leaves_out_unwitnessed_entries() {
+        let r = parse(receipt_at(BASE).0);
+        let key = b"test key";
+        // Everything seen in time: all of it counts.
+        let all = [point(5, r.entries[4].hash(), BASE + 400)];
+        let full = check_receipt(&r, 1, key, &all, &[], BASE + 500);
+        assert_eq!(full.review.flags, Vec::<String>::new());
+        assert_eq!(full.verified_secs, r.claimed_secs);
+        assert!(full.verified_secs > 0);
+        // Only the first three entries were seen: less counts, and nothing is
+        // called a problem.
+        let some = [point(3, r.entries[2].hash(), BASE + 300)];
+        let part = check_receipt(&r, 1, key, &some, &[], BASE + 500);
+        assert!(part.verified_secs < full.verified_secs);
+        assert!(part.review.chain_ok);
+        // Nothing seen: a neutral note, and nothing verified.
+        let none = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        assert_eq!(none.verified_secs, 0);
+        assert!(none.review.flags.contains(
+            &"Nothing in this receipt was seen by the server before it was submitted.".to_string()
+        ));
+        assert!(!full
+            .review
+            .flags
+            .iter()
+            .any(|f| f.contains("Nothing in this")));
+    }
+
+    #[test]
+    fn seals_count_when_valid_and_flag_when_not() {
+        let mut r = parse(receipt_at(BASE).0);
+        let key = b"test key";
+        let good = seal::make(key, 1, 5, r.entries[4].hash(), BASE + 400);
+        r.seals = vec![good.clone()];
+        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        assert_eq!(c.sealed, 1);
+        assert_eq!(
+            c.review.flags,
+            Vec::<String>::new(),
+            "a seal alone anchors it"
+        );
+        assert_eq!(c.verified_secs, r.claimed_secs);
+
+        let mut tampered = good.clone();
+        tampered.entries = 4;
+        r.seals = vec![tampered];
+        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        assert_eq!(c.sealed, 0);
+        assert!(c
+            .review
+            .flags
+            .iter()
+            .any(|f| f.contains("1 seals did not verify")));
+        assert_eq!(c.verified_secs, 0);
+
+        // A genuine seal for a different log than the receipt shows.
+        r.seals = vec![seal::make(key, 1, 5, &"e".repeat(64), BASE + 400)];
+        let c = check_receipt(&r, 1, key, &[], &[], BASE + 500);
+        assert!(c.review.flags.iter().any(|f| f.contains("rewritten")));
     }
 
     #[tokio::test]
@@ -1979,16 +2547,15 @@ mod tests {
     async fn only_clean_receipts_count_as_verified_and_overlaps_count_once() {
         let app = app();
         let token = signup_token(&app, "luke").await;
-        let (r, _) = receipt_json();
+        let (r, ledger) = receipt_json();
         let claimed = r["claimed_secs"].as_i64().unwrap();
+        sync_ledger(&app, &token, &ledger).await;
         for _ in 0..2 {
             let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
             assert_eq!(code, StatusCode::CREATED);
         }
         let mut inflated = r.clone();
         inflated["claimed_secs"] = json!(claimed + 7_200);
-        inflated["from"] = json!(5_000);
-        inflated["to"] = json!(6_000);
         call(&app, "POST", "/api/submissions", Some(&token), inflated).await;
         let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -2369,7 +2936,8 @@ mod tests {
     async fn verified_time_is_counted_per_project() {
         let app = app();
         let token = signup_token(&app, "luke").await;
-        let (r, _) = receipt_json();
+        let (r, ledger) = receipt_json();
+        sync_ledger(&app, &token, &ledger).await;
         let (code, _) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
         assert_eq!(code, StatusCode::CREATED);
         let mine = get_json(&app, "/api/users/luke").await["verified_secs"].clone();

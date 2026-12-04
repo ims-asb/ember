@@ -90,22 +90,55 @@ details, no prompt text, no file names.
 `ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
 the unbroken run of ledger entries in the window, plus the git commits made in
 it. Entries for that project are included whole. Every other entry is cut down
-to its `seq`, `prev`, `hash` and `event_sha256`, so the chain still verifies but
-your other projects stay private. (This is why an entry's hash covers the
-event's SHA-256 rather than the event itself.)
+to its `seq`, `prev` and `hash`, so the chain still links up but your other
+projects stay private. (Receipt version 2 no longer includes a digest of the
+hidden event, because a digest of a small, guessable event can be tested
+against guesses.) Events outside the receipt's time window are shown but never
+counted.
 
 `--out FILE` saves it; `--submit` sends it to your server, which:
 
 1. checks the chain,
 2. re-runs the credit rules itself and compares with the claim,
 3. checks the entries against every ledger head you synced earlier (a log
-   rebuilt after the fact won't match), and
-4. lists anything a human reviewer should look at: generic-prompt spam, long
+   rebuilt after the fact won't match),
+4. counts only entries it saw in time (below), and
+5. lists anything a human reviewer should look at: generic-prompt spam, long
    stretches with no commits, the AI running alone far longer than you worked,
    no hand edits at all.
 
 The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
 person, never automatic rejections.
+
+An entry counts toward verified time only if it was **witnessed**: the first
+sync (or seal) that covered it arrived within 6 hours of the entry's own
+timestamp. Later ones, and entries no sync had covered yet, are listed as
+unwitnessed and left out of the verified total (`ember receipt --submit` syncs
+first so your newest entries are covered). Codex events get their own softer
+wording ("N Codex events were imported more than 6 hours after they
+happened"), because Ember reads Codex's logs after the fact; they are still
+unwitnessed if they were over 6 hours late.
+
+Other checks: timestamps that go backwards by more than 2 minutes as entries go
+up (Codex excepted), before 2020 or in the future; and a receipt whose hours
+overlap an earlier submission for a different project from the same account.
+Receipts older than version 2 are refused.
+
+## Server seals
+
+Each time the server accepts a sync it returns a seal: an HMAC-SHA256 over
+`user id | ledger_entries | ledger_head | server_time`, keyed by a secret that
+only the server knows (`EMBER_SEAL_KEY`; if unset, a random key is made on first
+start and kept in the database). `ember sync` appends each seal to
+`seals.jsonl` in the data folder, and `ember receipt` includes the seals that
+fall inside the receipt's run of entries. The server checks each seal's HMAC
+and shows the number of sealed checkpoints on `/s/<id>`; a seal that fails
+raises a flag.
+
+A seal proves the server saw this exact log state at this time, so a log can't
+be rebuilt or backdated around it. It can't stop someone from faking activity
+live on their own machine: a fake event written now looks the same as a real
+one. Old receipts without seals still work.
 
 ## For YSWS programs: reading hours
 
@@ -227,6 +260,9 @@ Text Codex adds on its own (environment context, AGENTS.md instructions) is not
 counted as a prompt, and `codex exec` runs are skipped because a script, not you,
 started them. Where each file was read up to is kept in `~/.ember/codex.json`, so
 nothing is logged twice.
+
+Imported lines are ignored if their time is more than 5 minutes in the future or
+more than 30 days old, and symlinks in the sessions folder are not followed.
 
 Because imported events can be older than events already in the log, a receipt
 shows a project's events in full only when they fall inside its time window.

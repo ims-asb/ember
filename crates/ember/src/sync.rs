@@ -1,5 +1,8 @@
 //! Sending daily totals to an Ember server. Only what `ember export` prints is sent.
 
+use std::path::{Path, PathBuf};
+
+use ember_core::receipt::Seal;
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -58,8 +61,40 @@ pub fn load_config() -> Result<Config, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
-pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<(), String> {
-    post(cfg, "/api/sync", payload).map(|_| ())
+/// Send daily totals. Returns the server's seal for this log state, if it
+/// sent one (older servers don't).
+pub fn send(cfg: &Config, payload: &serde_json::Value) -> Result<Option<Seal>, String> {
+    let text = post(cfg, "/api/sync", payload)?;
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(serde_json::from_value(reply["seal"].clone()).ok())
+}
+
+fn seals_path(dir: &Path) -> PathBuf {
+    dir.join("seals.jsonl")
+}
+
+/// Add a seal to `<data dir>/seals.jsonl`, one JSON line each. Receipts pick
+/// the ones that fall inside their run of entries.
+pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = seals_path(dir);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let line = serde_json::to_string(seal).expect("seals serialize");
+    writeln!(file, "{line}").map_err(|e| e.to_string())
+}
+
+/// Every seal saved so far. Damaged lines are skipped.
+pub fn load_seals(dir: &Path) -> Vec<Seal> {
+    std::fs::read_to_string(seals_path(dir))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// Send a receipt for review. Returns the server's reply (id, url, review).
@@ -191,6 +226,31 @@ pub fn maybe_auto_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seal(entries: i64) -> Seal {
+        Seal {
+            user: 3,
+            entries,
+            head: "a".repeat(64),
+            time: 1_000 + entries,
+            mac: "b".repeat(64),
+        }
+    }
+
+    #[test]
+    fn seals_are_kept_one_per_line() {
+        let dir = std::env::temp_dir().join(format!("ember-seals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_seals(&dir).is_empty());
+        append_seal(&dir, &seal(4)).unwrap();
+        append_seal(&dir, &seal(9)).unwrap();
+        let text = std::fs::read_to_string(dir.join("seals.jsonl")).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        // A damaged line doesn't hide the rest.
+        std::fs::write(dir.join("seals.jsonl"), format!("not json\n{text}")).unwrap();
+        assert_eq!(load_seals(&dir), vec![seal(4), seal(9)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn project_names_are_escaped_for_the_url() {
