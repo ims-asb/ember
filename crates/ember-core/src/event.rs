@@ -17,6 +17,26 @@ pub struct Event {
     /// What happened.
     #[serde(flatten)]
     pub kind: EventKind,
+    /// How much an edit or commit changed, when its source could tell. Old
+    /// ledgers have none, and an event without one serializes exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffStat>,
+}
+
+/// The size of a change, with no content: how many lines were added and
+/// removed, and how many bytes changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiffStat {
+    pub added: u32,
+    pub removed: u32,
+    pub bytes: u64,
+}
+
+impl DiffStat {
+    /// Lines added plus lines removed.
+    pub fn lines(&self) -> u64 {
+        u64::from(self.added) + u64::from(self.removed)
+    }
 }
 
 /// The tool names Ember itself writes. Anything else came from a client the
@@ -190,6 +210,7 @@ mod tests {
                 words: 2,
                 generic: false,
             }),
+            diff: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"prompt\""));

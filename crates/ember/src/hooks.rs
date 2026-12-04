@@ -32,6 +32,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
         project: project_name(Path::new(cwd)),
         tool: "claude-code".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -84,6 +85,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_name(Path::new(root)),
         tool: "cursor".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -118,6 +120,7 @@ pub fn from_copilot(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "copilot".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -142,6 +145,7 @@ pub fn from_gemini(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "gemini".into(),
         kind,
+        diff: None,
     }))
 }
 
@@ -170,6 +174,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
         project: project_from_cwd(&v),
         tool: "opencode".into(),
         kind,
+        diff: None,
     }))
 }
 

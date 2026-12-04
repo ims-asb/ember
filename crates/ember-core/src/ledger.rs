@@ -199,6 +199,7 @@ mod tests {
             project: "p".into(),
             tool: "t".into(),
             kind: EventKind::HumanEdit,
+            diff: None,
         }
     }
 

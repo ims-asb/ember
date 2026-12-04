@@ -246,6 +246,7 @@ fn event(
         project,
         tool: "codex".into(),
         kind,
+        diff: None,
     }
 }
 

@@ -256,6 +256,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         project,
         tool,
         kind,
+        diff: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())

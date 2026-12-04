@@ -278,6 +278,9 @@ fn notes(r: &Receipt) -> Vec<String> {
     for ((date, _), t) in credit_by_day(&events, Rules::default()) {
         *per_day.entry(date).or_default() += t.credited;
     }
+    if let Some(note) = few_lines_note(&events, recompute(r).credited) {
+        notes.push(note);
+    }
     for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
         notes.push(format!(
             "{date} claims {} hours of credit in one day (over 16): reviewers should check.",
@@ -285,6 +288,45 @@ fn notes(r: &Receipt) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// Over this many seconds of credit per changed line is implausible...
+const SECS_PER_LINE_LIMIT: i64 = 600;
+/// ...but only once the project has at least this much credit.
+const MIN_SECS_FOR_LINE_CHECK: i64 = 3_600;
+
+/// Total lines changed by the person: the larger of what their logged edits
+/// and their commits measured (the two overlap, so they are not added), and how
+/// many events carried a diffstat at all.
+fn lines_changed(events: &[Event]) -> (u64, usize) {
+    let (mut edits, mut commits, mut measured) = (0u64, 0u64, 0usize);
+    for e in events {
+        let Some(d) = e.diff else { continue };
+        match e.kind {
+            EventKind::HumanEdit => edits += d.lines(),
+            EventKind::Commit => commits += d.lines(),
+            _ => continue,
+        }
+        measured += 1;
+    }
+    (edits.max(commits), measured)
+}
+
+/// A note when the credit per changed line is implausible: more than 10 minutes
+/// a line over at least an hour. Nothing is said when no edit was measured, since
+/// old logs and some tools carry no diffstat.
+fn few_lines_note(events: &[Event], credited: i64) -> Option<String> {
+    let (lines, measured) = lines_changed(events);
+    if measured == 0 || credited < MIN_SECS_FOR_LINE_CHECK {
+        return None;
+    }
+    if credited as u64 <= lines.saturating_mul(SECS_PER_LINE_LIMIT as u64) {
+        return None;
+    }
+    Some(format!(
+        "{} min credited for {lines} changed lines (over 10 min a line): the time doesn't match the amount of code changed. Reviewers should check.",
+        credited / 60
+    ))
 }
 
 /// If the gaps between human events are suspiciously even, returns the number
@@ -349,6 +391,7 @@ mod tests {
             project: project.into(),
             tool: "t".into(),
             kind,
+            diff: None,
         }
     }
 

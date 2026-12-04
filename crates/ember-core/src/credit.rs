@@ -22,7 +22,15 @@
 //!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
 //!    A person steering an AI still does hand work now and then; a script that only
 //!    sends prompts does not. Any edit, test or commit starts the count again.
-//! 9. Time is never counted twice: when you switch projects, the new project's
+//! 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
+//!    completely: it is not a sign of presence. (A cron job that logs an edit every
+//!    two minutes is the case this is for.)
+//! 10. A hand edit with no diffstat is capped at [`Rules::blind_edit_cap`] once it
+//!    follows more than [`Rules::blind_edit_limit`] other no-diffstat edits with no
+//!    other human event (prompt, test, commit, or an edit with a diffstat) between.
+//!    Old logs and tools that can't measure edits are fine in short runs; a long
+//!    unbroken run of unmeasured edits is not.
+//! 11. Time is never counted twice: when you switch projects, the new project's
 //!    stretch starts from your last action anywhere.
 
 use std::collections::BTreeMap;
@@ -48,6 +56,10 @@ pub struct Rules {
     /// normally. Every prompt after that is capped at `prompt_streak_cap`.
     pub prompt_streak_len: u32,
     pub prompt_streak_cap: i64,
+    /// More than this many edits in a row with no diffstat (and no other human
+    /// event between) and each further one is capped at `blind_edit_cap`.
+    pub blind_edit_limit: u32,
+    pub blind_edit_cap: i64,
 }
 
 impl Default for Rules {
@@ -62,6 +74,8 @@ impl Default for Rules {
             commit_gap: 300,
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
+            blind_edit_limit: 10,
+            blind_edit_cap: 15,
         }
     }
 }
@@ -90,6 +104,8 @@ struct ProjectState {
     last_credited_commit: Option<i64>,
     /// Prompts in a row since the last edit, test or commit.
     prompt_streak: u32,
+    /// Edits in a row with no diffstat since any other human event.
+    blind_edits: u32,
 }
 
 /// Credit a set of events. They do not need to be sorted.
@@ -131,6 +147,11 @@ pub fn credit_with_tools(
             }
             EventKind::AgentTool => continue,
             _ => {}
+        }
+
+        // Rule 9: an edit that changed nothing is not an event at all.
+        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() == 0) {
+            continue;
         }
 
         // Human event from here on.
@@ -191,6 +212,16 @@ pub fn credit_with_tools(
             state.prompt_streak = 0; // an edit, test or commit is hand work
         }
 
+        // Rule 10: a long run of edits nobody measured.
+        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_none() {
+            if state.blind_edits > rules.blind_edit_limit {
+                earned = earned.min(rules.blind_edit_cap);
+            }
+            state.blind_edits = state.blind_edits.saturating_add(1);
+        } else {
+            state.blind_edits = 0;
+        }
+
         if matches!(e.kind, EventKind::Commit) {
             let recent = state
                 .last_credited_commit
@@ -238,6 +269,7 @@ mod tests {
             project: project.into(),
             tool: "test".into(),
             kind,
+            diff: None,
         }
     }
     fn prompt(ts: i64, project: &str) -> Event {
