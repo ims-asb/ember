@@ -1,13 +1,14 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook claude-code        read a Claude Code hook event from stdin and log it
+//!   ember hook <claude-code|cursor>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
+//!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
 //!   ember setup <claude-code|cursor|git> [--write]
 //!                                 show (or install) Ember's hooks
 
@@ -27,6 +28,7 @@ const USAGE: &str = "usage:
   ember report [--days N]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
+  ember export [--days N]
   ember setup <claude-code|cursor|git> [--write]";
 
 fn main() -> ExitCode {
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
         ["report", rest @ ..] => result(report(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
+        ["export", rest @ ..] => result(export(rest)),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
             eprintln!("{USAGE}");
@@ -252,6 +255,54 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     println!("Drafted your devlog: {}", path.display());
     println!("Edit it, then post it wherever your program wants devlogs.");
+    Ok(())
+}
+
+/// Print per-day totals as JSON. This is the whole of what a future sync to the
+/// server would send for logged hours: numbers per project per day, and the
+/// ledger head so the server can later check the chain it came from.
+fn export(rest: &[&str]) -> Result<(), String> {
+    let days: i64 = match flag(rest, "--days")? {
+        Some(d) => d
+            .parse()
+            .ok()
+            .filter(|d| *d > 0)
+            .ok_or(format!("--days needs a positive number, got `{d}`"))?,
+        None => 30,
+    };
+    let entries = store::load()?;
+    let head = entries
+        .last()
+        .map(|e| e.hash.clone())
+        .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
+    let count = entries.len();
+    let since = store::now() - days * 86_400;
+    let events: Vec<Event> = entries
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since)
+        .collect();
+    let rows: Vec<serde_json::Value> = ember_core::credit_by_day(&events, Rules::default())
+        .into_iter()
+        .map(|((date, project), t)| {
+            serde_json::json!({
+                "date": date,
+                "project": project,
+                "credited_secs": t.credited,
+                "inferred_secs": t.inferred,
+                "agent_alone_secs": t.agent_alone,
+                "prompts": t.prompts,
+                "generic_prompts": t.generic_prompts,
+            })
+        })
+        .collect();
+    let out = serde_json::json!({
+        "generated_at": store::now(),
+        "ledger_entries": count,
+        "ledger_head": head,
+        "days": rows,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
     Ok(())
 }
 
