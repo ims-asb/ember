@@ -80,7 +80,7 @@ Other commands:
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
 | `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them |
-| `ember import` | reads new Codex, Cline, Roo Code and Kilo Code sessions now |
+| `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
 | `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
