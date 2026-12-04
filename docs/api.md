@@ -152,3 +152,30 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+## Day strip and fingerprint card
+
+Two pictures made of bars, drawn on the server as SVG. Neither runs script.
+
+- **Day strip.** Profile pages (`/u/<name>`) show the newest of the last seven days
+  that has credited time. Receipt pages (`/s/<id>`) show the day the receipt's window
+  ends, for that project only. Each bar is a credited stretch, coloured by tool
+  (claude-code orange, codex red, cursor blue, git yellow, anything else slate). The
+  axis is the account's own clock (the UTC offset its last sync sent). The strip is
+  inline SVG, so the page's content security policy is unchanged.
+- **Fingerprint card.** `GET /u/<name>/fingerprint.svg` is a 1200x630 card: seven day
+  strips stacked, the ember wordmark, the total of server-verified time for those
+  seven days, and the tagline. Profile pages point `og:image` and
+  `twitter:card=summary_large_image` at it. See `docs/fingerprint-sample.svg`.
+
+Where the bars come from: the same session blocks as `GET /api/users/<name>/blocks`
+(credited stretches only; the agent's own time is never drawn). They are shown the way
+the public blocks route shows them to a stranger: **rounded out to 15 minutes**. A
+private project is drawn as a grey bar with no name, no tool and no label. A suspended
+or unknown account gets 404 for the card and no strip. Tools the server doesn't know
+are drawn as "other", so a made-up tool name never reaches the picture. The card is
+cached for 5 minutes and served with its own strict policy (`default-src 'none'`).
+
+Colouring by tool on public pages is one switch, `PUBLIC_TOOL_COLOURS` in
+`crates/ember-server/src/graphics.rs`. The blocks route itself hides the tool from
+strangers; set the switch to `false` to match that and draw every bar in Ember orange.

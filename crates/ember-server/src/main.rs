@@ -20,6 +20,7 @@ mod auth;
 mod blocks;
 mod db;
 mod device;
+mod graphics;
 mod heartbeats;
 mod keys;
 mod leaderboard;
