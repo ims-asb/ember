@@ -42,6 +42,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              review      TEXT NOT NULL
          );",
     )?;
+    // Added with Hack Club sign-in: the Hack Club identity id behind an account.
+    let has_hc: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'hc_id'")?
+        .exists([])?;
+    if !has_hc {
+        conn.execute_batch(
+            "ALTER TABLE users ADD COLUMN hc_id TEXT;
+             CREATE UNIQUE INDEX IF NOT EXISTS users_hc_id ON users(hc_id);",
+        )?;
+    }
     Ok(conn)
 }
 
@@ -280,4 +290,37 @@ pub fn last_sync_at(conn: &Connection, user: i64) -> rusqlite::Result<Option<i64
         params![user],
         |r| r.get(0),
     )
+}
+
+/// The account linked to a Hack Club identity, if any.
+pub fn user_for_hc(conn: &Connection, hc_id: &str) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "SELECT id, username FROM users WHERE hc_id = ?1",
+        params![hc_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn create_hc_user(
+    conn: &Connection,
+    username: &str,
+    hc_id: &str,
+    token: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO users (username, token_hash, created_at, hc_id) VALUES (?1, ?2, ?3, ?4)",
+        params![username, hash_token(token), now, hc_id],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Replace a user's token. The old one stops working.
+pub fn set_token(conn: &Connection, user: i64, token: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET token_hash = ?1 WHERE id = ?2",
+        params![hash_token(token), user],
+    )?;
+    Ok(())
 }

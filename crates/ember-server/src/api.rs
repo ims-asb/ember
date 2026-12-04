@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -13,6 +13,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth;
 use crate::db::{self, DayRow};
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt};
@@ -21,6 +22,11 @@ use ember_core::receipt::{self, Receipt};
 pub struct AppState {
     conn: Arc<Mutex<Connection>>,
     open_signup: bool,
+    /// Hack Club sign-in, when the server is configured for it.
+    hackclub: Option<Arc<dyn auth::Provider>>,
+    states: Arc<auth::States>,
+    /// This server's own address, shown in the `ember login` command.
+    public_url: String,
 }
 
 impl AppState {
@@ -28,7 +34,16 @@ impl AppState {
         AppState {
             conn: Arc::new(Mutex::new(conn)),
             open_signup,
+            hackclub: None,
+            states: Arc::default(),
+            public_url: String::new(),
         }
+    }
+
+    pub fn with_hackclub(mut self, provider: Arc<dyn auth::Provider>, public_url: &str) -> Self {
+        self.hackclub = Some(provider);
+        self.public_url = public_url.trim_end_matches('/').to_string();
+        self
     }
 }
 
@@ -41,6 +56,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/submissions", post(submit))
         .route("/api/submissions/{id}", get(submission_json))
         .route("/s/{id}", get(submission_html))
+        .route("/auth/login", get(login))
+        .route("/auth/callback", get(callback))
         // Receipts carry log entries, so they can be bigger than a sync.
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(state)
@@ -584,6 +601,150 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     Ok(Html(page).into_response())
 }
 
+fn random_hex(bytes: usize) -> Result<String, (StatusCode, String)> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).map_err(internal)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+const STATE_COOKIE: &str = "ember_state";
+
+fn not_set_up() -> (StatusCode, String) {
+    err(
+        StatusCode::NOT_FOUND,
+        "Hack Club sign-in isn't set up on this server",
+    )
+}
+
+/// Send the browser to Hack Club to sign in.
+async fn login(State(s): State<AppState>) -> ApiResult {
+    let hc = s.hackclub.as_ref().ok_or_else(not_set_up)?;
+    let state = random_hex(16)?;
+    s.states.add(state.clone(), now());
+    let secure = if s.public_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    // The cookie ties the callback to this browser, so nobody can finish a
+    // sign-in they started and land you in their account.
+    let cookie =
+        format!("{STATE_COOKIE}={state}; Path=/auth; Max-Age=600; HttpOnly; SameSite=Lax{secure}");
+    Ok((
+        StatusCode::FOUND,
+        [
+            (header::LOCATION, hc.authorize_url(&state)),
+            (header::SET_COOKIE, cookie),
+        ],
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+/// Hack Club sends the browser back here with a code.
+async fn callback(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CallbackQuery>,
+) -> ApiResult {
+    let hc = s.hackclub.clone().ok_or_else(not_set_up)?;
+    if q.error.is_some() {
+        return Err(err(StatusCode::BAD_REQUEST, "Sign-in was cancelled."));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return Err(err(StatusCode::BAD_REQUEST, "missing code or state"));
+    };
+    let from_this_browser = cookie(&headers, STATE_COOKIE) == Some(state.as_str());
+    if !from_this_browser || !s.states.take(&state, now()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "This sign-in link expired or didn't start here. Try signing in again.",
+        ));
+    }
+    let identity = tokio::task::spawn_blocking(move || hc.identity(&code))
+        .await
+        .map_err(internal)?
+        .map_err(|m| err(StatusCode::BAD_GATEWAY, m))?;
+    if identity.id.is_empty() || identity.id.len() > 200 {
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            "Hack Club sent no identity id",
+        ));
+    }
+
+    let token = random_hex(32)?;
+    let conn = s.conn.lock().map_err(internal)?;
+    let (username, is_new) = match db::user_for_hc(&conn, &identity.id).map_err(internal)? {
+        Some((user, username)) => {
+            db::set_token(&conn, user, &token).map_err(internal)?;
+            (username, false)
+        }
+        None => {
+            let base = auth::base_username(&identity);
+            let username = std::iter::once(base.clone())
+                .chain((2..1000).map(|n| format!("{base}-{n}")))
+                .find(|u| matches!(db::user_id(&conn, u), Ok(None)))
+                .ok_or_else(|| internal("no free username"))?;
+            db::create_hc_user(&conn, &username, &identity.id, &token, now()).map_err(internal)?;
+            (username, true)
+        }
+    };
+    drop(conn);
+
+    let name = escape(&username);
+    let command = escape(&format!(
+        "ember login --server {} --token {token}",
+        s.public_url
+    ));
+    let intro = if is_new {
+        format!("Welcome, <strong>{name}</strong>. Your Ember account is ready.")
+    } else {
+        format!(
+            "Signed in as <strong>{name}</strong>. This is a new token: the old one stops working."
+        )
+    };
+    let page = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Signed in to Ember</title>\
+         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
+         pre{{white-space:pre-wrap;word-break:break-all;background:#f3f3f3;padding:12px;border-radius:6px}}\
+         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}pre{{background:#222}}}}</style>\
+         <h1>You're in</h1><p>{intro}</p>\
+         <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
+         <pre>{command}</pre>\
+         <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>"
+    );
+    Ok((
+        [
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (
+                header::SET_COOKIE,
+                format!("{STATE_COOKIE}=; Path=/auth; Max-Age=0"),
+            ),
+        ],
+        Html(page),
+    )
+        .into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,5 +1084,169 @@ mod tests {
         assert_eq!(svg.matches("class=bar").count(), 1);
         assert_eq!(svg.matches("class=alone").count(), 1);
         assert!(!svg.contains("<script>"));
+    }
+
+    struct FakeHackClub;
+
+    impl auth::Provider for FakeHackClub {
+        fn authorize_url(&self, state: &str) -> String {
+            format!("https://auth.example/authorize?state={state}")
+        }
+        fn identity(&self, code: &str) -> Result<auth::Identity, String> {
+            match code {
+                "bad" => Err("Hack Club didn't accept the sign-in".into()),
+                _ => Ok(auth::Identity {
+                    id: format!("ident!{code}"),
+                    first_name: Some("Luke".into()),
+                    slack_id: None,
+                }),
+            }
+        }
+    }
+
+    fn hc_app() -> Router {
+        router(
+            AppState::new(db::open(":memory:").unwrap(), false)
+                .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/"),
+        )
+    }
+
+    /// Start a sign-in; returns the state and the cookie header to send back.
+    async fn start_login(app: &Router) -> (String, String) {
+        let res = app
+            .clone()
+            .oneshot(Request::get("/auth/login").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FOUND);
+        let loc = res.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let state = loc.split("state=").nth(1).unwrap().to_string();
+        let set = res.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.contains("HttpOnly") && set.contains("Secure"), "{set}");
+        let cookie = set.split(';').next().unwrap().to_string();
+        (state, cookie)
+    }
+
+    async fn finish_login(app: &Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn token_from(page: &str) -> String {
+        page.split("--token ").nth(1).unwrap()[..64].to_string()
+    }
+
+    #[tokio::test]
+    async fn hack_club_sign_in_creates_then_reuses_an_account() {
+        let app = hc_app();
+        let (state, cookie) = start_login(&app).await;
+        let (code, page) = finish_login(
+            &app,
+            &format!("/auth/callback?code=c1&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert!(page.contains("Welcome, <strong>luke</strong>"));
+        assert!(page.contains("ember login --server https://ember.example --token"));
+        let first = token_from(&page);
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&first),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": []}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+
+        // Signing in again finds the same account and rotates the token.
+        let (state, cookie) = start_login(&app).await;
+        let (_, page) = finish_login(
+            &app,
+            &format!("/auth/callback?code=c1&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert!(
+            page.contains("Signed in as <strong>luke</strong>"),
+            "{page}"
+        );
+        let second = token_from(&page);
+        assert_ne!(first, second);
+        let (code, _) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&first),
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": []}),
+        )
+        .await;
+        assert_eq!(
+            code,
+            StatusCode::UNAUTHORIZED,
+            "old token must stop working"
+        );
+
+        // A different person with the same first name gets their own account.
+        let (state, cookie) = start_login(&app).await;
+        let (_, page) = finish_login(
+            &app,
+            &format!("/auth/callback?code=c2&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert!(page.contains("Welcome, <strong>luke-2</strong>"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn forged_or_replayed_callbacks_are_refused() {
+        let app = hc_app();
+        let (state, _cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={state}");
+        // Wrong browser (no matching cookie).
+        let (code, _) = finish_login(&app, &uri, "ember_state=someone-else").await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        // A state the server never issued.
+        let (code, _) =
+            finish_login(&app, "/auth/callback?code=c1&state=abc", "ember_state=abc").await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        // Hack Club refusing the code.
+        let (state, cookie) = start_login(&app).await;
+        let (code, _) = finish_login(
+            &app,
+            &format!("/auth/callback?code=bad&state={state}"),
+            &cookie,
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY);
+        // Used once: a replay fails.
+        let (state, cookie) = start_login(&app).await;
+        let uri = format!("/auth/callback?code=c1&state={state}");
+        assert_eq!(finish_login(&app, &uri, &cookie).await.0, StatusCode::OK);
+        assert_eq!(
+            finish_login(&app, &uri, &cookie).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_is_off_unless_configured() {
+        let (code, _) = call(&app(), "GET", "/auth/login", None, json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
     }
 }
