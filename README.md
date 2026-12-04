@@ -86,6 +86,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 
 ## Docs
 
+- [Performance](docs/performance.md)
 - [Install](docs/install.md)
 - [How time is counted](docs/how-time-is-counted.md)
 - [Privacy: what is and isn't stored](docs/privacy.md)
