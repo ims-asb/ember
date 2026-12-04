@@ -9,7 +9,8 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
-//!   ember login --server URL --token TOKEN
+//!   ember login --server URL [--token TOKEN]
+//!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
@@ -20,10 +21,13 @@
 //!                                 show (or install) Ember's hooks
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
+//!   ember private <on|off> [--project NAME]
+//!                                 hide (or show) a project's name on your public profile
 //!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
 //!                                 proof for submitted hours (other projects redacted)
 
 mod codex;
+mod commits;
 mod hooks;
 mod journal;
 mod setup;
@@ -42,10 +46,12 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
-  ember login --server URL --token TOKEN
+  ember login --server URL [--token TOKEN]   (--token lands in your shell history;
+                                              prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|git> [--write]
+  ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
   ember import";
 
@@ -68,6 +74,7 @@ fn main() -> ExitCode {
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["link", rest @ ..] => result(link(rest)),
+        ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
@@ -175,6 +182,16 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         }
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    let mut kind = kind;
+    if kind == EventKind::Commit && tool == "git" {
+        // From the commit hook: look at the commit itself before trusting it.
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        match commits::judge_head(&cwd) {
+            commits::Verdict::Empty => return Ok(()),
+            commits::Verdict::Agent => kind = EventKind::AgentTool,
+            commits::Verdict::Human => {}
+        }
+    }
     store::append(Event {
         ts: store::now(),
         project,
@@ -186,6 +203,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 }
 
 fn report(rest: &[&str]) -> Result<(), String> {
+    sync::print_revoked_hint();
     import_quietly();
     let days: Option<i64> = match flag(rest, "--days")? {
         Some(d) => Some(
@@ -270,6 +288,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         return Ok(());
     }
     let dir = store::data_dir()?.join("journal").join(&project);
+    store::ensure_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = journal::draft_path(&dir, &date);
     std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -450,12 +469,40 @@ fn export(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Pick the token: `--token`, then `EMBER_TOKEN`, then ask on stdin.
+fn token_for_login(flag_token: Option<&str>, env_token: Option<String>) -> Option<String> {
+    flag_token
+        .map(str::to_string)
+        .or(env_token)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Ask for the token on stdin. The input is shown as you type (hiding it
+/// needs terminal tricks), but it never lands in your shell history.
+fn ask_for_token() -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("Paste your token: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
 fn login(rest: &[&str]) -> Result<(), String> {
     let server = flag(rest, "--server")?.ok_or("--server is required")?;
-    let token = flag(rest, "--token")?.ok_or("--token is required")?;
+    let env_token = std::env::var("EMBER_TOKEN").ok();
+    let token = match token_for_login(flag(rest, "--token")?, env_token) {
+        Some(t) => t,
+        None => token_for_login(Some(&ask_for_token()?), None)
+            .ok_or("no token given: set EMBER_TOKEN or paste it when asked")?,
+    };
     let cfg = sync::Config {
         server: server.trim_end_matches('/').to_string(),
-        token: token.to_string(),
+        token,
     };
     sync::save_config(&cfg)?;
     println!(
@@ -521,14 +568,51 @@ fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
 }
 
 fn run_sync(rest: &[&str]) -> Result<(), String> {
+    let quiet = rest.contains(&"--quiet");
+    if !quiet {
+        sync::print_revoked_hint();
+    }
     let cfg = sync::load_config()?;
     let payload = export_payload(days_flag(rest, 7)?)?;
     let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
-    sync::send(&cfg, &payload)?;
-    if !rest.contains(&"--quiet") {
+    match sync::send(&cfg, &payload) {
+        Ok(()) => sync::clear_revoked_marker(),
+        Err(e) => {
+            // A quiet background sync can't tell you, so leave a note for next time.
+            if quiet && e == sync::REVOKED_HINT {
+                sync::mark_revoked();
+            }
+            return Err(e);
+        }
+    }
+    if !quiet {
         println!("Synced {rows} project-days to {}.", cfg.server);
     }
     Ok(())
+}
+
+fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
+    let private = parse_on_off(mode)?;
+    let cfg = sync::load_config()?;
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
+    };
+    sync::set_private(&cfg, &project, private)?;
+    if private {
+        println!("`{project}` now shows as \"Private project\" on your public profile.");
+    } else {
+        println!("`{project}` now shows its name on your public profile.");
+    }
+    Ok(())
+}
+
+fn parse_on_off(mode: &str) -> Result<bool, String> {
+    match mode {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
+    }
 }
 
 fn verify() -> Result<(), String> {
@@ -648,6 +732,27 @@ mod tests {
             assert_eq!(origin_repo(&dir).ok().as_deref(), want, "{remote}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn private_takes_on_or_off() {
+        assert_eq!(parse_on_off("on"), Ok(true));
+        assert_eq!(parse_on_off("off"), Ok(false));
+        assert!(parse_on_off("maybe").is_err());
+    }
+
+    #[test]
+    fn login_token_sources_in_order() {
+        assert_eq!(
+            token_for_login(Some("flag"), Some("env".into())).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            token_for_login(None, Some(" env \n".into())).as_deref(),
+            Some("env")
+        );
+        assert_eq!(token_for_login(None, Some("  ".into())), None);
+        assert_eq!(token_for_login(None, None), None);
     }
 
     #[test]

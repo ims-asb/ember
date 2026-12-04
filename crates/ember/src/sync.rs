@@ -15,12 +15,39 @@ fn config_path() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn save_config(cfg: &Config) -> Result<(), String> {
-    let path = config_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
+    let path = store::ensure_dir()?.join("config.json");
     let text = serde_json::to_string_pretty(cfg).expect("json");
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    store::write_private(&path, &text)?;
+    clear_revoked_marker();
+    Ok(())
+}
+
+/// What to tell someone whose token the server no longer accepts.
+pub const REVOKED_HINT: &str =
+    "Your token was replaced or revoked. Sign in again and run `ember login`.";
+
+const REVOKED_MARKER: &str = "token_revoked";
+
+/// Remember that the server said 401, so the next command you run yourself can say so.
+pub fn mark_revoked() {
+    if let Ok(dir) = store::ensure_dir() {
+        let _ = std::fs::write(dir.join(REVOKED_MARKER), store::now().to_string());
+    }
+}
+
+pub fn clear_revoked_marker() {
+    if let Ok(dir) = store::data_dir() {
+        let _ = std::fs::remove_file(dir.join(REVOKED_MARKER));
+    }
+}
+
+/// Print the hint if a quiet background sync found the token revoked.
+pub fn print_revoked_hint() {
+    if let Ok(dir) = store::data_dir() {
+        if dir.join(REVOKED_MARKER).exists() {
+            eprintln!("ember: {REVOKED_HINT}");
+        }
+    }
 }
 
 pub fn load_config() -> Result<Config, String> {
@@ -45,47 +72,67 @@ pub fn submit(
     serde_json::from_str(&text).map_err(|e| format!("odd reply from server: {e}"))
 }
 
+fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "POST", path, payload)
+}
+
+fn put(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
+    request(cfg, "PUT", path, payload)
+}
+
 /// Tell the server which GitHub repo a project lives in.
 pub fn link_repo(cfg: &Config, project: &str, repo_url: &str) -> Result<(), String> {
     let path = format!("/api/projects/{}", ember_core::encode(project));
-    let agent = agent();
-    let req = agent
-        .put(format!("{}{path}", cfg.server))
-        .header("Authorization", format!("Bearer {}", cfg.token));
-    finish(
-        cfg,
-        req.send_json(serde_json::json!({ "repo_url": repo_url })),
-    )
-    .map(|_| ())
+    put(cfg, &path, &serde_json::json!({ "repo_url": repo_url })).map(|_| ())
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+/// Make a project's name private (or public again) on the server's public pages.
+pub fn set_private(cfg: &Config, project: &str, private: bool) -> Result<(), String> {
+    let path = format!("/api/projects/{}/visibility", path_escape(project));
+    put(cfg, &path, &serde_json::json!({ "private": private })).map(|_| ())
+}
+
+/// Percent-encode a value for use as one URL path piece.
+fn path_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn request(
+    cfg: &Config,
+    method: &str,
+    path: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
-        .into()
-}
-
-fn finish(
-    cfg: &Config,
-    res: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<String, String> {
-    let mut res = res.map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
+        .into();
+    let url = format!("{}{path}", cfg.server);
+    let req = match method {
+        "PUT" => agent.put(url),
+        _ => agent.post(url),
+    };
+    let mut res = req
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .send_json(payload)
+        .map_err(|e| format!("could not reach {}: {e}", cfg.server))?;
     let status = res.status();
     let body = res.body_mut().read_to_string().unwrap_or_default();
     if status.is_success() {
         Ok(body)
+    } else if status.as_u16() == 401 {
+        Err(REVOKED_HINT.to_string())
     } else {
         Err(format!("server said {status}: {body}"))
     }
-}
-
-fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
-    let req = agent()
-        .post(format!("{}{path}", cfg.server))
-        .header("Authorization", format!("Bearer {}", cfg.token));
-    finish(cfg, req.send_json(payload))
 }
 
 /// Seconds between automatic syncs started by hooks.
@@ -144,6 +191,33 @@ pub fn maybe_auto_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_names_are_escaped_for_the_url() {
+        assert_eq!(path_escape("my-game_2.0"), "my-game_2.0");
+        assert_eq!(path_escape("a b/c?"), "a%20b%2Fc%3F");
+    }
+
+    #[test]
+    fn revoked_marker_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ember-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("EMBER_DIR", &dir);
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        mark_revoked();
+        assert!(dir.join(REVOKED_MARKER).exists());
+        clear_revoked_marker();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        // Saving a new login also clears an old marker.
+        mark_revoked();
+        save_config(&Config {
+            server: "http://x".into(),
+            token: "t".into(),
+        })
+        .unwrap();
+        assert!(!dir.join(REVOKED_MARKER).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn auto_sync_is_throttled() {

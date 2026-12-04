@@ -1,8 +1,20 @@
 //! Storage: one SQLite file. Small on purpose; the server only ever sees
 //! per-project, per-day totals.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+
+/// Lock a mutex, even if a thread panicked while holding it. The data is
+/// still good (SQLite rolls back half-done work), and answering 500 forever
+/// would be worse.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+use crate::heartbeats::{self, Beat};
 
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
@@ -32,6 +44,11 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS private_projects (
+             user_id INTEGER NOT NULL REFERENCES users(id),
+             project TEXT NOT NULL,
+             PRIMARY KEY (user_id, project)
+         );
          CREATE TABLE IF NOT EXISTS submissions (
              id          TEXT PRIMARY KEY,
              user_id     INTEGER NOT NULL REFERENCES users(id),
@@ -46,6 +63,32 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              project   TEXT NOT NULL,
              repo_url  TEXT NOT NULL,
              PRIMARY KEY (user_id, project)
+         );
+         CREATE TABLE IF NOT EXISTS program_keys (
+             id         INTEGER PRIMARY KEY,
+             name       TEXT NOT NULL UNIQUE,
+             key_hash   TEXT NOT NULL UNIQUE,
+             created_at INTEGER NOT NULL,
+             revoked    INTEGER NOT NULL DEFAULT 0
+         );
+         -- WakaTime heartbeats: only time, project, category and is_write.
+         -- Never a file path, line number or branch.
+         CREATE TABLE IF NOT EXISTS heartbeats (
+             user_id   INTEGER NOT NULL REFERENCES users(id),
+             time_ms   INTEGER NOT NULL,
+             project   TEXT NOT NULL,
+             category  TEXT NOT NULL,
+             is_write  INTEGER NOT NULL,
+             PRIMARY KEY (user_id, time_ms, project)
+         );
+         -- Editor time rolled up from heartbeats. Kept apart from `days`, which
+         -- holds ledger time, so the two are never added together.
+         CREATE TABLE IF NOT EXISTS editor_days (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             project  TEXT NOT NULL,
+             date     TEXT NOT NULL,
+             secs     INTEGER NOT NULL,
+             PRIMARY KEY (user_id, project, date)
          );",
     )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
@@ -61,6 +104,12 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ALTER TABLE submissions ADD COLUMN win_to INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE submissions ADD COLUMN verified_secs INTEGER NOT NULL DEFAULT 0;",
         )?;
+    }
+    let has_last_sync: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'last_sync_at'")?
+        .exists([])?;
+    if !has_last_sync {
+        conn.execute_batch("ALTER TABLE users ADD COLUMN last_sync_at INTEGER;")?;
     }
     if !has_hc {
         conn.execute_batch(
@@ -162,9 +211,25 @@ pub fn save_sync(
             ],
         )?;
     }
+    // Only store a row when the head changed since this user's last row, so
+    // the table doesn't grow every 5 minutes. The first row for a head keeps
+    // its time: receipt anchoring (anchor_flags) checks entries against `at`.
+    let last_head: Option<String> = tx
+        .query_row(
+            "SELECT ledger_head FROM syncs WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            params![user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last_head.as_deref() != Some(head) {
+        tx.execute(
+            "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
+            params![user, now, entries, head],
+        )?;
+    }
     tx.execute(
-        "INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)",
-        params![user, now, entries, head],
+        "UPDATE users SET last_sync_at = ?1 WHERE id = ?2",
+        params![now, user],
     )?;
     tx.commit()
 }
@@ -308,10 +373,13 @@ pub fn daily(conn: &Connection, user: i64, since: &str) -> rusqlite::Result<Vec<
     rows.collect()
 }
 
-/// When this user last synced (server clock), if ever.
+/// When this user last synced (server clock), if ever. Syncs with an
+/// unchanged head don't add a `syncs` row, so the time is kept on the user.
 pub fn last_sync_at(conn: &Connection, user: i64) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT MAX(at) FROM syncs WHERE user_id = ?1",
+        "SELECT COALESCE(
+             (SELECT last_sync_at FROM users WHERE id = ?1),
+             (SELECT MAX(at) FROM syncs WHERE user_id = ?1))",
         params![user],
         |r| r.get(0),
     )
@@ -385,21 +453,28 @@ pub fn credited_on(
 /// count once: a later receipt whose window overlaps one already counted is
 /// skipped.
 pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
-    verified_in(conn, user, None)
+    verified_secs_in(conn, user, &[], 0, i64::MAX)
 }
 
 /// The same, for one project.
 pub fn project_verified_secs(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<i64> {
-    verified_in(conn, user, Some(project))
+    verified_secs_in(conn, user, &[project.to_string()], 0, i64::MAX)
 }
 
-fn verified_in(conn: &Connection, user: i64, only: Option<&str>) -> rusqlite::Result<i64> {
+/// Like `verified_secs`, but only receipts whose whole window lies inside
+/// `from..=to` (unix seconds) and, when `projects` isn't empty, only those projects.
+pub fn verified_secs_in(
+    conn: &Connection,
+    user: i64,
+    projects: &[String],
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
         "SELECT project, win_from, win_to, verified_secs FROM submissions
-         WHERE user_id = ?1 AND verified_secs > 0 AND (?2 IS NULL OR project = ?2)
-         ORDER BY created_at, id",
+         WHERE user_id = ?1 AND verified_secs > 0 ORDER BY created_at, id",
     )?;
-    let rows = stmt.query_map(params![user, only], |r| {
+    let rows = stmt.query_map(params![user], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
@@ -410,16 +485,251 @@ fn verified_in(conn: &Connection, user: i64, only: Option<&str>) -> rusqlite::Re
     let mut counted: Vec<(String, i64, i64)> = Vec::new();
     let mut total = 0;
     for row in rows {
-        let (project, from, to, secs) = row?;
+        let (project, win_from, win_to, secs) = row?;
+        if win_from < from || win_to > to {
+            continue;
+        }
+        if !projects.is_empty() && !projects.contains(&project) {
+            continue;
+        }
         let overlaps = counted
             .iter()
-            .any(|(p, f, t)| *p == project && from <= *t && *f <= to);
+            .any(|(p, f, t)| *p == project && win_from <= *t && *f <= win_to);
         if !overlaps {
             total += secs;
-            counted.push((project, from, to));
+            counted.push((project, win_from, win_to));
         }
     }
     Ok(total)
+}
+
+/// Whether this user hid the project's name on public pages. Other routes
+/// that show a project name publicly should call this.
+pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+        .exists(params![user, project])
+}
+
+pub fn set_private(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    private: bool,
+) -> rusqlite::Result<()> {
+    if private {
+        conn.execute(
+            "INSERT OR IGNORE INTO private_projects (user_id, project) VALUES (?1, ?2)",
+            params![user, project],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM private_projects WHERE user_id = ?1 AND project = ?2",
+            params![user, project],
+        )?;
+    }
+    Ok(())
+}
+
+/// All of a user's private project names, for pages that list many projects.
+pub fn private_projects(conn: &Connection, user: i64) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT project FROM private_projects WHERE user_id = ?1")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Per-project credited seconds between two `YYYY-MM-DD` dates (both included),
+/// most time first. When `only` isn't empty, just those projects.
+pub fn project_secs_between(
+    conn: &Connection,
+    user: i64,
+    from: &str,
+    to: &str,
+    only: &[String],
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(credited_secs) FROM days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3
+         GROUP BY project ORDER BY SUM(credited_secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row: (String, i64) = row?;
+        if only.is_empty() || only.contains(&row.0) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Credited seconds of every user between two dates (both included).
+pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date >= ?1 AND date <= ?2",
+        params![from, to],
+        |r| r.get(0),
+    )
+}
+
+/// Every project name a user has logged time on, A to Z.
+pub fn project_names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT project FROM days WHERE user_id = ?1 ORDER BY project")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Dates a user was active (credited time above zero), newest first.
+pub fn active_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT date FROM days WHERE user_id = ?1 GROUP BY date
+         HAVING SUM(credited_secs) > 0 ORDER BY date DESC",
+    )?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub struct ProgramKey {
+    pub name: String,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+/// Save a program key. Only its hash is stored.
+pub fn create_program_key(
+    conn: &Connection,
+    name: &str,
+    key: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO program_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)",
+        params![name, hash_token(key), now],
+    )?;
+    Ok(())
+}
+
+pub fn list_program_keys(conn: &Connection) -> rusqlite::Result<Vec<ProgramKey>> {
+    let mut stmt =
+        conn.prepare("SELECT name, created_at, revoked FROM program_keys ORDER BY created_at, id")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ProgramKey {
+            name: r.get(0)?,
+            created_at: r.get(1)?,
+            revoked: r.get::<_, i64>(2)? != 0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Turn a key off. False when no key has that name.
+pub fn revoke_program_key(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE program_keys SET revoked = 1 WHERE name = ?1",
+        params![name],
+    )?;
+    Ok(n > 0)
+}
+
+/// The program a live (not revoked) key belongs to.
+pub fn program_for_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT name FROM program_keys WHERE key_hash = ?1 AND revoked = 0",
+        params![hash_token(key)],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Store new heartbeats and refresh the editor time of the days they touch.
+/// A heartbeat already stored (same time and project) is ignored. Returns how
+/// many were new.
+pub fn save_heartbeats(
+    conn: &mut Connection,
+    user: i64,
+    beats: &[Beat],
+) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let mut added = 0;
+    let mut days = std::collections::BTreeSet::new();
+    for b in beats {
+        let new = tx.execute(
+            "INSERT OR IGNORE INTO heartbeats (user_id, time_ms, project, category, is_write)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user, b.time_ms, b.project, b.category, b.is_write],
+        )?;
+        if new == 0 {
+            continue;
+        }
+        added += new;
+        days.insert(b.time_ms.div_euclid(DAY_MS));
+        // The beat before this one is now worth more, and may be on another day.
+        let before: Option<i64> = tx.query_row(
+            "SELECT MAX(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms < ?2",
+            params![user, b.time_ms],
+            |r| r.get(0),
+        )?;
+        days.extend(before.map(|t| t.div_euclid(DAY_MS)));
+    }
+    for day in days {
+        rollup_editor_day(&tx, user, day)?;
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
+/// Recompute one UTC day (counted from 1970) of a user's editor time.
+fn rollup_editor_day(conn: &Connection, user: i64, day: i64) -> rusqlite::Result<()> {
+    let (start, end) = (day * DAY_MS, (day + 1) * DAY_MS);
+    let mut stmt = conn.prepare(
+        "SELECT time_ms, project FROM heartbeats
+         WHERE user_id = ?1 AND time_ms >= ?2 AND time_ms < ?3 ORDER BY time_ms, project",
+    )?;
+    let beats = stmt
+        .query_map(params![user, start, end], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    let next_after: Option<i64> = conn.query_row(
+        "SELECT MIN(time_ms) FROM heartbeats WHERE user_id = ?1 AND time_ms >= ?2",
+        params![user, end],
+        |r| r.get(0),
+    )?;
+    let date = ember_core::utc_date(day * 86_400);
+    conn.execute(
+        "DELETE FROM editor_days WHERE user_id = ?1 AND date = ?2",
+        params![user, date],
+    )?;
+    for (project, secs) in heartbeats::credit(&beats, next_after) {
+        conn.execute(
+            "INSERT INTO editor_days (user_id, project, date, secs) VALUES (?1, ?2, ?3, ?4)",
+            params![user, project, date, secs],
+        )?;
+    }
+    Ok(())
+}
+
+/// Editor seconds per project since a `YYYY-MM-DD` date, most time first.
+pub fn editor_projects(
+    conn: &Connection,
+    user: i64,
+    since: &str,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(secs) FROM editor_days WHERE user_id = ?1 AND date >= ?2
+         GROUP BY project ORDER BY SUM(secs) DESC, project",
+    )?;
+    let rows = stmt.query_map(params![user, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// Editor seconds on one UTC date, all projects.
+pub fn editor_on(conn: &Connection, user: i64, date: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE user_id = ?1 AND date = ?2",
+        params![user, date],
+        |r| r.get(0),
+    )
 }
 
 /// A user's totals per day for one project, oldest first.

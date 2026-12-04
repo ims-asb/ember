@@ -13,11 +13,37 @@
 mod api;
 mod auth;
 mod db;
+mod heartbeats;
+mod keys;
 mod limit;
+mod program;
+
+/// `ember-server keys ...` is an admin command: run it and exit, no server.
+fn run_keys_command(path: &str, args: &[String]) -> ! {
+    let conn = db::open(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match keys::run(&conn, args, now) {
+        Ok(text) => {
+            println!("{text}");
+            std::process::exit(0)
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1)
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() {
     let path = std::env::var("EMBER_DB").unwrap_or_else(|_| "ember.db".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("keys") {
+        run_keys_command(&path, &args[1..]);
+    }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let open_signup = std::env::var("EMBER_OPEN_SIGNUP").as_deref() == Ok("1");
 
