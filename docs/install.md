@@ -1,0 +1,99 @@
+# Install
+
+## One-liners
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex
+```
+
+The scripts download the binary for your system from the latest GitHub release and
+check it against the release's `SHA256SUMS`. They install to `~/.local/bin` (macOS
+and Linux) or `%LOCALAPPDATA%\Ember\bin` (Windows). Set `EMBER_INSTALL_DIR` to
+choose another folder.
+
+Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
+
+> **Status:** the scripts need a published `v*` release. Until the first one is
+> out, use "Build from source".
+
+Read a script before you pipe it into a shell. Both are short.
+
+## Build from source
+
+You need [Rust](https://rustup.rs).
+
+```sh
+cargo install --git https://github.com/ims-asb/ember ember
+```
+
+or from a clone:
+
+```sh
+cargo build --release
+./target/release/ember --help
+```
+
+## Connect your tools
+
+Without `--write`, each command only prints what it would change.
+
+```sh
+ember setup claude-code --write    # edits ~/.claude/settings.json
+ember setup cursor --write         # edits ~/.cursor/hooks.json
+cd my-project && ember setup git --write   # adds .git/hooks/post-commit
+```
+
+Setup merges into your existing files, keeps a `.ember-backup` copy, and is safe to
+run twice. Restart Claude Code (or run `/hooks`) and Cursor afterwards.
+
+Codex needs nothing. Ember reads `~/.codex/sessions` (or `$CODEX_HOME/sessions`).
+
+If you move the `ember` binary, run `ember setup ... --write` again so the hooks
+point at the new path.
+
+## Check it works
+
+```sh
+ember report --days 1
+ember verify
+```
+
+`report` shows nothing until you have done a few things in a connected tool.
+
+## Where things live
+
+| Path | What |
+| --- | --- |
+| `~/.ember/ledger.jsonl` | your event log (set `EMBER_DIR` to move `~/.ember`) |
+| `~/.ember/journal/<project>/` | devlog drafts |
+| `~/.ember/codex.json` | how far Codex logs were read |
+
+## Sync to a server (optional)
+
+```sh
+ember login --server https://<server> --token <token>
+ember sync
+```
+
+On a public server you get the token by signing in with Hack Club at
+`/auth/login`. Once logged in, hooks sync on their own at most every 5 minutes.
+Set `EMBER_AUTO_SYNC=0` to turn that off. See [api.md](api.md).
+
+If your token leaks, `ember token rotate` gets a new one (saved for you, the old one
+stops working), and `ember logout` removes it here (it still works on the server). `ember logout --revoke`
+also revokes it on the server. An account made with plain sign-up can't sign back in
+after that, so it gets a warning and needs a typed `yes` (or `--yes`); use `rotate`
+there instead. If the server can't be reached, `--revoke` still removes the token here
+and says so.
+
+`ember receipt --submit` prints what will become public (project, window, claimed
+time, every commit subject) and asks `Submit? [y/N]`. `--yes` skips the question;
+with no terminal and no `--yes` it refuses.

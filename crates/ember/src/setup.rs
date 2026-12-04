@@ -18,15 +18,24 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
     format!("\"{}\" hook {tool}", portable(exe))
 }
 
+/// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
+/// A user's own wrapper script that merely mentions it does not match.
+fn is_ember_command(command: &str, tool: &str) -> bool {
+    let suffix = format!("\" hook {tool}");
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+        .is_some_and(|path| !path.is_empty() && !path.contains('"'))
+}
+
 /// Point every existing Ember command for `tool` at `cmd` (the binary may have
 /// moved since the last install). Returns whether any was found.
 fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
-    let needle = format!(" hook {tool}");
     match v {
         Value::Object(map) => {
             let mut found = false;
             if let Some(Value::String(c)) = map.get_mut("command") {
-                if c.contains(&needle) {
+                if is_ember_command(c, tool) {
                     *c = cmd.to_string();
                     found = true;
                 }
@@ -178,18 +187,32 @@ pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, Stri
     Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
 }
 
+const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
+
+/// Wrap a path in single quotes for sh. A `'` inside becomes `'\''`, so the
+/// path can never end the quotes or run anything (`$`, backticks and `"` are
+/// plain text inside single quotes).
+fn sh_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Whether a hook line is exactly Ember's own line (quoted path, then our tail),
+/// so a user's own line that mentions `event commit` is never rewritten.
+fn is_ember_hook_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_suffix(COMMIT_TAIL)
+        .is_some_and(|path| path.starts_with('\'') || path.starts_with('"'))
+}
+
 /// The text of a git `post-commit` hook with Ember's line added.
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
-    let line = format!(
-        "\"{}\" event commit --tool git >/dev/null 2>&1 || true",
-        portable(exe)
-    );
+    let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
     match existing {
         // Already installed: refresh our line in case the binary moved.
-        Some(text) if text.contains("event commit --tool git") => text
+        Some(text) if text.lines().any(is_ember_hook_line) => text
             .split_inclusive('\n')
             .map(|l| {
-                if l.contains("event commit --tool git") {
+                if is_ember_hook_line(l) {
                     let end = if l.ends_with('\n') { "\n" } else { "" };
                     format!("{line}{end}")
                 } else {
@@ -205,6 +228,72 @@ pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
             out
         }
         _ => format!("#!/bin/sh\n# Added by Ember: log this commit as your own work.\n{line}\n"),
+    }
+}
+
+/// Whether a hook is in place, as `ember doctor` sees it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Install {
+    /// Nothing of Ember's is there.
+    No,
+    /// Ember is there and points at this binary.
+    Current,
+    /// Ember is there but points at another path (the binary moved).
+    Stale,
+}
+
+fn collect_commands(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(Value::String(c)) = map.get("command") {
+                out.push(c.clone());
+            }
+            map.values().for_each(|c| collect_commands(c, out));
+        }
+        Value::Array(items) => items.iter().for_each(|c| collect_commands(c, out)),
+        _ => {}
+    }
+}
+
+/// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
+pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return Install::No;
+    };
+    let mut commands = Vec::new();
+    collect_commands(&v, &mut commands);
+    let want = hook_cmd(exe, tool);
+    if commands.contains(&want) {
+        Install::Current
+    } else if commands.iter().any(|c| is_ember_command(c, tool)) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of a git `post-commit` hook.
+pub fn post_commit_state(text: &str, exe: &str) -> Install {
+    let want = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
+    if text.lines().any(|l| l.trim() == want) {
+        Install::Current
+    } else if text.lines().any(is_ember_hook_line) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of Ember's opencode plugin.
+pub fn opencode_state(text: &str, exe: &str) -> Install {
+    if !text.starts_with(OPENCODE_MARKER) {
+        return Install::No;
+    }
+    let quoted = serde_json::to_string(&portable(exe)).expect("json");
+    if text.contains(&quoted) {
+        Install::Current
+    } else {
+        Install::Stale
     }
 }
 
@@ -334,8 +423,9 @@ mod tests {
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
             "\"C:/Users/luke/.ember/ember.exe\" hook claude-code"
         );
-        assert!(merge_post_commit(None, exe)
-            .contains("\"C:/Users/luke/.ember/ember.exe\" event commit"));
+        assert!(
+            merge_post_commit(None, exe).contains("'C:/Users/luke/.ember/ember.exe' event commit")
+        );
     }
 
     #[test]
@@ -361,6 +451,74 @@ mod tests {
         assert!(merged.starts_with(theirs.trim_end()));
         assert!(merged.contains("event commit --tool git"));
         assert_eq!(merge_post_commit(Some(&merged), EXE), merged);
+    }
+
+    #[test]
+    fn only_ember_shaped_commands_are_rewritten() {
+        // A user's wrapper that mentions our command is left alone.
+        let existing = r#"{"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"my-wrapper.sh \"/x/ember\" hook claude-code"},
+            {"type":"command","command":"\"/old/ember\" hook claude-code && echo hi"}]}]}}"#;
+        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "we add our own group instead");
+        assert!(out.contains("my-wrapper.sh \\\"/x/ember\\\" hook claude-code"));
+        assert!(out.contains("/old/ember"));
+        assert!(is_ember_command("\"/a b/ember\" hook cursor", "cursor"));
+        assert!(!is_ember_command("\"/a/ember\" hook cursor", "claude-code"));
+        assert!(!is_ember_command("ember hook cursor", "cursor"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn post_commit_path_with_special_characters_is_quoted() {
+        let exe = "/home/a b/$HOME/it's \"x\"/`id`/ember";
+        let hook = merge_post_commit(None, exe);
+        assert!(hook.contains("'/home/a b/$HOME/it'\\''s \"x\"/`id`/ember' event commit"));
+        // Running it through sh proves nothing is expanded or executed.
+        let line = hook
+            .lines()
+            .last()
+            .unwrap()
+            .strip_suffix(COMMIT_TAIL)
+            .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {line}"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), exe);
+        // Refreshing replaces our line and keeps a user's own line.
+        let theirs = format!("{hook}echo event commit --tool git\n");
+        let again = merge_post_commit(Some(&theirs), "/new/ember");
+        assert!(again.contains("'/new/ember' event commit"));
+        assert!(again.contains("\necho event commit --tool git\n"));
+        assert!(!again.contains("/home/a b"));
+    }
+
+    #[test]
+    fn install_states() {
+        let ok = merge_claude_settings(None, EXE).unwrap();
+        assert_eq!(json_hook_state(&ok, "claude-code", EXE), Install::Current);
+        assert_eq!(
+            json_hook_state(&ok, "claude-code", "/moved/ember"),
+            Install::Stale
+        );
+        assert_eq!(json_hook_state(&ok, "cursor", EXE), Install::No);
+        assert_eq!(json_hook_state("not json", "cursor", EXE), Install::No);
+        let theirs = r#"{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}"#;
+        assert_eq!(json_hook_state(theirs, "claude-code", EXE), Install::No);
+
+        let hook = merge_post_commit(None, EXE);
+        assert_eq!(post_commit_state(&hook, EXE), Install::Current);
+        assert_eq!(post_commit_state(&hook, "/it's/new"), Install::Stale);
+        assert_eq!(post_commit_state("#!/bin/sh\necho hi\n", EXE), Install::No);
+
+        let plugin = opencode_plugin(None, EXE).unwrap();
+        assert_eq!(opencode_state(&plugin, EXE), Install::Current);
+        assert_eq!(opencode_state(&plugin, "/moved/ember"), Install::Stale);
+        assert_eq!(opencode_state("// mine", EXE), Install::No);
     }
 
     #[test]

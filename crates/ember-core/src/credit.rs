@@ -6,11 +6,23 @@
 //! 2. Two human events in the same project less than [`Rules::heartbeat_gap`] apart:
 //!    the whole gap counts (you were working).
 //! 3. After the agent finishes, if you act again within [`Rules::reply_window`], that gap
-//!    counts as reading, testing and deciding. It is marked *inferred*.
+//!    counts as reading, testing and deciding. It is marked *inferred*. If that next
+//!    action is only a prompt, the credit is capped at [`Rules::prompt_read_base`] plus
+//!    [`Rules::prompt_secs_per_word`] per word of it.
 //! 4. Time between your prompt and the agent finishing is agent time and never counts,
 //!    unless you were also doing something yourself (rule 2 still applies).
 //! 5. A generic prompt like "continue" can claim at most [`Rules::generic_cap`].
-//! 6. Time is never counted twice: when you switch projects, the new project's
+//! 6. A prompt sent while the agent is still running, right after another prompt,
+//!    can claim at most [`Rules::busy_prompt_cap`]. Scripts that re-prompt in a loop
+//!    earn almost nothing this way. Prompts after an agent stop, an edit or a test
+//!    keep full credit.
+//! 7. At most one commit per project per [`Rules::commit_gap`] earns credit. Later
+//!    ones still count as presence but earn 0.
+//! 8. After [`Rules::prompt_streak_len`] prompts in a row with no edit, test or commit
+//!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
+//!    A person steering an AI still does hand work now and then; a script that only
+//!    sends prompts does not. Any edit, test or commit starts the count again.
+//! 9. Time is never counted twice: when you switch projects, the new project's
 //!    stretch starts from your last action anywhere.
 
 use std::collections::BTreeMap;
@@ -30,6 +42,12 @@ pub struct Rules {
     /// full window. An edit, test or commit always unlocks the full window.
     pub prompt_read_base: i64,
     pub prompt_secs_per_word: i64,
+    pub busy_prompt_cap: i64,
+    pub commit_gap: i64,
+    /// How many prompts in a row (no edit, test or commit between) are credited
+    /// normally. Every prompt after that is capped at `prompt_streak_cap`.
+    pub prompt_streak_len: u32,
+    pub prompt_streak_cap: i64,
 }
 
 impl Default for Rules {
@@ -40,6 +58,10 @@ impl Default for Rules {
             generic_cap: 60,
             prompt_read_base: 60,
             prompt_secs_per_word: 3,
+            busy_prompt_cap: 15,
+            commit_gap: 300,
+            prompt_streak_len: 3,
+            prompt_streak_cap: 15,
         }
     }
 }
@@ -62,16 +84,33 @@ struct ProjectState {
     last_human: Option<i64>,
     agent_started: Option<i64>,
     last_stop: Option<i64>,
+    /// Whether the last human event was a prompt.
+    last_was_prompt: bool,
+    /// When the last commit that was allowed to earn credit happened.
+    last_credited_commit: Option<i64>,
+    /// Prompts in a row since the last edit, test or commit.
+    prompt_streak: u32,
 }
 
 /// Credit a set of events. They do not need to be sorted.
 pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals> {
+    credit_with_tools(events, rules).0
+}
+
+/// Like [`credit`], and also says how much credited time each tool earned
+/// (summed over every project in `events`). The time goes to the tool of the
+/// event that ended the gap, and the parts add up to the projects' total.
+pub fn credit_with_tools(
+    events: &[Event],
+    rules: Rules,
+) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
+    let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.ts);
 
     let mut states: BTreeMap<&str, ProjectState> = BTreeMap::new();
     let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
-    // Last human action in any project: credit never reaches back past it (rule 6).
+    // Last human action in any project: credit never reaches back past it (rule 9).
     let mut last_human_anywhere: Option<i64> = None;
 
     for e in sorted {
@@ -83,7 +122,9 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
                 if let Some(start) = state.agent_started.take() {
                     // Count only the stretch after your last action as agent-alone.
                     let from = start.max(state.last_human.unwrap_or(start));
-                    total.agent_alone += (e.ts - from).max(0);
+                    total.agent_alone = total
+                        .agent_alone
+                        .saturating_add(e.ts.saturating_sub(from).max(0));
                 }
                 state.last_stop = Some(e.ts);
                 continue;
@@ -106,7 +147,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             // Rule 3: you came back after the agent finished.
             let stop = state.last_stop.unwrap_or(e.ts);
             let from = clamp_from(stop, last_human_anywhere);
-            let gap = e.ts - from;
+            let gap = e.ts.saturating_sub(from);
             if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
                 earned = gap;
                 inferred = true;
@@ -119,7 +160,7 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
         } else if let Some(prev) = state.last_human {
             // Rule 2: ordinary working gap.
             let from = clamp_from(prev, last_human_anywhere);
-            let gap = e.ts - from;
+            let gap = e.ts.saturating_sub(from);
             if (0..=rules.heartbeat_gap).contains(&gap) {
                 earned = gap;
             }
@@ -129,6 +170,13 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
 
         if let EventKind::Prompt(stats) = &e.kind {
             total.prompts += 1;
+            if state.agent_started.is_some() && state.last_was_prompt {
+                earned = earned.min(rules.busy_prompt_cap); // Rule 6
+            }
+            if state.prompt_streak >= rules.prompt_streak_len {
+                earned = earned.min(rules.prompt_streak_cap); // Rule 8
+            }
+            state.prompt_streak = state.prompt_streak.saturating_add(1);
             if stats.generic {
                 total.generic_prompts += 1;
                 earned = earned.min(rules.generic_cap); // Rule 5
@@ -139,16 +187,37 @@ pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals>
             state.agent_started = Some(e.ts);
         }
 
-        total.credited += earned;
+        if !matches!(e.kind, EventKind::Prompt(_)) {
+            state.prompt_streak = 0; // an edit, test or commit is hand work
+        }
+
+        if matches!(e.kind, EventKind::Commit) {
+            let recent = state
+                .last_credited_commit
+                .is_some_and(|t| e.ts.saturating_sub(t) < rules.commit_gap);
+            if recent {
+                earned = 0; // Rule 7
+                inferred = false;
+            } else {
+                state.last_credited_commit = Some(e.ts);
+            }
+        }
+
+        total.credited = total.credited.saturating_add(earned);
+        if earned > 0 {
+            let tool = by_tool.entry(e.tool.clone()).or_default();
+            *tool = tool.saturating_add(earned);
+        }
         if inferred {
-            total.inferred += earned;
+            total.inferred = total.inferred.saturating_add(earned);
         }
         state.last_human = Some(e.ts);
+        state.last_was_prompt = matches!(e.kind, EventKind::Prompt(_));
         last_human_anywhere = Some(e.ts);
     }
 
     totals.retain(|_, t| *t != ProjectTotals::default());
-    totals
+    (totals, by_tool)
 }
 
 fn clamp_from(anchor: i64, last_human_anywhere: Option<i64>) -> i64 {
@@ -200,8 +269,119 @@ mod tests {
         ev(ts, project, EventKind::HumanEdit)
     }
 
+    fn commit(ts: i64, project: &str) -> Event {
+        ev(ts, project, EventKind::Commit)
+    }
+
     fn run(events: Vec<Event>) -> BTreeMap<String, ProjectTotals> {
         credit(&events, Rules::default())
+    }
+
+    #[test]
+    fn credited_time_is_split_by_tool() {
+        let mut events = vec![edit(0, "a"), edit(60, "a"), edit(100, "a")];
+        events[1].tool = "cursor".into();
+        events[2].tool = "git".into();
+        let (totals, by_tool) = credit_with_tools(&events, Rules::default());
+        assert_eq!(by_tool["cursor"], 60);
+        assert_eq!(by_tool["git"], 40);
+        assert!(
+            !by_tool.contains_key("test"),
+            "the first event earns nothing"
+        );
+        assert_eq!(by_tool.values().sum::<i64>(), totals["a"].credited);
+    }
+
+    #[test]
+    fn extreme_timestamps_cannot_overflow() {
+        let t = run(vec![
+            edit(i64::MIN, "a"),
+            edit(i64::MAX, "a"),
+            prompt(i64::MIN + 1, "a"),
+            stop(i64::MAX, "a"),
+            edit(i64::MAX, "a"),
+        ]);
+        for totals in t.values() {
+            assert!(totals.credited >= 0 && totals.credited <= 120);
+            assert!(totals.agent_alone >= 0);
+        }
+    }
+
+    /// A script that sends a fresh long prompt every `every` seconds, with the
+    /// agent finishing a few seconds after each one.
+    fn prompt_script(every: i64, n: i64) -> Vec<Event> {
+        let long = |ts| {
+            ev(
+                ts,
+                "a",
+                EventKind::Prompt(PromptStats {
+                    chars: 400,
+                    words: 80,
+                    generic: false,
+                }),
+            )
+        };
+        let mut events = Vec::new();
+        for i in 0..n {
+            events.push(long(i * every));
+            events.push(stop(i * every + 10, "a"));
+        }
+        events
+    }
+
+    #[test]
+    fn a_prompt_only_script_earns_little() {
+        // Every 4m50s for 8 hours used to earn about 98% of the time.
+        let n = 8 * 3600 / 290;
+        let t = run(prompt_script(290, n));
+        let wall = n * 290;
+        assert!(t["a"].credited * 10 < wall, "{} of {wall}", t["a"].credited);
+        // The first three prompts are normal, then 15s each.
+        let t = run(prompt_script(290, 6));
+        assert!(t["a"].credited <= 2 * 290 + 3 * 15, "{}", t["a"].credited);
+    }
+
+    #[test]
+    fn hand_work_resets_the_prompt_streak() {
+        // Three prompts, then an edit, over and over: the count never passes
+        // three, so the streak cap never applies.
+        let mut events = Vec::new();
+        let mut ts = 0;
+        for _ in 0..4 {
+            for _ in 0..3 {
+                events.push(prompt(ts, "a"));
+                events.push(stop(ts + 10, "a"));
+                ts += 100;
+            }
+            events.push(edit(ts, "a"));
+            ts += 100;
+        }
+        let strict = Rules {
+            prompt_streak_cap: 0,
+            ..Rules::default()
+        };
+        assert_eq!(
+            credit(&events, strict)["a"].credited,
+            run(events)["a"].credited
+        );
+        // Four prompts in a row do hit it.
+        let four = vec![
+            prompt(0, "a"),
+            stop(10, "a"),
+            prompt(100, "a"),
+            stop(110, "a"),
+            prompt(200, "a"),
+            stop(210, "a"),
+            prompt(300, "a"),
+            stop(310, "a"),
+            prompt(400, "a"),
+        ];
+        let strict = Rules {
+            prompt_streak_cap: 0,
+            ..Rules::default()
+        };
+        let capped = credit(&four, strict)["a"].credited;
+        assert!(capped < run(four)["a"].credited);
     }
 
     #[test]
@@ -327,5 +507,63 @@ mod tests {
     fn a_single_event_earns_nothing() {
         let t = run(vec![prompt(0, "a")]);
         assert_eq!(t["a"].credited, 0);
+    }
+
+    #[test]
+    fn prompts_sent_while_the_agent_runs_earn_little() {
+        // A script re-prompts every 110 seconds and never sees a stop.
+        let t = run(vec![
+            prompt(0, "a"),
+            prompt(110, "a"),
+            prompt(220, "a"),
+            prompt(330, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 45);
+    }
+
+    #[test]
+    fn a_prompt_after_an_edit_keeps_full_credit() {
+        let t = run(vec![prompt(0, "a"), edit(60, "a"), prompt(150, "a")]);
+        assert_eq!(t["a"].credited, 150);
+    }
+
+    #[test]
+    fn a_prompt_after_a_stop_keeps_full_reading_credit() {
+        // Not capped at the busy 15s. (An 8-word prompt's reading cap is 60 + 8 * 3 = 84s,
+        // so the 80s gap is kept in full.)
+        let t = run(vec![prompt(0, "a"), stop(100, "a"), prompt(180, "a")]);
+        assert_eq!(t["a"].credited, 80);
+        assert_eq!(t["a"].inferred, 80);
+    }
+
+    #[test]
+    fn only_one_commit_per_five_minutes_earns() {
+        let t = run(vec![
+            edit(0, "a"),
+            commit(60, "a"),
+            commit(120, "a"),
+            commit(180, "a"),
+        ]);
+        // The first commit earns its 60s; the next two earn nothing.
+        assert_eq!(t["a"].credited, 60);
+        let t = run(vec![
+            edit(0, "a"),
+            commit(60, "a"),
+            commit(120, "a"),
+            commit(400, "a"),
+            commit(460, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 60);
+    }
+
+    #[test]
+    fn a_commit_after_the_gap_earns_again() {
+        let t = run(vec![
+            commit(0, "a"),
+            edit(100, "a"),
+            edit(200, "a"),
+            commit(310, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 310);
     }
 }

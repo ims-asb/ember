@@ -7,9 +7,11 @@ pub mod credit;
 pub mod day;
 pub mod event;
 pub mod ledger;
+pub mod link;
 pub mod receipt;
 
-pub use credit::{credit, ProjectTotals, Rules};
-pub use day::{credit_by_day, parse_rfc3339, utc_date};
-pub use event::{Event, EventKind, PromptStats};
+pub use credit::{credit, credit_with_tools, ProjectTotals, Rules};
+pub use day::{credit_by_day, parse_rfc3339, utc_date, utc_minute};
+pub use event::{is_known_tool, Event, EventKind, PromptStats, KNOWN_TOOLS};
 pub use ledger::{verify, verify_segment, Entry, SegmentEntry, VerifyError};
+pub use link::{encode, github_https, valid_repo_url};

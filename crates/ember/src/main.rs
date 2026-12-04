@@ -9,26 +9,39 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
-//!   ember login --server URL --token TOKEN
+//!   ember login --server URL [--token TOKEN]
+//!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
 //!                                 (hooks also do this on their own, at most every
 //!                                 5 minutes, once you've logged in; EMBER_AUTO_SYNC=0
 //!                                 turns that off)
+//!   ember link [GITHUB_URL] [--project NAME]
+//!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
 //!                                 show (or install) Ember's hooks
+//!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
-//!                                 proof for submitted hours (other projects redacted)
+//!   ember private <on|off> [--project NAME]
+//!                                 hide (or show) a project's name on your public profile
+//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!                                 proof for submitted hours (other projects redacted);
+//!                                 --submit shows what will be public and asks first
+//!   ember token rotate            get a new token (the old one stops working)
+//!   ember logout [--revoke [--yes]]
+//!                                 forget the token here; --revoke also turns it off on the server
 
 mod codex;
+mod commits;
+mod doctor;
 mod hooks;
 mod journal;
+mod preview;
 mod setup;
 mod store;
 mod sync;
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
 use ember_core::{credit, Event, EventKind, Rules};
@@ -40,10 +53,16 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
-  ember login --server URL --token TOKEN
+  ember login --server URL [--token TOKEN]   (--token lands in your shell history;
+                                              prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
+  ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|git> [--write]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit]
+  ember private <on|off> [--project NAME]
+  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember token rotate
+  ember logout [--revoke [--yes]]
+  ember doctor
   ember import";
 
 fn main() -> ExitCode {
@@ -64,7 +83,12 @@ fn main() -> ExitCode {
         ["export", rest @ ..] => result(export(rest)),
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
+        ["link", rest @ ..] => result(link(rest)),
+        ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["doctor"] => doctor::run_cli(),
+        ["token", "rotate"] => result(rotate_cmd()),
+        ["logout", rest @ ..] => result(logout(rest)),
         ["import"] => result(import_cmd()),
         ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
         _ => {
@@ -211,6 +235,16 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         }
     };
     let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    let mut kind = kind;
+    if kind == EventKind::Commit && tool == "git" {
+        // From the commit hook: look at the commit itself before trusting it.
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        match commits::judge_head(&cwd) {
+            commits::Verdict::Empty => return Ok(()),
+            commits::Verdict::Agent => kind = EventKind::AgentTool,
+            commits::Verdict::Human => {}
+        }
+    }
     store::append(Event {
         ts: store::now(),
         project,
@@ -222,6 +256,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 }
 
 fn report(rest: &[&str]) -> Result<(), String> {
+    sync::print_revoked_hint();
     import_quietly();
     let days: Option<i64> = match flag(rest, "--days")? {
         Some(d) => Some(
@@ -306,6 +341,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         return Ok(());
     }
     let dir = store::data_dir()?.join("journal").join(&project);
+    store::ensure_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = journal::draft_path(&dir, &date);
     std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -367,6 +403,16 @@ fn import_cmd() -> Result<(), String> {
 fn make_receipt(rest: &[&str]) -> Result<(), String> {
     import_quietly();
     let hours = hours_flag(rest, 24)?;
+    let submit = rest.contains(&"--submit");
+    let yes = rest.contains(&"--yes");
+    if submit {
+        // Fail before doing anything if nobody can answer the question.
+        check_can_confirm(yes, std::io::stdin().is_terminal())?;
+        // Let the server see the newest entries first, so they count as seen
+        // in time and the receipt can carry the matching seal.
+        sync::load_config()?;
+        run_sync(&["--quiet"])?;
+    }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
@@ -380,7 +426,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
+    receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"
@@ -388,7 +435,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     }
     let review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
-    if rest.contains(&"--submit") {
+    if submit {
+        confirm_submit(&receipt, yes)?;
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
@@ -406,10 +454,47 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{json}");
         return Ok(());
     }
-    for f in &review.flags {
+    for f in review.flags.iter().chain(&review.notes) {
         println!("  note: {f}");
     }
     Ok(())
+}
+
+/// Without `--yes`, a person has to be there to say yes.
+fn check_can_confirm(yes: bool, stdin_is_terminal: bool) -> Result<(), String> {
+    if yes || stdin_is_terminal {
+        Ok(())
+    } else {
+        Err(
+            "not submitting: there is no terminal to ask you, and --yes was not given.\n\
+             Run it in a terminal, or add --yes to submit without being asked."
+                .into(),
+        )
+    }
+}
+
+/// Show what will become public, then ask. `--yes` skips the question.
+fn confirm_submit(receipt: &ember_core::receipt::Receipt, yes: bool) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    println!(
+        "{}",
+        preview::text(receipt, &duration(receipt.claimed_secs))
+    );
+    if yes {
+        return Ok(());
+    }
+    eprint!("Submit? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if preview::is_yes(&answer) {
+        Ok(())
+    } else {
+        Err("cancelled: nothing was submitted.".into())
+    }
 }
 
 fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
@@ -486,12 +571,40 @@ fn export(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Pick the token: `--token`, then `EMBER_TOKEN`, then ask on stdin.
+fn token_for_login(flag_token: Option<&str>, env_token: Option<String>) -> Option<String> {
+    flag_token
+        .map(str::to_string)
+        .or(env_token)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Ask for the token on stdin. The input is shown as you type (hiding it
+/// needs terminal tricks), but it never lands in your shell history.
+fn ask_for_token() -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("Paste your token: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
 fn login(rest: &[&str]) -> Result<(), String> {
     let server = flag(rest, "--server")?.ok_or("--server is required")?;
-    let token = flag(rest, "--token")?.ok_or("--token is required")?;
+    let env_token = std::env::var("EMBER_TOKEN").ok();
+    let token = match token_for_login(flag(rest, "--token")?, env_token) {
+        Some(t) => t,
+        None => token_for_login(Some(&ask_for_token()?), None)
+            .ok_or("no token given: set EMBER_TOKEN or paste it when asked")?,
+    };
     let cfg = sync::Config {
         server: server.trim_end_matches('/').to_string(),
-        token: token.to_string(),
+        token,
     };
     sync::save_config(&cfg)?;
     println!(
@@ -501,15 +614,217 @@ fn login(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ember link`: tell the server which GitHub repo a project lives in, so
+/// receipt pages can link commits. The repo comes from the argument or, if
+/// there is none, from this folder's `origin` remote.
+fn link(rest: &[&str]) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let project = flag(rest, "--project")?
+        .map(str::to_string)
+        .unwrap_or_else(|| hooks::project_name(&cwd));
+    let repo = match link_target(rest)? {
+        Some(url) => ember_core::github_https(url).ok_or(format!(
+            "`{url}` is not a GitHub repo address (use https://github.com/owner/name)"
+        ))?,
+        None => origin_repo(&cwd)?,
+    };
+    let cfg = sync::load_config()?;
+    sync::link_repo(&cfg, &project, &repo)?;
+    println!("Linked `{project}` to {repo}.");
+    Ok(())
+}
+
+/// The one address given to `ember link`, if any: the first argument that is
+/// neither a flag nor a flag's value.
+fn link_target<'a>(rest: &[&'a str]) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        if *a == "--project" {
+            args.next();
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else if found.replace(*a).is_some() {
+            return Err("give only one GitHub address".into());
+        }
+    }
+    Ok(found)
+}
+
+/// The GitHub address of this folder's `origin` remote.
+fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|_| "git is not available: pass the GitHub address instead".to_string())?;
+    if !out.status.success() {
+        return Err("no `origin` remote here: pass the GitHub address instead".into());
+    }
+    let remote = String::from_utf8_lossy(&out.stdout);
+    ember_core::github_https(&remote).ok_or(format!(
+        "the origin remote `{}` is not on GitHub: pass the GitHub address instead",
+        remote.trim()
+    ))
+}
+
 fn run_sync(rest: &[&str]) -> Result<(), String> {
+    let quiet = rest.contains(&"--quiet");
+    if !quiet {
+        sync::print_revoked_hint();
+    }
     let cfg = sync::load_config()?;
     let payload = export_payload(days_flag(rest, 7)?)?;
     let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
-    sync::send(&cfg, &payload)?;
-    if !rest.contains(&"--quiet") {
+    match sync::send(&cfg, &payload) {
+        Ok(seal) => {
+            sync::clear_revoked_marker();
+            sync::record_last_sync();
+            if let Some(seal) = seal {
+                sync::append_seal(&store::data_dir()?, &seal)?;
+            }
+        }
+        Err(e) => {
+            // A quiet background sync can't tell you, so leave a note for next time.
+            if quiet && e == sync::REVOKED_HINT {
+                sync::mark_revoked();
+            }
+            return Err(e);
+        }
+    }
+    if !quiet {
         println!("Synced {rows} project-days to {}.", cfg.server);
     }
     Ok(())
+}
+
+/// `ember token rotate`: get a new token from the server and save it. The
+/// old one stops working at once.
+fn rotate_cmd() -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let token = sync::rotate_token(&cfg)?;
+    let new = sync::Config {
+        server: cfg.server,
+        token,
+    };
+    sync::save_config(&new).map_err(|e| {
+        format!("the server issued a new token but it could not be saved ({e}). The old token no longer works: sign in again and run `ember login`.")
+    })?;
+    println!("Rotated. The new token is saved, and the old one no longer works.");
+    println!("On other computers, run `ember login` with a new token (sign in again to get one).");
+    Ok(())
+}
+
+/// `ember logout`: forget the token on this computer. It never revokes by
+/// itself, so it can't lock you out by accident. `--revoke` also turns the
+/// token off on the server.
+fn logout(rest: &[&str]) -> Result<(), String> {
+    let Ok(cfg) = sync::load_config() else {
+        println!("Not logged in.");
+        return Ok(());
+    };
+    if !rest.contains(&"--revoke") {
+        sync::remove_config()?;
+        println!("{LOGOUT_LOCAL}");
+        return Ok(());
+    }
+    let yes = rest.contains(&"--yes");
+    match revoke_on_server(&cfg, yes, std::io::stdin().is_terminal()) {
+        // The person said no: change nothing, keep the token here.
+        Revoke::Refused(msg) => Err(msg),
+        Revoke::Done(result) => {
+            sync::remove_config()?;
+            println!("{}", logout_message(&result, &cfg.server));
+            Ok(())
+        }
+    }
+}
+
+const LOGOUT_LOCAL: &str = "Logged out here. Your token still works on the server (anyone who has it can use it).\n\
+     To turn it off, run `ember logout --revoke` while you are logged in, or sign in again for a new one.";
+
+enum Revoke {
+    /// The attempt is over (it worked, or the server couldn't be asked).
+    Done(Result<(), String>),
+    /// Nothing was changed because the person said no or couldn't be asked.
+    Refused(String),
+}
+
+/// Revoke on the server. An account with no Hack Club sign-in gets a warning
+/// first and needs a typed "yes" (or `--yes`), because it can't sign back in.
+fn revoke_on_server(cfg: &sync::Config, yes: bool, stdin_is_terminal: bool) -> Revoke {
+    match sync::revoke_token(cfg, false) {
+        Err(e) if sync::needs_force(&e) => {
+            eprintln!(
+                "Warning: this account has no Hack Club sign-in, so revoking locks you out for good."
+            );
+            if !yes && !stdin_is_terminal {
+                return Revoke::Refused(
+                    "not revoking: there is no terminal to ask you, and --yes was not given."
+                        .into(),
+                );
+            }
+            if !yes && !typed_yes() {
+                return Revoke::Refused("cancelled: the token was not revoked.".into());
+            }
+            Revoke::Done(sync::revoke_token(cfg, true))
+        }
+        other => Revoke::Done(other),
+    }
+}
+
+/// Ask for a typed "yes". Only the whole word counts (not "y").
+fn typed_yes() -> bool {
+    use std::io::{BufRead, Write};
+    eprint!("Type yes to revoke it anyway: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).is_ok() && is_typed_yes(&answer)
+}
+
+fn is_typed_yes(answer: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case("yes")
+}
+
+/// What `ember logout --revoke` reports once the server has been asked.
+fn logout_message(revoked: &Result<(), String>, server: &str) -> String {
+    match revoked {
+        Ok(()) => "Logged out. The token was revoked on the server and removed from this computer."
+            .into(),
+        Err(e) if e == sync::REVOKED_HINT => {
+            "Logged out. The server had already stopped accepting that token; it is removed from this computer."
+                .into()
+        }
+        Err(e) => format!(
+            "Logged out here, but the token may still work on the server ({e}). \
+             It was removed from this computer. Sign in at {server} again to replace it."
+        ),
+    }
+}
+
+fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
+    let private = parse_on_off(mode)?;
+    let cfg = sync::load_config()?;
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
+    };
+    sync::set_private(&cfg, &project, private)?;
+    if private {
+        println!("`{project}` now shows as \"Private project\" on your public profile.");
+    } else {
+        println!("`{project}` now shows its name on your public profile.");
+    }
+    Ok(())
+}
+
+fn parse_on_off(mode: &str) -> Result<bool, String> {
+    match mode {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
+    }
 }
 
 fn verify() -> Result<(), String> {
@@ -574,6 +889,147 @@ mod tests {
         assert_eq!(duration(59), "0m");
         assert_eq!(duration(125), "2m");
         assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn link_takes_at_most_one_address() {
+        assert_eq!(link_target(&[]).unwrap(), None);
+        assert_eq!(
+            link_target(&["--project", "x", "https://github.com/o/r"]).unwrap(),
+            Some("https://github.com/o/r")
+        );
+        assert_eq!(link_target(&["a", "--project", "x"]).unwrap(), Some("a"));
+        assert!(link_target(&["a", "b"]).is_err());
+        assert!(link_target(&["--oops"]).is_err());
+    }
+
+    #[test]
+    fn origin_remotes_become_https_links() {
+        let git = |args: &[&str], dir: &std::path::Path| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let dir = std::env::temp_dir().join(format!("ember-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&["init", "-q"], &dir);
+        assert!(origin_repo(&dir).is_err(), "no remote yet");
+        for (remote, want) in [
+            (
+                "git@github.com:ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "https://github.com/ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "ssh://git@github.com/ims-asb/ember",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            ("git@gitlab.com:ims-asb/ember.git", None),
+        ] {
+            // Fails the first time (no origin yet), which is fine.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["remote", "remove", "origin"])
+                .output();
+            git(&["remote", "add", "origin", remote], &dir);
+            assert_eq!(origin_repo(&dir).ok().as_deref(), want, "{remote}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn private_takes_on_or_off() {
+        assert_eq!(parse_on_off("on"), Ok(true));
+        assert_eq!(parse_on_off("off"), Ok(false));
+        assert!(parse_on_off("maybe").is_err());
+    }
+
+    #[test]
+    fn login_token_sources_in_order() {
+        assert_eq!(
+            token_for_login(Some("flag"), Some("env".into())).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            token_for_login(None, Some(" env \n".into())).as_deref(),
+            Some("env")
+        );
+        assert_eq!(token_for_login(None, Some("  ".into())), None);
+        assert_eq!(token_for_login(None, None), None);
+    }
+
+    #[test]
+    fn submitting_without_a_terminal_needs_yes() {
+        assert!(check_can_confirm(false, true).is_ok());
+        assert!(check_can_confirm(true, false).is_ok());
+        assert!(check_can_confirm(true, true).is_ok());
+        let e = check_can_confirm(false, false).unwrap_err();
+        assert!(e.contains("--yes") && e.contains("no terminal"), "{e}");
+    }
+
+    #[test]
+    fn revoking_a_non_hack_club_account_needs_a_yes() {
+        use sync::tests::{cfg, fake_server_seq};
+        let conflict = ("409 Conflict", "no Hack Club sign-in");
+        // No terminal and no --yes: refused, and the server is asked only once.
+        let (url, seen) = fake_server_seq(vec![conflict]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), false, false),
+            Revoke::Refused(m) if m.contains("--yes")
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+        // --yes: asks again with force and goes through.
+        let (url, seen) = fake_server_seq(vec![conflict, ("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), true, false),
+            Revoke::Done(Ok(()))
+        ));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("DELETE /api/token "));
+        assert!(seen[1].starts_with("DELETE /api/token?force=1 "));
+    }
+
+    #[test]
+    fn revoking_a_hack_club_account_needs_no_question() {
+        let (url, seen) = sync::tests::fake_server_seq(vec![("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&sync::tests::cfg(&url), false, false),
+            Revoke::Done(Ok(()))
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unreachable_server_still_logs_you_out_locally() {
+        let r = revoke_on_server(&sync::tests::cfg("http://127.0.0.1:1"), false, false);
+        assert!(matches!(r, Revoke::Done(Err(_))));
+    }
+
+    #[test]
+    fn only_the_whole_word_yes_revokes() {
+        assert!(is_typed_yes("yes\n") && is_typed_yes(" YES "));
+        for no in ["", "y", "no", "yes please", "yep"] {
+            assert!(!is_typed_yes(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn logout_says_what_happened() {
+        assert!(logout_message(&Ok(()), "http://s").contains("revoked on the server"));
+        assert!(
+            logout_message(&Err(sync::REVOKED_HINT.into()), "http://s").contains("already stopped")
+        );
+        let m = logout_message(&Err("could not reach http://s: down".into()), "http://s");
+        assert!(m.contains("may still work") && m.contains("removed from this computer"));
     }
 
     #[test]
