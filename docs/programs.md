@@ -135,8 +135,32 @@ Ember leaves that person out of the totals, the review list, approvals and manua
 hours. They still show in the crew list, marked `suspended`, so you know.
 Unsuspending brings them back.
 
+## Reviewer web pages
+
+Reviewers who don't want curl can use the browser. Everything below runs the same
+code as the JSON API, so the same rules apply: the override reason, the weekly
+cap, suspended accounts, and the audit table.
+
+- `/p/<slug>/login`: enter the program key and your name. The key is checked
+  once. The browser gets a random session id in a cookie (`ember_review`:
+  HttpOnly, Secure, SameSite=Strict). The server keeps only a hash of it, with
+  your name and an 8-hour expiry. The key itself is never in the cookie. Revoking
+  the key ends every session made with it. Sign-in is rate-limited like other
+  sign-ins.
+- `/p/<slug>`: this week's pending submissions by crew, with claimed, verified
+  and flag counts and a link to each receipt (`/s/<id>`). Each one has an
+  approve form (hours start at the verified time, plus a note) and a reject form.
+  Approving above the verified time needs the override reason, as in the API.
+  Errors, such as going over the weekly cap, show at the top of the page.
+- A hardware-hours form on the same page: member, week, hours, evidence link, note.
+- `/p/<slug>/totals`: the week by crew and team. `?week=YYYY-MM-DD` picks a week.
+- `/p/<slug>/logout` ends the session.
+
+Every form carries a per-session CSRF token and every POST checks it. The pages
+use plain HTML forms and no JavaScript, so the site's content security policy is
+unchanged. A key for another program doesn't sign in here.
+
 ## What is not here yet
 
-- A web page for reviewers: it is JSON only.
 - Crews opting in to a public page.
 - Time zones other than UTC for the week.

@@ -108,6 +108,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              at           INTEGER NOT NULL,
              voided_at    INTEGER
          );
+         -- Reviewer web sign-ins. Only the hash of the cookie's session id is kept.
+         CREATE TABLE IF NOT EXISTS program_sessions (
+             id_hash    TEXT PRIMARY KEY,
+             program    TEXT NOT NULL,
+             reviewer   TEXT NOT NULL,
+             csrf       TEXT NOT NULL,
+             key_hash   TEXT NOT NULL,
+             expires_at INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS settings (
              key   TEXT PRIMARY KEY,
              value TEXT NOT NULL

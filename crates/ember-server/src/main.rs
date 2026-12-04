@@ -19,6 +19,7 @@ mod heartbeats;
 mod keys;
 mod limit;
 mod program;
+mod program_ui;
 mod programs;
 mod seal;
 mod users;
