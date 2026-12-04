@@ -13,6 +13,10 @@ Built for Hack Club's AI time tracking bounty. AGPL-3.0.
 | Claude Code | hooks (`ember setup claude-code`) |
 | Cursor | hooks (`ember setup cursor`) |
 | Codex | reads `~/.codex/sessions`, no setup |
+| Pi | reads `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR`), no setup |
+| Hermes Agent | reads `state.db` in `~/.hermes` (or `$HERMES_HOME`), no setup |
+| Freebuff / Codebuff | reads `~/.config/manicode` chats, no setup |
+| T3 Code | nothing extra: it runs Claude Code and Codex, which Ember already covers |
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
 | opencode | plugin (`ember setup opencode`) |

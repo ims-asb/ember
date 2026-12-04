@@ -52,6 +52,9 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "gemini",
     "git",
     "opencode",
+    "pi",
+    "hermes",
+    "freebuff",
     "vscode",
     "cli",
 ];
@@ -190,6 +193,9 @@ mod tests {
             "gemini",
             "git",
             "opencode",
+            "pi",
+            "hermes",
+            "freebuff",
             "vscode",
             "cli",
         ];

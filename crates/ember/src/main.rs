@@ -42,9 +42,13 @@ mod codex;
 mod commits;
 mod diffstat;
 mod doctor;
+mod freebuff;
 mod goals;
+mod hermes;
 mod hooks;
 mod journal;
+mod logread;
+mod pi;
 mod preview;
 mod setup;
 mod store;
@@ -478,6 +482,11 @@ fn import_quietly() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
     }
+    for (tool, result) in logread::import_all() {
+        if let Err(e) = result {
+            eprintln!("ember: couldn't read {tool} sessions: {e}");
+        }
+    }
 }
 
 fn import_cmd() -> Result<(), String> {
@@ -485,6 +494,12 @@ fn import_cmd() -> Result<(), String> {
     match codex::sessions_dir().filter(|d| d.is_dir()) {
         Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
         None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    for (tool, result) in logread::import_all() {
+        match result {
+            Ok(n) => println!("Read {n} new events from {tool}."),
+            Err(e) => eprintln!("ember: couldn't read {tool} sessions: {e}"),
+        }
     }
     Ok(())
 }
