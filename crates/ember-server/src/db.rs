@@ -32,6 +32,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              ledger_entries INTEGER NOT NULL,
              ledger_head    TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS audit_log (
+             seq     INTEGER PRIMARY KEY,
+             at      INTEGER NOT NULL,
+             actor   TEXT NOT NULL,
+             action  TEXT NOT NULL,
+             subject TEXT NOT NULL,
+             detail  TEXT NOT NULL,
+             prev    TEXT NOT NULL,
+             hash    TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS submissions (
              id          TEXT PRIMARY KEY,
              user_id     INTEGER NOT NULL REFERENCES users(id),
@@ -402,4 +412,75 @@ pub fn verified_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
         }
     }
     Ok(total)
+}
+
+/// Add one entry to the hash-chained audit log. Call with the connection lock
+/// held so entries never race for the same position.
+pub fn audit_append(
+    conn: &Connection,
+    at: i64,
+    actor: &str,
+    action: ember_core::audit::Action,
+    subject: &str,
+    detail: &str,
+) -> rusqlite::Result<()> {
+    let last = audit_all(conn, Some(1))?.pop();
+    let e = ember_core::audit::AuditEntry::next(last.as_ref(), at, actor, action, subject, detail);
+    conn.execute(
+        "INSERT INTO audit_log (seq, at, actor, action, subject, detail, prev, hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            e.seq as i64,
+            e.at,
+            e.actor,
+            serde_json::to_value(e.action)
+                .unwrap()
+                .as_str()
+                .unwrap_or(""),
+            e.subject,
+            e.detail,
+            e.prev,
+            e.hash
+        ],
+    )?;
+    Ok(())
+}
+
+/// The audit log, oldest first. With `last_n`, only the final n entries.
+pub fn audit_all(
+    conn: &Connection,
+    last_n: Option<i64>,
+) -> rusqlite::Result<Vec<ember_core::audit::AuditEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, at, actor, action, subject, detail, prev, hash FROM (
+             SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?1
+         ) ORDER BY seq",
+    )?;
+    let rows = stmt.query_map(params![last_n.unwrap_or(i64::MAX)], |r| {
+        let action: String = r.get(3)?;
+        Ok(ember_core::audit::AuditEntry {
+            seq: r.get::<_, i64>(0)? as u64,
+            at: r.get(1)?,
+            actor: r.get(2)?,
+            action: serde_json::from_value(serde_json::Value::String(action))
+                .unwrap_or(ember_core::audit::Action::Analyzed),
+            subject: r.get(4)?,
+            detail: r.get(5)?,
+            prev: r.get(6)?,
+            hash: r.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The newest submissions (id, account id, receipt JSON), for copy detection.
+pub fn recent_receipts(
+    conn: &Connection,
+    limit: i64,
+) -> rusqlite::Result<Vec<(String, i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, user_id, receipt FROM submissions ORDER BY created_at DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect()
 }
