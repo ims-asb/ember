@@ -274,14 +274,24 @@ know is shown as "unknown tool, reported by the client". Names are escaped and
 cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
 numbers as `tools: [{tool, secs, known}]`.
 
-Three notes help spot scripts. They are shown to the reviewer but do not stop the
-hours counting as verified:
+Three flags help spot scripts. Like other flags, they hold the receipt's time
+out of verified time until a reviewer has looked and cleared it (an honest
+marathon can trip one; a person decides, nothing is rejected automatically):
 
 - "Activity is unusually regular": over at least 20 gaps in a row between your
   actions, the gaps are almost the same length (spread under 3 seconds, or more
   than 80% within 2 seconds of one value). People are not that steady. Gaps
   under 10 seconds are ignored, since quick bursts of edits are normal.
+  "Activity repeats the same pattern": the same test on the time across 2, 3
+  or 4 actions, for a loop such as "prompt, edit, prompt" that comes round
+  every 330 seconds even though single gaps differ. Cycles under a minute
+  don't count.
 - One UTC day claiming more than 16 hours of credit.
+- More than 6 hours of credited time with no break of 20 minutes or more.
+
+One note is shown to the reviewer but does not stop the hours counting as
+verified:
+
 - "Credited for N changed lines": the project has at least an hour of credit, at
   least one edit or commit carried a diffstat, and the credit is more than 10
   minutes per changed line. The lines are the larger of the total from hand edits

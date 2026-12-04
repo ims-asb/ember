@@ -1759,8 +1759,10 @@ fn check_receipt(
     review.flags.extend(anchors.flags);
     review.flags.append(&mut seal_flags);
     let clean = review.chain_ok && review.flags.is_empty();
-    // Notes from the review (scripted-looking rhythm, a very long day) are for
-    // a person to judge: shown with the other notes, they don't block.
+    // Notes from the review (few lines changed for the time) are for a person
+    // to judge: shown with the other notes, they don't block. Scripted-looking
+    // rhythm, a day over 16 h and hours without a break are review flags, so
+    // they hold the time above until a reviewer clears it.
     let review_notes = std::mem::take(&mut review.notes);
     review.flags.extend(review_notes);
     review.flags.extend(anchors.notes);
@@ -3167,14 +3169,31 @@ mod tests {
     }
 
     /// A ledger of human edits: each `(project, offset)` is one event, `offset`
-    /// seconds after an hour ago. Events must be given in time order.
+    /// seconds after an hour ago. Events must be given in time order, at least
+    /// 30 s apart per project. Every edit but each project's first and last is
+    /// nudged (the same for every project at that offset) by up to 22 s, so the rhythm looks like a person's (a perfectly
+    /// even one is held as scripted) while the credited span stays the same.
     fn edits_ledger(events: &[(&str, i64)]) -> (i64, Vec<ember_core::Entry>) {
         use ember_core::{Entry, Event, EventKind};
         let base = now() - 3_600;
+        // Offsets where some project starts or stops stay put, so every
+        // project's credited span is exactly what the test says.
+        let mut ends: HashMap<&str, (i64, i64)> = HashMap::new();
+        for (project, offset) in events {
+            let e = ends.entry(project).or_insert((*offset, *offset));
+            *e = (e.0.min(*offset), e.1.max(*offset));
+        }
+        let fixed: HashSet<i64> = ends.values().flat_map(|(a, b)| [*a, *b]).collect();
         let mut ledger: Vec<Entry> = Vec::new();
         for (project, offset) in events {
+            let nudge = if fixed.contains(offset) {
+                0
+            } else {
+                let k = offset / 30;
+                (k * k * 7 + 3 * k) % 23
+            };
             let e = Event {
-                ts: base + offset,
+                ts: base + offset + nudge,
                 project: project.to_string(),
                 tool: "cursor".into(),
                 kind: EventKind::HumanEdit,
@@ -3531,7 +3550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scripted_looking_receipt_gets_a_note_but_is_not_blocked() {
+    fn a_scripted_looking_receipt_is_held_out_of_verified_time() {
         use ember_core::{Entry, Event, EventKind};
         let mut ledger: Vec<Entry> = Vec::new();
         for i in 0..25 {
@@ -3554,7 +3573,11 @@ mod tests {
             "{:?}",
             c.review.flags
         );
-        assert!(c.verified_secs > 0, "a note doesn't block");
+        assert_eq!(
+            c.verified_secs, 0,
+            "scripted-looking time waits for a reviewer"
+        );
+        assert!(c.verified_intervals.is_empty());
     }
 
     #[test]

@@ -228,7 +228,8 @@ pub struct Review {
     /// Things a human reviewer should look at. Empty means nothing stood out.
     pub flags: Vec<String>,
     /// Softer things to look at. They don't stop the hours counting as
-    /// verified; a reviewer decides.
+    /// verified; a reviewer decides. (Scripted-looking rhythm and very long
+    /// days used to be notes; they are flags now, so they hold the time.)
     #[serde(default)]
     pub notes: Vec<String>,
 }
@@ -295,6 +296,7 @@ pub fn review(r: &Receipt) -> Review {
     if humans >= 20 && edits == 0 && t.prompts > 0 {
         flags.push("No hand edits at all: every change came through the AI.".into());
     }
+    flags.extend(hold_flags(r));
     Review {
         chain_ok,
         recomputed_secs: t.credited,
@@ -361,35 +363,76 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
     (similar.iter().filter(|s| **s).count(), sims.len())
 }
 
-/// A day claiming more than this much credit gets a note.
+/// A day claiming more than this much credit is held for a reviewer.
 const LONG_DAY_SECS: i64 = 16 * 3_600;
 
 /// How many gaps in a row it takes to call activity regular.
 const REGULAR_GAPS: usize = 20;
 
-/// Notes for a reviewer that are not problems on their own.
-fn notes(r: &Receipt) -> Vec<String> {
-    let mut notes = Vec::new();
+/// Credited time with no break of at least `BREAK_SECS` longer than this is
+/// held for a reviewer: people stop for food and rest, scripts don't.
+const UNBROKEN_SECS: i64 = 6 * 3_600;
+const BREAK_SECS: i64 = 20 * 60;
+
+/// Signs of scripted or implausible activity. Each one is a flag: the server
+/// holds the receipt's time out of verified time until a reviewer clears it.
+/// They are not accusations; an honest marathon can trip one, and a person
+/// looks before anything is paid.
+fn hold_flags(r: &Receipt) -> Vec<String> {
+    let mut flags = Vec::new();
     let events = project_events(r);
-    if let Some((count, secs)) = regular_rhythm(&events) {
-        notes.push(format!(
-            "Activity is unusually regular ({count} events about {secs} s apart): this looks scripted. Reviewers should check."
-        ));
+    match regular_rhythm(&events) {
+        Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
+            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time until a reviewer clears it."
+        )),
+        Some(Rhythm { events, secs, cycle }) => flags.push(format!(
+            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time until a reviewer clears it."
+        )),
+        None => {}
     }
     let mut per_day: BTreeMap<String, i64> = BTreeMap::new();
     for ((date, _), t) in credit_by_day(&events, Rules::default()) {
         *per_day.entry(date).or_default() += t.credited;
     }
-    if let Some(note) = few_lines_note(&events, recompute(r).credited) {
-        notes.push(note);
-    }
     for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
-        notes.push(format!(
-            "{date} claims {} hours of credit in one day (over 16): reviewers should check.",
+        flags.push(format!(
+            "{date} claims {} hours of credit in one day (over 16). Held out of verified time until a reviewer clears it.",
             secs / 3_600
         ));
     }
-    notes
+    if let Some(secs) = longest_unbroken(&credited_intervals(r)) {
+        if secs > UNBROKEN_SECS {
+            flags.push(format!(
+                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time until a reviewer clears it.",
+                secs / 3_600
+            ));
+        }
+    }
+    flags
+}
+
+/// The longest stretch of credited time (start of its first interval to end of
+/// its last) where no gap between intervals reaches `BREAK_SECS`.
+fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
+    let mut iter = intervals.iter();
+    let &(mut start, mut end) = iter.next()?;
+    let mut best = end - start;
+    for &(s, e) in iter {
+        if s - end >= BREAK_SECS {
+            start = s;
+        }
+        end = end.max(e);
+        best = best.max(end - start);
+    }
+    Some(best)
+}
+
+/// Notes for a reviewer that are not problems on their own.
+fn notes(r: &Receipt) -> Vec<String> {
+    let events = project_events(r);
+    few_lines_note(&events, recompute(r).credited)
+        .into_iter()
+        .collect()
 }
 
 /// Over this many seconds of credit per changed line is implausible...
@@ -431,28 +474,66 @@ fn few_lines_note(events: &[Event], credited: i64) -> Option<String> {
     ))
 }
 
-/// If the gaps between human events are suspiciously even, returns the number
-/// of events and the usual gap in seconds. "Even" means at least 20 gaps in a
-/// row where either the standard deviation is under 3 s, or over 80% of them
-/// are within 2 s of one value. Gaps under 10 s are ignored: bursts of fast
-/// edits are normal for a person.
-fn regular_rhythm(events: &[Event]) -> Option<(usize, i64)> {
+/// What `regular_rhythm` found: how many events, the usual time in seconds
+/// that one cycle takes, and how many gaps make up a cycle (1 = every gap the
+/// same).
+#[derive(Debug, PartialEq, Eq)]
+struct Rhythm {
+    events: usize,
+    secs: i64,
+    cycle: usize,
+}
+
+/// Longest repeating pattern looked for: a loop of up to this many events
+/// (say two prompts and an edit) that comes round at the same pace.
+const MAX_CYCLE: usize = 4;
+
+/// If the gaps between human events are suspiciously even, says so. "Even"
+/// means at least 20 gaps in a row where either the standard deviation is
+/// under 3 s, or over 80% of them are within 2 s of one value. Gaps under 10 s
+/// don't count as a rhythm: bursts of fast edits are normal for a person.
+///
+/// A script can vary single gaps (100 s, 100 s, 130 s, ...) and still loop. So
+/// the same test runs on the time across 2, 3 and 4 gaps: a loop shows up as
+/// one value there, while a person's spans of a few events still scatter.
+/// Cycles must take at least a minute, so typing bursts don't count.
+fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
     let mut times: Vec<i64> = events
         .iter()
         .filter(|e| e.kind.is_human())
         .map(|e| e.ts)
         .collect();
     times.sort_unstable();
-    let gaps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    if gaps.len() < REGULAR_GAPS {
+    for cycle in 1..=MAX_CYCLE {
+        let spans: Vec<i64> = times.windows(cycle + 1).map(|w| w[cycle] - w[0]).collect();
+        let min_secs = if cycle == 1 { 10 } else { 60 };
+        if let Some(secs) = even(&spans, cycle == 1).filter(|s| *s >= min_secs) {
+            return Some(Rhythm {
+                events: times.len(),
+                secs,
+                cycle,
+            });
+        }
+    }
+    None
+}
+
+/// The usual value of `spans` if they are suspiciously even (see
+/// `regular_rhythm`). `by_spread` also accepts a standard deviation under 3 s.
+fn even(spans: &[i64], by_spread: bool) -> Option<i64> {
+    if spans.len() < REGULAR_GAPS {
         return None;
     }
-    let n = gaps.len() as f64;
-    let mean = gaps.iter().sum::<i64>() as f64 / n;
-    let var = gaps.iter().map(|g| (*g as f64 - mean).powi(2)).sum::<f64>() / n;
-    let mut sorted = gaps.clone();
+    let n = spans.len() as f64;
+    let mean = spans.iter().sum::<i64>() as f64 / n;
+    let var = spans
+        .iter()
+        .map(|g| (*g as f64 - mean).powi(2))
+        .sum::<f64>()
+        / n;
+    let mut sorted = spans.to_vec();
     sorted.sort_unstable();
-    // The most gaps inside any window of 4 s (within 2 s either side of one value).
+    // The most spans inside any window of 4 s (within 2 s either side of one value).
     let (mut best, mut best_at, mut lo) = (0, 0, 0);
     for hi in 0..sorted.len() {
         while sorted[hi] - sorted[lo] > 4 {
@@ -463,14 +544,13 @@ fn regular_rhythm(events: &[Event]) -> Option<(usize, i64)> {
             best_at = sorted[(lo + hi) / 2];
         }
     }
-    let by_spread = var.sqrt() < 3.0;
-    let by_mode = best * 10 > gaps.len() * 8;
-    let usual = if by_spread {
-        mean.round() as i64
+    if by_spread && var.sqrt() < 3.0 {
+        Some(mean.round() as i64)
+    } else if best * 10 > spans.len() * 8 {
+        Some(best_at)
     } else {
-        best_at
-    };
-    ((by_spread || by_mode) && usual >= 10).then_some((times.len(), usual))
+        None
+    }
 }
 
 #[cfg(test)]
@@ -891,14 +971,21 @@ mod tests {
         review(&r).notes
     }
 
+    /// The flags that hold time for a reviewer (see `hold_flags`).
+    fn holds_for(events: Vec<Event>) -> Vec<String> {
+        let last = events.last().map_or(0, |e| e.ts);
+        let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
+        hold_flags(&r)
+    }
+
     #[test]
     fn an_edit_every_119_seconds_looks_scripted() {
         let events = (0..60)
             .map(|i| ev(DAY + 100 + i * 119, "game", EventKind::HumanEdit))
             .collect();
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
-            notes.iter().any(|n| n.starts_with("Activity is unusually regular (60 events about 119 s apart): this looks scripted. Reviewers should check.")),
+            notes.iter().any(|n| n.starts_with("Activity is unusually regular (60 events about 119 s apart): this looks scripted. Held out of verified time")),
             "{notes:?}"
         );
     }
@@ -910,7 +997,7 @@ mod tests {
             events.push(prompt(DAY + i * 290, "game", false));
             events.push(ev(DAY + i * 290 + 10, "game", EventKind::AgentStop));
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes
                 .iter()
@@ -928,7 +1015,7 @@ mod tests {
             events.push(ev(ts, "game", EventKind::HumanEdit));
             ts += if i % 10 == 9 { 900 } else { 99 + (i % 3) };
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes.iter().any(|n| n.contains("about 100 s apart")),
             "{notes:?}"
@@ -952,11 +1039,14 @@ mod tests {
             events.push(ev(ts, "game", kind));
             ts += g;
         }
-        let notes = notes_for(events);
+        let notes = notes_for(events.clone());
         assert!(notes.is_empty(), "{notes:?}");
+        let holds = holds_for(events);
+        assert!(holds.is_empty(), "{holds:?}");
         // The honest sample session from the other tests is fine too.
         let r = build(&session(), "game", 0, 600, commit());
         assert!(review(&r).notes.is_empty());
+        assert!(hold_flags(&r).is_empty());
     }
 
     #[test]
@@ -973,7 +1063,7 @@ mod tests {
             ts += 60 + (i * 37) % 60;
             i += 1;
         }
-        let notes = notes_for(events);
+        let notes = holds_for(events);
         assert!(
             notes.iter().any(
                 |n| n.contains("claims 16 hours of credit in one day (over 16)")
@@ -985,6 +1075,76 @@ mod tests {
             !notes.iter().any(|n| n.contains("unusually regular")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn a_loop_of_two_prompts_and_an_edit_looks_scripted() {
+        // Gaps of 100, 100, 130 s: no single gap dominates, but the loop
+        // comes round every 330 s.
+        let mut events = Vec::new();
+        for i in 0..30 {
+            let t = DAY + i * 330;
+            events.push(prompt(t, "game", false));
+            events.push(ev(t + 1, "game", EventKind::AgentStop));
+            events.push(ev(t + 100, "game", EventKind::HumanEdit));
+            events.push(prompt(t + 200, "game", false));
+            events.push(ev(t + 201, "game", EventKind::AgentStop));
+        }
+        let holds = holds_for(events);
+        assert!(
+            holds
+                .iter()
+                .any(|n| n.contains("same pattern of 3 events every 330 s")),
+            "{holds:?}"
+        );
+    }
+
+    #[test]
+    fn six_hours_without_a_real_break_is_held() {
+        // Irregular edits (60-119 s apart) for 7 hours, never a 20 min break.
+        let mut events = Vec::new();
+        let mut ts = DAY;
+        let mut i: i64 = 0;
+        while ts < DAY + 7 * 3_600 {
+            let mut edit = ev(ts, "game", EventKind::HumanEdit);
+            edit.diff = stat(3);
+            events.push(edit);
+            ts += 60 + (i * 37) % 60;
+            i += 1;
+        }
+        let holds = holds_for(events);
+        assert!(
+            holds.iter().any(|n| n.contains("no break of 20 minutes")),
+            "{holds:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_day_with_breaks_is_not_held() {
+        // Three 3 h blocks of irregular edits with an hour off between them.
+        let mut events = Vec::new();
+        let mut i: i64 = 0;
+        for block in 0..3 {
+            let start = DAY + block * 4 * 3_600;
+            let mut ts = start;
+            while ts < start + 3 * 3_600 {
+                let mut edit = ev(ts, "game", EventKind::HumanEdit);
+                edit.diff = stat(3);
+                events.push(edit);
+                ts += 60 + (i * 37) % 60;
+                i += 1;
+            }
+        }
+        let holds = holds_for(events);
+        assert!(holds.is_empty(), "{holds:?}");
+    }
+
+    #[test]
+    fn longest_unbroken_joins_short_pauses_only() {
+        assert_eq!(longest_unbroken(&[]), None);
+        // 10 min pause joins; 20 min pause splits.
+        let iv = [(0, 3_600), (4_200, 7_200), (8_400, 9_000)];
+        assert_eq!(longest_unbroken(&iv), Some(7_200));
     }
 
     // ---- changed lines ----------------------------------------------------------
