@@ -194,7 +194,7 @@ struct Run {
     calls: Vec<f64>,
 }
 
-fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
+pub(crate) fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
     let msgs_path = dir.join(MESSAGES);
     let Ok(meta) = std::fs::metadata(&msgs_path) else {
         return Vec::new();
@@ -208,7 +208,7 @@ fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(now, |d| d.as_secs() as i64);
     let load = |p: PathBuf| -> Option<Value> {
-        serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+        logread::parse_json(&std::fs::read_to_string(p).ok()?).ok()
     };
     let Some(Value::Array(msgs)) = load(msgs_path) else {
         return Vec::new();
@@ -267,9 +267,13 @@ fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
     }
 
     let ms = |t: f64| (t * 1000.0).round() as i64;
+    // What is logged must be believable, and only what is logged is
+    // remembered: a bubble stamped in the far future would otherwise make every
+    // later prompt in the chat look already read.
+    let ok = |t: f64| logread::plausible(t as i64, now, mtime);
     let mut events = Vec::new();
     for (at, stats) in &prompts {
-        if ms(*at) > st.prompts {
+        if ms(*at) > st.prompts && ok(*at) {
             events.push(event(
                 *at as i64,
                 TOOL,
@@ -305,10 +309,12 @@ fn read_chat_at(now: i64, dir: &Path, st: &mut ChatState) -> Vec<Event> {
                 .filter(|t| *t < bound)
                 .fold(run.shell, f64::max)
         };
+        if !ok(done) {
+            continue;
+        }
         events.push(event(done as i64, TOOL, Some(cwd), EventKind::AgentStop));
         st.stops = ms(prompt);
     }
-    events.retain(|e| logread::plausible(e.ts, now, mtime));
     events
 }
 

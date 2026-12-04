@@ -1,0 +1,11 @@
+[{"ts":0,"type":"say","say":"user_feedback","text":"ts is zero"},
+{"ts":-1,"type":"say","say":"user_feedback","text":"ts is negative"},
+{"ts":-9223372036854775808,"type":"say","say":"user_feedback","text":"ts is i64 min"},
+{"ts":9223372036854775807,"type":"say","say":"user_feedback","text":"ts is i64 max"},
+{"ts":1795082400,"type":"say","say":"user_feedback","text":"ts is in seconds not milliseconds"},
+{"ts":4102444800000,"type":"say","say":"user_feedback","text":"ts is the year 2100"},
+{"ts":1792497599000,"type":"say","say":"user_feedback","text":"one second past the 30 day limit"},
+{"ts":1792497600000,"type":"say","say":"user_feedback","text":"exactly at the 30 day limit"},
+{"ts":1795089901000,"type":"say","say":"user_feedback","text":"just over five minutes ahead"},
+{"ts":1795089899000,"type":"say","say":"user_feedback","text":"just under five minutes ahead"},
+{"ts":1795083000000,"type":"say","say":"user_feedback","text":"an ordinary prompt after all the oddities"}]

@@ -63,6 +63,8 @@ mod logread;
 mod native_host;
 mod pi;
 mod preview;
+#[cfg(test)]
+mod reader_fixtures;
 mod setup;
 mod store;
 mod sync;
@@ -172,10 +174,13 @@ fn result(r: Result<(), String>) -> ExitCode {
 }
 
 fn run_hook(tool: &str) -> Result<(), String> {
-    let mut input = String::new();
+    // Read bytes, not text: stray bytes that aren't UTF-8 must not stop the
+    // reply the AI tool is waiting for.
+    let mut raw = Vec::new();
     std::io::stdin()
-        .read_to_string(&mut input)
+        .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
+    let input = String::from_utf8_lossy(&raw).into_owned();
     let event = match tool {
         "claude-code" => hooks::from_claude_code(&input, store::now())?,
         "cursor" => {

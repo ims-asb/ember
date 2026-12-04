@@ -76,15 +76,33 @@ pub fn import() -> Result<usize, String> {
     })
 }
 
-fn read_new_at(now: i64, path: &Path, st: &mut FileState) -> std::io::Result<Vec<Event>> {
-    let (lines, mtime, restarted) = logread::new_lines(path, &mut st.offset)?;
-    if restarted {
-        *st = FileState::default();
-    }
+pub(crate) fn read_new_at(
+    now: i64,
+    path: &Path,
+    st: &mut FileState,
+) -> std::io::Result<Vec<Event>> {
     let mut events = Vec::new();
-    for line in lines {
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            feed(&v, st, &mut events);
+    let mut mtime = 0;
+    // A big file is read a piece at a time, until nothing new is left.
+    loop {
+        let before = st.offset;
+        let (lines, written, restarted) = logread::new_lines(path, &mut st.offset)?;
+        mtime = mtime.max(written);
+        if restarted {
+            // The file was replaced: its new contents start over, but the
+            // place already reached in them is kept.
+            *st = FileState {
+                offset: st.offset,
+                ..FileState::default()
+            };
+        }
+        for line in lines {
+            if let Ok(v) = logread::parse_json(&line) {
+                feed(&v, st, now, &mut events);
+            }
+        }
+        if st.offset == before {
+            break;
         }
     }
     events.retain(|e| logread::plausible(e.ts, now, mtime));
@@ -130,7 +148,7 @@ fn typed(text: &str) -> String {
     skill.map_or_else(|| text.to_string(), |s| s.trim_end().to_string())
 }
 
-fn feed(v: &Value, st: &mut FileState, out: &mut Vec<Event>) {
+fn feed(v: &Value, st: &mut FileState, now: i64, out: &mut Vec<Event>) {
     let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
     if kind == "session" {
         if let Some(c) = v
@@ -140,7 +158,7 @@ fn feed(v: &Value, st: &mut FileState, out: &mut Vec<Event>) {
         {
             st.cwd = Some(c.to_string());
         }
-        if let Some(ts) = entry_time(v) {
+        if let Some(ts) = entry_time(v).filter(|t| *t <= now + logread::FUTURE_SLACK) {
             st.floor = st.floor.max(ts);
         }
         return;
@@ -151,7 +169,9 @@ fn feed(v: &Value, st: &mut FileState, out: &mut Vec<Event>) {
     let (Some(ts), Some(m)) = (entry_time(v), v.get("message")) else {
         return;
     };
-    if ts < st.floor {
+    // An entry stamped in the future is a clock error: it would otherwise make
+    // every later, correct entry look like a copy of an older one.
+    if ts < st.floor || ts > now + logread::FUTURE_SLACK {
         return;
     }
     st.floor = ts;

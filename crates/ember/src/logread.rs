@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 use ember_core::{Event, EventKind};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::{freebuff, hermes, hooks, pi, store};
 
 /// Events more than this far in the future are clock errors or fakes.
-const FUTURE_SLACK: i64 = 300;
+pub const FUTURE_SLACK: i64 = 300;
 /// Events older than this are not imported: the server wouldn't take them anyway.
 const MAX_AGE: i64 = 30 * 86_400;
 
@@ -87,10 +88,25 @@ pub fn files_under(dir: &Path, ext: &str, keep: &dyn Fn(&Path) -> bool) -> Vec<P
     out
 }
 
-/// The new, complete lines of a growing file, from `offset` on. A half-written
-/// last line is left for next time. Returns the lines, the file's time of last
+/// The most of a file read in one go. Session logs can run to gigabytes
+/// (images are kept inline), and each piece is read, used and dropped.
+const MAX_PIECE: u64 = 64 << 20;
+
+/// The new, complete lines of a growing file, from `offset` on: at most one
+/// piece of it, so call again until `offset` stops moving. A half-written last
+/// line is left for next time. Returns the lines, the file's time of last
 /// write, and whether the file shrank (it was replaced, so `offset` restarted).
 pub fn new_lines(path: &Path, offset: &mut u64) -> std::io::Result<(Vec<String>, i64, bool)> {
+    new_lines_capped(path, offset, MAX_PIECE)
+}
+
+/// [`new_lines`] with the size of a piece given. A piece with no line break in
+/// it is one line longer than a piece: it can't be read, so it is skipped.
+pub fn new_lines_capped(
+    path: &Path,
+    offset: &mut u64,
+    cap: u64,
+) -> std::io::Result<(Vec<String>, i64, bool)> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Ok((Vec::new(), 0, false));
     }
@@ -107,9 +123,13 @@ pub fn new_lines(path: &Path, offset: &mut u64) -> std::io::Result<(Vec<String>,
         *offset = 0;
     }
     file.seek(SeekFrom::Start(*offset))?;
+    let want = (len - *offset).min(cap);
     let mut buf = Vec::new();
-    file.take(len - *offset).read_to_end(&mut buf)?;
+    file.take(want).read_to_end(&mut buf)?;
     let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
+        if want == cap && buf.len() as u64 == cap {
+            *offset += cap;
+        }
         return Ok((Vec::new(), mtime, restarted));
     };
     *offset += (end + 1) as u64;
@@ -118,6 +138,61 @@ pub fn new_lines(path: &Path, offset: &mut u64) -> std::io::Result<(Vec<String>,
         .map(str::to_string)
         .collect();
     Ok((lines, mtime, restarted))
+}
+
+/// Parse JSON the way these tools write it. JavaScript writes half an emoji (a
+/// lone UTF-16 surrogate, left when a string is cut in the middle) as `\ud83d`,
+/// which serde_json refuses, and a file may start with a byte-order mark. Both
+/// are repaired, so one odd character doesn't make a whole file or payload
+/// unreadable.
+pub fn parse_json(text: &str) -> Result<Value, serde_json::Error> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str(text).or_else(|first| match unpair_surrogates(text) {
+        Some(fixed) => serde_json::from_str(&fixed),
+        None => Err(first),
+    })
+}
+
+/// `text` with every `\uD800`-`\uDFFF` escape that isn't half of a valid pair
+/// replaced by `\ufffd`; `None` when there was nothing to replace.
+fn unpair_surrogates(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    let unit = |i: usize| -> Option<u32> {
+        let hex = b.get(i..i + 6)?;
+        if hex[0] != b'\\' || hex[1] != b'u' || !hex[2..].iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u32::from_str_radix(std::str::from_utf8(&hex[2..]).ok()?, 16).ok()
+    };
+    let mut out = Vec::with_capacity(b.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        match unit(i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(i + 6), Some(0xDC00..=0xDFFF)) => {
+                out.extend_from_slice(&b[i..i + 12]);
+                i += 12;
+            }
+            Some(0xD800..=0xDFFF) => {
+                out.extend_from_slice(b"\\ufffd");
+                changed = true;
+                i += 6;
+            }
+            _ => {
+                // Any other escape, including `\\` itself: keep it and the
+                // character after it, so `\\ud83d` (a backslash, then text) is left alone.
+                let n = if b.get(i + 1).is_some() { 2 } else { 1 };
+                out.extend_from_slice(&b[i..i + n]);
+                i += n;
+            }
+        }
+    }
+    changed.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 /// Load a tool's saved progress (`~/.ember/<name>.json`). Missing or damaged
