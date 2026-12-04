@@ -122,6 +122,30 @@ n="$(curl -s http://127.0.0.1:8787/api/users/ci-user | jq '.projects | length')"
 [ "${n:-0}" -gt 0 ] && ok "server shows the synced data" || bad "server has no synced data"
 kill $spid 2>/dev/null || true
 
+echo "== a clean HOME: version, doctor, setup all, remove"
+chome="$work/Clean Home"
+mkdir -p "$chome/.claude" "$chome/.cursor" "$chome/proj"
+if [ $win = 1 ]; then
+  cw="$(cygpath -w "$chome")"
+  cenv() { env -u HOME -u XDG_CONFIG_HOME USERPROFILE="$cw" EMBER_DIR="$cw\\.ember" "$@"; }
+else
+  cenv() { env -u XDG_CONFIG_HOME HOME="$chome" EMBER_DIR="$chome/.ember" "$@"; }
+fi
+cem() { ( cd "$chome/proj" && cenv "$EMBER" "$@" ); }
+out="$(cem --version 2>&1)"; [ $? = 0 ] && echo "$out" | grep -qi ember && ok "--version: $out" || bad "--version: $out"
+out="$(cem help 2>&1)"; [ $? = 0 ] && echo "$out" | grep -q "Next step" && ok "help ends with a next step" || bad "help: $out"
+cem doctor >/dev/null 2>&1; rc=$?
+[ $rc = 0 ] || [ $rc = 1 ] && ok "doctor runs on a fresh home (exit $rc)" || bad "doctor exit $rc"
+out="$(cem setup all 2>&1)" && echo "$out" | grep -q "Found: claude-code, cursor" && ok "setup all (preview) finds the tools" || bad "setup all preview: $out"
+[ ! -e "$chome/.claude/settings.json" ] && ok "setup all preview wrote nothing" || bad "setup all preview wrote a file"
+out="$(cem setup all --write 2>&1)" && ok "setup all --write" || bad "setup all --write: $out"
+grep -qi ember "$chome/.claude/settings.json" && grep -qi ember "$chome/.cursor/hooks.json" && ok "hooks written" || bad "hooks missing after setup all --write"
+out="$(cem doctor 2>&1)"; rc=$?
+[ $rc = 0 ] && ok "doctor passes with hooks installed" || bad "doctor failed (exit $rc): $out"
+out="$(cem setup all --remove --write 2>&1)" && ok "setup all --remove --write" || bad "remove: $out"
+! grep -qi ember "$chome/.claude/settings.json" 2>/dev/null && ! grep -qi ember "$chome/.cursor/hooks.json" 2>/dev/null && ok "no ember left in the hook files" || bad "ember still in a hook file after --remove"
+out="$(cem setup all --remove 2>&1)" && echo "$out" | grep -qi "isn't set up" && ok "removing again says there is nothing to remove" || bad "second remove: $out"
+
 echo "== uninstall"
 # The installers have no uninstaller yet; this is what a person can do by hand.
 exe="$(command -v ember || true)"
