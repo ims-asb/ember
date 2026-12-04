@@ -1,66 +1,133 @@
 # Privacy
 
+Ember counts how long you build, not what you build. This page says what it
+keeps, what leaves your computer, who can see it, and how to get rid of it. The
+full table is in [data-map.md](data-map.md).
+
+This is a plain-language summary written by the people who build Ember. It is
+not legal advice. Items marked **TBD** are open questions we list in the
+[data map](data-map.md#open-items); don't treat them as promises yet.
+
+Words used here: a *hook* is a small script an AI tool runs when you send a
+prompt; a *hash* is a short fingerprint of some data that can't be turned back
+into the data; a *receipt* is the file you send to prove your hours.
+
+## What Ember never collects
+
+Prompt text, AI replies, code, file contents, file names or paths, window
+titles, screenshots, keystrokes. Hooks read a prompt once to count its
+characters and words, then drop it. A test in the repo checks that text from a
+hook does not end up in the log.
+
 ## On your computer
 
-Ember keeps one log, `~/.ember/ledger.jsonl`. Each line is an event with:
+Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 
-- a timestamp
-- the project name (the git repository's folder name)
-- the tool (`claude-code`, `cursor`, `codex`, `git`, `cli`)
-- the kind (prompt, agent stop, commit, ...)
-- for prompts only: character count, word count, and whether it was a generic
-  prompt like "continue"
+- `ledger.jsonl`: one line per event. Each line has a timestamp, the project
+  name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
+  agent stop, commit, ...) and, for prompts only, character count, word count and
+  whether it was generic ("continue", "fix it"). Lines are hash-chained, so edits
+  show up in `ember verify`.
+- `config.json`: the server address and your token (file mode is private).
+- `seals.jsonl`: signed notes the server sends back after a sync.
+- `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
+- `journal/`: devlog drafts from `ember journal`, built from your own git commit
+  messages. Never uploaded.
 
-**Never stored, anywhere:** prompt text, AI replies, code, file contents, file
-names, window titles, screenshots, keystrokes. Prompt text is read once to count
-it and then dropped. A test in the repo checks that it does not reach the log.
+The **project name** is the name of the git repository's folder, or the current
+folder's name if there is no repository. That is a name you chose, so check it
+doesn't contain anything you wouldn't want on a public page.
 
-From Codex logs Ember takes prompt counts, finished turns and the session's folder
-name. Text Codex adds itself, and `codex exec` runs, are not counted.
+Ember also edits the hook files of the tools you ask it to set up (for example
+`~/.claude/settings.json`) and keeps a `.ember-backup` copy of the old file.
 
-Each line also links to the hash of the one before, so edits are detectable
-(`ember verify`). The hash covers the event's SHA-256, not the event itself.
+## What leaves your computer
 
-`ember journal` writes devlog drafts to `~/.ember/journal/`. It uses your credited
-time, prompt counts and commit messages from your own git repository. Nothing is
-uploaded.
+Nothing leaves until you run `ember login`. After that:
 
-## Sent to a server
-
-Only if you run `ember login`. A sync sends what `ember export` prints:
+**Sync.** Hooks start a background sync at most every 5 minutes. Set
+`EMBER_AUTO_SYNC=0` to turn that off and run `ember sync` yourself. A sync sends
+what `ember export` prints, one row per project per UTC day, plus the log's entry
+count and latest hash:
 
 ```json
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
 
-one row per project per UTC day, plus the log's entry count and latest hash. No
-events, no timestamps within the day, no text.
+Run `ember export` to see exactly what would go. No events, no times within the
+day, no text.
 
-Run `ember export` first to see exactly what will go.
+**Receipt.** Only when you run `ember receipt --submit`. It contains:
 
-## Receipts
+- the chosen project's events (timestamps, kinds, prompt counts),
+- that project's git commits in the window: hash, time and commit subject line,
+- every other entry in the same stretch of log reduced to hash links, so your
+  other projects stay private and the chain still verifies,
+- server seals from your earlier syncs.
 
-A receipt is only sent when you run `ember receipt --submit`. It contains:
+Use `--out FILE` to save it and read it first. Commit subject lines are text you
+wrote, so read them before you submit.
 
-- the chosen project's events (timestamps, kinds, counts)
-- the project's git commits in that window: hash, time and commit subject
-- every other entry in the same stretch of log cut down to hash links only, so
-  your other projects stay private but the chain still verifies
+**Link a repo.** `ember link` sends the GitHub URL you give it.
 
-Use `--out FILE` to save it and read it before submitting.
+**Editor time (optional).** If you point a WakaTime-style editor plugin at an
+Ember server, the plugin sends file paths, line numbers and branches. The server
+reads them and throws them away. It keeps only time, project, category and
+whether it was a write.
+
+## Who can see what
+
+Public, no sign-in needed: your username, hours per project and per day,
+your last sync time, verified hours, receipt pages, and the repo URL you linked.
+Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
+available as JSON.
+
+- Your username comes from the first name on your Hack Club account, plus a
+  random suffix if it's taken. **TBD:** a first name is personal; users should
+  be told before it becomes public.
+- `ember private on` replaces a project's name with "Private project" on profile
+  pages and in the Hackatime-style API. The hours still count toward your
+  totals. **It does not fully hide the name yet:** a receipt's JSON still
+  shows the project name (see the data map).
+- A reviewer opening a receipt sees the project name, claimed and recomputed
+  hours, prompt counts, commit subjects, and flags. A YSWS program with a key
+  can read per-user totals and project names (private ones hidden).
+- Nobody can read prompts, code or files, because the server never gets them.
 
 ## On the server
 
-A server keeps: your username, a hash of your token (the token itself is not
-stored), your daily totals, one row per sync (time, entry count, head hash), and
-any receipts you submit. If you sign in with Hack Club, the server asks for the
-`name` and `slack_id` scopes only.
+For each account: username, a hash of your token (the token itself is not
+kept), the date it was created, and a Hack Club id if you signed in with Hack
+Club. The server asks Hack Club for the `name` and `slack_id` scopes. It uses
+the name to pick a username and does not store your name or Slack id.
 
-Profiles at `/u/<name>` and receipt pages at `/s/<id>` are public. Anyone with a
-receipt link can open it.
+Also kept: daily totals, one row per sync (time, entry count, head hash),
+private-project and linked-repo settings, editor-time rows, and any receipts
+you submit in full.
 
-## Deleting
+The app does not write IP addresses to its database. The rate limiter keeps them
+in memory. The host (Fly.io) may keep ordinary request logs; **TBD:** confirm
+and state how long.
 
-Delete `~/.ember` to remove everything local. Deleting server data is a server
-operator task for now.
+## How long it's kept
+
+Server data is kept until it is deleted by hand. There is no automatic expiry
+yet. **TBD:** set one.
+
+## Deleting your data
+
+- On your computer: delete `~/.ember`, and remove Ember's entries from your tools' hook files (or restore the
+  `.ember-backup` copy).
+- On the server: there is no delete button or endpoint yet. For now, ask the
+  server's operator to remove your account and receipts. **TBD:** build account
+  deletion and a full export before launch.
+
+Taking a project private, or replacing your token (sign in with Hack Club again),
+does not delete anything.
+
+## Age
+
+Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
+members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
+a minor's data, a public profile, and consent are handled.
