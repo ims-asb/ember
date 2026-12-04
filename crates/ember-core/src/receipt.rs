@@ -46,7 +46,10 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
     let entries: Vec<SegmentEntry> = run
         .iter()
         .map(|e| {
-            if e.event.project == project {
+            // Imported history can sit inside the run with older timestamps;
+            // only this project's events inside the window are shown.
+            let ts = e.event.ts;
+            if e.event.project == project && ts >= from && ts <= to {
                 SegmentEntry::Full(e.clone())
             } else {
                 SegmentEntry::redact(e)
@@ -268,5 +271,23 @@ mod tests {
             "{:?}",
             rev.flags
         );
+    }
+
+    #[test]
+    fn backfilled_events_outside_the_window_stay_hidden() {
+        // An import at t=400 appends game events from long before the window.
+        let mut events = vec![
+            prompt(300, "game", false),
+            ev(350, "game", EventKind::HumanEdit),
+        ];
+        events.push(prompt(-50_000, "game", false));
+        events.push(ev(-49_990, "game", EventKind::HumanEdit));
+        events.push(ev(420, "game", EventKind::HumanEdit));
+        let r = build(&ledger(events), "game", 300, 500, vec![]);
+        assert_eq!(r.entries.len(), 5);
+        assert_eq!(r.entries.iter().filter(|e| e.event().is_some()).count(), 3);
+        let rev = review(&r);
+        assert!(rev.chain_ok);
+        assert!(rev.flags.is_empty(), "{:?}", rev.flags);
     }
 }

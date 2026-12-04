@@ -6,8 +6,7 @@ on its own.
 
 Built for Hack Club's AI time tracking bounty. Licensed under AGPL-3.0.
 
-> Status: early development. The local agent, Claude Code, Cursor and git hooks work;
-> the server, dashboard and more plugins are next.
+> Status: early development. Claude Code, Cursor, Codex and git work; more tools are next.
 
 ## Try it
 
@@ -16,6 +15,7 @@ cargo build --release
 ./target/release/ember setup claude-code --write   # adds Ember's hooks to ~/.claude/settings.json
 ./target/release/ember setup cursor --write        # adds them to ~/.cursor/hooks.json
 cd my-project && ember setup git --write           # your commits count as your own work
+# Codex needs no setup: Ember reads ~/.codex/sessions on its own.
 # ...build something for a while...
 ./target/release/ember report --days 7
 ember journal                                      # drafts today's devlog from your work
