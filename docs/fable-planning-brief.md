@@ -27,6 +27,10 @@ Receipts that redact other projects, credit rules that separate human time from 
 - Do not use or ask for anyone's private credentials.
 
 ## Please produce
+Write a system design doc and everything else that is not code.
 1. A short plan for streaks (data needed, edge cases such as timezones and the freeze day, anti-cheat interaction, dashboard spot).
 2. A short plan for duels and the co-working room, in build order.
-3. A list of questions for Luke, and a rough size for each piece (small, medium, large).
+3. Goals and non-goals, data model changes, rules, API and CLI changes (every new command listed in args.rs), tests, rollout and risks.
+4. Framework: web stack for the dashboard and room, how it talks to the Rust server, file layout, and how new features get added the same way each time.
+5. UX/UI: user flow (sign up, install, first session, streak shown), a wireframe for each screen as simple images or HTML, and the states (empty, loading, error, frozen streak). Follow the Ember look (orange, red, ink, cream, bars, 6px corners, labels and facts only, no long explanatory text).
+6. A list of questions for Luke, and a rough size for each piece (small, medium, large).
