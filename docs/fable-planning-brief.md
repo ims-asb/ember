@@ -1,4 +1,4 @@
-# Ember planning brief (for a planning-only Claude Code session)
+# Ember planning brief (planning only)
 
 Date: 2026-12-05. Job: write a PLAN, not code. Keep it readable for a teenager. Nothing here approves merging, releasing or posting anything public.
 
@@ -22,7 +22,7 @@ Receipts that redact other projects, credit rules that separate human time from 
 - Open PRs #70 to #75 await review. #72 (reword-guard false holds) is the main blocker on main.
 
 ## Constraints
-- Luke's weekly usage is near its limit. Plan small; prefer jobs the free subagents can do.
+- Luke has limited build time and compute right now. Keep each piece small.
 - Luke-only steps: GitHub billing, Fly and Hack Club Auth setup, Cloudflare variables, any release, anything public.
 - Do not use or ask for anyone's private credentials.
 
