@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# End-to-end check of an INSTALLED ember: setup for every tool, hooks, a real
-# sync against a real ember-server, and a clean removal. Used by the
+# End-to-end check of an INSTALLED stoke: setup for every tool, hooks, a real
+# sync against a real stoke-server, and a clean removal. Used by the
 # "Installers" workflow; also handy locally:
-#   scripts/ci/e2e.sh /path/to/ember /path/to/ember-server
+#   scripts/ci/e2e.sh /path/to/stoke /path/to/stoke-server
 set -uo pipefail
 
-EMBER="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+STOKE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 SERVER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 fail=0
 ok()  { echo "ok   - $*"; }
@@ -16,17 +16,17 @@ win=0
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) win=1 ;; esac
 
 work="$(mktemp -d)"
-# A space in the path catches quoting bugs in the commands ember writes.
+# A space in the path catches quoting bugs in the commands stoke writes.
 home="$work/Test User"
 mkdir -p "$home/proj"
 if [ $win = 1 ]; then
   whome="$(cygpath -w "$home")"
   # Real Windows users only have USERPROFILE.
-  wenv() { env -u HOME -u XDG_CONFIG_HOME USERPROFILE="$whome" EMBER_DIR="$whome\\.ember" "$@"; }
+  wenv() { env -u HOME -u XDG_CONFIG_HOME USERPROFILE="$whome" STOKE_DIR="$whome\\.stoke" "$@"; }
 else
-  wenv() { env -u XDG_CONFIG_HOME HOME="$home" EMBER_DIR="$home/.ember" "$@"; }
+  wenv() { env -u XDG_CONFIG_HOME HOME="$home" STOKE_DIR="$home/.stoke" "$@"; }
 fi
-em() { wenv "$EMBER" "$@"; }
+em() { wenv "$STOKE" "$@"; }
 homeish="$home"
 cd "$home/proj"
 
@@ -39,12 +39,12 @@ echo "== setup (shows first, writes only with --write)"
 declare -A files=(
   [claude-code]=".claude/settings.json"
   [cursor]=".cursor/hooks.json"
-  [copilot]=".copilot/hooks/ember.json"
+  [copilot]=".copilot/hooks/stoke.json"
   [gemini]=".gemini/settings.json"
-  [opencode]=".config/opencode/plugins/ember.js"
+  [opencode]=".config/opencode/plugins/stoke.js"
   [qwen]=".qwen/settings.json"
   [antigravity]=".gemini/config/hooks.json"
-  [amp]=".config/amp/plugins/ember.js"
+  [amp]=".config/amp/plugins/stoke.js"
 )
 # A user who already has settings must not lose them.
 mkdir -p "$home/.claude"
@@ -57,12 +57,12 @@ for t in claude-code cursor copilot gemini opencode qwen antigravity amp; do
     || { [ ! -e "$f" ] && ok "$t: dry run writes nothing" || bad "$t: dry run wrote a file"; }
   out="$(em setup "$t" --write 2>&1)" && ok "$t: --write" || bad "$t: --write failed: $out"
   [ -s "$f" ] && ok "$t: file exists" || bad "$t: file missing ($f)"
-  grep -qi ember "$f" && ok "$t: mentions ember" || bad "$t: no ember in file"
+  grep -qi stoke "$f" && ok "$t: mentions stoke" || bad "$t: no stoke in file"
   em setup "$t" --write 2>&1 | grep -qi "already" && ok "$t: second run is a no-op" || bad "$t: not idempotent"
 done
 f="$homeish/.claude/settings.json"
 grep -q '"theme"' "$f" && grep -q 'echo mine' "$f" && ok "claude-code: kept the user's own settings and hooks" || bad "claude-code: lost user settings"
-[ -e "$f.ember-backup" ] && ok "claude-code: backup written" || bad "claude-code: no backup"
+[ -e "$f.stoke-backup" ] && ok "claude-code: backup written" || bad "claude-code: no backup"
 jq . "$f" >/dev/null && ok "claude-code: valid JSON" || bad "claude-code: invalid JSON"
 for t in cursor copilot gemini qwen antigravity; do jq . "$homeish/${files[$t]}" >/dev/null && ok "$t: valid JSON" || bad "$t: invalid JSON"; done
 if command -v node >/dev/null; then node --check "$homeish/${files[opencode]}" 2>/dev/null && ok "opencode: plugin parses" || bad "opencode: plugin does not parse"; node --check "$homeish/${files[amp]}" 2>/dev/null && ok "amp: plugin parses" || bad "amp: plugin does not parse"; fi
@@ -76,7 +76,7 @@ after="$(em export 2>/dev/null | jq '.ledger_entries')"
 [ "$after" -gt "$before" ] && ok "git: a commit reached the ledger ($before -> $after)" || bad "git: commit not logged ($before -> $after)"
 
 echo "== running the hook command exactly as each tool would"
-cc="$(jq -r '.hooks.UserPromptSubmit[].hooks[].command | select(contains("ember"))' "$homeish/.claude/settings.json" | head -1)"
+cc="$(jq -r '.hooks.UserPromptSubmit[].hooks[].command | select(contains("stoke"))' "$homeish/.claude/settings.json" | head -1)"
 before="$(em export | jq '.ledger_entries')"
 body='{"hook_event_name":"UserPromptSubmit","cwd":"/tmp/x/my-game","prompt":"make the jump less floaty please"}'
 if [ $win = 1 ]; then echo "$body" | wenv bash -c "$cc" >/dev/null 2>&1; else echo "$body" | wenv sh -c "$cc" >/dev/null 2>&1; fi
@@ -107,7 +107,7 @@ done
 
 echo "== sync against a real server"
 sdir="$work/server"; mkdir -p "$sdir"
-EMBER_DB="$sdir/e.db" EMBER_ADDR=127.0.0.1:8787 EMBER_OPEN_SIGNUP=1 "$SERVER" >"$sdir/log" 2>&1 &
+STOKE_DB="$sdir/e.db" STOKE_ADDR=127.0.0.1:8787 STOKE_OPEN_SIGNUP=1 "$SERVER" >"$sdir/log" 2>&1 &
 spid=$!
 for _ in $(seq 1 50); do curl -fs http://127.0.0.1:8787/healthz >/dev/null 2>&1 && break; sleep 0.2; done
 reply="$(curl -s -X POST http://127.0.0.1:8787/api/signup -H 'content-type: application/json' -d '{"username":"ci-user"}')"
@@ -122,8 +122,8 @@ kill $spid 2>/dev/null || true
 
 echo "== uninstall"
 # The installers have no uninstaller yet; this is what a person can do by hand.
-exe="$(command -v ember || true)"
-echo "(ember on PATH: ${exe:-none})"
+exe="$(command -v stoke || true)"
+echo "(stoke on PATH: ${exe:-none})"
 
 echo
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"

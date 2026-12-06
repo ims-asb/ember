@@ -1,7 +1,7 @@
 # Reviewing receipts
 
 For people checking submitted hours, such as a program reviewer. You do not need
-Ember installed to read a receipt page.
+Stoke installed to read a receipt page.
 
 ## What you are looking at
 
@@ -86,5 +86,5 @@ prompts themselves. That is why the flags exist and why a person decides.
 ## Checking by hand
 
 Receipts are plain JSON. The hash-chain and credit code is small and in
-[`crates/ember-core`](../crates/ember-core/src): `ledger.rs` (chain),
+[`crates/stoke-core`](../crates/stoke-core/src): `ledger.rs` (chain),
 `credit.rs` (rules), `receipt.rs` (checks and flags).

@@ -1,6 +1,6 @@
-# What's honest about Ember
+# What's honest about Stoke
 
-Ember makes inflating hours harder and leaves a trail. It does not make it
+Stoke makes inflating hours harder and leaves a trail. It does not make it
 impossible. This page lists what it cannot do, what is not proven yet, and what is
 not finished. Each line was checked against `main`.
 

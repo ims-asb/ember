@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Stoke contributors. See LICENSE.
+
+//! Installing Stoke's hooks into AI tools and git.
+//!
+//! Every installer merges into what is already there instead of replacing it,
+//! keeps a backup of the file it changes, and is safe to run twice.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+/// Forward slashes work everywhere hooks run (cmd, PowerShell, Git Bash, sh),
+/// while backslashes can be eaten by sh on Windows.
+fn portable(exe: &str) -> String {
+    exe.replace('\\', "/")
+}
+
+fn hook_cmd(exe: &str, tool: &str) -> String {
+    format!("\"{}\" hook {tool}", portable(exe))
+}
+
+/// Whether `command` is exactly the shape Stoke writes: `"<path>" hook <tool>`.
+/// A user's own wrapper script that merely mentions it does not match.
+fn is_stoke_command(command: &str, tool: &str) -> bool {
+    let suffix = format!("\" hook {tool}");
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+        .is_some_and(|path| !path.is_empty() && !path.contains('"'))
+}
+
+/// Point every existing Stoke command for `tool` at `cmd` (the binary may have
+/// moved since the last install). Returns whether any was found.
+fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
+    match v {
+        Value::Object(map) => {
+            let mut found = false;
+            if let Some(Value::String(c)) = map.get_mut("command") {
+                if is_stoke_command(c, tool) {
+                    *c = cmd.to_string();
+                    found = true;
+                }
+            }
+            for child in map.values_mut() {
+                found |= refresh_commands(child, tool, cmd);
+            }
+            found
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |found, item| {
+            refresh_commands(item, tool, cmd) | found
+        }),
+        _ => false,
+    }
+}
+
+fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>, String> {
+    match existing.map(str::trim) {
+        None | Some("") => Ok(Map::new()),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(m)) => Ok(m),
+            Ok(_) => Err(format!("{what} is not a JSON object; not touching it")),
+            Err(e) => Err(format!("{what} is not valid JSON ({e}); not touching it")),
+        },
+    }
+}
+
+/// Days of transcripts Claude Code keeps (its default is 30). Stoke reads them.
+const CLAUDE_KEEP_DAYS: u64 = 365;
+
+/// The `cleanupPeriodDays` Claude Code settings should get, or None to leave it
+/// (already long enough, or not a number we understand).
+fn claude_keep_days_change(root: &Map<String, Value>) -> Option<u64> {
+    match root.get("cleanupPeriodDays") {
+        None => Some(CLAUDE_KEEP_DAYS),
+        Some(v) => v
+            .as_u64()
+            .filter(|d| *d < CLAUDE_KEEP_DAYS)
+            .map(|_| CLAUDE_KEEP_DAYS),
+    }
+}
+
+/// The one-line consent notice for raising Claude Code's transcript retention,
+/// or None when setup would not change it.
+pub fn claude_keep_days_note(existing: Option<&str>) -> Option<String> {
+    let root = parse_object(existing, "Claude Code settings").ok()?;
+    claude_keep_days_change(&root)?;
+    Some(format!(
+        "Also sets cleanupPeriodDays to {CLAUDE_KEEP_DAYS} so Claude Code keeps your transcripts past 30 days."
+    ))
+}
+
+/// Merge Stoke's hooks into the text of `~/.claude/settings.json`.
+pub fn merge_claude_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Claude Code settings")?;
+    if let Some(days) = claude_keep_days_change(&root) {
+        root.insert("cleanupPeriodDays".into(), json!(days));
+    }
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Claude Code settings is not an object")?;
+    let cmd = hook_cmd(exe, "claude-code");
+    for (event, matcher) in [
+        ("UserPromptSubmit", false),
+        ("Stop", false),
+        ("PostToolUse", true),
+    ] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Claude Code hooks.{event} is not a list"))?;
+        if list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "claude-code", &cmd) | found
+        }) {
+            continue;
+        }
+        let mut group = json!({ "hooks": [{ "type": "command", "command": cmd }] });
+        if matcher {
+            group["matcher"] = json!("*");
+        }
+        list.push(group);
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Stoke's hooks into the text of `~/.cursor/hooks.json`.
+pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Cursor hooks.json")?;
+    root.entry("version").or_insert(json!(1));
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Cursor hooks.json is not an object")?;
+    let cmd = hook_cmd(exe, "cursor");
+    for event in ["beforeSubmitPrompt", "stop", "afterFileEdit"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Cursor hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "cursor", &cmd) | found
+        });
+        if !found {
+            list.push(json!({ "command": cmd }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Stoke's hooks into the text of a Copilot hooks file
+/// (`~/.copilot/hooks/stoke.json`, read by VS Code and Copilot CLI).
+pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Copilot hooks file")?;
+    root.entry("version").or_insert(json!(1));
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in the Copilot hooks file is not an object")?;
+    let cmd = hook_cmd(exe, "copilot");
+    // PascalCase names make Copilot send `hook_event_name` in each payload.
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Copilot hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "copilot", &cmd) | found
+        });
+        if !found {
+            list.push(json!({ "type": "command", "command": cmd, "timeoutSec": 10 }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Stoke's hooks into the text of `~/.gemini/settings.json`.
+pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Gemini CLI settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Gemini CLI settings is not an object")?;
+    let cmd = hook_cmd(exe, "gemini");
+    for event in ["BeforeAgent", "AfterAgent", "AfterTool"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Gemini hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "gemini", &cmd) | found
+        });
+        if !found {
+            list.push(json!({
+                "matcher": "*",
+                "hooks": [{ "name": "stoke", "type": "command", "command": cmd, "timeout": 5000 }]
+            }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Stoke's hooks into the text of `~/.qwen/settings.json`.
+pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Qwen Code settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Qwen Code settings is not an object")?;
+    let cmd = hook_cmd(exe, "qwen");
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Qwen Code hooks.{event} is not a list"))?;
+        let found = list
+            .iter_mut()
+            .fold(false, |found, v| refresh_commands(v, "qwen", &cmd) | found);
+        if !found {
+            list.push(json!({
+                "matcher": "*",
+                "hooks": [{ "name": "stoke", "type": "command", "command": cmd, "timeout": 10 }]
+            }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Stoke's hooks into the text of Antigravity's `~/.gemini/config/hooks.json`.
+/// Everything lives under one hook named `stoke`; other hooks, and an
+/// `"enabled": false` the user set on ours, are left alone.
+pub fn merge_antigravity_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Antigravity hooks.json")?;
+    let ours = root.entry("stoke").or_insert_with(|| json!({}));
+    let ours = ours
+        .as_object_mut()
+        .ok_or("the \"stoke\" entry in Antigravity hooks.json is not an object; not touching it")?;
+    let cmd = hook_cmd(exe, "antigravity");
+    let handler = json!({ "type": "command", "command": cmd, "timeout": 10 });
+    // Events without a matcher take a flat list of handlers; PostToolUse nests.
+    ours.insert("PreInvocation".into(), json!([handler.clone()]));
+    ours.insert(
+        "PostToolUse".into(),
+        json!([{ "matcher": "*", "hooks": [handler.clone()] }]),
+    );
+    ours.insert("Stop".into(), json!([handler]));
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+const OPENCODE_MARKER: &str = "// Added by Stoke";
+
+/// The text of Stoke's opencode plugin. `existing` is only checked so a
+/// plugin file of the user's own is never overwritten.
+pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    if let Some(old) = existing {
+        if !old.trim().is_empty() && !old.starts_with(OPENCODE_MARKER) {
+            return Err(
+                "an opencode plugin named stoke.js exists and is not Stoke's; not touching it"
+                    .into(),
+            );
+        }
+    }
+    let exe = serde_json::to_string(&portable(exe)).expect("json");
+    Ok(include_str!("opencode_plugin.js").replace("__STOKE_EXE__", &exe))
+}
+
+/// The text of Stoke's Amp plugin. `existing` is only checked so a plugin file
+/// of the user's own is never overwritten.
+pub fn amp_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    if let Some(old) = existing {
+        if !old.trim().is_empty() && !old.starts_with(OPENCODE_MARKER) {
+            return Err(
+                "an Amp plugin named stoke.js exists and is not Stoke's; not touching it".into(),
+            );
+        }
+    }
+    let exe = serde_json::to_string(&portable(exe)).expect("json");
+    Ok(include_str!("amp_plugin.js").replace("__STOKE_EXE__", &exe))
+}
+
+/// Where Antigravity reads user-level hooks.
+pub fn antigravity_hooks_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".gemini").join("config").join("hooks.json"))
+}
+
+/// Where Amp loads user-level plugins: `$XDG_CONFIG_HOME/amp/plugins`, else `~/.config/amp/plugins`.
+pub fn amp_plugin_path() -> Result<PathBuf, String> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => home()?.join(".config"),
+    };
+    Ok(base.join("amp").join("plugins").join("stoke.js"))
+}
+
+const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
+
+/// Wrap a path in single quotes for sh. A `'` inside becomes `'\''`, so the
+/// path can never end the quotes or run anything (`$`, backticks and `"` are
+/// plain text inside single quotes).
+fn sh_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Whether a hook line is exactly Stoke's own line (quoted path, then our tail),
+/// so a user's own line that mentions `event commit` is never rewritten.
+fn is_stoke_hook_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_suffix(COMMIT_TAIL)
+        .is_some_and(|path| path.starts_with('\'') || path.starts_with('"'))
+}
+
+/// The text of a git `post-commit` hook with Stoke's line added.
+pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
+    let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
+    match existing {
+        // Already installed: refresh our line in case the binary moved.
+        Some(text) if text.lines().any(is_stoke_hook_line) => text
+            .split_inclusive('\n')
+            .map(|l| {
+                if is_stoke_hook_line(l) {
+                    let end = if l.ends_with('\n') { "\n" } else { "" };
+                    format!("{line}{end}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect(),
+        Some(text) if !text.trim().is_empty() => {
+            let mut out = text.trim_end().to_string();
+            out.push_str("\n\n# Added by Stoke: log this commit as your own work.\n");
+            out.push_str(&line);
+            out.push('\n');
+            out
+        }
+        _ => format!("#!/bin/sh\n# Added by Stoke: log this commit as your own work.\n{line}\n"),
+    }
+}
+
+/// Whether a hook is in place, as `stoke doctor` sees it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Install {
+    /// Nothing of Stoke's is there.
+    No,
+    /// Stoke is there and points at this binary.
+    Current,
+    /// Stoke is there but points at another path (the binary moved).
+    Stale,
+}
+
+fn collect_commands(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(Value::String(c)) = map.get("command") {
+                out.push(c.clone());
+            }
+            map.values().for_each(|c| collect_commands(c, out));
+        }
+        Value::Array(items) => items.iter().for_each(|c| collect_commands(c, out)),
+        _ => {}
+    }
+}
+
+/// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
+pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return Install::No;
+    };
+    let mut commands = Vec::new();
+    collect_commands(&v, &mut commands);
+    let want = hook_cmd(exe, tool);
+    if commands.contains(&want) {
+        Install::Current
+    } else if commands.iter().any(|c| is_stoke_command(c, tool)) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of a git `post-commit` hook.
+pub fn post_commit_state(text: &str, exe: &str) -> Install {
+    let want = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
+    if text.lines().any(|l| l.trim() == want) {
+        Install::Current
+    } else if text.lines().any(is_stoke_hook_line) {
+        Install::Stale
+    } else {
+        Install::No
+    }
+}
+
+/// Look at the text of Stoke's opencode plugin.
+pub fn opencode_state(text: &str, exe: &str) -> Install {
+    if !text.starts_with(OPENCODE_MARKER) {
+        return Install::No;
+    }
+    let quoted = serde_json::to_string(&portable(exe)).expect("json");
+    if text.contains(&quoted) {
+        Install::Current
+    } else {
+        Install::Stale
+    }
+}
+
+/// Where the user's home folder is.
+pub fn home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "could not find your home folder".to_string())
+}
+
+/// Write `new` to `path`, saving the old file next to it as `<name>.stoke-backup`.
+/// Returns false when nothing needed to change.
+pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
+    let old = fs::read_to_string(path).ok();
+    if old.as_deref() == Some(new) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    if let Some(old) = &old {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".stoke-backup");
+        fs::write(&backup, old).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+    }
+    fs::write(path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// Find the `.git` folder for `dir`, walking up.
+pub fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let mut cur = Some(dir);
+    while let Some(d) = cur {
+        let g = d.join(".git");
+        if g.is_dir() {
+            return Some(g);
+        }
+        cur = d.parent();
+    }
+    None
+}
+
+#[cfg(unix)]
+pub fn make_executable(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
+    perms.set_mode(perms.mode() | 0o755);
+    fs::set_permissions(path, perms).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+pub fn make_executable(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXE: &str = "/usr/local/bin/stoke";
+
+    #[test]
+    fn claude_transcript_retention_is_raised_never_lowered() {
+        let low = r#"{"cleanupPeriodDays":30}"#;
+        assert!(merge_claude_settings(Some(low), EXE)
+            .unwrap()
+            .contains("365"));
+        assert!(claude_keep_days_note(Some(low)).is_some());
+        let high = r#"{"cleanupPeriodDays":9999}"#;
+        assert!(merge_claude_settings(Some(high), EXE)
+            .unwrap()
+            .contains("9999"));
+        assert!(claude_keep_days_note(Some(high)).is_none());
+        assert!(merge_claude_settings(None, EXE).unwrap().contains("365"));
+    }
+
+    #[test]
+    fn claude_settings_from_nothing() {
+        let out = merge_claude_settings(None, EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/stoke\" hook claude-code"
+        );
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "*");
+    }
+
+    #[test]
+    fn claude_settings_keep_existing_things() {
+        let existing = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
+        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["model"], "opus");
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2);
+        assert_eq!(stop[0]["hooks"][0]["command"], "say done");
+    }
+
+    #[test]
+    fn claude_settings_merge_twice_is_the_same() {
+        let once = merge_claude_settings(None, EXE).unwrap();
+        let twice = merge_claude_settings(Some(&once), EXE).unwrap();
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn broken_settings_are_left_alone() {
+        assert!(merge_claude_settings(Some("{ not json"), EXE).is_err());
+        assert!(merge_claude_settings(Some("[1,2]"), EXE).is_err());
+    }
+
+    #[test]
+    fn moved_binary_is_updated_not_duplicated() {
+        let old = merge_claude_settings(None, "/old/place/stoke").unwrap();
+        let new = merge_claude_settings(Some(&old), EXE).unwrap();
+        assert!(!new.contains("/old/place"));
+        let v: Value = serde_json::from_str(&new).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/stoke\" hook claude-code"
+        );
+
+        let hook = merge_post_commit(None, "/old/place/stoke");
+        let hook = merge_post_commit(Some(&hook), EXE);
+        assert!(!hook.contains("/old/place"));
+        assert_eq!(hook.matches("event commit").count(), 1);
+
+        let cursor = merge_cursor_hooks(None, "/old/place/stoke").unwrap();
+        let cursor = merge_cursor_hooks(Some(&cursor), EXE).unwrap();
+        assert!(!cursor.contains("/old/place"));
+    }
+
+    #[test]
+    fn windows_paths_use_forward_slashes() {
+        let exe = r"C:\Users\luke\.stoke\stoke.exe";
+        let out = merge_claude_settings(None, exe).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "\"C:/Users/luke/.stoke/stoke.exe\" hook claude-code"
+        );
+        assert!(
+            merge_post_commit(None, exe).contains("'C:/Users/luke/.stoke/stoke.exe' event commit")
+        );
+    }
+
+    #[test]
+    fn cursor_hooks_merge() {
+        let existing = r#"{"version":1,"hooks":{"stop":[{"command":"./notify.sh"}]}}"#;
+        let out = merge_cursor_hooks(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["hooks"]["stop"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["hooks"]["beforeSubmitPrompt"][0]["command"],
+            "\"/usr/local/bin/stoke\" hook cursor"
+        );
+        assert_eq!(merge_cursor_hooks(Some(&out), EXE).unwrap(), out);
+    }
+
+    #[test]
+    fn post_commit_new_existing_and_repeat() {
+        let fresh = merge_post_commit(None, EXE);
+        assert!(fresh.starts_with("#!/bin/sh\n"));
+        assert!(fresh.contains("event commit --tool git"));
+        let theirs = "#!/bin/sh\necho committed\n";
+        let merged = merge_post_commit(Some(theirs), EXE);
+        assert!(merged.starts_with(theirs.trim_end()));
+        assert!(merged.contains("event commit --tool git"));
+        assert_eq!(merge_post_commit(Some(&merged), EXE), merged);
+    }
+
+    #[test]
+    fn only_stoke_shaped_commands_are_rewritten() {
+        // A user's wrapper that mentions our command is left alone.
+        let existing = r#"{"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"my-wrapper.sh \"/x/stoke\" hook claude-code"},
+            {"type":"command","command":"\"/old/stoke\" hook claude-code && echo hi"}]}]}}"#;
+        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "we add our own group instead");
+        assert!(out.contains("my-wrapper.sh \\\"/x/stoke\\\" hook claude-code"));
+        assert!(out.contains("/old/stoke"));
+        assert!(is_stoke_command("\"/a b/stoke\" hook cursor", "cursor"));
+        assert!(!is_stoke_command("\"/a/stoke\" hook cursor", "claude-code"));
+        assert!(!is_stoke_command("stoke hook cursor", "cursor"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn post_commit_path_with_special_characters_is_quoted() {
+        let exe = "/home/a b/$HOME/it's \"x\"/`id`/stoke";
+        let hook = merge_post_commit(None, exe);
+        assert!(hook.contains("'/home/a b/$HOME/it'\\''s \"x\"/`id`/stoke' event commit"));
+        // Running it through sh proves nothing is expanded or executed.
+        let line = hook
+            .lines()
+            .last()
+            .unwrap()
+            .strip_suffix(COMMIT_TAIL)
+            .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {line}"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), exe);
+        // Refreshing replaces our line and keeps a user's own line.
+        let theirs = format!("{hook}echo event commit --tool git\n");
+        let again = merge_post_commit(Some(&theirs), "/new/stoke");
+        assert!(again.contains("'/new/stoke' event commit"));
+        assert!(again.contains("\necho event commit --tool git\n"));
+        assert!(!again.contains("/home/a b"));
+    }
+
+    #[test]
+    fn install_states() {
+        let ok = merge_claude_settings(None, EXE).unwrap();
+        assert_eq!(json_hook_state(&ok, "claude-code", EXE), Install::Current);
+        assert_eq!(
+            json_hook_state(&ok, "claude-code", "/moved/stoke"),
+            Install::Stale
+        );
+        assert_eq!(json_hook_state(&ok, "cursor", EXE), Install::No);
+        assert_eq!(json_hook_state("not json", "cursor", EXE), Install::No);
+        let theirs = r#"{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}"#;
+        assert_eq!(json_hook_state(theirs, "claude-code", EXE), Install::No);
+
+        let hook = merge_post_commit(None, EXE);
+        assert_eq!(post_commit_state(&hook, EXE), Install::Current);
+        assert_eq!(post_commit_state(&hook, "/it's/new"), Install::Stale);
+        assert_eq!(post_commit_state("#!/bin/sh\necho hi\n", EXE), Install::No);
+
+        let plugin = opencode_plugin(None, EXE).unwrap();
+        assert_eq!(opencode_state(&plugin, EXE), Install::Current);
+        assert_eq!(opencode_state(&plugin, "/moved/stoke"), Install::Stale);
+        assert_eq!(opencode_state("// mine", EXE), Install::No);
+    }
+
+    #[test]
+    fn backup_is_written_once_something_changes() {
+        let dir = std::env::temp_dir().join(format!("stoke-setup-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        assert!(write_with_backup(&path, "a").unwrap());
+        assert!(!write_with_backup(&path, "a").unwrap());
+        assert!(write_with_backup(&path, "b").unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.join("settings.json.stoke-backup")).unwrap(),
+            "a"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copilot_hooks_merge() {
+        let out = merge_copilot_hooks(None, EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(
+            v["hooks"]["UserPromptSubmit"][0]["command"],
+            "\"/usr/local/bin/stoke\" hook copilot"
+        );
+        assert_eq!(v["hooks"]["Stop"][0]["type"], "command");
+        assert_eq!(merge_copilot_hooks(Some(&out), EXE).unwrap(), out);
+        let moved =
+            merge_copilot_hooks(Some(&merge_copilot_hooks(None, "/old/stoke").unwrap()), EXE)
+                .unwrap();
+        assert_eq!(moved, out);
+        let theirs = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let v: Value =
+            serde_json::from_str(&merge_copilot_hooks(Some(theirs), EXE).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert!(merge_copilot_hooks(Some("[1]"), EXE).is_err());
+    }
+
+    #[test]
+    fn qwen_settings_merge() {
+        let existing = r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}"#;
+        let out = merge_qwen_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+        assert_eq!(merge_qwen_settings(Some(&out), EXE).unwrap(), out);
+        let moved = merge_qwen_settings(Some(&out), "/new/stoke").unwrap();
+        assert!(moved.contains("/new/stoke") && !moved.contains(EXE));
+        assert_eq!(json_hook_state(&out, "qwen", EXE), Install::Current);
+        assert_eq!(json_hook_state(&moved, "qwen", EXE), Install::Stale);
+        assert!(merge_qwen_settings(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
+    fn antigravity_hooks_merge() {
+        let existing = r#"{"safety-gate":{"PreToolUse":[]},"stoke":{"enabled":false}}"#;
+        let out = merge_antigravity_hooks(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(v["safety-gate"].is_object());
+        assert_eq!(v["stoke"]["enabled"], false);
+        assert_eq!(v["stoke"]["PreInvocation"][0]["type"], "command");
+        assert_eq!(v["stoke"]["PostToolUse"][0]["matcher"], "*");
+        assert_eq!(merge_antigravity_hooks(Some(&out), EXE).unwrap(), out);
+        let moved = merge_antigravity_hooks(Some(&out), "/new/stoke").unwrap();
+        assert!(!moved.contains(EXE));
+        assert_eq!(json_hook_state(&out, "antigravity", EXE), Install::Current);
+        assert_eq!(json_hook_state(&moved, "antigravity", EXE), Install::Stale);
+        assert!(merge_antigravity_hooks(Some(r#"{"stoke":[]}"#), EXE).is_err());
+    }
+
+    #[test]
+    fn amp_plugin_bakes_in_the_path_and_protects_foreign_files() {
+        let out = amp_plugin(None, r"C:\Users\luke\stoke.exe").unwrap();
+        assert!(out.contains("C:/Users/luke/stoke.exe") && !out.contains("__STOKE_EXE__"));
+        assert_eq!(
+            opencode_state(&out, "C:/Users/luke/stoke.exe"),
+            Install::Current
+        );
+        assert!(amp_plugin(Some(&out), EXE).unwrap().contains(EXE));
+        assert!(amp_plugin(Some("export default () => {}"), EXE).is_err());
+    }
+
+    #[test]
+    fn gemini_settings_merge() {
+        let existing = r#"{"theme":"dark","hooks":{"AfterAgent":[{"matcher":"*","hooks":[{"type":"command","command":"./mine.sh"}]}]}}"#;
+        let out = merge_gemini_settings(Some(existing), EXE).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["AfterAgent"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
+            "\"/usr/local/bin/stoke\" hook gemini"
+        );
+        assert_eq!(v["hooks"]["AfterTool"][0]["matcher"], "*");
+        assert_eq!(merge_gemini_settings(Some(&out), EXE).unwrap(), out);
+        let moved = merge_gemini_settings(
+            Some(&merge_gemini_settings(Some(existing), "/old/stoke").unwrap()),
+            EXE,
+        )
+        .unwrap();
+        assert_eq!(moved, out);
+        assert!(merge_gemini_settings(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
+    fn opencode_plugin_bakes_in_the_path_and_protects_foreign_files() {
+        let out = opencode_plugin(None, r"C:\Users\luke\stoke.exe").unwrap();
+        assert!(out.contains("const STOKE = \"C:/Users/luke/stoke.exe\""));
+        assert!(!out.contains("__STOKE_EXE__"));
+        let moved = opencode_plugin(Some(&out), EXE).unwrap();
+        assert!(moved.contains("/usr/local/bin/stoke") && !moved.contains("C:/Users"));
+        assert!(opencode_plugin(Some("export const Mine = 1"), EXE).is_err());
+    }
+}

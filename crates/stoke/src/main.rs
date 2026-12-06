@@ -1,0 +1,1602 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Stoke contributors. See LICENSE.
+
+//! `stoke`: the local agent and command line.
+//!
+//! Commands:
+//!   stoke hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>  read an AI tool hook event from stdin and log it
+//!   stoke event <kind> [--project NAME] [--tool NAME]
+//!                                 log a human event (human_edit, test_run, commit)
+//!   stoke report [--days N]       credited time per project
+//!   stoke verify                  check the local log has not been edited
+//!   stoke journal [--project NAME] [--hours N] [--print]
+//!                                 draft a devlog entry from local data
+//!   stoke export [--days N]       per-day totals as JSON: exactly what a sync would send
+//!   stoke login --server URL --browser   (sign in with Hack Club in your browser)
+//!   stoke login --server URL [--token TOKEN]
+//!                                 (without --token: reads STOKE_TOKEN, or asks for it)
+//!   stoke sync [--days N]          send daily totals (the export) to the server
+//!                                 (hooks also do this on their own, at most every
+//!                                 5 minutes, once you've logged in; STOKE_AUTO_SYNC=0
+//!                                 turns that off)
+//!   stoke devices                 list the computers this account syncs from
+//!   stoke link [GITHUB_URL] [--project NAME]
+//!                                 link a project to its GitHub repo (default: this repo's origin)
+//!   stoke setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+//!                                 show (or install) Stoke's hooks
+//!   stoke account export [--out FILE]
+//!                                 save everything the server holds about you, as JSON
+//!   stoke account delete          delete your server account (asks you to type your
+//!                                 username); your local log stays
+//!   stoke update [--check]        replace this binary with the latest release (checks its SHA-256)
+//!   stoke wakatime [on|off|status]
+//!                                 point editor WakaTime plugins at your Stoke server (off restores)
+//!   stoke leaderboard [join|leave|status]
+//!                                 show up on the public daily and weekly boards (off by default)
+//!   stoke doctor                  check that tracking works, with a fix for anything that doesn't
+//!   stoke import                  read new Codex, Cline, Roo Code and Kilo Code sessions now (report, sync, export
+//!                                 and receipt also do this on their own)
+//!   stoke goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
+//!                                 a daily or weekly time goal, and your progress
+//!   stoke private <on|off> [--project NAME]
+//!                                 hide (or show) a project's name on your public profile
+//!   stoke receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!                                 proof for submitted hours (other projects redacted);
+//!                                 --submit shows what will be public and asks first
+//!   stoke tokens <on|off>         opt in to local token stats per model (never uploaded)
+//!   stoke tokens [--days N]       tokens per model, read from Claude Code and Codex logs
+//!   stoke token rotate            get a new token (the old one stops working)
+//!   stoke logout [--revoke [--yes]]
+//!                                 forget the token here; --revoke also turns it off on the server
+
+mod args;
+mod codex;
+mod commits;
+mod control;
+mod device;
+mod diffstat;
+mod doctor;
+mod freebuff;
+mod goals;
+mod hermes;
+mod hooks;
+mod journal;
+mod logread;
+mod native_host;
+mod pi;
+mod preview;
+#[cfg(test)]
+mod reader_fixtures;
+mod setup;
+mod store;
+mod sync;
+mod taskui;
+mod tokens;
+mod tz;
+mod update;
+mod wakatime;
+
+use std::io::{IsTerminal, Read};
+use std::process::ExitCode;
+
+use stoke_core::{credit, Event, EventKind, Rules};
+
+const USAGE: &str = "usage:
+  stoke hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
+  stoke event <human_edit|test_run|commit> [--project NAME] [--tool NAME]
+  stoke report [--days N]
+  stoke verify
+  stoke journal [--project NAME] [--hours N] [--print]
+  stoke export [--days N]
+  stoke login --server URL --browser
+  stoke login --server URL [--token TOKEN]   (--token lands in your shell history;
+                                              prefer STOKE_TOKEN or the prompt)
+  stoke sync [--days N]
+  stoke devices
+  stoke link [GITHUB_URL] [--project NAME]
+  stoke setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+  stoke goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
+  stoke private <on|off> [--project NAME]
+  stoke receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  stoke tokens <on|off>
+  stoke tokens [--days N]
+  stoke token rotate
+  stoke logout [--revoke [--yes]]
+  stoke pause | resume
+  stoke exclude [FOLDER] [--list]
+  stoke include [FOLDER]
+  stoke status
+  stoke doctor
+  stoke account export [--out FILE]
+  stoke account delete [--yes-delete-USERNAME]
+  stoke update [--check]
+  stoke import
+  stoke leaderboard [join|leave|status]
+  stoke wakatime [on|off|status]";
+
+fn main() -> ExitCode {
+    update::cleanup_old_binary();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(msg) = args::check(&args) {
+        eprintln!("stoke: {msg}");
+        return ExitCode::from(2);
+    }
+    match args.as_slice() {
+        ["hook", tool] => {
+            // A hook must never break the AI tool, so errors are reported but never fatal.
+            if let Err(err) = run_hook(tool) {
+                eprintln!("stoke: {err}");
+            }
+            ExitCode::SUCCESS
+        }
+        ["event", kind, rest @ ..] => result(log_event(kind, rest)),
+        ["report", rest @ ..] => result(report(rest)),
+        ["verify"] => result(verify()),
+        ["journal", rest @ ..] => result(write_journal(rest)),
+        ["export", rest @ ..] => result(export(rest)),
+        ["login", rest @ ..] => result(login(rest)),
+        ["sync", rest @ ..] => result(run_sync(rest)),
+        ["devices"] => result(device::run()),
+        ["link", rest @ ..] => result(link(rest)),
+        ["goal", rest @ ..] => result(goal(rest)),
+        ["private", mode, rest @ ..] => result(set_private(mode, rest)),
+        ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["update", rest @ ..] => result(update::run(rest)),
+        ["pause"] => result(pause(true)),
+        ["resume"] => result(pause(false)),
+        ["exclude", rest @ ..] => result(exclude_cmd(rest)),
+        ["include", rest @ ..] => result(include_cmd(rest)),
+        ["status"] => result(status()),
+        ["doctor"] => doctor::run_cli(),
+        ["tokens", rest @ ..] => result(tokens::run(rest)),
+        ["token", "rotate"] => result(rotate_cmd()),
+        ["logout", rest @ ..] => result(logout(rest)),
+        ["account", "export", rest @ ..] => result(account_export(rest)),
+        ["account", "delete", rest @ ..] => result(account_delete(rest)),
+        ["import"] => result(import_cmd()),
+        ["leaderboard", rest @ ..] => result(leaderboard(rest)),
+        ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["native-host", ..] => result(native_host::serve()),
+        ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
+        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn result(r: Result<(), String>) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("stoke: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_hook(tool: &str) -> Result<(), String> {
+    // Read bytes, not text: stray bytes that aren't UTF-8 must not stop the
+    // reply the AI tool is waiting for.
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut raw)
+        .map_err(|e| e.to_string())?;
+    let input = String::from_utf8_lossy(&raw).into_owned();
+    let event = match tool {
+        "claude-code" => hooks::from_claude_code(&input, store::now())?,
+        "cursor" => {
+            // Answer Cursor first so a logging problem can never block a prompt.
+            if let Some(reply) = hooks::cursor_reply(&input) {
+                println!("{reply}");
+            }
+            hooks::from_cursor(&input, store::now())?
+        }
+        "copilot" => {
+            println!("{}", hooks::copilot_reply());
+            hooks::from_copilot(&input, store::now())?
+        }
+        "gemini" => {
+            // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
+            println!("{}", hooks::gemini_reply());
+            hooks::from_gemini(&input, store::now())?
+        }
+        "opencode" => hooks::from_opencode(&input, store::now())?,
+        "qwen" => {
+            println!("{}", hooks::qwen_reply());
+            hooks::from_qwen(&input, store::now())?
+        }
+        "antigravity" => {
+            println!("{}", hooks::antigravity_reply(&input));
+            hooks::from_antigravity(&input, store::now())?
+        }
+        "amp" => hooks::from_amp(&input, store::now())?,
+        other => return Err(format!("unknown tool `{other}`")),
+    };
+    if let Some(event) = event {
+        store::append(event)?;
+        sync::maybe_auto_sync();
+    }
+    Ok(())
+}
+
+/// Tools `stoke setup all` looks for: the name, and the folder whose presence
+/// means it is installed. `git` is left out: it is per repository.
+const DETECTED_TOOLS: &[(&str, &[&str])] = &[
+    ("claude-code", &[".claude"]),
+    ("cursor", &[".cursor"]),
+    ("copilot", &[".copilot"]),
+    ("gemini", &[".gemini"]),
+    ("opencode", &[".config", "opencode"]),
+    ("qwen", &[".qwen"]),
+];
+
+/// `stoke setup all`: set up every supported tool found in your home folder.
+fn setup_all(write: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let found: Vec<&str> = DETECTED_TOOLS
+        .iter()
+        .filter(|(_, dir)| dir.iter().fold(home.clone(), |p, d| p.join(d)).is_dir())
+        .map(|(name, _)| *name)
+        .collect();
+    if found.is_empty() {
+        println!("No supported tools found in your home folder. Codex needs no setup.");
+        return Ok(());
+    }
+    println!("Found: {}.", found.join(", "));
+    for tool in found {
+        println!("\n== {tool} ==");
+        run_setup(tool, write)?;
+    }
+    println!("\nCodex needs no setup, and `stoke setup git --write` adds the git hook for one repository.");
+    Ok(())
+}
+
+/// `stoke leaderboard [join|leave|status]`.
+fn leaderboard(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    match rest {
+        ["join"] => {
+            sync::set_leaderboard(&cfg, true)?;
+            println!(
+                "You are on the public daily and weekly boards at {}/leaderboard.",
+                cfg.server
+            );
+        }
+        ["leave"] => {
+            sync::set_leaderboard(&cfg, false)?;
+            println!("You are off the boards.");
+        }
+        [] | ["status"] => {
+            if sync::leaderboard_joined(&cfg)? {
+                println!(
+                    "on the boards ({}/leaderboard). `stoke leaderboard leave` to go off.",
+                    cfg.server
+                );
+            } else {
+                println!("not on the boards. `stoke leaderboard join` to show up.");
+            }
+        }
+        _ => return Err("usage: stoke leaderboard [join|leave|status]".into()),
+    }
+    Ok(())
+}
+
+fn run_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        return native_host::setup(write);
+    }
+    let exe = store::self_path();
+    let (path, new, after) = match target {
+        "claude-code" => {
+            let path = setup::home()?.join(".claude").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_claude_settings(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Restart Claude Code (or run /hooks) to pick it up.",
+            )
+        }
+        "cursor" => {
+            let path = setup::home()?.join(".cursor").join("hooks.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Cursor to pick it up.")
+        }
+        "copilot" => {
+            let dir = match std::env::var_os("COPILOT_HOME") {
+                Some(h) => std::path::PathBuf::from(h),
+                None => setup::home()?.join(".copilot"),
+            };
+            let path = dir.join("hooks").join("stoke.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Reload VS Code (or restart Copilot CLI) to pick it up.",
+            )
+        }
+        "gemini" => {
+            let path = setup::home()?.join(".gemini").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_gemini_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Gemini CLI to pick it up.")
+        }
+        "opencode" => {
+            let path = setup::home()?
+                .join(".config")
+                .join("opencode")
+                .join("plugins")
+                .join("stoke.js");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::opencode_plugin(old.as_deref(), &exe)?;
+            (path, new, "Restart opencode to pick it up.")
+        }
+        "qwen" => {
+            let path = setup::home()?.join(".qwen").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Qwen Code to pick it up.")
+        }
+        "antigravity" => {
+            let path = setup::antigravity_hooks_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Antigravity to pick it up.")
+        }
+        "amp" => {
+            let path = setup::amp_plugin_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::amp_plugin(old.as_deref(), &exe)?;
+            (
+                path,
+                new,
+                "Run `plugins: reload` in Amp (or restart it) to pick it up.",
+            )
+        }
+        "git" => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let git = setup::git_dir(&cwd).ok_or("not inside a git repository")?;
+            let path = git.join("hooks").join("post-commit");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_post_commit(old.as_deref(), &exe);
+            (
+                path,
+                new,
+                "Your commits in this repository now count as your own work.",
+            )
+        }
+        other => return Err(format!("unknown setup target `{other}`\n{USAGE}")),
+    };
+    if target == "claude-code" {
+        let old = std::fs::read_to_string(&path).ok();
+        if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
+            println!("{note}");
+        }
+    }
+    if !write {
+        println!("Stoke would write {}:\n\n{new}", path.display());
+        println!("Run again with --write to install it (the old file is backed up).");
+        return Ok(());
+    }
+    if setup::write_with_backup(&path, &new)? {
+        if target == "git" {
+            setup::make_executable(&path)?;
+        }
+        println!("Installed Stoke into {}. {after}", path.display());
+    } else {
+        println!("Stoke is already installed in {}.", path.display());
+    }
+    Ok(())
+}
+
+fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
+    let kind = match kind {
+        "human_edit" => EventKind::HumanEdit,
+        "test_run" => EventKind::TestRun,
+        "commit" => EventKind::Commit,
+        other => return Err(format!("unknown event kind `{other}`\n{USAGE}")),
+    };
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            hooks::project_name(&cwd)
+        }
+    };
+    let tool = flag(rest, "--tool")?.unwrap_or("cli").to_string();
+    let mut kind = kind;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut diff = None;
+    if kind == EventKind::Commit && tool == "git" {
+        // From the commit hook: look at the commit itself before trusting it.
+        match commits::judge_head(&cwd) {
+            commits::Verdict::Empty => return Ok(()),
+            commits::Verdict::Agent => kind = EventKind::AgentTool,
+            commits::Verdict::Human => {}
+        }
+        diff = diffstat::commit_diff(&cwd);
+    } else if kind == EventKind::HumanEdit {
+        // How much the working tree changed since the last edit event. Unknown
+        // (not zero) the first time or outside a git repository.
+        diff = diffstat::worktree_delta(&cwd);
+    }
+    store::append(Event {
+        ts: store::now(),
+        project,
+        tool,
+        kind,
+        diff,
+    })?;
+    sync::maybe_auto_sync();
+    Ok(())
+}
+
+fn report(rest: &[&str]) -> Result<(), String> {
+    sync::print_revoked_hint();
+    import_quietly();
+    let days: Option<i64> = match flag(rest, "--days")? {
+        Some(d) => Some(
+            d.parse()
+                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
+        ),
+        None => None,
+    };
+    let entries = store::load()?;
+    let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
+    let events: Vec<Event> = entries
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since)
+        .collect();
+    let totals = credit(&events, Rules::default());
+    if totals.is_empty() {
+        println!("No tracked time yet.");
+        return Ok(());
+    }
+    let window = days
+        .map(|d| format!("last {d} days"))
+        .unwrap_or_else(|| "all time".into());
+    println!("Stoke report ({window})\n");
+    println!(
+        "{:<24} {:>9} {:>9} {:>11} {:>8}",
+        "project", "you", "inferred", "AI alone", "prompts"
+    );
+    let mut sum = 0;
+    for (project, t) in &totals {
+        sum += t.credited;
+        println!(
+            "{:<24} {:>9} {:>9} {:>11} {:>8}",
+            truncate(project, 24),
+            duration(t.credited),
+            duration(t.inferred),
+            duration(t.agent_alone),
+            t.prompts
+        );
+    }
+    println!("\nTotal credited: {}", duration(sum));
+    Ok(())
+}
+
+/// `stoke goal`: show progress, `goal set HOURS`, or `goal clear`.
+/// Goals live in `goals.json` here; see `goals.rs` for moving them to a server.
+fn goal(rest: &[&str]) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    let period = if rest.contains(&"--weekly") {
+        if rest.contains(&"--daily") {
+            return Err("choose --daily or --weekly, not both".into());
+        }
+        Some(goals::Period::Weekly)
+    } else if rest.contains(&"--daily") {
+        Some(goals::Period::Daily)
+    } else {
+        None
+    };
+    let project = flag(rest, "--project")?;
+    match rest {
+        [] => show_goals(&dir),
+        ["set", hours, ..] => {
+            let period = period.unwrap_or(goals::Period::Daily);
+            let secs = goals::parse_hours(hours, period)?;
+            let goal = goals::Goal {
+                period,
+                project: project.map(String::from),
+                secs,
+            };
+            goals::set(&dir, goal)?;
+            let what = project.unwrap_or("all projects");
+            println!("Goal set: {} {} for {what}.", duration(secs), period.name());
+            Ok(())
+        }
+        ["set"] => Err("`stoke goal set` needs the hours, like `stoke goal set 2`".into()),
+        ["clear", ..] => {
+            let removed = goals::clear(&dir, period, project)?;
+            println!(
+                "Cleared {removed} goal{}.",
+                if removed == 1 { "" } else { "s" }
+            );
+            Ok(())
+        }
+        _ => Err("use `stoke goal`, `stoke goal set HOURS` or `stoke goal clear`".into()),
+    }
+}
+
+fn show_goals(dir: &std::path::Path) -> Result<(), String> {
+    let goals = goals::load(dir)?;
+    if goals.is_empty() {
+        println!(
+            "No goals yet. Try `stoke goal set 2` (hours a day) or `stoke goal set 10 --weekly`."
+        );
+        return Ok(());
+    }
+    import_quietly();
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let now = store::now();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    for g in &goals {
+        println!(
+            "{}",
+            goals::describe(g, goals::progress(g, &events, now, offset))
+        );
+    }
+    Ok(())
+}
+
+fn write_journal(rest: &[&str]) -> Result<(), String> {
+    let hours = hours_flag(rest, 24)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let here = hooks::project_name(&cwd);
+    let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+
+    let now = store::now();
+    let since = now - hours * 3_600;
+    let events: Vec<Event> = store::load()?
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since && e.project == project)
+        .collect();
+    let totals = credit(&events, Rules::default())
+        .remove(&project)
+        .ok_or(format!(
+            "no tracked time for `{project}` in the last {hours} hours"
+        ))?;
+    // Commit messages only come from the repository you're standing in.
+    let commits = if project == here {
+        setup::git_dir(&cwd)
+            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let date = journal::utc_date(now);
+    let draft = journal::render(&journal::DraftInput {
+        project: &project,
+        date: &date,
+        hours,
+        totals,
+        commits: &commits,
+    });
+
+    if rest.contains(&"--print") {
+        print!("{draft}");
+        return Ok(());
+    }
+    let dir = store::data_dir()?.join("journal").join(&project);
+    store::ensure_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = journal::draft_path(&dir, &date);
+    std::fs::write(&path, &draft).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("Drafted your devlog: {}", path.display());
+    println!("Edit it, then post it wherever your program wants devlogs.");
+    Ok(())
+}
+
+/// Read new Codex sessions into the log. Returns how many events were added.
+fn import_codex() -> Result<usize, String> {
+    let Some(dir) = codex::sessions_dir().filter(|d| d.is_dir()) else {
+        return Ok(0);
+    };
+    store::locked("codex", || {
+        let state = store::data_dir()?.join("codex.json");
+        let mut progress: codex::Progress = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        for file in codex::rollout_files(&dir) {
+            let key = file.to_string_lossy().into_owned();
+            let fp = progress.files.entry(key).or_default();
+            match codex::read_new(&file, fp, &hooks::project_name) {
+                Ok(found) => events.extend(found),
+                Err(e) => eprintln!("stoke: skipped {}: {e}", file.display()),
+            }
+        }
+        events.sort_by_key(|e| e.ts);
+        let n = events.len();
+        // Log first, then remember the place: a crash in between can only
+        // mean reading a little again, never losing events.
+        store::append_all(events)?;
+        let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
+        std::fs::write(&state, json)
+            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        Ok(n)
+    })
+}
+
+/// Read new Cline, Roo Code and Kilo Code tasks into the log. Returns how many
+/// events were added.
+fn import_taskui() -> Result<usize, String> {
+    let files = taskui::task_files();
+    if files.is_empty() {
+        return Ok(0);
+    }
+    store::locked("taskui", || {
+        let state = store::data_dir()?.join("taskui.json");
+        let mut progress: taskui::Progress = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        for file in &files {
+            let key = file.path.to_string_lossy().into_owned();
+            let fp = progress.files.entry(key).or_default();
+            match taskui::read_new(file, fp, &hooks::project_name) {
+                Ok(found) => events.extend(found),
+                Err(e) => eprintln!("stoke: skipped {}: {e}", file.path.display()),
+            }
+        }
+        events.sort_by_key(|e| e.ts);
+        let n = events.len();
+        store::append_all(events)?;
+        let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
+        std::fs::write(&state, json)
+            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        Ok(n)
+    })
+}
+
+/// Import before reading the log, without letting a reader problem stop the command.
+fn import_quietly() {
+    if let Err(e) = import_codex() {
+        eprintln!("stoke: couldn't read Codex sessions: {e}");
+    }
+    if let Err(e) = import_taskui() {
+        eprintln!("stoke: couldn't read Cline/Roo/Kilo tasks: {e}");
+    }
+    for (tool, result) in logread::import_all() {
+        if let Err(e) = result {
+            eprintln!("stoke: couldn't read {tool} sessions: {e}");
+        }
+    }
+}
+
+fn import_cmd() -> Result<(), String> {
+    let n = import_codex()?;
+    match codex::sessions_dir().filter(|d| d.is_dir()) {
+        Some(dir) => println!("Read {n} new events from Codex ({}).", dir.display()),
+        None => println!("No Codex sessions found (looked in ~/.codex/sessions or $CODEX_HOME)."),
+    }
+    let n = import_taskui()?;
+    if taskui::task_files().is_empty() {
+        println!("No Cline, Roo Code or Kilo Code tasks found.");
+    } else {
+        println!("Read {n} new events from Cline, Roo Code and Kilo Code.");
+    }
+    for (tool, result) in logread::import_all() {
+        match result {
+            Ok(n) => println!("Read {n} new events from {tool}."),
+            Err(e) => eprintln!("stoke: couldn't read {tool} sessions: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// Build a receipt for one project's recent work: the ledger entries in the
+/// window (other projects redacted to their hashes) plus the commits made then.
+fn make_receipt(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let hours = hours_flag(rest, 24)?;
+    let submit = rest.contains(&"--submit");
+    let yes = rest.contains(&"--yes");
+    if submit {
+        // Fail before doing anything if nobody can answer the question.
+        check_can_confirm(yes, std::io::stdin().is_terminal())?;
+        // Let the server see the newest entries first, so they count as seen
+        // in time and the receipt can carry the matching seal.
+        sync::load_config()?;
+        run_sync(&["--quiet"])?;
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let here = hooks::project_name(&cwd);
+    let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+    let to = store::now();
+    let from = to - hours * 3_600;
+    let ledger = store::load()?;
+    let commits = if project == here {
+        setup::git_dir(&cwd)
+            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut receipt = stoke_core::receipt::build(&ledger, &project, from, to, commits);
+    receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
+    receipt.device = device::current().unwrap_or_default();
+    if receipt.claimed_secs == 0 {
+        return Err(format!(
+            "no tracked time for `{project}` in the last {hours} hours"
+        ));
+    }
+    let review = stoke_core::receipt::review(&receipt);
+    let json = serde_json::to_string_pretty(&receipt).expect("json");
+    if submit {
+        confirm_submit(&receipt, yes)?;
+        let cfg = sync::load_config()?;
+        let reply = sync::submit(&cfg, &receipt)?;
+        let url = reply["url"].as_str().unwrap_or("");
+        println!(
+            "Submitted {} for `{project}`: {url}",
+            duration(receipt.claimed_secs)
+        );
+    } else if let Some(out) = flag(rest, "--out")? {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
+    } else {
+        println!("{json}");
+        return Ok(());
+    }
+    for f in review.flags.iter().chain(&review.notes) {
+        println!("  note: {f}");
+    }
+    Ok(())
+}
+
+/// Without `--yes`, a person has to be there to say yes.
+fn check_can_confirm(yes: bool, stdin_is_terminal: bool) -> Result<(), String> {
+    if yes || stdin_is_terminal {
+        Ok(())
+    } else {
+        Err(
+            "not submitting: there is no terminal to ask you, and --yes was not given.\n\
+             Run it in a terminal, or add --yes to submit without being asked."
+                .into(),
+        )
+    }
+}
+
+/// Show what will become public, then ask. `--yes` skips the question.
+fn confirm_submit(receipt: &stoke_core::receipt::Receipt, yes: bool) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    println!(
+        "{}",
+        preview::text(receipt, &duration(receipt.claimed_secs))
+    );
+    if yes {
+        return Ok(());
+    }
+    eprint!("Submit? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if preview::is_yes(&answer) {
+        Ok(())
+    } else {
+        Err("cancelled: nothing was submitted.".into())
+    }
+}
+
+fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+    match flag(rest, "--hours")? {
+        Some(h) => h
+            .parse()
+            .ok()
+            .filter(|h| (1..=24 * 90).contains(h))
+            .ok_or(format!("--hours needs a number from 1 to 2160, got `{h}`")),
+        None => Ok(default),
+    }
+}
+
+/// Print per-day totals as JSON. This is the whole of what a future sync to the
+/// server would send for logged hours: numbers per project per day, and the
+/// ledger head so the server can later check the chain it came from.
+fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+    match flag(rest, "--days")? {
+        Some(d) => d
+            .parse()
+            .ok()
+            .filter(|d| *d > 0)
+            .ok_or(format!("--days needs a positive number, got `{d}`")),
+        None => Ok(default),
+    }
+}
+
+/// The start of the day `days` days ago, where days begin `offset_secs` ahead
+/// of UTC (your own midnight). Windows start at midnight so the oldest day is
+/// never a partial day (a partial day would overwrite the full one on the
+/// server).
+fn window_start(now: i64, days: i64, offset_secs: i64) -> i64 {
+    (now + offset_secs - days * 86_400).div_euclid(86_400) * 86_400 - offset_secs
+}
+
+fn export_payload(days: i64) -> Result<serde_json::Value, String> {
+    import_quietly();
+    let entries = store::load()?;
+    let head = entries
+        .last()
+        .map(|e| e.hash.clone())
+        .unwrap_or_else(|| stoke_core::ledger::GENESIS.to_string());
+    let count = entries.len();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let since = window_start(store::now(), days, offset);
+    let events: Vec<Event> = entries
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| e.ts >= since)
+        .collect();
+    let (blocks_from, blocks) = block_window(&events, since);
+    let rows: Vec<serde_json::Value> =
+        stoke_core::credit_by_day_at(&events, Rules::default(), offset)
+            .into_iter()
+            .map(|((date, project), t)| {
+                serde_json::json!({
+                    "date": date,
+                    "project": project,
+                    "credited_secs": t.credited,
+                    "inferred_secs": t.inferred,
+                    "agent_alone_secs": t.agent_alone,
+                    "prompts": t.prompts,
+                    "generic_prompts": t.generic_prompts,
+                })
+            })
+            .collect();
+    Ok(serde_json::json!({
+        "generated_at": store::now(),
+        "ledger_entries": count,
+        "ledger_head": head,
+        "utc_offset_minutes": offset / 60,
+        "device": device::current(),
+        "window_from": since,
+        "days": rows,
+        "blocks_from": blocks_from,
+        "blocks": blocks,
+    }))
+}
+
+/// The most blocks one sync carries. The server refuses more.
+const MAX_BLOCKS: usize = 5000;
+
+/// The blocks to send and the time they cover. The server replaces its own
+/// blocks from that time on. Past the cap the oldest blocks are left out and
+/// the window starts later, so what is sent still matches what is replaced.
+fn block_window(events: &[Event], since: i64) -> (i64, Vec<stoke_core::Block>) {
+    let mut blocks = stoke_core::blocks(events, Rules::default());
+    let mut from = since;
+    if blocks.len() > MAX_BLOCKS {
+        blocks.drain(..blocks.len() - MAX_BLOCKS);
+        from = blocks[0].start;
+    }
+    (from, blocks)
+}
+
+fn export(rest: &[&str]) -> Result<(), String> {
+    let payload = export_payload(days_flag(rest, 30)?)?;
+    println!("{}", serde_json::to_string_pretty(&payload).expect("json"));
+    Ok(())
+}
+
+/// Pick the token: `--token`, then `STOKE_TOKEN`, then ask on stdin.
+fn token_for_login(flag_token: Option<&str>, env_token: Option<String>) -> Option<String> {
+    flag_token
+        .map(str::to_string)
+        .or(env_token)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Ask for the token on stdin. The input is shown as you type (hiding it
+/// needs terminal tricks), but it never lands in your shell history.
+fn ask_for_token() -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("Paste your token: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
+fn login(rest: &[&str]) -> Result<(), String> {
+    let server = flag(rest, "--server")?.ok_or("--server is required")?;
+    if rest.contains(&"--browser") {
+        let server = server.trim_end_matches('/').to_string();
+        let token = sync::browser_login(&server)?;
+        sync::save_config(&sync::Config {
+            server: server.clone(),
+            token,
+        })?;
+        println!("Signed in. `stoke sync` will send your daily totals to {server}.");
+        return Ok(());
+    }
+    let env_token = std::env::var("STOKE_TOKEN").ok();
+    let token = match token_for_login(flag(rest, "--token")?, env_token) {
+        Some(t) => t,
+        None => token_for_login(Some(&ask_for_token()?), None)
+            .ok_or("no token given: set STOKE_TOKEN or paste it when asked")?,
+    };
+    let cfg = sync::Config {
+        server: server.trim_end_matches('/').to_string(),
+        token,
+    };
+    sync::save_config(&cfg)?;
+    println!(
+        "Saved. `stoke sync` will send your daily totals to {}.",
+        cfg.server
+    );
+    Ok(())
+}
+
+/// `stoke link`: tell the server which GitHub repo a project lives in, so
+/// receipt pages can link commits. The repo comes from the argument or, if
+/// there is none, from this folder's `origin` remote.
+fn link(rest: &[&str]) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let project = flag(rest, "--project")?
+        .map(str::to_string)
+        .unwrap_or_else(|| hooks::project_name(&cwd));
+    let repo = match link_target(rest)? {
+        Some(url) => stoke_core::github_https(url).ok_or(format!(
+            "`{url}` is not a GitHub repo address (use https://github.com/owner/name)"
+        ))?,
+        None => origin_repo(&cwd)?,
+    };
+    let cfg = sync::load_config()?;
+    sync::link_repo(&cfg, &project, &repo)?;
+    println!("Linked `{project}` to {repo}.");
+    Ok(())
+}
+
+/// The one address given to `stoke link`, if any: the first argument that is
+/// neither a flag nor a flag's value.
+fn link_target<'a>(rest: &[&'a str]) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        if *a == "--project" {
+            args.next();
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else if found.replace(*a).is_some() {
+            return Err("give only one GitHub address".into());
+        }
+    }
+    Ok(found)
+}
+
+/// The GitHub address of this folder's `origin` remote.
+fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|_| "git is not available: pass the GitHub address instead".to_string())?;
+    if !out.status.success() {
+        return Err("no `origin` remote here: pass the GitHub address instead".into());
+    }
+    let remote = String::from_utf8_lossy(&out.stdout);
+    stoke_core::github_https(&remote).ok_or(format!(
+        "the origin remote `{}` is not on GitHub: pass the GitHub address instead",
+        remote.trim()
+    ))
+}
+
+fn run_sync(rest: &[&str]) -> Result<(), String> {
+    let quiet = rest.contains(&"--quiet");
+    if !quiet {
+        sync::print_revoked_hint();
+    }
+    let cfg = sync::load_config()?;
+    let payload = export_payload(days_flag(rest, 7)?)?;
+    let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
+    match sync::send(&cfg, &payload) {
+        Ok(seal) => {
+            sync::clear_revoked_marker();
+            sync::record_last_sync();
+            if let Some(seal) = seal {
+                sync::append_seal(&store::data_dir()?, &seal)?;
+            }
+        }
+        Err(e) => {
+            // A quiet background sync can't tell you, so leave a note for next time.
+            if quiet && e == sync::REVOKED_HINT {
+                sync::mark_revoked();
+            }
+            return Err(e);
+        }
+    }
+    if !quiet {
+        println!("Synced {rows} project-days to {}.", cfg.server);
+    }
+    Ok(())
+}
+
+/// `stoke token rotate`: get a new token from the server and save it. The
+/// old one stops working at once.
+fn rotate_cmd() -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let token = sync::rotate_token(&cfg)?;
+    let new = sync::Config {
+        server: cfg.server,
+        token,
+    };
+    sync::save_config(&new).map_err(|e| {
+        format!("the server issued a new token but it could not be saved ({e}). The old token no longer works: sign in again and run `stoke login`.")
+    })?;
+    println!("Rotated. The new token is saved, and the old one no longer works.");
+    println!("On other computers, run `stoke login` with a new token (sign in again to get one).");
+    Ok(())
+}
+
+/// `stoke logout`: forget the token on this computer. It never revokes by
+/// itself, so it can't lock you out by accident. `--revoke` also turns the
+/// token off on the server.
+fn logout(rest: &[&str]) -> Result<(), String> {
+    let Ok(cfg) = sync::load_config() else {
+        println!("Not logged in.");
+        return Ok(());
+    };
+    if !rest.contains(&"--revoke") {
+        sync::remove_config()?;
+        println!("{LOGOUT_LOCAL}");
+        return Ok(());
+    }
+    let yes = rest.contains(&"--yes");
+    match revoke_on_server(&cfg, yes, std::io::stdin().is_terminal()) {
+        // The person said no: change nothing, keep the token here.
+        Revoke::Refused(msg) => Err(msg),
+        Revoke::Done(result) => {
+            sync::remove_config()?;
+            println!("{}", logout_message(&result, &cfg.server));
+            Ok(())
+        }
+    }
+}
+
+const LOGOUT_LOCAL: &str = "Logged out here. Your token still works on the server (anyone who has it can use it).\n\
+     To turn it off, run `stoke logout --revoke` while you are logged in, or sign in again for a new one.";
+
+enum Revoke {
+    /// The attempt is over (it worked, or the server couldn't be asked).
+    Done(Result<(), String>),
+    /// Nothing was changed because the person said no or couldn't be asked.
+    Refused(String),
+}
+
+/// Revoke on the server. An account with no Hack Club sign-in gets a warning
+/// first and needs a typed "yes" (or `--yes`), because it can't sign back in.
+fn revoke_on_server(cfg: &sync::Config, yes: bool, stdin_is_terminal: bool) -> Revoke {
+    match sync::revoke_token(cfg, false) {
+        Err(e) if sync::needs_force(&e) => {
+            eprintln!(
+                "Warning: this account has no Hack Club sign-in, so revoking locks you out for good."
+            );
+            if !yes && !stdin_is_terminal {
+                return Revoke::Refused(
+                    "not revoking: there is no terminal to ask you, and --yes was not given."
+                        .into(),
+                );
+            }
+            if !yes && !typed_yes() {
+                return Revoke::Refused("cancelled: the token was not revoked.".into());
+            }
+            Revoke::Done(sync::revoke_token(cfg, true))
+        }
+        other => Revoke::Done(other),
+    }
+}
+
+/// Ask for a typed "yes". Only the whole word counts (not "y").
+fn typed_yes() -> bool {
+    use std::io::{BufRead, Write};
+    eprint!("Type yes to revoke it anyway: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).is_ok() && is_typed_yes(&answer)
+}
+
+fn is_typed_yes(answer: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case("yes")
+}
+
+/// What `stoke logout --revoke` reports once the server has been asked.
+fn logout_message(revoked: &Result<(), String>, server: &str) -> String {
+    match revoked {
+        Ok(()) => "Logged out. The token was revoked on the server and removed from this computer."
+            .into(),
+        Err(e) if e == sync::REVOKED_HINT => {
+            "Logged out. The server had already stopped accepting that token; it is removed from this computer."
+                .into()
+        }
+        Err(e) => format!(
+            "Logged out here, but the token may still work on the server ({e}). \
+             It was removed from this computer. Sign in at {server} again to replace it."
+        ),
+    }
+}
+
+/// Save (or print) everything the server holds about this account.
+fn account_export(rest: &[&str]) -> Result<(), String> {
+    let cfg = sync::load_config()?;
+    let json = sync::export_account(&cfg)?;
+    // Pretty-print when it is JSON, which it always should be.
+    let text = serde_json::from_str::<serde_json::Value>(&json)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or(json);
+    match flag(rest, "--out")? {
+        Some(out) => {
+            // It holds account data, so only you can read the file.
+            store::write_private(std::path::Path::new(out), &text)?;
+            println!("Saved everything the server holds about you to {out}.");
+        }
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+/// Whether the person has confirmed deleting `username`: the exact
+/// `--yes-delete-<username>` flag, or the username typed back.
+fn delete_confirmed(username: &str, rest: &[&str], typed: Option<&str>) -> bool {
+    let flag = format!("--yes-delete-{username}");
+    rest.contains(&flag.as_str()) || typed.is_some_and(|t| t.trim() == username)
+}
+
+fn account_delete(rest: &[&str]) -> Result<(), String> {
+    use std::io::BufRead;
+    let cfg = sync::load_config()?;
+    let username = match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
+        sync::Who::User(name) => name,
+        sync::Who::Rejected => return Err(sync::REVOKED_HINT.to_string()),
+        sync::Who::Failed(why) => return Err(format!("could not reach {}: {why}", cfg.server)),
+    };
+    let typed = if delete_confirmed(&username, rest, None) {
+        None
+    } else {
+        eprintln!(
+            "This deletes the account `{username}` on {} for good: your daily totals, syncs, \
+             receipts and public profile. Your local log (~/.stoke/ledger.jsonl) is kept.\n\
+             Run `stoke account export` first if you want a copy.",
+            cfg.server
+        );
+        eprint!("Type your username to confirm: ");
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        Some(line)
+    };
+    if !delete_confirmed(&username, rest, typed.as_deref()) {
+        return Err("that is not your username; nothing was deleted".into());
+    }
+    sync::delete_account(&cfg, &username)?;
+    sync::remove_config()?;
+    println!(
+        "Deleted `{username}` on {}. Your login was removed from this computer; \
+         your local log is untouched.",
+        cfg.server
+    );
+    Ok(())
+}
+
+fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
+    let private = parse_on_off(mode)?;
+    let cfg = sync::load_config()?;
+    let project = match flag(rest, "--project")? {
+        Some(p) => p.to_string(),
+        None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
+    };
+    sync::set_private(&cfg, &project, private)?;
+    if private {
+        println!("`{project}` now shows as \"Private project\" on your public profile.");
+    } else {
+        println!("`{project}` now shows its name on your public profile.");
+    }
+    Ok(())
+}
+
+fn parse_on_off(mode: &str) -> Result<bool, String> {
+    match mode {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("expected `on` or `off`, got `{other}`\n{USAGE}")),
+    }
+}
+
+fn pause(on: bool) -> Result<(), String> {
+    let changed = control::set_paused(&store::data_dir()?, on)?;
+    match (on, changed) {
+        (true, true) => println!("Paused. Nothing is recorded until you run `stoke resume`."),
+        (true, false) => println!("Already paused."),
+        (false, true) => println!("Resumed. Stoke is recording again."),
+        (false, false) => println!("Not paused."),
+    }
+    Ok(())
+}
+
+fn folder_arg(rest: &[&str]) -> Result<std::path::PathBuf, String> {
+    match rest.iter().find(|a| !a.starts_with('-')) {
+        Some(p) => Ok(std::path::PathBuf::from(p)),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
+}
+
+fn exclude_cmd(rest: &[&str]) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    if rest.contains(&"--list") {
+        let c = control::load(&dir)?;
+        if c.excluded.is_empty() {
+            println!("No folders are excluded.");
+        }
+        for x in &c.excluded {
+            println!("{} (project `{}`)", x.path, x.project);
+        }
+        return Ok(());
+    }
+    let (added, x) = control::exclude(&dir, &folder_arg(rest)?)?;
+    if added {
+        println!(
+            "Excluded {}. Work in it (and any project named `{}`) is no longer recorded.\nUndo with `stoke include`.",
+            x.path, x.project
+        );
+    } else {
+        println!("{} is already excluded.", x.path);
+    }
+    Ok(())
+}
+
+fn include_cmd(rest: &[&str]) -> Result<(), String> {
+    match control::include(&store::data_dir()?, &folder_arg(rest)?)? {
+        Some(x) => println!("{} is recorded again.", x.path),
+        None => println!("That folder wasn't excluded (see `stoke exclude --list`)."),
+    }
+    Ok(())
+}
+
+/// `stoke status`: is Stoke recording right now, and what has it seen today.
+fn status() -> Result<(), String> {
+    let dir = store::data_dir()?;
+    let c = control::load(&dir)?;
+    if c.paused {
+        println!("Recording: PAUSED (run `stoke resume`)");
+    } else {
+        println!("Recording: on");
+    }
+    if c.excluded.is_empty() {
+        println!("Excluded folders: none");
+    } else {
+        println!("Excluded folders:");
+        for x in &c.excluded {
+            println!("  {} (project `{}`)", x.path, x.project);
+        }
+    }
+    match sync::load_config() {
+        Ok(cfg) => println!("Signed in to: {}", cfg.server),
+        Err(_) => println!("Signed in: no (local only; `stoke login` to sync)"),
+    }
+    import_quietly();
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    match events.last() {
+        None => println!("Events logged: 0"),
+        Some(last) => {
+            let now = store::now();
+            let ago = duration((now - last.ts).max(0));
+            println!(
+                "Events logged: {} (last {ago} ago, in `{}` via {})",
+                events.len(),
+                last.project,
+                last.tool
+            );
+            let offset = i64::from(tz::utc_offset_minutes()) * 60;
+            let today = window_start(now, 0, offset);
+            let todays: Vec<Event> = events.into_iter().filter(|e| e.ts >= today).collect();
+            let sum: i64 = credit(&todays, Rules::default())
+                .values()
+                .map(|t| t.credited)
+                .sum();
+            println!("Credited today: {}", duration(sum));
+        }
+    }
+    Ok(())
+}
+
+fn verify() -> Result<(), String> {
+    let entries = store::load()?;
+    let head = entries
+        .last()
+        .map(|e| e.hash.as_str())
+        .unwrap_or(stoke_core::ledger::GENESIS);
+    println!(
+        "ok: {} entries, chain intact, head {}",
+        entries.len(),
+        &head[..16]
+    );
+    Ok(())
+}
+
+fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+    match args.iter().position(|a| *a == name) {
+        Some(i) => args
+            .get(i + 1)
+            .copied()
+            .map(Some)
+            .ok_or(format!("{name} needs a value")),
+        None => Ok(None),
+    }
+}
+
+fn duration(secs: i64) -> String {
+    let m = secs / 60;
+    if m >= 60 {
+        format!("{}h {:02}m", m / 60, m % 60)
+    } else {
+        format!("{m}m")
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max - 1).collect();
+        t.push('…');
+        t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_start_at_utc_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        let start = window_start(now, 1, 0);
+        assert_eq!(start % 86_400, 0);
+        assert_eq!(stoke_core::utc_date(start), "2026-12-03");
+        assert!(start <= now - 86_400);
+    }
+
+    fn edit_at(ts: i64, project: &str) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        }
+    }
+
+    #[test]
+    fn blocks_are_sent_with_the_window_they_cover() {
+        let events = [edit_at(1000, "a"), edit_at(1060, "a")];
+        let (from, blocks) = block_window(&events, 500);
+        assert_eq!(from, 500);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
+        // The wire shape the server reads.
+        let json = serde_json::to_value(&blocks[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"start":1000,"end":1060,"project":"a","tool":"vscode","kind":"human"})
+        );
+    }
+
+    #[test]
+    fn too_many_blocks_drop_the_oldest_and_move_the_window() {
+        // 20-minute gaps keep every pair of edits a separate block.
+        let mut events = Vec::new();
+        for i in 0..(MAX_BLOCKS as i64 + 10) {
+            events.push(edit_at(i * 1200, "a"));
+            events.push(edit_at(i * 1200 + 60, "a"));
+        }
+        let (from, blocks) = block_window(&events, 0);
+        assert_eq!(blocks.len(), MAX_BLOCKS);
+        assert_eq!(from, blocks[0].start);
+        assert!(from > 0);
+    }
+
+    #[test]
+    fn windows_start_at_your_own_midnight() {
+        let now = 1_796_360_508; // 2026-12-04 05:01 UTC
+        for minutes in [840, -720, 330, 0] {
+            let offset = minutes * 60;
+            let start = window_start(now, 1, offset);
+            assert_eq!((start + offset) % 86_400, 0, "{minutes}");
+            assert!(
+                start <= now - 86_400 && start > now - 2 * 86_400,
+                "{minutes}"
+            );
+        }
+        // +14:00: it is 19:01 on the 4th there, so one day back starts the 3rd.
+        let start = window_start(now, 1, 14 * 3600);
+        assert_eq!(stoke_core::utc_date(start + 14 * 3600), "2026-12-03");
+    }
+
+    #[test]
+    fn durations_read_well() {
+        assert_eq!(duration(59), "0m");
+        assert_eq!(duration(125), "2m");
+        assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
+    }
+
+    #[test]
+    fn link_takes_at_most_one_address() {
+        assert_eq!(link_target(&[]).unwrap(), None);
+        assert_eq!(
+            link_target(&["--project", "x", "https://github.com/o/r"]).unwrap(),
+            Some("https://github.com/o/r")
+        );
+        assert_eq!(link_target(&["a", "--project", "x"]).unwrap(), Some("a"));
+        assert!(link_target(&["a", "b"]).is_err());
+        assert!(link_target(&["--oops"]).is_err());
+    }
+
+    #[test]
+    fn origin_remotes_become_https_links() {
+        let git = |args: &[&str], dir: &std::path::Path| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let dir = std::env::temp_dir().join(format!("stoke-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&["init", "-q"], &dir);
+        assert!(origin_repo(&dir).is_err(), "no remote yet");
+        for (remote, want) in [
+            (
+                "git@github.com:ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "https://github.com/ims-asb/ember.git",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            (
+                "ssh://git@github.com/ims-asb/ember",
+                Some("https://github.com/ims-asb/ember"),
+            ),
+            ("git@gitlab.com:ims-asb/ember.git", None),
+        ] {
+            // Fails the first time (no origin yet), which is fine.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["remote", "remove", "origin"])
+                .output();
+            git(&["remote", "add", "origin", remote], &dir);
+            assert_eq!(origin_repo(&dir).ok().as_deref(), want, "{remote}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn private_takes_on_or_off() {
+        assert_eq!(parse_on_off("on"), Ok(true));
+        assert_eq!(parse_on_off("off"), Ok(false));
+        assert!(parse_on_off("maybe").is_err());
+    }
+
+    #[test]
+    fn login_token_sources_in_order() {
+        assert_eq!(
+            token_for_login(Some("flag"), Some("env".into())).as_deref(),
+            Some("flag")
+        );
+        assert_eq!(
+            token_for_login(None, Some(" env \n".into())).as_deref(),
+            Some("env")
+        );
+        assert_eq!(token_for_login(None, Some("  ".into())), None);
+        assert_eq!(token_for_login(None, None), None);
+    }
+
+    #[test]
+    fn submitting_without_a_terminal_needs_yes() {
+        assert!(check_can_confirm(false, true).is_ok());
+        assert!(check_can_confirm(true, false).is_ok());
+        assert!(check_can_confirm(true, true).is_ok());
+        let e = check_can_confirm(false, false).unwrap_err();
+        assert!(e.contains("--yes") && e.contains("no terminal"), "{e}");
+    }
+
+    #[test]
+    fn revoking_a_non_hack_club_account_needs_a_yes() {
+        use sync::tests::{cfg, fake_server_seq};
+        let conflict = ("409 Conflict", "no Hack Club sign-in");
+        // No terminal and no --yes: refused, and the server is asked only once.
+        let (url, seen) = fake_server_seq(vec![conflict]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), false, false),
+            Revoke::Refused(m) if m.contains("--yes")
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+        // --yes: asks again with force and goes through.
+        let (url, seen) = fake_server_seq(vec![conflict, ("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&cfg(&url), true, false),
+            Revoke::Done(Ok(()))
+        ));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("DELETE /api/token "));
+        assert!(seen[1].starts_with("DELETE /api/token?force=1 "));
+    }
+
+    #[test]
+    fn revoking_a_hack_club_account_needs_no_question() {
+        let (url, seen) = sync::tests::fake_server_seq(vec![("200 OK", "{}")]);
+        assert!(matches!(
+            revoke_on_server(&sync::tests::cfg(&url), false, false),
+            Revoke::Done(Ok(()))
+        ));
+        assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unreachable_server_still_logs_you_out_locally() {
+        let r = revoke_on_server(&sync::tests::cfg("http://127.0.0.1:1"), false, false);
+        assert!(matches!(r, Revoke::Done(Err(_))));
+    }
+
+    #[test]
+    fn only_the_whole_word_yes_revokes() {
+        assert!(is_typed_yes("yes\n") && is_typed_yes(" YES "));
+        for no in ["", "y", "no", "yes please", "yep"] {
+            assert!(!is_typed_yes(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn logout_says_what_happened() {
+        assert!(logout_message(&Ok(()), "http://s").contains("revoked on the server"));
+        assert!(
+            logout_message(&Err(sync::REVOKED_HINT.into()), "http://s").contains("already stopped")
+        );
+        let m = logout_message(&Err("could not reach http://s: down".into()), "http://s");
+        assert!(m.contains("may still work") && m.contains("removed from this computer"));
+    }
+
+    #[test]
+    fn deleting_needs_the_exact_username() {
+        assert!(delete_confirmed("luke", &["--yes-delete-luke"], None));
+        assert!(!delete_confirmed("luke", &["--yes-delete-sam"], None));
+        assert!(!delete_confirmed("luke", &["--yes"], None));
+        assert!(!delete_confirmed("luke", &[], None));
+        assert!(delete_confirmed("luke", &[], Some("luke\n")));
+        assert!(!delete_confirmed("luke", &[], Some("Luke")));
+        assert!(!delete_confirmed("luke", &[], Some("")));
+    }
+
+    #[test]
+    fn flags_parse() {
+        assert_eq!(flag(&["--days", "7"], "--days").unwrap(), Some("7"));
+        assert_eq!(flag(&[], "--days").unwrap(), None);
+        assert!(flag(&["--days"], "--days").is_err());
+    }
+}

@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Stoke contributors. See LICENSE.
+
+//! Token stats per model. Off until you run `stoke tokens on`.
+//!
+//! Claude Code and Codex already write how many tokens each reply used into
+//! their own session logs. When you turn this on, `stoke tokens` reads those
+//! logs and adds the numbers up per model. It keeps nothing: no new file, no
+//! ledger entry, and nothing is ever uploaded or synced. Prompt text, file
+//! names and project names are never read out of the logs, only the model name,
+//! the time and the token counts.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use stoke_core::parse_rfc3339;
+
+use crate::store;
+
+/// Token counts for one model.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+
+impl Usage {
+    fn add(&mut self, other: Usage) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+    }
+}
+
+fn flag_path() -> Result<PathBuf, String> {
+    Ok(store::data_dir()?.join("tokens_on"))
+}
+
+pub fn enabled() -> bool {
+    flag_path().is_ok_and(|p| p.exists())
+}
+
+fn num(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Read Claude Code transcript lines. A reply is written several times as it
+/// streams, all with the same message id, so only the last copy is counted.
+pub fn read_claude(text: &str, since: i64, out: &mut BTreeMap<String, Usage>) {
+    let mut last: HashMap<String, (String, i64, Usage)> = HashMap::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
+        let (Some(model), Some(id), Some(u)) = (
+            msg.get("model").and_then(Value::as_str),
+            msg.get("id").and_then(Value::as_str),
+            msg.get("usage"),
+        ) else {
+            continue;
+        };
+        if model.starts_with('<') {
+            continue; // "<synthetic>" placeholders
+        }
+        let Some(ts) = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_rfc3339)
+        else {
+            continue;
+        };
+        let usage = Usage {
+            input: num(u, "input_tokens") + num(u, "cache_creation_input_tokens"),
+            cached: num(u, "cache_read_input_tokens"),
+            output: num(u, "output_tokens"),
+        };
+        last.insert(id.to_string(), (model.to_string(), ts, usage));
+    }
+    for (model, ts, usage) in last.into_values() {
+        if ts >= since {
+            out.entry(model).or_default().add(usage);
+        }
+    }
+}
+
+/// Read Codex rollout lines. The model comes from the latest `turn_context`;
+/// each `token_count` event carries that turn's usage in `last_token_usage`.
+pub fn read_codex(text: &str, since: i64, out: &mut BTreeMap<String, Usage>) {
+    let mut model = String::from("unknown");
+    let mut prev_total: Option<Value> = None;
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(p) = v.get("payload") else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("turn_context") => {
+                if let Some(m) = p.get("model").and_then(Value::as_str) {
+                    model = m.to_string();
+                }
+            }
+            Some("event_msg") if p.get("type").and_then(Value::as_str) == Some("token_count") => {
+                let Some(info) = p.get("info").filter(|i| !i.is_null()) else {
+                    continue;
+                };
+                // Codex repeats the same event; skip it when the running total
+                // hasn't moved.
+                let total = info.get("total_token_usage").cloned();
+                if total.is_some() && total == prev_total {
+                    continue;
+                }
+                prev_total = total;
+                let Some(last) = info.get("last_token_usage") else {
+                    continue;
+                };
+                let Some(ts) = v
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(parse_rfc3339)
+                else {
+                    continue;
+                };
+                if ts < since {
+                    continue;
+                }
+                let cached = num(last, "cached_input_tokens");
+                out.entry(model.clone()).or_default().add(Usage {
+                    input: num(last, "input_tokens").saturating_sub(cached),
+                    cached,
+                    output: num(last, "output_tokens"),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every `.jsonl` file under `dir` (symlinks skipped) changed since `since`.
+fn jsonl_files(dir: &Path, since: i64, prefix: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "jsonl")
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+            {
+                let fresh = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_none_or(|d| d.as_secs() as i64 >= since);
+                if fresh {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn home_dir(var: &str, default: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(default))
+    })
+}
+
+pub fn collect(since: i64) -> BTreeMap<String, Usage> {
+    let mut out = BTreeMap::new();
+    if let Some(dir) = home_dir("CLAUDE_CONFIG_DIR", ".claude") {
+        for f in jsonl_files(&dir.join("projects"), since, "") {
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                read_claude(&text, since, &mut out);
+            }
+        }
+    }
+    if let Some(dir) = crate::codex::sessions_dir() {
+        for f in jsonl_files(&dir, since, "rollout-") {
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                read_codex(&text, since, &mut out);
+            }
+        }
+    }
+    out
+}
+
+pub fn render(stats: &BTreeMap<String, Usage>, days: i64) -> String {
+    if stats.is_empty() {
+        return format!("No Claude Code or Codex token usage found in the last {days} days.\n");
+    }
+    let mut rows: Vec<_> = stats.iter().collect();
+    rows.sort_by_key(|(_, u)| std::cmp::Reverse(u.input + u.cached + u.output));
+    let mut s =
+        format!("Tokens in the last {days} days (read from your own logs, never uploaded)\n");
+    s.push_str(&format!(
+        "{:<28} {:>12} {:>12} {:>12}\n",
+        "model", "input", "cached", "output"
+    ));
+    let mut total = Usage::default();
+    for (m, u) in rows {
+        total.add(*u);
+        s.push_str(&format!(
+            "{:<28} {:>12} {:>12} {:>12}\n",
+            m, u.input, u.cached, u.output
+        ));
+    }
+    s.push_str(&format!(
+        "{:<28} {:>12} {:>12} {:>12}\n",
+        "total", total.input, total.cached, total.output
+    ));
+    s
+}
+
+pub fn run(rest: &[&str]) -> Result<(), String> {
+    match rest {
+        ["on"] => {
+            store::ensure_dir()?;
+            store::write_private(&flag_path()?, "on\n")?;
+            println!("Token stats are on. Run `stoke tokens` to see them.");
+            println!(
+                "They are read from Claude Code and Codex logs when you ask, and never uploaded."
+            );
+            Ok(())
+        }
+        ["off"] => {
+            match std::fs::remove_file(flag_path()?) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            println!("Token stats are off.");
+            Ok(())
+        }
+        _ => {
+            if !enabled() {
+                return Err("token stats are off. Turn them on with `stoke tokens on`".into());
+            }
+            let mut days = 7i64;
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--days" {
+                    days = rest
+                        .get(i + 1)
+                        .and_then(|d| d.parse().ok())
+                        .filter(|d| (1..=365).contains(d))
+                        .ok_or("--days needs a number from 1 to 365")?;
+                    i += 2;
+                } else {
+                    return Err(format!("unexpected `{}`", rest[i]));
+                }
+            }
+            print!("{}", render(&collect(store::now() - days * 86_400), days));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_counts_last_copy_per_message() {
+        let text = r#"{"timestamp":"2026-12-04T10:00:00Z","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":50,"output_tokens":5}}}
+{"timestamp":"2026-12-04T10:00:01Z","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":50,"output_tokens":40}}}
+{"timestamp":"2026-12-04T10:01:00Z","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":9,"output_tokens":9}}}
+not json
+{"type":"user","message":{"role":"user","content":"secret prompt"}}"#;
+        let mut out = BTreeMap::new();
+        read_claude(text, 0, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out["claude-sonnet-5-5"],
+            Usage {
+                input: 102,
+                cached: 50,
+                output: 40
+            }
+        );
+        let mut later = BTreeMap::new();
+        read_claude(
+            text,
+            parse_rfc3339("2026-12-05T00:00:00Z").unwrap(),
+            &mut later,
+        );
+        assert!(later.is_empty());
+    }
+
+    #[test]
+    fn codex_uses_turn_model_and_skips_repeats() {
+        let text = r#"{"timestamp":"2026-12-04T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}
+{"timestamp":"2026-12-04T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1200},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":200}}}}
+{"timestamp":"2026-12-04T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1200},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":200}}}}
+{"timestamp":"2026-12-04T10:00:06Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+        let mut out = BTreeMap::new();
+        read_codex(text, 0, &mut out);
+        assert_eq!(
+            out["gpt-5-codex"],
+            Usage {
+                input: 600,
+                cached: 400,
+                output: 200
+            }
+        );
+    }
+
+    #[test]
+    fn render_never_prints_anything_but_models_and_counts() {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "a".to_string(),
+            Usage {
+                input: 1,
+                cached: 2,
+                output: 3,
+            },
+        );
+        let s = render(&m, 7);
+        assert!(s.contains("total"));
+        assert!(render(&BTreeMap::new(), 7).starts_with("No "));
+    }
+}
