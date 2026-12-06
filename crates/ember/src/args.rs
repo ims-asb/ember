@@ -28,7 +28,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "event",
         positional: &["<kind>"],
-        valued: &[("--project", "NAME"), ("--tool", "NAME")],
+        valued: &[("--project", "NAME"), ("--tool", "NAME"), ("--secs", "N")],
         switches: &[],
     },
     Command {
@@ -332,6 +332,7 @@ mod tests {
                 "--tool",
                 "vscode",
             ],
+            &["event", "test_run", "--tool", "vscode", "--secs", "42"],
             &["login", "--server", "https://x", "--token", "t"],
             &["login", "--server", "https://x"],
             &["sync", "--days", "2", "--quiet"],

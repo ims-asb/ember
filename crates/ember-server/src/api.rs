@@ -2873,6 +2873,7 @@ mod tests {
                 generic: false,
                 sim: None,
                 bag: None,
+                headless: false,
             })
         };
         let events = vec![
@@ -3345,6 +3346,7 @@ mod tests {
                     added: 3 + (offset % 7) as u32,
                     removed: (offset % 3) as u32,
                     bytes: 80 + (offset % 53) as u64,
+                    ..Default::default()
                 }),
             };
             let next = Entry::next(ledger.last(), e);
