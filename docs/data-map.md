@@ -108,7 +108,7 @@ questions for a Hack Club adult or lawyer.
 7. **Commit subjects and the repo URL are public** once submitted or linked.
 8. **Landing page loaded Google Fonts**, which tells Google a visitor's IP.
    Fixed in the site PR (font is served from the site).
-9. **Request logs** at the host (Fly.io) are not documented here.
+9. **Request logs** at the host (Nest or Fly.io) are not documented here.
 10. **The old landing copy listed "tool names" and "commit times" as sent on
     sync.** Neither is in the sync payload; both only go out in a receipt.
     Fixed in the site PR.

@@ -28,8 +28,10 @@ app at auth.hackclub.com/developer/apps with redirect URI
 `<EMBER_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
 requested.
 
-A `Dockerfile` and `fly.toml` are included for Fly.io: one machine and a 10 GB volume.
-Run one machine only, since the data is one SQLite file.
+Ember can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
+unit, a settings example and a daily backup: see [hosting.md](hosting.md). For Fly.io,
+a `Dockerfile` and `fly.toml` are included: one machine and a 10 GB volume. Run one
+machine only, since the data is one SQLite file.
 
 ## Auth
 

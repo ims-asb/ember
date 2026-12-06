@@ -116,8 +116,8 @@ private-project and linked-repo settings, editor-time rows, and any receipts
 you submit in full.
 
 The app does not write IP addresses to its database. The rate limiter keeps them
-in memory. The host (Fly.io) may keep ordinary request logs; **TBD:** confirm
-and state how long.
+in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary request logs;
+**TBD:** confirm and state how long.
 
 ## What the server keeps, and for how long
 
