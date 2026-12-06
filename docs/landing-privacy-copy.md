@@ -9,7 +9,7 @@ Your prompts never leave your computer.
 
 ## Lead
 
-Ember sends hours per project per day. That's it.
+Stoke sends hours per project per day. That's it.
 
 ## Sent
 
@@ -27,9 +27,9 @@ Ember sends hours per project per day. That's it.
 
 ## Controls
 
-- `ember export` shows what a sync would send.
-- `ember private on` hides a project's name on your profile.
-- Turn off auto-sync with `EMBER_AUTO_SYNC=0`.
+- `stoke export` shows what a sync would send.
+- `stoke private on` hides a project's name on your profile.
+- Turn off auto-sync with `STOKE_AUTO_SYNC=0`.
 - Your profile and receipts are public. Read a receipt before you submit it.
 
 ## Before this goes live

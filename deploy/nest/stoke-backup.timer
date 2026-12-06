@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Stoke database every day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+# Run at the next boot if the machine was off at the usual time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,10 +1,10 @@
 # Privacy
 
-Ember counts how long you build, not what you build. This page says what it
+Stoke counts how long you build, not what you build. This page says what it
 keeps, what leaves your computer, who can see it, and how to get rid of it. The
 full table is in [data-map.md](data-map.md).
 
-This is a plain-language summary written by the people who build Ember. It is
+This is a plain-language summary written by the people who build Stoke. It is
 not legal advice. Items marked **TBD** are open questions we list in the
 [data map](data-map.md#open-items); don't treat them as promises yet.
 
@@ -12,7 +12,7 @@ Words used here: a *hook* is a small script an AI tool runs when you send a
 prompt; a *hash* is a short fingerprint of some data that can't be turned back
 into the data; a *receipt* is the file you send to prove your hours.
 
-## What Ember never collects
+## What Stoke never collects
 
 Prompt text, AI replies, code, file contents, file names or paths, window
 titles, screenshots, keystrokes. Hooks read a prompt once to count its
@@ -21,7 +21,7 @@ hook does not end up in the log.
 
 ## On your computer
 
-Everything starts in `~/.ember/` (or `$EMBER_DIR`):
+Everything starts in `~/.stoke/` (or `$STOKE_DIR`):
 
 - `ledger.jsonl`: one line per event. Each line has a timestamp, the project
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
@@ -32,28 +32,28 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   number of lines added, lines removed, bytes changed and files changed (no file names or code),
   for test runs how long they took, and for prompts a yes/no for whether the run was non-interactive
   (like `claude -p`). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
-  show up in `ember verify`.
+  show up in `stoke verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
-- `tokens_on`: an empty marker made by `ember tokens on` (see below).
+- `tokens_on`: an empty marker made by `stoke tokens on` (see below).
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
-- `journal/`: devlog drafts from `ember journal`, built from your own git commit
+- `journal/`: devlog drafts from `stoke journal`, built from your own git commit
   messages. Never uploaded.
 
 The **project name** is the name of the git repository's folder, or the current
 folder's name if there is no repository. That is a name you chose, so check it
 doesn't contain anything you wouldn't want on a public page.
 
-Ember also edits the hook files of the tools you ask it to set up (for example
-`~/.claude/settings.json`) and keeps a `.ember-backup` copy of the old file.
+Stoke also edits the hook files of the tools you ask it to set up (for example
+`~/.claude/settings.json`) and keeps a `.stoke-backup` copy of the old file.
 
 ## What leaves your computer
 
-Nothing leaves until you run `ember login`. After that:
+Nothing leaves until you run `stoke login`. After that:
 
 **Sync.** Hooks start a background sync at most every 5 minutes. Set
-`EMBER_AUTO_SYNC=0` to turn that off and run `ember sync` yourself. A sync sends
-what `ember export` prints, one row per project per UTC day, plus the log's entry
+`STOKE_AUTO_SYNC=0` to turn that off and run `stoke sync` yourself. A sync sends
+what `stoke export` prints, one row per project per UTC day, plus the log's entry
 count and latest hash:
 
 ```json
@@ -61,10 +61,10 @@ count and latest hash:
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
 
-Run `ember export` to see exactly what would go. No events, no times within the
+Run `stoke export` to see exactly what would go. No events, no times within the
 day, no text.
 
-**Receipt.** Only when you run `ember receipt --submit`. It contains:
+**Receipt.** Only when you run `stoke receipt --submit`. It contains:
 
 - the chosen project's events (timestamps, kinds, prompt counts, edit sizes as line and byte counts),
 - that project's git commits in the window: hash, time and commit subject line,
@@ -72,14 +72,14 @@ day, no text.
   other projects stay private and the chain still verifies,
 - server seals from your earlier syncs.
 
-`ember receipt --submit` asks you to confirm before it sends (`--yes` skips
+`stoke receipt --submit` asks you to confirm before it sends (`--yes` skips
 the question). Use `--out FILE` to save it and read it first. Commit subject lines are text you
 wrote, so read them before you submit.
 
-**Link a repo.** `ember link` sends the GitHub URL you give it.
+**Link a repo.** `stoke link` sends the GitHub URL you give it.
 
 **Editor time (optional).** If you point a WakaTime-style editor plugin at an
-Ember server, the plugin sends file paths, line numbers and branches. The server
+Stoke server, the plugin sends file paths, line numbers and branches. The server
 reads them and throws them away. It keeps only time, project, category and
 whether it was a write.
 
@@ -93,7 +93,7 @@ available as JSON.
 - Your username comes from the first name on your Hack Club account, plus a
   random suffix if it's taken. **TBD:** a first name is personal; users should
   be told before it becomes public.
-- `ember private on` replaces a project's name with "Private project" on profile
+- `stoke private on` replaces a project's name with "Private project" on profile
   pages and in the Hackatime-style API. The hours still count toward your
   totals. **It does not fully hide the name yet:** a receipt's JSON still
   shows the project name (see the data map).
@@ -145,7 +145,7 @@ reason is dropped).
 ## Getting a copy of your server data
 
 ```sh
-ember account export --out my-ember-data.json
+stoke account export --out my-stoke-data.json
 ```
 
 (`GET /api/me/export`, bearer.) One JSON file with your account, days, syncs,
@@ -154,44 +154,44 @@ are left out. The file is created readable only by you.
 
 ## Deleting
 
-**On your computer:** delete `~/.ember` to remove everything local.
+**On your computer:** delete `~/.stoke` to remove everything local.
 
 **On the server:**
 
 ```sh
-ember account delete
+stoke account delete
 ```
 
 It asks you to type your username (or pass `--yes-delete-<username>`). The server
 then deletes the account and every row tied to it, receipts included, in one
 transaction (program payout records stay, see the table above), and the command removes your saved login. Your local log is kept, so
-you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
+you can still run `stoke report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
 
-You can turn your token off without deleting data: `ember logout` forgets it on
-this computer, `ember logout --revoke` turns it off on the server, and
-`ember token rotate` swaps it for a new one. Taking a project private does not
+You can turn your token off without deleting data: `stoke logout` forgets it on
+this computer, `stoke logout --revoke` turns it off on the server, and
+`stoke token rotate` swaps it for a new one. Taking a project private does not
 delete anything.
 
 ## Age
 
-Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
+Many people who use Stoke are teenagers. Stoke is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
 
 ## Token stats (opt-in, local only)
 
-Off by default. `ember tokens on` lets `ember tokens` read the token counts that
+Off by default. `stoke tokens on` lets `stoke tokens` read the token counts that
 Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
-nothing, and never uploads or syncs them. `ember tokens off` turns it off.
+nothing, and never uploads or syncs them. `stoke tokens off` turns it off.
 
 ## Browser extension (opt-in, local only)
 
 The extension in `extension/` counts time on `localhost` pages. It does nothing
-until you run `ember setup browser --write`, load it, and tick the box in its
+until you run `stoke setup browser --write`, load it, and tick the box in its
 popup. Every 30 seconds, if the focused tab is a localhost page and you were
-active in the last minute, it sends one tick to your local `ember` program
+active in the last minute, it sends one tick to your local `stoke` program
 (through native messaging). The tick holds no URL, page title, page text or
-port, and the extension never contacts a server. Ember logs it as a `test_run`
+port, and the extension never contacts a server. Stoke logs it as a `test_run`
 event from the tool `browser`, at most once every 25 seconds.

@@ -1,6 +1,6 @@
 # Server and API
 
-`ember-server` is one Rust program (axum, SQLite in a single file). It handles
+`stoke-server` is one Rust program (axum, SQLite in a single file). It handles
 accounts, syncing daily totals, public profiles and receipt pages.
 
 > **Hackatime-compatible API:** the Hackatime-shaped read API (`/api/v1/users/{name}/stats`
@@ -11,24 +11,24 @@ accounts, syncing daily totals, public profiles and receipt pages.
 ## Run it
 
 ```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+STOKE_OPEN_SIGNUP=1 cargo run --release -p stoke-server   # http://127.0.0.1:8787
 ```
 
 | Variable | Meaning |
 | --- | --- |
-| `EMBER_DB` | SQLite file (default `ember.db`) |
-| `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
-| `EMBER_PUBLIC_URL` | the server's public address |
-| `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
-| `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
-| `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
+| `STOKE_DB` | SQLite file (default `stoke.db`) |
+| `STOKE_ADDR` | listen address (default `127.0.0.1:8787`) |
+| `STOKE_PUBLIC_URL` | the server's public address |
+| `STOKE_HC_CLIENT_ID`, `STOKE_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `STOKE_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
+| `STOKE_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
 app at auth.hackclub.com/developer/apps with redirect URI
-`<EMBER_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
+`<STOKE_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
 requested.
 
-Ember can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
+Stoke can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
 unit, a settings example and a daily backup: see [hosting.md](hosting.md). For Fly.io,
 a `Dockerfile` and `fly.toml` are included: one machine and a 10 GB volume. Run one
 machine only, since the data is one SQLite file.
@@ -45,7 +45,7 @@ the token off with nothing to replace it. Hack Club sign-in makes a new one, but
 account made with plain sign-up can't sign back in, so for those accounts the server
 answers `409` with an explanation unless the request has `?force=1`. Either way only hashes are
 stored, and a bad or old token gets `401`. The CLI wraps these as
-`ember token rotate` and `ember logout`.
+`stoke token rotate` and `stoke logout`.
 
 ## Routes
 
@@ -77,7 +77,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 {
   "ledger_entries": 1042,
   "ledger_head": "<sha256 hex of the newest log entry>",
-  "device": "<random id from ~/.ember/device; optional>",
+  "device": "<random id from ~/.stoke/device; optional>",
   "days": [
     {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
      "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12,
@@ -86,12 +86,12 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 }
 ```
 
-`ember export` prints the same shape. The server rejects:
+`stoke export` prints the same shape. The server rejects:
 
 - negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
 - dates in the future, or over a month back, or from before the account existed
 - more than 24 credited hours on one day, counted across all projects and across syncs
-- a sync from an 11th active computer (409; the cap is `EMBER_MAX_DEVICES`, default 10)
+- a sync from an 11th active computer (409; the cap is `STOKE_MAX_DEVICES`, default 10)
 - a log with fewer entries than an earlier sync from the same device ("logs only grow"); another computer's log may be shorter
 
 Rows replace the same project and day from the same device. Without `device`
@@ -106,7 +106,7 @@ the sync is from the device `"default"`. See "Several computers" in
 
 ### POST /api/submissions
 
-Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
+Body is the receipt `stoke receipt --out FILE` writes. The server checks the chain,
 recomputes the hours, compares with earlier sync heads and returns the review.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
@@ -125,7 +125,7 @@ Per minute, per client address (and per token where noted):
 | everything else | 240 | |
 
 Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
-comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
+comes from `Fly-Client-IP`. Behind any other proxy, set `STOKE_TRUSTED_PROXY`: when a
 request arrives from one of those addresses, the client address is the first entry
 from the right in `X-Forwarded-For` that is not itself a trusted proxy, and from any
 other address the header is ignored.
@@ -136,11 +136,11 @@ Run these on the server's machine, like `keys`. They open the database, do one
 thing and exit. Nothing is ever deleted.
 
 ```
-ember-server users list [--recent N]     # name, Hack Club yes/no, created, last sync, credited time
-ember-server users suspend <name> [--reason TEXT]
-ember-server users unsuspend <name>
-ember-server users rename <old> <new> [--reason TEXT]   # for a name squatter
-ember-server users log [--recent N]      # what operators did (newest first, default 50)
+stoke-server users list [--recent N]     # name, Hack Club yes/no, created, last sync, credited time
+stoke-server users suspend <name> [--reason TEXT]
+stoke-server users unsuspend <name>
+stoke-server users rename <old> <new> [--reason TEXT]   # for a name squatter
+stoke-server users log [--recent N]      # what operators did (newest first, default 50)
 ```
 
 **Suspended accounts**
@@ -176,10 +176,10 @@ Two pictures made of bars, drawn on the server as SVG. Neither runs script.
   axis is the account's own clock (the UTC offset its last sync sent). The strip is
   inline SVG, so the page's content security policy is unchanged.
 - **Fingerprint card.** `GET /u/<name>/fingerprint.svg` is a 1200x630 card: seven day
-  strips stacked, the ember wordmark, the total of server-verified time for those
+  strips stacked, the stoke wordmark, the total of server-verified time for those
   seven days, and the tagline. `GET /u/<name>/fingerprint.png` is the same card as a PNG
   (link previews in Slack, Discord and X don't draw SVG), drawn with `resvg` and the
-  bundled Inter Bold font (SIL Open Font License, `crates/ember-server/assets/`). Profile
+  bundled Inter Bold font (SIL Open Font License, `crates/stoke-server/assets/`). Profile
   pages point `og:image` (the PNG) and `twitter:card=summary_large_image` at it. See
   `docs/fingerprint-sample.svg` and `docs/fingerprint-sample.png`.
 
@@ -195,5 +195,5 @@ are drawn as "other", so a made-up tool name never reaches the picture. The card
 kept in memory for 5 minutes per account (at most 128 cards) and served with its own strict policy (`default-src 'none'`).
 
 Colouring by tool on public pages is one switch, `PUBLIC_TOOL_COLOURS` in
-`crates/ember-server/src/graphics.rs`. The blocks route itself hides the tool from
-strangers; set the switch to `false` to match that and draw every bar in Ember orange.
+`crates/stoke-server/src/graphics.rs`. The blocks route itself hides the tool from
+strangers; set the switch to `false` to match that and draw every bar in Stoke orange.

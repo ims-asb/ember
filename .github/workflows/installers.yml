@@ -1,6 +1,6 @@
 name: Installers
 
-# Builds ember, serves it from a local web server, and installs it with the real
+# Builds stoke, serves it from a local web server, and installs it with the real
 # one-line scripts on Linux, macOS and Windows. Then runs scripts/ci/e2e.sh
 # (setup for every tool, hooks, a sync, ...), measures size and speed, and
 # uninstalls. Nothing is released.
@@ -22,16 +22,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, name: ember-linux-x86_64 }
-          - { os: macos-latest, name: ember-macos-arm64 }
-          - { os: windows-latest, name: ember-windows-x86_64.exe }
+          - { os: ubuntu-latest, name: stoke-linux-x86_64 }
+          - { os: macos-latest, name: stoke-macos-arm64 }
+          - { os: windows-latest, name: stoke-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
     env:
-      EMBER_DOWNLOAD_BASE: http://127.0.0.1:8099
+      STOKE_DOWNLOAD_BASE: http://127.0.0.1:8099
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - run: cargo build --release --locked -p ember -p ember-server
+      - run: cargo build --release --locked -p stoke -p stoke-server
         shell: bash
 
       - name: Stage release files
@@ -39,7 +39,7 @@ jobs:
         run: |
           mkdir dist
           exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
-          cp "target/release/ember$exe" "dist/${{ matrix.name }}"
+          cp "target/release/stoke$exe" "dist/${{ matrix.name }}"
           cd dist
           if command -v sha256sum >/dev/null; then sha256sum "${{ matrix.name }}" > SHA256SUMS; else shasum -a 256 "${{ matrix.name }}" > SHA256SUMS; fi
           cat SHA256SUMS
@@ -56,22 +56,22 @@ jobs:
           mkdir bad && cp dist/${{ matrix.name }} bad/ && echo "0000000000000000000000000000000000000000000000000000000000000000  ${{ matrix.name }}" > bad/SHA256SUMS
           python3 -m http.server 8098 --bind 127.0.0.1 -d bad >/dev/null 2>&1 &
           sleep 1
-          if EMBER_DOWNLOAD_BASE=http://127.0.0.1:8098 sh scripts/install.sh; then echo "FAIL: installed despite a bad checksum"; exit 1; fi
-          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: bad download left behind"; exit 1; }
+          if STOKE_DOWNLOAD_BASE=http://127.0.0.1:8098 sh scripts/install.sh; then echo "FAIL: installed despite a bad checksum"; exit 1; fi
+          [ ! -e "$HOME/.local/bin/stoke" ] || { echo "FAIL: bad download left behind"; exit 1; }
           # 2. A missing file must fail without leaving anything.
-          if EMBER_DOWNLOAD_BASE=http://127.0.0.1:8099/nope sh scripts/install.sh; then echo "FAIL: installed from a 404"; exit 1; fi
+          if STOKE_DOWNLOAD_BASE=http://127.0.0.1:8099/nope sh scripts/install.sh; then echo "FAIL: installed from a 404"; exit 1; fi
           # 2b. No SHA256SUMS must stop the install too (fail closed).
           mkdir nosum && cp dist/${{ matrix.name }} nosum/
           python3 -m http.server 8097 --bind 127.0.0.1 -d nosum >/dev/null 2>&1 &
           sleep 1
-          if EMBER_DOWNLOAD_BASE=http://127.0.0.1:8097 sh scripts/install.sh; then echo "FAIL: installed without SHA256SUMS"; exit 1; fi
-          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: download left behind without SHA256SUMS"; exit 1; }
+          if STOKE_DOWNLOAD_BASE=http://127.0.0.1:8097 sh scripts/install.sh; then echo "FAIL: installed without SHA256SUMS"; exit 1; fi
+          [ ! -e "$HOME/.local/bin/stoke" ] || { echo "FAIL: download left behind without SHA256SUMS"; exit 1; }
           # 3. The real thing, into the default folder (with a space in the home path).
           sh scripts/install.sh
-          test -x "$HOME/.local/bin/ember"
+          test -x "$HOME/.local/bin/stoke"
           # 4. Running it again upgrades in place.
           sh scripts/install.sh >/dev/null
-          "$HOME/.local/bin/ember" verify
+          "$HOME/.local/bin/stoke" verify
           echo "$HOME" > "$RUNNER_TEMP/home.txt"
 
       - name: End-to-end
@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           export HOME="$(cat "$RUNNER_TEMP/home.txt")"
-          scripts/ci/e2e.sh "$HOME/.local/bin/ember" target/release/ember-server
+          scripts/ci/e2e.sh "$HOME/.local/bin/stoke" target/release/stoke-server
 
       # ---------- Windows ----------
       - name: Install with install.ps1 (Windows PowerShell 5.1)
@@ -88,7 +88,7 @@ jobs:
         run: |
           Start-Process python -ArgumentList '-m','http.server','8099','--bind','127.0.0.1','-d','dist' -WindowStyle Hidden
           Start-Sleep 3
-          $env:EMBER_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'Test User\bin 51'
+          $env:STOKE_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'Test User\bin 51'
           "PSVersion: $($PSVersionTable.PSVersion)"
           # A wrong checksum must stop the install.
           New-Item -ItemType Directory bad | Out-Null
@@ -96,18 +96,18 @@ jobs:
           "0000000000000000000000000000000000000000000000000000000000000000  ${{ matrix.name }}" | Set-Content bad\SHA256SUMS -Encoding ascii
           Start-Process python -ArgumentList '-m','http.server','8098','--bind','127.0.0.1','-d','bad' -WindowStyle Hidden
           Start-Sleep 2
-          $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8098'
+          $env:STOKE_DOWNLOAD_BASE = 'http://127.0.0.1:8098'
           $failed = $false
           try { & .\scripts\install.ps1 } catch { $failed = $true }
           if (-not $failed) { throw 'installed despite a bad checksum' }
-          if (Test-Path (Join-Path $env:EMBER_INSTALL_DIR 'ember.exe')) { throw 'bad download left behind' }
+          if (Test-Path (Join-Path $env:STOKE_INSTALL_DIR 'stoke.exe')) { throw 'bad download left behind' }
           # The real thing, run the way the one-liner runs it.
-          $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8099'
+          $env:STOKE_DOWNLOAD_BASE = 'http://127.0.0.1:8099'
           Get-Content .\scripts\install.ps1 -Raw | Invoke-Expression
-          & (Join-Path $env:EMBER_INSTALL_DIR 'ember.exe') verify
+          & (Join-Path $env:STOKE_INSTALL_DIR 'stoke.exe') verify
           if ($LASTEXITCODE -ne 0) { throw 'verify failed' }
           # The folder must be on the user PATH for new terminals.
-          if (-not ([Environment]::GetEnvironmentVariable('Path','User') -split ';' -contains $env:EMBER_INSTALL_DIR)) { throw 'not added to PATH' }
+          if (-not ([Environment]::GetEnvironmentVariable('Path','User') -split ';' -contains $env:STOKE_INSTALL_DIR)) { throw 'not added to PATH' }
 
       - name: Install with install.ps1 (PowerShell 7, default folder, missing checksum file refused)
         if: runner.os == 'Windows'
@@ -118,30 +118,30 @@ jobs:
           Copy-Item "dist\${{ matrix.name }}" nosum\
           Start-Process python -ArgumentList '-m','http.server','8097','--bind','127.0.0.1','-d','nosum' -WindowStyle Hidden
           Start-Sleep 2
-          Remove-Item Env:EMBER_INSTALL_DIR -ErrorAction SilentlyContinue
-          $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8097'
+          Remove-Item Env:STOKE_INSTALL_DIR -ErrorAction SilentlyContinue
+          $env:STOKE_DOWNLOAD_BASE = 'http://127.0.0.1:8097'
           $failed = $false
           try { & .\scripts\install.ps1 } catch { $failed = $true }
           if (-not $failed) { throw 'installed without a checksum file' }
-          if (Test-Path "$env:LOCALAPPDATA\Ember\bin\ember.exe") { throw 'download left behind without a checksum' }
+          if (Test-Path "$env:LOCALAPPDATA\Stoke\bin\stoke.exe") { throw 'download left behind without a checksum' }
           # The real thing, into the default folder (8099 may still be up from the last step).
           Start-Process python -ArgumentList '-m','http.server','8099','--bind','127.0.0.1','-d','dist' -WindowStyle Hidden
           Start-Sleep 2
-          $env:EMBER_DOWNLOAD_BASE = 'http://127.0.0.1:8099'
+          $env:STOKE_DOWNLOAD_BASE = 'http://127.0.0.1:8099'
           & .\scripts\install.ps1
-          & "$env:LOCALAPPDATA\Ember\bin\ember.exe" verify
+          & "$env:LOCALAPPDATA\Stoke\bin\stoke.exe" verify
           if ($LASTEXITCODE -ne 0) { throw 'verify failed' }
 
       - name: End-to-end (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: scripts/ci/e2e.sh "$LOCALAPPDATA/Ember/bin/ember.exe" target/release/ember-server.exe
+        run: scripts/ci/e2e.sh "$LOCALAPPDATA/Stoke/bin/stoke.exe" target/release/stoke-server.exe
 
       - name: Size and speed
         shell: bash
         run: |
-          if [ "${{ runner.os }}" = Windows ]; then bin="$LOCALAPPDATA/Ember/bin/ember.exe"; else bin="$(cat "$RUNNER_TEMP/home.txt")/.local/bin/ember"; fi
-          [ -f "$bin" ] || bin="target/release/ember"
+          if [ "${{ runner.os }}" = Windows ]; then bin="$LOCALAPPDATA/Stoke/bin/stoke.exe"; else bin="$(cat "$RUNNER_TEMP/home.txt")/.local/bin/stoke"; fi
+          [ -f "$bin" ] || bin="target/release/stoke"
           scripts/ci/measure.sh "$bin" 1000 | tee "$RUNNER_TEMP/measure.txt"
           { echo "### ${{ runner.os }}"; echo '```'; cat "$RUNNER_TEMP/measure.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -151,16 +151,16 @@ jobs:
         run: |
           export HOME="$(cat "$RUNNER_TEMP/home.txt")"
           sh scripts/uninstall.sh --purge
-          [ ! -e "$HOME/.local/bin/ember" ] || { echo "FAIL: ember still there"; exit 1; }
-          [ ! -e "$HOME/.ember" ] || { echo "FAIL: log still there"; exit 1; }
+          [ ! -e "$HOME/.local/bin/stoke" ] || { echo "FAIL: stoke still there"; exit 1; }
+          [ ! -e "$HOME/.stoke" ] || { echo "FAIL: log still there"; exit 1; }
 
       - name: Uninstall with uninstall.ps1
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          foreach ($d in @((Join-Path $env:RUNNER_TEMP 'Test User\bin 51'), (Join-Path $env:LOCALAPPDATA 'Ember\bin'))) {
-            $env:EMBER_INSTALL_DIR = $d
+          foreach ($d in @((Join-Path $env:RUNNER_TEMP 'Test User\bin 51'), (Join-Path $env:LOCALAPPDATA 'Stoke\bin'))) {
+            $env:STOKE_INSTALL_DIR = $d
             & .\scripts\uninstall.ps1
-            if (Test-Path (Join-Path $d 'ember.exe')) { throw "ember.exe still in $d" }
+            if (Test-Path (Join-Path $d 'stoke.exe')) { throw "stoke.exe still in $d" }
             if ([Environment]::GetEnvironmentVariable('Path','User') -split ';' -contains $d) { throw "$d still on PATH" }
           }

@@ -1,0 +1,23 @@
+[package]
+name = "stoke-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = "0.8.9"
+stoke-core = { version = "0.1.0", path = "../stoke-core" }
+getrandom = "0.4.3"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+ureq = { version = "3.5.2", features = ["json"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = "0.5.3"

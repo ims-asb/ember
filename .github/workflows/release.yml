@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the `ember` agent for every platform on each pull request (so a broken
+# Builds the `stoke` agent for every platform on each pull request (so a broken
 # build shows up before merge) and publishes the binaries when a `v*` tag is
 # pushed.
 on:
@@ -21,11 +21,11 @@ jobs:
       matrix:
         include:
           # musl gives one static binary that runs on old and new distros alike.
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: ember-linux-x86_64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: ember-linux-arm64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: ember-macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: ember-macos-x86_64 }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: ember-windows-x86_64.exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: stoke-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: stoke-linux-arm64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: stoke-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: stoke-macos-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: stoke-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -35,12 +35,12 @@ jobs:
           targets: ${{ matrix.target }}
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p ember --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p stoke --target ${{ matrix.target }}
       - name: Name the binary
         shell: bash
         run: |
           mkdir dist
-          src=target/${{ matrix.target }}/release/ember
+          src=target/${{ matrix.target }}/release/stoke
           [ -f "$src.exe" ] && src="$src.exe"
           cp "$src" "dist/${{ matrix.name }}"
           ls -l dist
@@ -48,7 +48,7 @@ jobs:
         if: "!contains(matrix.target, 'x86_64-apple')"
         shell: bash
         env:
-          EMBER_DIR: ${{ runner.temp }}/ember-smoke
+          STOKE_DIR: ${{ runner.temp }}/stoke-smoke
         run: |
           bin="dist/${{ matrix.name }}"
           chmod +x "$bin" || true
@@ -75,10 +75,10 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       # Anyone can check a binary came from this workflow with
-      # `gh attestation verify <file> --repo ims-asb/ember`.
+      # `gh attestation verify <file> --repo ims-asb/stoke`.
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: dist/ember-*
+          subject-path: dist/stoke-*
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
