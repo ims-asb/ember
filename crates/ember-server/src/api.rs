@@ -3072,6 +3072,8 @@ mod tests {
             let (code, text) = call(&app, "GET", uri, None, json!(null)).await;
             assert_eq!(code, StatusCode::OK, "{uri}");
             assert!(text.contains("This account is suspended"), "{uri}: {text}");
+            // The random submission id can contain digits like "5400" by chance.
+            let text = text.replace(&id, "");
             for number in [
                 "1h 30m", "5400", "credited", "claimed", "Claimed", "game", "verified",
             ] {
