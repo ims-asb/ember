@@ -1,7 +1,7 @@
 # How time is counted
 
-Ember counts time you were present, not time an agent was running. The rules are in
-[`crates/ember-core/src/credit.rs`](../crates/ember-core/src/credit.rs) with tests,
+Stoke counts time you were present, not time an agent was running. The rules are in
+[`crates/stoke-core/src/credit.rs`](../crates/stoke-core/src/credit.rs) with tests,
 and a server re-runs the same code on receipts.
 
 ## What earns time
@@ -11,8 +11,8 @@ Only actions by you start a stretch of credit:
 | Event | Source |
 | --- | --- |
 | prompt | Claude Code, Cursor, Codex |
-| hand edit | `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
-| test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
+| hand edit | `stoke event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
+| test or app run | `stoke event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
 
 Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
@@ -63,12 +63,12 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 ## Missing stop events
 
 If you send a new prompt and the previous run never reported a stop (you
-interrupted it, for example), Ember adds no AI alone time for that run. It does not
+interrupted it, for example), Stoke adds no AI alone time for that run. It does not
 guess.
 
 ## Why it is built this way
 
-- A tool that counts whenever an agent is running rewards leaving it alone. Ember
+- A tool that counts whenever an agent is running rewards leaving it alone. Stoke
   does not.
 - Reading and deciding is real work, so it counts, but only for a short window and
   it is always labeled inferred.

@@ -6,7 +6,7 @@ async function load() {
   $("enabled").checked = !!s.enabled;
   $("project").value = s.project || "";
   $("status").textContent = s.lastError
-    ? "Problem: " + s.lastError + " (run `ember setup browser --write`)"
+    ? "Problem: " + s.lastError + " (run `stoke setup browser --write`)"
     : s.lastOk ? "Last tick: " + new Date(s.lastOk).toLocaleTimeString() : "";
 }
 $("enabled").addEventListener("change", () => api.storage.local.set({ enabled: $("enabled").checked }));

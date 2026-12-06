@@ -1,6 +1,6 @@
 # Data map
 
-Every piece of data Ember touches, where it lives, and who can see it. Written
+Every piece of data Stoke touches, where it lives, and who can see it. Written
 from the code on the `deploy` branch. Plain-language summary: [privacy.md](privacy.md).
 Not legal advice.
 
@@ -8,22 +8,22 @@ Not legal advice.
 
 | Data | Where | Notes |
 |---|---|---|
-| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
-| Server address and token | `~/.ember/config.json` | Private file mode. |
-| Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
-| Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
-| SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
+| Event: time, project, tool, kind | `~/.stoke/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
+| Server address and token | `~/.stoke/config.json` | Private file mode. |
+| Server seals | `~/.stoke/seals.jsonl` | Signed by the server on each sync. |
+| Device id | `~/.stoke/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
+| SimHash salt | `~/.stoke/simhash_salt` | Random, private file mode. Never sent anywhere. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
-| Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
-| Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
+| Devlog drafts | `~/.stoke/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
+| Hook backups | `<file>.stoke-backup` next to each tool's settings | Made by `stoke setup --write`. |
 
 Read but not kept: the prompt text in hook payloads (counted, dropped), Codex
 session files (`~/.codex/sessions`: prompt counts, finished turns and folder
 name only), commit message trailers (checked for an AI co-author, not stored).
 
-## Sent on sync (`ember login` first, then automatic every 5 min or `ember sync`)
+## Sent on sync (`stoke login` first, then automatic every 5 min or `stoke sync`)
 
 | Field | Example |
 |---|---|
@@ -34,16 +34,16 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | device id | random 32 hex characters, the same every time from this computer |
 
 The server rejects days from before the account existed or over a month back.
-Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
+Source: `crates/stoke/src/sync.rs`, `crates/stoke-server/src/api.rs` (`sync`).
 
-## Sent on receipt submit (`ember receipt --submit` only)
+## Sent on receipt submit (`stoke receipt --submit` only)
 
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts).
 - Seals from earlier syncs.
 
-Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
+Stored whole as JSON and shown at `/s/<id>`. Source: `stoke-core/src/receipt.rs`.
 
 ## Server tables
 
@@ -78,11 +78,11 @@ a username made from the first name are kept; the name is not.
 
 ## Retention and deletion
 
-- Local: until you delete `~/.ember`.
+- Local: until you delete `~/.stoke`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
   the totals). Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
-- Token controls exist (`ember logout --revoke`, `ember token rotate`, which
+- Token controls exist (`stoke logout --revoke`, `stoke token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.
 - Account deletion, data export from the server: **not built.** Operator task.
 
@@ -117,5 +117,5 @@ questions for a Hack Club adult or lawyer.
     countries) may apply, and Hack Club's own rules on youth data should be
     checked. Someone at Hack Club should confirm who is the data controller and
     who handles deletion requests.
-13. **Licence/AGPL and hosting:** if other hosts run Ember servers, each one
+13. **Licence/AGPL and hosting:** if other hosts run Stoke servers, each one
     keeps its own copy of this data and needs its own policy.
