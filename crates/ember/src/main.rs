@@ -372,6 +372,12 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
         }
         other => return Err(format!("unknown setup target `{other}`\n{USAGE}")),
     };
+    if target == "claude-code" {
+        let old = std::fs::read_to_string(&path).ok();
+        if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
+            println!("{note}");
+        }
+    }
     if !write {
         println!("Ember would write {}:\n\n{new}", path.display());
         println!("Run again with --write to install it (the old file is backed up).");
