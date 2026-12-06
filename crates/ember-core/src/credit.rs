@@ -25,7 +25,8 @@
 //!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
 //!    A person steering an AI still does hand work now and then; a script that only
 //!    sends prompts does not. A test or commit starts the count again, and so does
-//!    an edit, unless the edit is a token one: a measured edit of fewer than
+//!    an edit, unless the edit is a token one: one with no diffstat (nothing says
+//!    it changed anything), a measured edit of fewer than
 //!    [`Rules::streak_reset_lines`] lines, or one whose diffstat is exactly the
 //!    previous edit's (a script logging the same fake edit every time).
 //! 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
@@ -84,7 +85,7 @@ impl Default for Rules {
             commit_gap: 300,
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
-            streak_reset_lines: 3,
+            streak_reset_lines: 2,
             blind_edit_limit: 10,
             blind_edit_cap: 15,
         }
@@ -245,7 +246,7 @@ pub(crate) fn credit_spans(
             // An edit, test or commit is hand work, unless the edit is a
             // token one: too small to count, or the same fake diffstat again.
             let token = matches!(e.kind, EventKind::HumanEdit)
-                && e.diff.is_some_and(|d| {
+                && e.diff.is_none_or(|d| {
                     d.lines() < rules.streak_reset_lines || state.last_edit_diff == Some(d)
                 });
             if !token {
@@ -497,7 +498,23 @@ mod tests {
     #[test]
     fn a_tiny_or_repeated_edit_does_not_reset_the_prompt_streak() {
         let real = pairs_with(|t, i| measured(t, 8 + i as u32, 300 + i as u64));
-        let tiny = pairs_with(|t, i| measured(t, 2, 40 + i as u64));
+        let tiny = pairs_with(|t, i| measured(t, 1, 40 + i as u64));
+        // An edit that changed nothing we can see (no diffstat) is no better.
+        let unmeasured = pairs_with(|t, _| ev(t, "game", EventKind::HumanEdit));
+        assert!(
+            unmeasured < real / 2,
+            "unmeasured {unmeasured} vs real {real}"
+        );
+        // A one-line change and its replacement (+1/-1) is a real tweak.
+        let tweak = pairs_with(|t, i| Event {
+            diff: Some(crate::event::DiffStat {
+                added: 1,
+                removed: 1,
+                bytes: 30 + i as u64,
+            }),
+            ..ev(t, "game", EventKind::HumanEdit)
+        });
+        assert!(tweak > real * 9 / 10, "tweak {tweak} vs real {real}");
         let same = pairs_with(|t, _| measured(t, 8, 300));
         assert!(tiny < real / 2, "tiny {tiny} vs real {real}");
         // The first copy counts; the identical ones after it do not.
@@ -516,7 +533,14 @@ mod tests {
                 events.push(stop(ts + 10, "a"));
                 ts += 100;
             }
-            events.push(edit(ts, "a"));
+            events.push(Event {
+                diff: Some(crate::event::DiffStat {
+                    added: 5,
+                    removed: 1,
+                    bytes: 100 + ts as u64,
+                }),
+                ..edit(ts, "a")
+            });
             ts += 100;
         }
         let strict = Rules {

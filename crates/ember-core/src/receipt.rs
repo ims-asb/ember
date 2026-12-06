@@ -287,10 +287,16 @@ pub fn review(r: &Receipt) -> Review {
             "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
     }
+    let missing = prompts_missing_bag(&events);
+    if missing > 0 {
+        flags.push(format!(
+            "{missing} prompts have a SimHash but no MinHash (bag): the client is too old to send it, or it was stripped to dodge the reworded-prompt check. Held out of verified time until a reviewer clears it."
+        ));
+    }
     let (reworded, with_bag) = reworded_prompts(&events);
     if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
         flags.push(format!(
-            "{reworded} of {with_bag} prompts chain together by reusing each other's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
+            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
         ));
     }
     if let Some((n, spread)) = uniform_lengths(&events) {
@@ -385,8 +391,8 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
 }
 
 /// Two prompts whose MinHash bags agree in at least this many of their 16
-/// slots share roughly 40% or more of their subject words.
-const BAG_MATCH: usize = 6;
+/// slots share about half of their subject words or more.
+const BAG_MATCH: usize = 8;
 
 /// How many prompts (with a bag) a receipt needs before rewording is flagged.
 const MIN_PROMPTS_FOR_REWORDS: usize = 10;
@@ -394,11 +400,17 @@ const MIN_PROMPTS_FOR_REWORDS: usize = 10;
 /// Most prompts compared pairwise for rewording.
 const MAX_PROMPTS_FOR_REWORDS: usize = 3_000;
 
-/// The biggest group of prompts that chain together by shared subject words
-/// (each one close to another in the group), and how many prompts have a bag
-/// at all (up to a limit). One group holding most of a receipt's prompts
-/// means one request, reworded. Habitual phrasing ("can you look at ...")
-/// pairs up some prompts, but not most of a receipt in a single group.
+/// Prompts logged after this time (unix seconds, 14 days after bags shipped)
+/// are expected to carry a bag whenever they carry a SimHash.
+const BAG_REQUIRED_AFTER: i64 = 1_797_552_000;
+
+/// The biggest group of prompts that are all close to one prompt (the
+/// centre), and how many prompts have a bag at all (up to a limit). Prompts
+/// with too few content words to compare never join a group. Only prompts
+/// close to the centre itself count: a prompt close to a prompt close to the
+/// centre does not, so a long session drifting from one subject to the next
+/// doesn't chain into one group. One group holding most of a receipt's prompts
+/// means one request, reworded.
 fn reworded_prompts(events: &[Event]) -> (usize, usize) {
     let bags: Vec<&[u16; crate::event::BAG_SLOTS]> = events
         .iter()
@@ -408,27 +420,29 @@ fn reworded_prompts(events: &[Event]) -> (usize, usize) {
         })
         .take(MAX_PROMPTS_FOR_REWORDS)
         .collect();
-    let mut parent: Vec<usize> = (0..bags.len()).collect();
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    for i in 0..bags.len() {
-        for j in i + 1..bags.len() {
-            if crate::event::bag_matches(bags[i], bags[j]) >= BAG_MATCH {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                parent[a] = b;
-            }
+    let mut best = 0;
+    for (i, a) in bags.iter().enumerate() {
+        let near = bags
+            .iter()
+            .enumerate()
+            .filter(|(j, b)| *j != i && crate::event::bag_matches(a, b) >= BAG_MATCH)
+            .count();
+        if near > 0 {
+            best = best.max(near + 1);
         }
     }
-    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
-    for i in 0..bags.len() {
-        *sizes.entry(find(&mut parent, i)).or_default() += 1;
-    }
-    (sizes.values().copied().max().unwrap_or(0), bags.len())
+    (best, bags.len())
+}
+
+/// Prompts logged since [`BAG_REQUIRED_AFTER`] that have a SimHash but no
+/// bag: a client that strips the bag to dodge the reworded check, or one too
+/// old to send it.
+fn prompts_missing_bag(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| e.ts > BAG_REQUIRED_AFTER)
+        .filter(|e| matches!(&e.kind, EventKind::Prompt(p) if p.sim.is_some() && p.bag.is_none()))
+        .count()
 }
 
 /// Prompts needed before their lengths are compared.

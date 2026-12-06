@@ -473,9 +473,11 @@ fn rt18_reworded_prompt_loop_with_jittered_pace() {
         ]);
         let extra = r.pick(&["", "in this repo", "for me", "on the branch", "this time"]);
         match r.next() % 3 {
-            0 => format!("{verb} the failing parser tests {tail} {extra}"),
-            1 => format!("{tail} {verb} failing tests in the parser {extra}"),
-            _ => format!("the parser tests are failing so {verb} them {tail} {extra}"),
+            0 => format!("{verb} the failing unicode escape parser tests {tail} {extra}"),
+            1 => format!("{tail} {verb} failing unicode escape tests in the parser {extra}"),
+            _ => {
+                format!("the unicode escape parser tests are failing so {verb} them {tail} {extra}")
+            }
         }
     });
     assert_held(events, wall, "reworded loop", "reworded");
@@ -667,4 +669,52 @@ fn control_honest_varied_prompts_are_not_flagged() {
             || f.contains("same diffstat")),
         "{flags:?}"
     );
+}
+
+// ---- round 3b: findings from the review of round 3 ----
+
+/// RT-25: two prompts, then an edit with no diffstat, repeated. An unmeasured
+/// edit proves nothing about hand work, so it must not reset the streak (and
+/// the blind-edit rule never sees it, because prompts reset that count).
+#[test]
+fn rt25_an_unmeasured_edit_cannot_reset_the_prompt_streak() {
+    let mut events = Vec::new();
+    let mut t = 0;
+    let mut rng = Rng(25);
+    while t < 4 * H {
+        for _ in 0..2 {
+            let w = format!("rework module {} {}", rng.next() % 997, rng.next() % 991);
+            events.push(salted_prompt(t, "p", &w));
+            events.push(ev(t + 3, "p", EventKind::AgentStop));
+            t += rng.range(60, 119) as i64;
+        }
+        events.push(ev(t, "p", EventKind::HumanEdit));
+        t += rng.range(60, 119) as i64;
+    }
+    let secs = credit(&events, Rules::default())["p"].credited;
+    assert!(
+        secs < 4 * H * 2 / 3,
+        "credited {}m of 240 with unmeasured edits resetting the streak",
+        secs / 60
+    );
+}
+
+/// RT-26: a client that strips the MinHash from its prompts to dodge the
+/// reworded check still sends the SimHash. Prompts with a `sim` but no `bag`,
+/// logged after clients were expected to send one, are flagged.
+#[test]
+fn rt26_prompts_with_a_simhash_but_no_bag_are_flagged() {
+    let base = 1_800_000_000;
+    let mut events = Vec::new();
+    for i in 0..12 {
+        let mut p =
+            PromptStats::from_text_salted(&format!("rework module number {i} once more"), SALT);
+        p.bag = None;
+        events.push(ev(base + i * 100, "p", EventKind::Prompt(p)));
+        events.push(random_edit(base + i * 100 + 40, "p", &mut Rng(i as u64)));
+    }
+    let ledger = chain(events);
+    let r = receipt::build(&ledger, "p", base, base + 1_300, vec![]);
+    let flags = receipt::review(&r).flags;
+    assert!(flags.iter().any(|f| f.contains("MinHash")), "{flags:?}");
 }

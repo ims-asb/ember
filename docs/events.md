@@ -378,15 +378,23 @@ this existed have no `sim` and are skipped.
 The SimHash only matches prompts that share nearly every word, so a loop that
 rewords its request each time slips past it. Each prompt therefore also carries
 `bag`: 16 numbers, a salted MinHash of its content words (words of four letters
-or more, with a trailing "s", "ed" or "ing" trimmed). It is made with the same
-salt, holds no text and can't be turned back into words without the salt. Two
-prompts about the same subject agree in many slots even when reworded. These
+or more, with a trailing "s", "ed" or "ing" trimmed, and common words like
+"please", "this", "make", "test" or "continue" left out). A prompt with fewer than
+3 content words gets an all-maximum bag that matches nothing, so "please
+continue" never groups with anything. It is made with the same salt and holds no
+text; the salt stays on your machine, so the numbers can't be turned back into
+words by anyone who only has the receipt. They do reveal one thing, as the SimHash
+does: that two prompts in the same account share words (or are the same prompt).
+Two prompts about the same subject agree in many slots even when reworded. These
 checks are flags, and a flagged receipt's time is held out of verified time until
 a reviewer clears it:
 
-- Over half of a receipt's prompts (at least 10 with a `bag`) chain together
-  into one group, each agreeing with another in 6 or more of 16 slots: one request,
-  reworded.
+- Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
+  prompt in 8 or more of 16 slots (about half their content words): one request,
+  reworded. Only agreement with the same prompt counts, so a session that drifts
+  from one subject to the next doesn't chain into one group.
+- A prompt logged after 2026-12-18 that has a `sim` but no `bag`: a client too old
+  to send it, or one that stripped it. Update the client.
 - 15 or more prompts whose lengths are all within 20% (standard deviation over
   the mean) of each other: people don't write that evenly, and swapping every
   word for a synonym doesn't change the length.
@@ -394,8 +402,12 @@ a reviewer clears it:
   removed lines and bytes.
 
 The prompt streak (rule 8 in `how-time-is-counted.md`) is no longer reset by an
-edit of fewer than 3 lines or by an edit whose diffstat is exactly the previous
-edit's.
+edit with no diffstat, an edit of a single line, or an edit whose diffstat is
+exactly the previous edit's. A `+1/-1` tweak (two lines) still resets it.
+
+Roll-out order: ship the server before the clients. A server from before `bag`
+existed drops the field when it stores a synced event, which changes the event's
+hash and breaks the chain check for that receipt.
 
 ## Server seals
 
