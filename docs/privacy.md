@@ -108,7 +108,8 @@ available as JSON.
 For each account: username, a hash of your token (the token itself is not
 kept), the date it was created, and a Hack Club id if you signed in with Hack
 Club. The server asks Hack Club for the `name` and `slack_id` scopes. It uses
-the name to pick a username and does not store your name or Slack id.
+the name to pick a username and does not store your name. Your Slack id is
+stored with your account (it lets programs that use Slack ids look you up).
 
 Also kept: daily totals, one row per sync (time, entry count, head hash),
 private-project and linked-repo settings, editor-time rows, and any receipts
