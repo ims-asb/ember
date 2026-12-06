@@ -809,7 +809,8 @@ mod tests {
             panic!()
         };
         let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v, json!({}));
+        // The retention setting stays; it is the user's transcripts, not a hook.
+        assert_eq!(v, json!({"cleanupPeriodDays": CLAUDE_KEEP_DAYS}));
         // With the user's hook: it stays, and so does the rest.
         let Removal::Rewrite(out) = remove_json_hooks(&both, "settings.json").unwrap() else {
             panic!()
