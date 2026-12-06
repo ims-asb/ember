@@ -63,8 +63,8 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `settings` | server settings, including the seal key |
 
 Never stored from heartbeats: file path or URL, line number, branch.
-Hack Club sign-in: scopes `name slack_id`. Only the Hack Club id and a username
-made from the first name are kept; the name and Slack id are not.
+Hack Club sign-in: scopes `name slack_id`. The Hack Club id, the Slack id (`users.slack_id`) and
+a username made from the first name are kept; the name is not.
 
 ## Who can see what
 

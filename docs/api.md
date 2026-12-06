@@ -27,7 +27,7 @@ app at auth.hackclub.com/developer/apps with redirect URI
 `<EMBER_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
 requested.
 
-A `Dockerfile` and `fly.toml` are included for Fly.io: one machine and a 1 GB volume.
+A `Dockerfile` and `fly.toml` are included for Fly.io: one machine and a 10 GB volume.
 Run one machine only, since the data is one SQLite file.
 
 ## Auth
