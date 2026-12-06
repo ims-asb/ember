@@ -20,6 +20,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -27,8 +28,10 @@ app at auth.hackclub.com/developer/apps with redirect URI
 `<EMBER_PUBLIC_URL>/auth/callback`. Only the `name` and `slack_id` scopes are
 requested.
 
-A `Dockerfile` and `fly.toml` are included for Fly.io: one machine and a 1 GB volume.
-Run one machine only, since the data is one SQLite file.
+Ember can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
+unit, a settings example and a daily backup: see [hosting.md](hosting.md). For Fly.io,
+a `Dockerfile` and `fly.toml` are included: one machine and a 10 GB volume. Run one
+machine only, since the data is one SQLite file.
 
 ## Auth
 
@@ -122,7 +125,10 @@ Per minute, per client address (and per token where noted):
 | everything else | 240 | |
 
 Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
-comes from `Fly-Client-IP`.
+comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
+request arrives from one of those addresses, the client address is the first entry
+from the right in `X-Forwarded-For` that is not itself a trusted proxy, and from any
+other address the header is ignored.
 
 ## Moderation (for whoever runs the server)
 
@@ -171,16 +177,22 @@ Two pictures made of bars, drawn on the server as SVG. Neither runs script.
   inline SVG, so the page's content security policy is unchanged.
 - **Fingerprint card.** `GET /u/<name>/fingerprint.svg` is a 1200x630 card: seven day
   strips stacked, the ember wordmark, the total of server-verified time for those
-  seven days, and the tagline. Profile pages point `og:image` and
-  `twitter:card=summary_large_image` at it. See `docs/fingerprint-sample.svg`.
+  seven days, and the tagline. `GET /u/<name>/fingerprint.png` is the same card as a PNG
+  (link previews in Slack, Discord and X don't draw SVG), drawn with `resvg` and the
+  bundled Inter Bold font (SIL Open Font License, `crates/ember-server/assets/`). Profile
+  pages point `og:image` (the PNG) and `twitter:card=summary_large_image` at it. See
+  `docs/fingerprint-sample.svg` and `docs/fingerprint-sample.png`.
 
 Where the bars come from: the same session blocks as `GET /api/users/<name>/blocks`
-(credited stretches only; the agent's own time is never drawn). They are shown the way
+(credited stretches only; the agent's own time is never drawn). These are what the
+account's CLI *reported*. The server checks they are possible (no overlaps, none in the
+future) but does not verify them against receipts, so the bars are not verified time.
+Only the total on the card is: it is the server-verified time from receipts. They are shown the way
 the public blocks route shows them to a stranger: **rounded out to 15 minutes**. A
 private project is drawn as a grey bar with no name, no tool and no label. A suspended
 or unknown account gets 404 for the card and no strip. Tools the server doesn't know
 are drawn as "other", so a made-up tool name never reaches the picture. The card is
-cached for 5 minutes and served with its own strict policy (`default-src 'none'`).
+kept in memory for 5 minutes per account (at most 128 cards) and served with its own strict policy (`default-src 'none'`).
 
 Colouring by tool on public pages is one switch, `PUBLIC_TOOL_COLOURS` in
 `crates/ember-server/src/graphics.rs`. The blocks route itself hides the tool from

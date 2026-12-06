@@ -16,6 +16,7 @@ sha2.workspace = true
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 ureq = { version = "3.5.2", features = ["json"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

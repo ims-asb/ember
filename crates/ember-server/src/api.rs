@@ -4,6 +4,7 @@
 //! HTTP routes.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,8 +41,11 @@ pub struct AppState {
     /// This server's own address, shown in the `ember login` command.
     pub(crate) public_url: String,
     limiter: Arc<limit::Limiter>,
-    /// Behind Fly's proxy, the client's address is in `Fly-Client-IP`.
-    trust_fly_ip: bool,
+    /// Where the visitor's address comes from: the connection, Fly's header, or
+    /// `X-Forwarded-For` from trusted proxies.
+    client_addr: crate::proxy::ClientAddr,
+    /// Whether the "a proxy seems to be in front" hint has been printed.
+    proxy_hint: Arc<std::sync::atomic::AtomicBool>,
     /// Secret that signs seals.
     seal_key: Arc<Vec<u8>>,
     /// The most active computers one account may sync from.
@@ -64,7 +68,8 @@ impl AppState {
             devices: Arc::default(),
             public_url: String::new(),
             limiter: Arc::default(),
-            trust_fly_ip: false,
+            client_addr: crate::proxy::ClientAddr::Direct,
+            proxy_hint: Arc::default(),
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
         }
@@ -81,8 +86,8 @@ impl AppState {
         self
     }
 
-    pub fn behind_fly(mut self, yes: bool) -> Self {
-        self.trust_fly_ip = yes;
+    pub fn with_client_addr(mut self, how: crate::proxy::ClientAddr) -> Self {
+        self.client_addr = how;
         self
     }
 
@@ -269,7 +274,9 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
         // Drawing the card reads a week of blocks, so it is held tighter.
-        p if p.starts_with("/u/") && p.ends_with("/fingerprint.svg") => {
+        p if p.starts_with("/u/")
+            && (p.ends_with("/fingerprint.svg") || p.ends_with("/fingerprint.png")) =>
+        {
             ("fingerprint", Rate::per_minute(60), None)
         }
         // Project pages and their JSON are polled every 30 seconds by open tabs.
@@ -285,16 +292,20 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
 
 async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let (class, ip_rate, token_rate) = rates_for(req.uri().path());
-    let fly = s
-        .trust_fly_ip
-        .then(|| req.headers().get("fly-client-ip")?.to_str().ok())
-        .flatten()
-        .map(str::to_string);
     let peer = req
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
-        .map(|c| c.0.ip().to_string());
-    let ip = fly.or(peer).unwrap_or_default();
+        .map(|c| c.0.ip());
+    let ip = s.client_addr.visitor(peer, req.headers());
+    if s.client_addr.is_direct() && req.headers().contains_key("x-forwarded-for") {
+        // Every visitor will share one allowance until the proxy is trusted.
+        if let Some(p) = peer.filter(|_| !s.proxy_hint.swap(true, Ordering::Relaxed)) {
+            println!(
+                "A request with X-Forwarded-For came from {p}. If {p} is your reverse proxy, \
+                 set EMBER_TRUSTED_PROXY={p} so each visitor gets their own rate limit."
+            );
+        }
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -2603,6 +2614,64 @@ mod tests {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Sign-up from `peer`, with an optional `X-Forwarded-For`.
+    async fn signup_from(app: &Router, peer: &str, xff: Option<&str>, name: &str) -> StatusCode {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/signup")
+            .header("content-type", "application/json");
+        if let Some(x) = xff {
+            req = req.header("x-forwarded-for", x);
+        }
+        let mut req = req
+            .body(Body::from(json!({"username": name}).to_string()))
+            .unwrap();
+        let addr = std::net::SocketAddr::new(peer.parse().unwrap(), 4000);
+        req.extensions_mut().insert(ConnectInfo(addr));
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    fn app_trusting(list: Option<&str>) -> Router {
+        let how = crate::proxy::ClientAddr::from_settings(false, list).unwrap();
+        router(AppState::new(db::open(":memory:").unwrap(), true).with_client_addr(how))
+    }
+
+    #[tokio::test]
+    async fn visitors_behind_one_proxy_get_separate_limits() {
+        let app = app_trusting(Some("10.0.0.1"));
+        // Visitor A uses up the 10 sign-ups per minute, then is held.
+        for i in 0..10 {
+            let s = signup_from(&app, "10.0.0.1", Some("198.51.100.1"), &format!("a{i}")).await;
+            assert_eq!(s, StatusCode::CREATED);
+        }
+        let held = signup_from(&app, "10.0.0.1", Some("198.51.100.1"), "a10").await;
+        assert_eq!(held, StatusCode::TOO_MANY_REQUESTS);
+        // Visitor B, same proxy, still has a full allowance.
+        let b = signup_from(&app, "10.0.0.1", Some("198.51.100.2"), "bob").await;
+        assert_eq!(b, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn a_visitor_cannot_pick_their_limit_bucket() {
+        // Untrusted peer: the header is ignored, so changing it gains nothing.
+        let app = app_trusting(Some("10.0.0.1"));
+        for i in 0..10 {
+            let x = format!("198.51.100.{i}");
+            let s = signup_from(&app, "203.0.113.9", Some(&x), &format!("u{i}")).await;
+            assert_eq!(s, StatusCode::CREATED);
+        }
+        let s = signup_from(&app, "203.0.113.9", Some("198.51.100.99"), "more").await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        // With nothing trusted, the same holds for a would-be proxy.
+        let app = app_trusting(None);
+        for i in 0..10 {
+            let x = format!("198.51.100.{i}");
+            signup_from(&app, "10.0.0.1", Some(&x), &format!("u{i}")).await;
+        }
+        let s = signup_from(&app, "10.0.0.1", Some("198.51.100.99"), "more").await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    }
+
     fn today() -> String {
         ember_core::utc_date(now())
     }
@@ -2855,6 +2924,7 @@ mod tests {
                 generic: false,
                 sim: None,
                 bag: None,
+                headless: false,
             })
         };
         let events = vec![
@@ -3054,6 +3124,8 @@ mod tests {
             let (code, text) = call(&app, "GET", uri, None, json!(null)).await;
             assert_eq!(code, StatusCode::OK, "{uri}");
             assert!(text.contains("This account is suspended"), "{uri}: {text}");
+            // The random submission id can contain digits like "5400" by chance.
+            let text = text.replace(&id, "");
             for number in [
                 "1h 30m", "5400", "credited", "claimed", "Claimed", "game", "verified",
             ] {
@@ -3325,6 +3397,7 @@ mod tests {
                     added: 3 + (offset % 7) as u32,
                     removed: (offset % 3) as u32,
                     bytes: 80 + (offset % 53) as u64,
+                    ..Default::default()
                 }),
             };
             let next = Entry::next(ledger.last(), e);
@@ -5110,6 +5183,8 @@ mod tests {
                     added: 1 + (i as u32 * 7) % 9,
                     removed: (i as u32 * 3) % 5,
                     bytes: 80 + i as u64 * 13 + (i as u64 * 5) % 11,
+                    files: 0,
+                    secs: 0,
                 }),
             };
             let next = Entry::next(ledger.last(), e);

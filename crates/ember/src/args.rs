@@ -28,7 +28,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "event",
         positional: &["<kind>"],
-        valued: &[("--project", "NAME"), ("--tool", "NAME")],
+        valued: &[("--project", "NAME"), ("--tool", "NAME"), ("--secs", "N")],
         switches: &[],
     },
     Command {
@@ -83,7 +83,13 @@ const COMMANDS: &[Command] = &[
         name: "setup",
         positional: &["<tool>"],
         valued: &[],
-        switches: &["--write"],
+        switches: &["--write", "--remove"],
+    },
+    Command {
+        name: "help",
+        positional: &[],
+        valued: &[],
+        switches: &["--all"],
     },
     Command {
         name: "import",
@@ -207,6 +213,17 @@ impl Command {
             flags.join(", ")
         }
     }
+}
+
+/// Whether `name` is a command Ember has (`account` takes its own flags, so it
+/// is not in the table above).
+pub fn is_command(name: &str) -> bool {
+    name == "account" || COMMANDS.iter().any(|c| c.name == name)
+}
+
+/// One line saying how to use a command, for when its arguments don't fit.
+pub fn usage_for(name: &str) -> Option<String> {
+    COMMANDS.iter().find(|c| c.name == name).map(Command::usage)
 }
 
 /// Check `args` (the command word first, then everything after it). Unknown
@@ -334,6 +351,7 @@ mod tests {
                 "--tool",
                 "vscode",
             ],
+            &["event", "test_run", "--tool", "vscode", "--secs", "42"],
             &["login", "--server", "https://x", "--token", "t"],
             &["login", "--server", "https://x"],
             &["sync", "--days", "2", "--quiet"],

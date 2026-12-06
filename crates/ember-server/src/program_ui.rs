@@ -27,9 +27,11 @@ const SESSION_SECS: i64 = 8 * 3600;
 const EXTRA_CSS: &str = "form{margin:.5rem 0}label{display:block;margin:.4rem 0 .1rem}\
     input,select,textarea,button{font:inherit;padding:.4rem;max-width:100%;box-sizing:border-box}\
     input[type=text],input[type=password],input[type=url],input[type=number],input[type=date],select,textarea{width:100%}\
-    button{cursor:pointer}.card{border:1px solid #ddd;border-radius:8px;padding:.6rem .8rem;margin:.8rem 0}\
+    input,select,textarea,button{border-radius:6px}\
+    button{cursor:pointer;min-height:44px;padding:.4rem 1rem}.card{border:1px solid #ddd;border-radius:8px;padding:.6rem .8rem;margin:.8rem 0}\
     .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}.row{display:flex;gap:.5rem;flex-wrap:wrap}\
-    .scroll{overflow-x:auto}details{margin:.3rem 0}\
+    .scroll{overflow-x:auto}.scroll table{min-width:34rem}\
+    .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.3rem 0}\
     @media(prefers-color-scheme:dark){.card{border-color:#333}.err{color:#ff8a80}.good{color:#6d6}}";
 
 pub fn routes() -> Router<AppState> {

@@ -393,6 +393,12 @@ mod tests {
             .unwrap();
             Db { dir, c }
         }
+        /// Close the connection before deleting the folder (Windows refuses otherwise).
+        fn close(self) {
+            let Db { dir, c } = self;
+            drop(c);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
         fn session(&self, id: &str, source: &str) {
             self.c
                 .execute(
@@ -448,7 +454,7 @@ mod tests {
         db.msg("s1", "assistant", "higher", None, T0 + 330);
         let more = read_new_at(NOW, &db.path(), &mut st).unwrap();
         assert!(matches!(more[0].kind, EventKind::AgentStop));
-        std::fs::remove_dir_all(&db.dir).unwrap();
+        db.close();
     }
 
     #[test]
@@ -470,7 +476,7 @@ mod tests {
         let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].ts, T0 + 20);
-        std::fs::remove_dir_all(&db.dir).unwrap();
+        db.close();
     }
 
     #[test]
@@ -493,7 +499,7 @@ mod tests {
             .collect();
         assert_eq!(kinds, [false, true, false]);
         assert_eq!(events[1].ts, T0 + 10);
-        std::fs::remove_dir_all(&db.dir).unwrap();
+        db.close();
     }
 
     #[test]

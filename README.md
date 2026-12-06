@@ -6,7 +6,7 @@ Ember tracks the time *you* spend building with AI: steering, reading, testing a
 fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
 backed by a receipt that a reviewer can check.
 
-Built for Hack Club's AI time tracking bounty. AGPL-3.0.
+Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad's arm pain. AGPL-3.0.
 
 | Works with | How |
 | --- | --- |
@@ -110,10 +110,12 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 
 - [Performance](docs/performance.md)
 - [Install](docs/install.md)
+- [First run, start to finish](docs/first-run.md)
 - [How time is counted](docs/how-time-is-counted.md)
 - [Privacy: what is and isn't stored](docs/privacy.md)
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
 - [Server and API](docs/api.md)
+- [Hosting on Hack Club Nest](docs/hosting.md)
 - [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)

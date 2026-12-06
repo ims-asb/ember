@@ -12,6 +12,12 @@ dir="${EMBER_INSTALL_DIR:-$HOME/.local/bin}"
 purge=0
 [ "${1:-}" = "--purge" ] && purge=1
 
+# Take Ember's hooks out of your AI tools first (needs the ember program, so it
+# comes before deleting it). Your own hooks are kept, and each file is backed up.
+if [ -x "$dir/ember" ]; then
+  "$dir/ember" setup all --remove --write || echo "Could not remove the hooks automatically; see the list below."
+fi
+
 if [ -f "$dir/ember" ]; then
   rm -f "$dir/ember"
   echo "Removed $dir/ember"
@@ -26,15 +32,16 @@ done
 
 cat <<'LEFT'
 
-Ember's hooks are still listed in these files, if you set them up. Open each
-one and delete the entries whose command mentions ember (a hook whose program
-is missing is harmless, but your AI tool may print a warning):
+If any hooks are left (the step above covers Claude Code, Cursor, Copilot, Gemini,
+Qwen, Antigravity, opencode and Amp), open these files and delete the entries
+whose command mentions ember (a hook whose program is missing is harmless, but
+your AI tool may print a warning):
   ~/.claude/settings.json
   ~/.cursor/hooks.json
   ~/.gemini/settings.json
   ~/.qwen/settings.json
   ~/.gemini/config/hooks.json   (Antigravity: delete the "ember" entry)
-  <your project>/.git/hooks/post-commit   (delete the lines "Added by Ember")
+  <your project>/.git/hooks/post-commit   (run `ember setup git --remove --write` there before uninstalling, or delete the lines "Added by Ember")
 A copy of each file from before Ember changed it is next to it, named *.ember-backup.
 LEFT
 

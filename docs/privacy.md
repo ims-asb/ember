@@ -27,9 +27,11 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
   agent stop, commit, ...), for prompts only, character count, word count,
   whether it was generic (4 words or fewer, naming nothing specific) and a salted
-  SimHash and MinHash of its words (the salt stays on your computer, so it holds no text and only
-  compares within your own log), and for edits and commits the
-  number of lines added, lines removed and bytes changed (no file names or code). Lines are hash-chained, so edits
+  SimHash and MinHash of its words (the salt stays on your computer, so it holds no text and can't
+  be reversed into words; within your own account they do show which prompts share words), and for edits and commits the
+  number of lines added, lines removed, bytes changed and files changed (no file names or code),
+  for test runs how long they took, and for prompts a yes/no for whether the run was non-interactive
+  (like `claude -p`). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
@@ -108,15 +110,16 @@ available as JSON.
 For each account: username, a hash of your token (the token itself is not
 kept), the date it was created, and a Hack Club id if you signed in with Hack
 Club. The server asks Hack Club for the `name` and `slack_id` scopes. It uses
-the name to pick a username and does not store your name or Slack id.
+the name to pick a username and does not store your name. Your Slack id is
+stored with your account (it lets programs that use Slack ids look you up).
 
 Also kept: daily totals, one row per sync (time, entry count, head hash),
 private-project and linked-repo settings, editor-time rows, and any receipts
 you submit in full.
 
 The app does not write IP addresses to its database. The rate limiter keeps them
-in memory. The host (Fly.io) may keep ordinary request logs; **TBD:** confirm
-and state how long.
+in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary request logs;
+**TBD:** confirm and state how long.
 
 ## What the server keeps, and for how long
 

@@ -1,12 +1,16 @@
 //! Ember's signature graphics: the day strip and the build fingerprint card.
 //!
-//! Both are server-rendered SVG made of bars. Nothing here runs script, and the
-//! only input is the credited stretches of receipts the server already checked
-//! (`ember_core::receipt::stretches`): when, which tool, which project. Never a
-//! raw event, a prompt, a file name or a window title.
+//! Both are server-rendered SVG made of bars. The bars come from the session
+//! blocks the CLI syncs (`blocks` table): times, tool and project of credited
+//! stretches that the *client reported*. The server range-checks them (no
+//! overlaps, none in the future) but does not verify them against receipts. Only
+//! the total on the card is server-verified (`verified_secs`). Nothing here
+//! reads an event, a prompt, a file name or a window title.
 //!
-//! Private projects are drawn as grey bars with no label and no tool colour, so
-//! the picture shows that time passed and nothing about it.
+//! Public pictures follow the public blocks API: times are rounded out to a
+//! quarter hour (`blocks::blur`) and the agent's own time is left out. Private
+//! projects are drawn as grey bars with no label and no tool colour, so the
+//! picture shows that time passed and nothing about it.
 
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -47,7 +51,47 @@ pub struct Bar {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/u/{username}/fingerprint.svg", get(fingerprint))
+    Router::new()
+        .route("/u/{username}/fingerprint.svg", get(fingerprint))
+        .route("/u/{username}/fingerprint.png", get(fingerprint_png))
+}
+
+/// The font the PNG is drawn with: Inter Bold (SIL Open Font License, see
+/// `assets/Inter-LICENSE.txt`), cut down to printable ASCII so it is 17 KB.
+/// The server has no system fonts to rely on.
+const FONT_DATA: &[u8] = include_bytes!("../assets/Inter-Bold-ascii.otf");
+
+/// The largest PNG the server will send.
+const MAX_PNG_BYTES: usize = 512 * 1024;
+
+/// Draw an SVG made by [`fingerprint_svg`] as a PNG. `None` if it can't.
+pub fn render_png(svg: &str) -> Option<Vec<u8>> {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_font_data(FONT_DATA.to_vec());
+        db.set_sans_serif_family("Inter");
+        db.set_serif_family("Inter");
+        Arc::new(db)
+    });
+    let opt = resvg::usvg::Options {
+        fontdb: fonts.clone(),
+        font_family: "Inter".into(),
+        // The card makes no outside requests, whatever an SVG says.
+        resources_dir: None,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).ok()?;
+    let size = tree.size().to_int_size();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::default(),
+        &mut pixmap.as_mut(),
+    );
+    let png = pixmap.encode_png().ok()?;
+    (png.len() <= MAX_PNG_BYTES).then_some(png)
 }
 
 /// Colour bars by tool on public pages. The public blocks API leaves the tool
@@ -237,30 +281,30 @@ pub fn day_strip(bars: &[Bar], day: i64, offset: i32, caption: &str) -> String {
             _ => "middle",
         };
         labels.push_str(&format!(
-            "<text x='{}' y='{}' font-size='12' fill='currentColor' fill-opacity='.65' \
+            "<text x='{}' y='{}' font-size='22' fill='currentColor' fill-opacity='.65' \
              text-anchor='{anchor}' font-family=\"{FONT}\">{t}</text>",
             w * i as f64 / 4.0,
-            h + 20.0
+            h + 26.0
         ));
     }
     let mut legend = String::new();
     let mut lx = 0.0;
     for (c, name) in legend_entries(&today) {
         legend.push_str(&format!(
-            "<rect x='{lx}' y='{}' width='14' height='8' fill='{c}'/>\
-             <text x='{}' y='{}' font-size='12' fill='currentColor' font-family=\"{FONT}\">{name}</text>",
-            h + 32.0,
-            lx + 20.0,
-            h + 40.0
+            "<rect x='{lx}' y='{}' width='26' height='14' fill='{c}'/>\
+             <text x='{}' y='{}' font-size='22' fill='currentColor' font-family=\"{FONT}\">{name}</text>",
+            h + 42.0,
+            lx + 34.0,
+            h + 56.0
         ));
-        lx += 28.0 + name.len() as f64 * 7.0;
+        lx += 52.0 + name.len() as f64 * 12.0;
     }
     format!(
         "<figure class=daystrip style='margin:12px 0'>\
          <svg viewBox='0 0 {w} {vh}' width='100%' role='img' \
          aria-label='Credited work on {label}, by tool'>{body}{labels}{legend}</svg>\
          <figcaption class=muted>{cap}</figcaption></figure>",
-        vh = h + 48.0,
+        vh = h + 66.0,
         label = escape(&day_label(day)),
         cap = escape(caption),
     )
@@ -280,7 +324,7 @@ pub fn fingerprint_svg(
     let total = verified_secs;
 
     let mut s = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {cw} {ch}' width='{cw}' height='{ch}' \
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {cw} {ch}' \
          role='img' aria-label='{name}: {total} verified in the last {n} days. {tag}'>",
         name = escape(username),
         total = escape(&hours(total)),
@@ -361,24 +405,110 @@ pub fn fingerprint_svg(
     s
 }
 
-/// The card for a user, or `None` if there is no such (visible) account.
-/// A suspended account looks like no account.
-pub fn card_for(conn: &Connection, username: &str, at: i64) -> rusqlite::Result<Option<String>> {
+/// The account's id, or `None` if there is no such (visible) account. A
+/// suspended account looks like no account.
+fn visible_user(conn: &Connection, username: &str) -> rusqlite::Result<Option<i64>> {
     let Some(user) = crate::db::user_id(conn, username)? else {
         return Ok(None);
     };
-    if crate::db::is_suspended(conn, user)? {
-        return Ok(None);
+    Ok((!crate::db::is_suspended(conn, user)?).then_some(user))
+}
+
+/// The card for a user, or `None` if there is no such (visible) account.
+#[cfg(test)]
+pub fn card_for(conn: &Connection, username: &str, at: i64) -> rusqlite::Result<Option<String>> {
+    match visible_user(conn, username)? {
+        Some(user) => card_svg(conn, user, username, at).map(Some),
+        None => Ok(None),
     }
+}
+
+/// Draw the card for an account that is known to be visible. Reads only the
+/// last seven days (blocks and receipts), so it stays cheap under the lock.
+fn card_svg(conn: &Connection, user: i64, username: &str, at: i64) -> rusqlite::Result<String> {
     let offset = crate::db::user_offset(conn, user)?;
     let last = local_day(at, offset);
     let from = day_start(last - (CARD_DAYS - 1), offset);
     let to = day_start(last + 1, offset);
     let bars = load_bars(conn, user, from, to, None)?;
     let verified = crate::db::verified_secs_in(conn, user, &[], from, to)?;
-    Ok(Some(fingerprint_svg(
-        username, &bars, verified, last, offset,
-    )))
+    Ok(fingerprint_svg(username, &bars, verified, last, offset))
+}
+
+/// Finished cards are kept for five minutes, so a busy page (or a crawler)
+/// can't make the server redraw them. Keyed by account, UTC day and format.
+const CACHE_TTL: i64 = 300;
+/// The most cards kept. A card is about 15 KB as SVG and 60 KB as PNG.
+const CACHE_CAP: usize = 128;
+
+type CardKey = (i64, i64, bool);
+type Cache = std::sync::Mutex<std::collections::HashMap<CardKey, (i64, std::sync::Arc<Vec<u8>>)>>;
+
+static CARDS: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Cache::default);
+
+fn cache_get(cache: &Cache, key: CardKey, at: i64) -> Option<std::sync::Arc<Vec<u8>>> {
+    let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let (when, bytes) = map.get(&key)?;
+    (at - when < CACHE_TTL).then(|| bytes.clone())
+}
+
+fn cache_put(cache: &Cache, key: CardKey, at: i64, bytes: std::sync::Arc<Vec<u8>>) {
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (when, _)| at - *when < CACHE_TTL);
+    if map.len() >= CACHE_CAP && !map.contains_key(&key) {
+        // Still full of fresh cards: drop the oldest.
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (when, _))| *when)
+            .map(|(k, _)| *k)
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, (at, bytes));
+}
+
+enum CardError {
+    NotFound,
+    Failed,
+}
+
+/// The card as SVG or PNG bytes, from the cache when fresh. The database lock
+/// is held only to look the account up and to read its week, never while
+/// drawing.
+async fn card_bytes(
+    s: &AppState,
+    username: &str,
+    png: bool,
+) -> Result<std::sync::Arc<Vec<u8>>, CardError> {
+    let username = username.to_lowercase();
+    let at = now();
+    let user = {
+        let conn = crate::db::lock(&s.conn);
+        visible_user(&conn, &username).map_err(|_| CardError::Failed)?
+    }
+    .ok_or(CardError::NotFound)?;
+    let key = (user, at.div_euclid(DAY), png);
+    if let Some(hit) = cache_get(&CARDS, key, at) {
+        return Ok(hit);
+    }
+    let svg = {
+        let conn = crate::db::lock(&s.conn);
+        card_svg(&conn, user, &username, at).map_err(|_| CardError::Failed)?
+    };
+    let bytes = if png {
+        let _permit = RENDERS.acquire().await.map_err(|_| CardError::Failed)?;
+        tokio::task::spawn_blocking(move || render_png(&svg))
+            .await
+            .ok()
+            .flatten()
+            .ok_or(CardError::Failed)?
+    } else {
+        svg.into_bytes()
+    };
+    let bytes = std::sync::Arc::new(bytes);
+    cache_put(&CARDS, key, at, bytes.clone());
+    Ok(bytes)
 }
 
 /// The strip for the profile page: the newest of the last seven days that has
@@ -431,12 +561,14 @@ pub fn receipt_strip(
 /// The meta tags that make a link to the profile preview as the card.
 /// `base` is the server's public address (empty: a relative link).
 pub fn og_tags(base: &str, username: &str) -> String {
-    let image = format!("{base}/u/{}/fingerprint.svg", ember_core::encode(username));
+    // Link previews don't draw SVG, so they get the PNG.
+    let image = format!("{base}/u/{}/fingerprint.png", ember_core::encode(username));
     format!(
         "<meta property='og:type' content='profile'>\
          <meta property='og:title' content='{} on Ember'>\
          <meta property='og:description' content='{}'>\
          <meta property='og:image' content='{}'>\
+         <meta property='og:image:type' content='image/png'>\
          <meta property='og:image:width' content='1200'>\
          <meta property='og:image:height' content='630'>\
          <meta name='twitter:card' content='summary_large_image'>",
@@ -446,13 +578,29 @@ pub fn og_tags(base: &str, username: &str) -> String {
     )
 }
 
+/// Two renders at a time at most, so a burst of requests can't tie up the server.
+static RENDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn fingerprint_png(State(s): State<AppState>, Path(username): Path<String>) -> Response {
+    match card_bytes(&s, &username, true).await {
+        Ok(png) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            png.to_vec(),
+        )
+            .into_response(),
+        Err(CardError::NotFound) => (StatusCode::NOT_FOUND, "no such user").into_response(),
+        Err(CardError::Failed) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not draw the card").into_response()
+        }
+    }
+}
+
 async fn fingerprint(State(s): State<AppState>, Path(username): Path<String>) -> Response {
-    let svg = {
-        let conn = crate::db::lock(&s.conn);
-        card_for(&conn, &username.to_lowercase(), now())
-    };
-    match svg {
-        Ok(Some(svg)) => (
+    match card_bytes(&s, &username, false).await {
+        Ok(svg) => (
             [
                 (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
                 (header::CACHE_CONTROL, "public, max-age=300"),
@@ -462,11 +610,13 @@ async fn fingerprint(State(s): State<AppState>, Path(username): Path<String>) ->
                     "default-src 'none'; style-src 'unsafe-inline'; sandbox",
                 ),
             ],
-            svg,
+            svg.to_vec(),
         )
             .into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "no such user").into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
+        Err(CardError::NotFound) => (StatusCode::NOT_FOUND, "no such user").into_response(),
+        Err(CardError::Failed) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
+        }
     }
 }
 

@@ -14,6 +14,10 @@
 //!                      a Hack Club Auth app (auth.hackclub.com/developer/apps)
 //!                      whose redirect URI is `$EMBER_PUBLIC_URL/auth/callback`.
 //!                      With all three set, people sign in at `/auth/login`.
+//!   EMBER_TRUSTED_PROXY
+//!                      comma-separated IP addresses or CIDR ranges of reverse
+//!                      proxies. From these, `X-Forwarded-For` gives the visitor's
+//!                      address for rate limits. Unset: no header is trusted.
 
 mod api;
 mod auth;
@@ -29,6 +33,7 @@ mod live;
 mod program;
 mod program_ui;
 mod programs;
+mod proxy;
 mod seal;
 mod users;
 
@@ -99,13 +104,17 @@ async fn main() {
     // Fly sets FLY_APP_NAME; behind its proxy the client address is in a header.
     let on_fly = std::env::var_os("FLY_APP_NAME").is_some();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let client_addr =
+        proxy::ClientAddr::from_settings(on_fly, env("EMBER_TRUSTED_PROXY").as_deref())
+            .unwrap_or_else(|e| panic!("EMBER_TRUSTED_PROXY: {e}"));
+    println!("{}", client_addr.describe());
     let seal_key = seal::load_key(&conn, env("EMBER_SEAL_KEY"))
         .unwrap_or_else(|e| panic!("cannot load the seal key: {e}"));
     let max_devices = env("EMBER_MAX_DEVICES")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(api::DEFAULT_MAX_DEVICES);
     let mut state = api::AppState::new(conn, open_signup)
-        .behind_fly(on_fly)
+        .with_client_addr(client_addr)
         .with_max_devices(max_devices)
         .with_seal_key(seal_key);
     match (
@@ -129,7 +138,13 @@ async fn main() {
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .unwrap_or_else(|e| panic!("cannot listen on {addr}: {e}"));
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "ember-server: cannot listen on {addr}: {e}\n\
+                 Is another copy already running? Pick a different address with EMBER_ADDR."
+            );
+            std::process::exit(1);
+        });
     println!("ember-server listening on http://{addr} (db: {path})");
     axum::serve(
         listener,

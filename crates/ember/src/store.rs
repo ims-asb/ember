@@ -111,6 +111,16 @@ pub fn prompt_stats(text: &str) -> ember_core::PromptStats {
     }
 }
 
+/// [`prompt_stats`] for a prompt a hook is reporting right now: also records
+/// whether this run is non-interactive (see `headless`). Log readers that
+/// replay old sessions use `prompt_stats`, since the process above them says
+/// nothing about how that session ran.
+pub fn live_prompt_stats(text: &str) -> ember_core::PromptStats {
+    let mut stats = prompt_stats(text);
+    stats.headless = crate::headless::detect();
+    stats
+}
+
 fn ledger_path() -> Result<PathBuf, String> {
     Ok(data_dir()?.join("ledger.jsonl"))
 }
@@ -284,34 +294,135 @@ fn last_entry(file: &mut fs::File) -> Result<Option<Entry>, String> {
 
 struct Lock(PathBuf);
 
-/// A lock is only treated as left over by a crash after this long.
+/// A lock whose owner can't be asked about is only treated as left over by a
+/// crash after this long.
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
-/// Whether a process with this id is running. Only Linux can tell us; elsewhere
-/// we say "unknown" (None) and the lock's age alone decides.
-fn process_alive(pid: u32) -> Option<bool> {
-    if cfg!(target_os = "linux") {
-        Some(std::path::Path::new(&format!("/proc/{pid}")).exists())
-    } else {
-        None
+/// What a lock file says about who took it: `<pid> <unix time>`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Holder {
+    pid: u32,
+    since: i64,
+}
+
+impl Holder {
+    fn parse(text: &str) -> Option<Holder> {
+        let mut parts = text.split_whitespace();
+        let pid = parts.next()?.parse().ok()?;
+        let since = parts.next()?.parse().ok()?;
+        Some(Holder { pid, since })
     }
 }
 
-/// A lock is stale when it is old and its owner is gone (or can't be checked).
-fn is_stale(age: Duration, owner_alive: Option<bool>) -> bool {
-    age > STALE_AFTER && owner_alive != Some(true)
+/// Whether a process with this id is running. None means we can't tell.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> Option<bool> {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // 0 and negative ids mean "a group of processes" to kill(); never ask that.
+    let Ok(pid) = i32::try_from(pid) else {
+        return Some(false);
+    };
+    if pid == 0 {
+        return Some(false);
+    }
+    // Signal 0 sends nothing; it only checks that the process exists.
+    // SAFETY: plain libc call with plain integers.
+    if unsafe { kill(pid, 0) } == 0 {
+        return Some(true);
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(1) => Some(true),  // EPERM: it exists, it's just not ours
+        Some(3) => Some(false), // ESRCH: no such process
+        _ => None,
+    }
 }
 
-/// Whether a lock file on disk was left behind by a crash (old, owner gone).
-pub fn lock_is_stale(path: &std::path::Path) -> bool {
+#[cfg(windows)]
+fn process_alive(pid: u32) -> Option<bool> {
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    const QUERY_LIMITED: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain Win32 calls; the handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(QUERY_LIMITED, 0, pid);
+        if handle.is_null() {
+            // Access denied means it exists; anything else means it is gone.
+            return match std::io::Error::last_os_error().raw_os_error() {
+                Some(5) => Some(true),
+                _ => Some(false),
+            };
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        if ok == 0 {
+            None
+        } else {
+            Some(code == STILL_ACTIVE)
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_alive(_pid: u32) -> Option<bool> {
+    None
+}
+
+/// On Linux a process id can be handed to a new process after the old one dies.
+/// If the process now at `pid` started after the lock was written, it isn't the holder.
+#[cfg(target_os = "linux")]
+fn started_after(pid: u32, since: i64) -> bool {
+    fs::metadata(format!("/proc/{pid}"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .is_some_and(|t| t.as_secs() as i64 > since + 2)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn started_after(_pid: u32, _since: i64) -> bool {
+    false
+}
+
+/// Whether the holder named in a lock is still running (None: can't tell).
+fn holder_alive(holder: Holder) -> Option<bool> {
+    match process_alive(holder.pid) {
+        Some(true) if started_after(holder.pid, holder.since) => Some(false),
+        other => other,
+    }
+}
+
+/// A lock is stale when its owner is gone (taken over at once), or when it is
+/// old and its owner can't be checked.
+fn is_stale(age: Duration, owner_alive: Option<bool>) -> bool {
+    match owner_alive {
+        Some(false) => true,
+        Some(true) => false,
+        None => age > STALE_AFTER,
+    }
+}
+
+/// Read a lock file and decide. Returns the text it saw, so a takeover can check
+/// nothing changed before deleting it.
+fn lock_verdict(path: &std::path::Path) -> Option<(bool, String)> {
+    let text = fs::read_to_string(path).ok()?;
     let age = fs::metadata(path)
         .and_then(|m| m.modified())
-        .map(|t| t.elapsed().unwrap_or_default());
-    let owner = fs::read_to_string(path)
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
-        .and_then(process_alive);
-    age.is_ok_and(|a| is_stale(a, owner))
+        .map(|t| t.elapsed().unwrap_or_default())
+        .unwrap_or_default();
+    let owner = Holder::parse(&text).and_then(holder_alive);
+    Some((is_stale(age, owner), text))
+}
+
+/// Whether a lock file on disk was left behind by a crash.
+pub fn lock_is_stale(path: &std::path::Path) -> bool {
+    lock_verdict(path).is_some_and(|(stale, _)| stale)
 }
 
 impl Lock {
@@ -319,21 +430,19 @@ impl Lock {
         for _ in 0..200 {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    let _ = write!(file, "{}", std::process::id());
+                    let _ = write!(file, "{} {}", std::process::id(), now());
                     return Ok(Lock(path));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .map(|t| t.elapsed().unwrap_or_default());
-                    let owner = fs::read_to_string(&path)
-                        .ok()
-                        .and_then(|t| t.trim().parse::<u32>().ok())
-                        .and_then(process_alive);
-                    if age.is_ok_and(|a| is_stale(a, owner)) {
-                        let _ = fs::remove_file(&path);
-                    } else {
-                        std::thread::sleep(Duration::from_millis(10));
+                    match lock_verdict(&path) {
+                        // Look again just before deleting, so we don't remove a
+                        // lock someone else took over a moment ago.
+                        Some((true, seen))
+                            if fs::read_to_string(&path).ok().as_deref() == Some(seen.as_str()) =>
+                        {
+                            let _ = fs::remove_file(&path);
+                        }
+                        _ => std::thread::sleep(Duration::from_millis(10)),
                     }
                 }
                 Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
@@ -507,20 +616,90 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_is_stale_only_when_old_and_orphaned() {
+    fn a_lock_is_stale_when_orphaned_or_old_and_unknown() {
         let old = Duration::from_secs(31);
         let fresh = Duration::from_secs(5);
+        assert!(
+            is_stale(fresh, Some(false)),
+            "owner gone: take over at once"
+        );
         assert!(is_stale(old, Some(false)));
         assert!(is_stale(old, None), "unknown owner: age decides");
+        assert!(!is_stale(fresh, None), "unknown owner, too young");
         assert!(!is_stale(old, Some(true)), "owner still running");
-        assert!(!is_stale(fresh, Some(false)), "too young to clear");
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    fn holders_parse() {
+        assert_eq!(
+            Holder::parse("123 1700000000"),
+            Some(Holder {
+                pid: 123,
+                since: 1_700_000_000
+            })
+        );
+        assert_eq!(Holder::parse("123"), None, "old format: age decides");
+        assert_eq!(Holder::parse(""), None);
+        assert_eq!(Holder::parse("x y"), None);
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
     fn finds_live_and_dead_processes() {
         assert_eq!(process_alive(std::process::id()), Some(true));
         assert_eq!(process_alive(u32::MAX), Some(false));
+        assert_eq!(process_alive(0), Some(false));
+    }
+
+    /// A process id that is not running: start a short command and wait for it.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--no-such-flag-just-exit")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_lock_held_by_a_dead_process_is_taken_over_at_once() {
+        let path = std::env::temp_dir().join(format!("ember-deadlock-{}.lock", std::process::id()));
+        let _ = fs::remove_file(&path);
+        // Written just now, so the 30 second rule alone would make us wait.
+        fs::write(&path, format!("{} {}", dead_pid(), now())).unwrap();
+        assert!(lock_is_stale(&path));
+        let started = std::time::Instant::now();
+        let lock = Lock::take(path.clone()).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "no waiting");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            Holder::parse(&text).unwrap().pid,
+            std::process::id(),
+            "the lock is ours now"
+        );
+        drop(lock);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn a_lock_held_by_a_live_process_is_respected() {
+        let path = std::env::temp_dir().join(format!("ember-livelock-{}.lock", std::process::id()));
+        fs::write(&path, format!("{} {}", std::process::id(), now())).unwrap();
+        assert!(!lock_is_stale(&path));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn an_old_style_lock_waits_for_the_age_rule() {
+        let path = std::env::temp_dir().join(format!("ember-oldlock-{}.lock", std::process::id()));
+        fs::write(&path, "999999").unwrap(); // pid only, no time
+        assert!(!lock_is_stale(&path), "fresh and unknown: not stale yet");
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -555,9 +734,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ember-lock-{}.lock", std::process::id()));
         let _ = fs::remove_file(&path);
         let lock = Lock::take(path.clone()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            std::process::id().to_string()
+            Holder::parse(&text).unwrap().pid,
+            std::process::id(),
+            "the lock names its holder"
         );
         drop(lock);
         assert!(!path.exists());
