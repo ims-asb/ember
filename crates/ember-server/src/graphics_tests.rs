@@ -10,6 +10,94 @@ const NOW: i64 = 1_796_360_508;
 /// Midnight UTC on 2026-12-04.
 const MIDNIGHT: i64 = NOW - NOW % 86_400;
 
+fn new_cache() -> Cache {
+    std::sync::Mutex::new(std::collections::HashMap::new())
+}
+
+fn bytes(n: u8) -> std::sync::Arc<Vec<u8>> {
+    std::sync::Arc::new(vec![n])
+}
+
+#[test]
+fn cards_are_kept_for_five_minutes_then_redrawn() {
+    let cache = new_cache();
+    let key = (1, 20_000, false);
+    assert!(cache_get(&cache, key, NOW).is_none());
+    cache_put(&cache, key, NOW, bytes(1));
+    assert_eq!(*cache_get(&cache, key, NOW + 299).unwrap(), vec![1]);
+    assert!(cache_get(&cache, key, NOW + 300).is_none(), "expired");
+    // Another account, day or format is another card.
+    assert!(cache_get(&cache, (2, 20_000, false), NOW).is_none());
+    assert!(cache_get(&cache, (1, 20_001, false), NOW).is_none());
+    assert!(cache_get(&cache, (1, 20_000, true), NOW).is_none());
+}
+
+#[test]
+fn the_cache_never_holds_more_than_its_cap() {
+    let cache = new_cache();
+    for i in 0..(CACHE_CAP as i64 * 3) {
+        cache_put(&cache, (i, 1, false), NOW + i, bytes(0));
+        assert!(cache.lock().unwrap().len() <= CACHE_CAP);
+    }
+    // The newest are still there, the oldest were dropped.
+    let last = CACHE_CAP as i64 * 3 - 1;
+    assert!(cache_get(&cache, (last, 1, false), NOW + last).is_some());
+    assert!(cache_get(&cache, (0, 1, false), NOW + last).is_none());
+    // Expired cards go first, whatever the size.
+    cache_put(&cache, (9_999, 1, false), NOW + 100_000, bytes(0));
+    assert_eq!(cache.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_request_is_served_from_the_cache_but_suspension_still_wins() {
+    let conn = db::open(":memory:").unwrap();
+    db::create_user(&conn, "luke", "tok", now()).unwrap();
+    let luke = db::user_id(&conn, "luke").unwrap().unwrap();
+    let state = AppState::new(conn, true);
+    let shared = state.conn.clone();
+    let app = crate::api::router(state);
+
+    let (_, _, first) = get(&app, "/u/luke/fingerprint.svg").await;
+    // New time arrives, but the cached card is served for five minutes.
+    block(
+        &db::lock(&shared),
+        luke,
+        "web",
+        "cursor",
+        now() - 1800,
+        now() - 900,
+    );
+    let (_, _, second) = get(&app, "/u/luke/fingerprint.svg").await;
+    assert_eq!(first, second);
+    // A suspended account is checked before the cache.
+    db::set_suspended(&db::lock(&shared), luke, Some((now(), "test"))).unwrap();
+    assert_eq!(
+        get(&app, "/u/luke/fingerprint.svg").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[test]
+fn the_verified_total_only_reads_the_cards_week() {
+    let (conn, user) = conn_with("luke");
+    let sub = |id: &str, from: i64, to: i64| {
+        conn.execute(
+            "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt,
+                                      review, win_from, win_to, verified_secs)
+             VALUES (?1, ?2, 'web', 0, 600, '{}', '{}', ?3, ?4, 600)",
+            rusqlite::params![id, user, from, to],
+        )
+        .unwrap();
+    };
+    sub("old", MIDNIGHT - 30 * 86_400, MIDNIGHT - 30 * 86_400 + 600);
+    sub("new", MIDNIGHT + 100, MIDNIGHT + 700);
+    let week = day_start(local_day(NOW, 0) - 6, 0);
+    let total = db::verified_secs_in(&conn, user, &[], week, MIDNIGHT + 86_400).unwrap();
+    assert_eq!(total, 600, "the old receipt is outside the week");
+    let svg = card_for(&conn, "luke", NOW).unwrap().unwrap();
+    assert!(svg.contains(">10m<"), "{svg}");
+}
+
 fn conn_with(user: &str) -> (Connection, i64) {
     let conn = db::open(":memory:").unwrap();
     db::create_user(&conn, user, "tok", NOW - 90 * 86_400).unwrap();
@@ -258,6 +346,84 @@ async fn the_card_route_serves_svg_and_hides_suspended_and_missing_users() {
 }
 
 #[tokio::test]
+async fn the_png_is_a_real_1200_by_630_picture_with_the_same_rules() {
+    let conn = db::open(":memory:").unwrap();
+    db::create_user(&conn, "luke", "tok", now()).unwrap();
+    db::create_user(&conn, "ada", "tok2", now()).unwrap();
+    let luke = db::user_id(&conn, "luke").unwrap().unwrap();
+    let ada = db::user_id(&conn, "ada").unwrap().unwrap();
+    block(&conn, luke, "web", "cursor", now() - 1800, now() - 900);
+    db::set_suspended(&conn, ada, Some((now(), "test"))).unwrap();
+    let app = crate::api::router(AppState::new(conn, true));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/u/luke/fingerprint.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert_eq!(res.headers()["cache-control"], "public, max-age=300");
+    let png = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    // The IHDR chunk holds the width and height.
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 1200);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 630);
+    assert!(
+        png.len() > 5_000 && png.len() <= MAX_PNG_BYTES,
+        "{}",
+        png.len()
+    );
+
+    assert_eq!(
+        get(&app, "/u/ada/fingerprint.png").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&app, "/u/nobody/fingerprint.png").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[test]
+fn rendering_draws_text_with_the_bundled_font() {
+    let with = render_png(&fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)).unwrap();
+    let without = render_png(
+        &fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)
+            .replace("<text", "<text visibility='hidden'"),
+    )
+    .unwrap();
+    assert_ne!(with, without, "the words are drawn");
+    assert!(render_png("not svg").is_none());
+}
+
+#[test]
+#[ignore]
+fn write_the_sample_png() {
+    let day = MIDNIGHT / 86_400;
+    let svg = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/fingerprint-sample.svg"
+    ))
+    .unwrap();
+    let _ = day;
+    let png = render_png(&svg).unwrap();
+    std::fs::write(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/fingerprint-sample.png"
+        ),
+        png,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
 async fn the_profile_page_shows_a_strip_and_points_previews_at_the_card() {
     let conn = db::open(":memory:").unwrap();
     db::create_user(&conn, "luke", "tok", now()).unwrap();
@@ -267,7 +433,7 @@ async fn the_profile_page_shows_a_strip_and_points_previews_at_the_card() {
     let (code, headers, html) = get(&app, "/u/luke").await;
     assert_eq!(code, StatusCode::OK);
     assert!(html.contains("class=daystrip"), "{html}");
-    assert!(html.contains("property='og:image' content='/u/luke/fingerprint.svg'"));
+    assert!(html.contains("property='og:image' content='/u/luke/fingerprint.png'"));
     assert!(html.contains("twitter:card"));
     // The policy is unchanged.
     assert!(headers["content-security-policy"]
