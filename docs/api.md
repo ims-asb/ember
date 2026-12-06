@@ -20,6 +20,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -120,7 +121,10 @@ Per minute, per client address (and per token where noted):
 | everything else | 240 | |
 
 Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
-comes from `Fly-Client-IP`.
+comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
+request arrives from one of those addresses, the client address is the first entry
+from the right in `X-Forwarded-For` that is not itself a trusted proxy, and from any
+other address the header is ignored.
 
 ## Moderation (for whoever runs the server)
 
