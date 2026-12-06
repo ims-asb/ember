@@ -22,7 +22,7 @@
 //!   ember devices                 list the computers this account syncs from
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -95,7 +95,7 @@ const USAGE: &str = "usage:
   ember sync [--days N]
   ember devices
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -115,13 +115,87 @@ const USAGE: &str = "usage:
   ember leaderboard [join|leave|status]
   ember wakatime [on|off|status]";
 
+/// The short, friendly overview shown by `ember` and `ember help`.
+fn overview(next: &str) -> String {
+    format!(
+        "Ember tracks the time you spend building with AI. Everything stays on your\n\
+         computer until you choose to sign in.\n\
+         \n\
+         Start here\n\
+         \x20 ember setup all --write   connect the AI tools Ember finds (Codex needs nothing)\n\
+         \x20 ember doctor              check that tracking works, with a fix for anything that doesn't\n\
+         \x20 ember report              see your time\n\
+         \n\
+         When you want a profile and receipts\n\
+         \x20 ember login --server URL --browser   sign in (URL is your Ember server's address)\n\
+         \x20 ember sync                           send your daily totals\n\
+         \x20 ember receipt --submit               send a receipt a reviewer can check\n\
+         \n\
+         Also handy: ember status, pause, resume, exclude, goal, leaderboard, update.\n\
+         Every command: ember help --all\n\
+         \n\
+         Next step: {next}\n"
+    )
+}
+
+/// The one thing to do next, from what is set up on this computer.
+fn next_step() -> String {
+    let log_empty = store::data_dir()
+        .map(|d| std::fs::metadata(d.join("ledger.jsonl")).map_or(true, |m| m.len() == 0))
+        .unwrap_or(true);
+    let tools = setup::home()
+        .map(|h| !update::installed_tools(&h).is_empty())
+        .unwrap_or(false);
+    if log_empty && !tools {
+        "run `ember setup all --write`".into()
+    } else if log_empty {
+        "use your AI tool as usual, then run `ember report`".into()
+    } else if sync::load_config().is_err() {
+        "run `ember report`. To sign in later: `ember login --server URL --browser`".into()
+    } else {
+        "run `ember report`, or `ember doctor` if something looks off".into()
+    }
+}
+
+/// Don't die with a panic message when the reader of our output goes away
+/// (`ember export | head`).
+#[cfg(unix)]
+fn default_sigpipe() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    // SAFETY: restores the default action for SIGPIPE (13), as most CLI tools have.
+    unsafe {
+        signal(13, 0);
+    }
+}
+
+#[cfg(not(unix))]
+fn default_sigpipe() {}
+
 fn main() -> ExitCode {
+    default_sigpipe();
     update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Err(msg) = args::check(&args) {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
+    }
+    match args.as_slice() {
+        [] | ["help"] | ["--help"] | ["-h"] => {
+            print!("{}", overview(&next_step()));
+            return ExitCode::SUCCESS;
+        }
+        ["help", "--all"] => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        ["--version"] | ["-V"] | ["version"] => {
+            println!("ember {}", update::current_version());
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     match args.as_slice() {
         ["hook", tool] => {
@@ -159,8 +233,26 @@ fn main() -> ExitCode {
         ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["native-host", ..] => result(native_host::serve()),
+        ["setup", "all", rest @ ..] if rest.contains(&"--remove") => {
+            result(remove_all(rest.contains(&"--write")))
+        }
         ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
-        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"))),
+        ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
+            result(remove_setup(target, rest.contains(&"--write")))
+        }
+        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"), true)),
+        [name, ..] if !args::is_command(name) && !name.starts_with('-') => {
+            eprintln!("ember: `{name}` isn't a command. Run `ember help` for the short list.");
+            ExitCode::from(2)
+        }
+        [name, ..] => {
+            // A real command, used the wrong way.
+            match args::usage_for(name) {
+                Some(usage) => eprintln!("ember: that isn't how `{name}` is used.\nusage: {usage}"),
+                None => eprintln!("ember: that isn't how `{name}` is used.\n{USAGE}"),
+            }
+            ExitCode::from(2)
+        }
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -249,10 +341,123 @@ fn setup_all(write: bool) -> Result<(), String> {
     println!("Found: {}.", found.join(", "));
     for tool in found {
         println!("\n== {tool} ==");
-        run_setup(tool, write)?;
+        run_setup(tool, write, false)?;
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
+    if write {
+        println!("{}", after_setup_hint());
+    } else {
+        println!("\nNext step: run `ember setup all --write` to install these.");
+    }
     Ok(())
+}
+
+/// What to do once hooks are in place.
+fn after_setup_hint() -> String {
+    if sync::load_config().is_ok() {
+        "\nNext step: use your AI tool as usual, then run `ember report` (or `ember doctor` to check everything).".into()
+    } else {
+        "\nNext step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;\n\
+         to get a profile and receipts, run `ember login --server URL --browser` later."
+            .into()
+    }
+}
+
+/// `ember setup all --remove`: take Ember's hooks out of every tool that has them.
+fn remove_all(write: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let mut any = false;
+    for tool in setup::TOOLS {
+        let path = setup::hook_file_under(&home, tool);
+        if matches!(
+            removal_for(tool, &path),
+            Ok(setup::Removal::Nothing) | Err(_)
+        ) {
+            continue;
+        }
+        any = true;
+        println!("== {tool} ==");
+        remove_setup(tool, write)?;
+    }
+    if !any {
+        println!("Ember isn't set up in any AI tool in your home folder.");
+    } else if !write {
+        println!("\nNext step: run `ember setup all --remove --write` to remove these.");
+    }
+    println!("For git, run `ember setup git --remove --write` inside each project.");
+    Ok(())
+}
+
+/// What removing Ember from `tool`'s hook file would do.
+fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(setup::Removal::Nothing);
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    match tool {
+        "opencode" | "amp" => Ok(setup::remove_plugin(&text)),
+        "git" => Ok(setup::remove_post_commit(&text)),
+        _ => setup::remove_json_hooks(&text, name).map_err(|e| format!("{} {e}", path.display())),
+    }
+}
+
+/// `ember setup <tool> --remove [--write]`: show (or do) taking Ember out of
+/// one tool. The old file is backed up first, and your own hooks stay.
+fn remove_setup(target: &str, write: bool) -> Result<(), String> {
+    let path = if target == "git" {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        setup::git_dir(&cwd)
+            .ok_or("not inside a git repository")?
+            .join("hooks")
+            .join("post-commit")
+    } else if setup::TOOLS.contains(&target) {
+        setup::hook_file_under(&setup::home()?, target)
+    } else {
+        return Err(unknown_target(target));
+    };
+    match removal_for(target, &path)? {
+        setup::Removal::Nothing => {
+            println!("Ember isn't set up in {}.", path.display());
+        }
+        action => {
+            let delete = action == setup::Removal::DeleteFile;
+            if !write {
+                if delete {
+                    println!(
+                        "Ember would delete {} (it only holds Ember's hook).",
+                        path.display()
+                    );
+                } else {
+                    println!("Ember would remove its hooks from {}.", path.display());
+                }
+                println!("Run again with --write to do it (a backup copy is kept).");
+                return Ok(());
+            }
+            let old = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".ember-backup");
+            std::fs::write(&backup, old)
+                .map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+            match action {
+                setup::Removal::Rewrite(new) => std::fs::write(&path, new)
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+                _ => std::fs::remove_file(&path)
+                    .map_err(|e| format!("cannot delete {}: {e}", path.display()))?,
+            }
+            println!(
+                "Removed Ember from {}. Restart the tool to be sure.",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn unknown_target(target: &str) -> String {
+    format!(
+        "unknown setup target `{target}`. Pick one of: all, {}, git, browser",
+        setup::TOOLS.join(", ")
+    )
 }
 
 /// `ember leaderboard [join|leave|status]`.
@@ -285,7 +490,7 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_setup(target: &str, write: bool) -> Result<(), String> {
+fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }
@@ -371,7 +576,7 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
                 "Your commits in this repository now count as your own work.",
             )
         }
-        other => return Err(format!("unknown setup target `{other}`\n{USAGE}")),
+        other => return Err(unknown_target(other)),
     };
     if target == "claude-code" {
         let old = std::fs::read_to_string(&path).ok();
@@ -389,6 +594,9 @@ fn run_setup(target: &str, write: bool) -> Result<(), String> {
             setup::make_executable(&path)?;
         }
         println!("Installed Ember into {}. {after}", path.display());
+        if hint && target != "git" {
+            println!("{}", after_setup_hint());
+        }
     } else {
         println!("Ember is already installed in {}.", path.display());
     }
@@ -757,6 +965,12 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
+        // The server answers with a path; give a link that opens.
+        let url = if url.starts_with('/') {
+            format!("{}{url}", cfg.server)
+        } else {
+            url.to_string()
+        };
         println!(
             "Submitted {} for `{project}`: {url}",
             duration(receipt.claimed_secs)
@@ -768,6 +982,11 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             duration(receipt.claimed_secs)
         );
     } else {
+        if std::io::stdout().is_terminal() {
+            eprintln!(
+                "This is the receipt itself. Save it with `--out FILE`, or send it for review with `--submit`."
+            );
+        }
         println!("{json}");
         return Ok(());
     }
@@ -926,18 +1145,24 @@ fn token_for_login(flag_token: Option<&str>, env_token: Option<String>) -> Optio
 /// needs terminal tricks), but it never lands in your shell history.
 fn ask_for_token() -> Result<String, String> {
     use std::io::{BufRead, Write};
-    eprint!("Paste your token: ");
+    eprint!("Paste your token (or Ctrl-C, and use `--browser` instead): ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin()
         .lock()
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
+    if line.is_empty() {
+        eprintln!();
+    }
     Ok(line)
 }
 
 fn login(rest: &[&str]) -> Result<(), String> {
-    let server = flag(rest, "--server")?.ok_or("--server is required")?;
+    let server = flag(rest, "--server")?.ok_or(
+        "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
+         (the Ember site shows the address; tracking works without signing in)",
+    )?;
     if rest.contains(&"--browser") {
         let server = server.trim_end_matches('/').to_string();
         let token = sync::browser_login(&server)?;
@@ -946,6 +1171,9 @@ fn login(rest: &[&str]) -> Result<(), String> {
             token,
         })?;
         println!("Signed in. `ember sync` will send your daily totals to {server}.");
+        println!(
+            "Next step: `ember sync` (it also runs on its own every few minutes while you work)."
+        );
         return Ok(());
     }
     let env_token = std::env::var("EMBER_TOKEN").ok();
@@ -959,10 +1187,26 @@ fn login(rest: &[&str]) -> Result<(), String> {
         token,
     };
     sync::save_config(&cfg)?;
-    println!(
-        "Saved. `ember sync` will send your daily totals to {}.",
-        cfg.server
-    );
+    // Ask the server right away, so a wrong address or token shows up now.
+    match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
+        sync::Who::User(name) => {
+            println!("Signed in as {name} on {}.", cfg.server);
+            println!("Next step: `ember sync` (it also runs on its own every few minutes while you work).");
+        }
+        sync::Who::Rejected => {
+            println!(
+                "Saved, but {} didn't accept that token. Sign in on the site again to get a new one, then re-run `ember login`.",
+                cfg.server
+            );
+            return Err("token not accepted".into());
+        }
+        sync::Who::Failed(why) => {
+            println!(
+                "Saved, but I couldn't check it with {} yet ({why}). Run `ember doctor` to see what is wrong.",
+                cfg.server
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1046,7 +1290,12 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
         }
     }
     if !quiet {
-        println!("Synced {rows} project-days to {}.", cfg.server);
+        let unit = if rows == 1 {
+            "project-day"
+        } else {
+            "project-days"
+        };
+        println!("Synced {rows} {unit} to {}.", cfg.server);
     }
     Ok(())
 }
@@ -1367,7 +1616,9 @@ fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
 
 fn duration(secs: i64) -> String {
     let m = secs / 60;
-    if m >= 60 {
+    if secs > 0 && m == 0 {
+        "<1m".to_string()
+    } else if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
     } else {
         format!("{m}m")
@@ -1455,7 +1706,8 @@ mod tests {
 
     #[test]
     fn durations_read_well() {
-        assert_eq!(duration(59), "0m");
+        assert_eq!(duration(0), "0m");
+        assert_eq!(duration(59), "<1m");
         assert_eq!(duration(125), "2m");
         assert_eq!(duration(3 * 3600 + 5 * 60), "3h 05m");
     }

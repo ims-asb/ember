@@ -59,7 +59,7 @@ pub fn print_revoked_hint() {
 pub fn load_config() -> Result<Config, String> {
     let path = config_path()?;
     let text = std::fs::read_to_string(&path).map_err(|_| {
-        "not logged in yet: run `ember login --server URL --token TOKEN`".to_string()
+        "not logged in yet: run `ember login --server URL --browser` (tracking on this computer works without it)".to_string()
     })?;
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }

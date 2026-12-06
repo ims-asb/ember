@@ -31,7 +31,9 @@ homeish="$home"
 cd "$home/proj"
 
 echo "== basics"
-em >/dev/null 2>&1; [ $? = 2 ] && ok "no arguments prints usage and exits 2" || bad "usage exit code"
+out="$(em 2>&1)"; rc=$?
+[ $rc = 0 ] && echo "$out" | grep -q "Next step" && ok "no arguments prints a friendly overview and exits 0" || bad "overview (exit $rc)"
+em bogus >/dev/null 2>&1; [ $? = 2 ] && ok "an unknown command exits 2" || bad "unknown command exit code"
 check "event logs" em event human_edit --project proj
 check "verify" em verify
 

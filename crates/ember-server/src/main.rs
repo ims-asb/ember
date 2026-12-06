@@ -134,7 +134,13 @@ async fn main() {
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .unwrap_or_else(|e| panic!("cannot listen on {addr}: {e}"));
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "ember-server: cannot listen on {addr}: {e}\n\
+                 Is another copy already running? Pick a different address with EMBER_ADDR."
+            );
+            std::process::exit(1);
+        });
     println!("ember-server listening on http://{addr} (db: {path})");
     axum::serve(
         listener,

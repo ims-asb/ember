@@ -110,6 +110,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 
 - [Performance](docs/performance.md)
 - [Install](docs/install.md)
+- [First run, start to finish](docs/first-run.md)
 - [How time is counted](docs/how-time-is-counted.md)
 - [Privacy: what is and isn't stored](docs/privacy.md)
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)

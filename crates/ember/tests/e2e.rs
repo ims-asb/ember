@@ -343,7 +343,7 @@ fn a_session_goes_from_hooks_to_receipt_and_the_numbers_agree() {
     let submitted = client.run(&["receipt", "--project", "e2e-proj", "--submit", "--yes"]);
     let url = submitted
         .split_whitespace()
-        .find(|w| w.starts_with("/s/"))
+        .find_map(|w| w.find("/s/").map(|i| &w[i..]))
         .unwrap_or_else(|| panic!("no receipt link in: {submitted}"))
         .to_string();
     let id = url.trim_start_matches("/s/");
