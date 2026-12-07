@@ -25,7 +25,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
          CREATE TABLE IF NOT EXISTS users (
-             id          INTEGER PRIMARY KEY,
+             id          INTEGER PRIMARY KEY AUTOINCREMENT,
              username    TEXT NOT NULL UNIQUE,
              token_hash  TEXT NOT NULL UNIQUE,
              created_at  INTEGER NOT NULL

@@ -2111,7 +2111,9 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         body["id"] = json!(id);
         return Ok(Json(body).into_response());
     }
-    let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    let mut receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
+    // A computer's id never goes on a public page or API.
+    receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
     let private = {
         let conn = db::lock(&s.conn);
