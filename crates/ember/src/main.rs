@@ -369,6 +369,7 @@ fn after_setup_hint() -> String {
 fn remove_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let mut any = false;
+    let mut failed = Vec::new();
     for tool in setup::TOOLS {
         let path = setup::hook_file_under(&home, tool);
         if matches!(
@@ -379,7 +380,17 @@ fn remove_all(write: bool) -> Result<(), String> {
         }
         any = true;
         println!("== {tool} ==");
-        remove_setup(tool, write)?;
+        // Carry on past a failure so later tools still lose their hooks.
+        if let Err(e) = remove_setup(tool, write) {
+            eprintln!("{tool}: {e}");
+            failed.push(*tool);
+        }
+    }
+    if !failed.is_empty() {
+        return Err(format!(
+            "could not remove Ember from: {}",
+            failed.join(", ")
+        ));
     }
     if !any {
         println!("Ember isn't set up in any AI tool in your home folder.");

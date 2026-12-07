@@ -69,26 +69,27 @@ fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>
 /// Days of transcripts Claude Code keeps (its default is 30). Ember reads them.
 const CLAUDE_KEEP_DAYS: u64 = 365;
 
-/// The `cleanupPeriodDays` Claude Code settings should get, or None to leave it
-/// (already long enough, or not a number we understand).
+/// The `cleanupPeriodDays` to add, only when the person has not set one. A value
+/// they chose (even a short one) is theirs and is never changed.
 fn claude_keep_days_change(root: &Map<String, Value>) -> Option<u64> {
-    match root.get("cleanupPeriodDays") {
-        None => Some(CLAUDE_KEEP_DAYS),
-        Some(v) => v
-            .as_u64()
-            .filter(|d| *d < CLAUDE_KEEP_DAYS)
-            .map(|_| CLAUDE_KEEP_DAYS),
-    }
+    (!root.contains_key("cleanupPeriodDays")).then_some(CLAUDE_KEEP_DAYS)
 }
 
-/// The one-line consent notice for raising Claude Code's transcript retention,
-/// or None when setup would not change it.
+/// The one-line notice about Claude Code's transcript retention, or None when
+/// there is nothing to say. Printed by setup before anything is written.
 pub fn claude_keep_days_note(existing: Option<&str>) -> Option<String> {
     let root = parse_object(existing, "Claude Code settings").ok()?;
-    claude_keep_days_change(&root)?;
-    Some(format!(
-        "Also sets cleanupPeriodDays to {CLAUDE_KEEP_DAYS} so Claude Code keeps your transcripts past 30 days."
-    ))
+    if claude_keep_days_change(&root).is_some() {
+        return Some(format!(
+            "Also sets cleanupPeriodDays to {CLAUDE_KEEP_DAYS} so Claude Code keeps your transcripts past 30 days."
+        ));
+    }
+    let days = root.get("cleanupPeriodDays")?.as_u64()?;
+    (days < CLAUDE_KEEP_DAYS).then(|| {
+        format!(
+            "Your cleanupPeriodDays is {days}, so Ember can read back {days} days. Not changed; raise it in ~/.claude/settings.json to keep more."
+        )
+    })
 }
 
 /// Merge Ember's hooks into the text of `~/.claude/settings.json`.
@@ -621,12 +622,11 @@ mod tests {
     const EXE: &str = "/usr/local/bin/ember";
 
     #[test]
-    fn claude_transcript_retention_is_raised_never_lowered() {
-        let low = r#"{"cleanupPeriodDays":30}"#;
-        assert!(merge_claude_settings(Some(low), EXE)
-            .unwrap()
-            .contains("365"));
-        assert!(claude_keep_days_note(Some(low)).is_some());
+    fn claude_transcript_retention_is_added_never_changed() {
+        let low = r#"{"cleanupPeriodDays":7}"#;
+        let merged = merge_claude_settings(Some(low), EXE).unwrap();
+        assert!(merged.contains("\"cleanupPeriodDays\": 7"), "{merged}");
+        assert!(claude_keep_days_note(Some(low)).unwrap().contains("7 days"));
         let high = r#"{"cleanupPeriodDays":9999}"#;
         assert!(merge_claude_settings(Some(high), EXE)
             .unwrap()
