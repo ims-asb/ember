@@ -441,9 +441,17 @@ impl Lock {
                             if fs::read_to_string(&path).ok().as_deref() == Some(seen.as_str()) =>
                         {
                             let _ = fs::remove_file(&path);
+                            // Windows can keep a deleted file "pending" for a
+                            // moment, so don't re-create it at once.
+                            std::thread::sleep(Duration::from_millis(10));
                         }
                         _ => std::thread::sleep(Duration::from_millis(10)),
                     }
+                }
+                // Windows answers "access denied" while a just-deleted file is
+                // still held open by another program: try again shortly.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.exists() => {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }

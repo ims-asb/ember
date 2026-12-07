@@ -571,7 +571,8 @@ pub(crate) mod tests {
         assert!(remove_config().unwrap());
         assert!(!dir.join("config.json").exists());
         assert!(!remove_config().unwrap(), "nothing left to remove");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Windows may refuse while another test thread has a file open there.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A server that answers the given (status, body) pairs, one request each,
