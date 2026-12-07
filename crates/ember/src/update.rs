@@ -1,0 +1,766 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! `ember update`: replace this binary with the latest GitHub release.
+//!
+//! Safety rules:
+//! - only https URLs on a short list of GitHub hosts are ever fetched, and
+//!   every redirect hop is checked against the same list;
+//! - the binary is only installed if its SHA-256 matches the release's
+//!   `SHA256SUMS`;
+//! - the swap never leaves a half-written binary in place;
+//! - nothing updates on its own: you run `ember update`.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::store;
+
+/// The GitHub repository releases come from. Change it here if the project moves.
+pub const REPO: &str = "ims-asb/ember";
+
+/// Hosts we will download from. `api.github.com` is for the release lookup,
+/// the other two are where GitHub serves release files from.
+const ALLOWED_HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    // GitHub's release downloads now redirect here.
+    "release-assets.githubusercontent.com",
+];
+
+/// A release binary is a few MB; anything near this size is not ours.
+const MAX_BINARY: usize = 100 * 1024 * 1024;
+const MAX_TEXT: usize = 2 * 1024 * 1024;
+
+/// The version this binary was built as.
+pub fn current_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+fn latest_url() -> String {
+    format!("https://api.github.com/repos/{REPO}/releases/latest")
+}
+
+/// Fetching bytes from a URL. Tests plug in a fake; the real one is [`UreqHttp`].
+pub trait Http {
+    fn get(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String>;
+}
+
+/// Whether `url` is an https URL on one of the allowed hosts (no port, no
+/// user name, no look-alike hosts such as `github.com.evil.example`).
+pub fn url_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || authority.contains(':') || authority.contains('\\') {
+        return false;
+    }
+    ALLOWED_HOSTS.contains(&authority.to_ascii_lowercase().as_str())
+}
+
+pub struct UreqHttp;
+
+impl Http for UreqHttp {
+    fn get(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        // Redirects are followed by hand so each hop can be checked.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .user_agent("ember-update")
+            .build()
+            .into();
+        let mut url = url.to_string();
+        for _ in 0..5 {
+            if !url_allowed(&url) {
+                return Err(format!("refusing to download from {url}"));
+            }
+            let mut res = agent
+                .get(&url)
+                .header("Accept", "application/octet-stream, application/json")
+                .call()
+                .map_err(|e| format!("could not reach {url}: {e} (check your internet connection; nothing was changed)"))?;
+            let status = res.status().as_u16();
+            if (300..400).contains(&status) {
+                url = res
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or("a redirect had no destination")?
+                    .to_string();
+                continue;
+            }
+            if status != 200 {
+                return Err(format!("{url} answered {status}"));
+            }
+            return res
+                .body_mut()
+                .with_config()
+                .limit(max_bytes as u64)
+                .read_to_vec()
+                .map_err(|e| format!("download failed: {e}"));
+        }
+        Err("too many redirects".into())
+    }
+}
+
+// ---- which release, which file ----
+
+#[derive(Deserialize)]
+struct ReleaseJson {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<AssetJson>,
+}
+
+#[derive(Deserialize)]
+struct AssetJson {
+    name: String,
+    browser_download_url: String,
+}
+
+/// The release file for an operating system and CPU, named as `release.yml` names them.
+pub fn asset_name(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("ember-linux-x86_64"),
+        ("linux", "aarch64") => Some("ember-linux-arm64"),
+        ("macos", "aarch64") => Some("ember-macos-arm64"),
+        ("macos", "x86_64") => Some("ember-macos-x86_64"),
+        ("windows", "x86_64") => Some("ember-windows-x86_64.exe"),
+        _ => None,
+    }
+}
+
+/// `1.2.3` or `v1.2.3` as numbers. Anything else (such as `1.2.3-beta`) is not a version we update to.
+pub fn parse_version(s: &str) -> Option<[u64; 3]> {
+    let mut parts = s.trim().trim_start_matches('v').split('.');
+    let v = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    parts.next().is_none().then_some(v)
+}
+
+/// Whether `latest` is a higher version than `current`.
+pub fn is_newer(current: &str, latest: &str) -> bool {
+    match (parse_version(current), parse_version(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
+/// What a check found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    UpToDate { latest: String },
+    Newer(Release),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Release {
+    pub tag: String,
+    pub asset_url: String,
+    pub sums_url: String,
+}
+
+/// Ask GitHub for the latest release and pick this system's file.
+pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, String> {
+    let body = http.get(&latest_url(), MAX_TEXT)?;
+    let release: ReleaseJson =
+        serde_json::from_slice(&body).map_err(|e| format!("odd reply from GitHub: {e}"))?;
+    if parse_version(&release.tag_name).is_none() {
+        return Err(format!(
+            "the latest release is named `{}`",
+            release.tag_name
+        ));
+    }
+    if !is_newer(current, &release.tag_name) {
+        return Ok(Found::UpToDate {
+            latest: release.tag_name,
+        });
+    }
+    let find = |name: &str| {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.browser_download_url.clone())
+    };
+    let asset_url = find(asset).ok_or(format!(
+        "release {} has no file named {asset} for this computer",
+        release.tag_name
+    ))?;
+    let sums_url = find("SHA256SUMS").ok_or(format!(
+        "release {} has no SHA256SUMS; not updating without a checksum",
+        release.tag_name
+    ))?;
+    for url in [&asset_url, &sums_url] {
+        if !url_allowed(url) {
+            return Err(format!("release points at a download I won't use: {url}"));
+        }
+    }
+    Ok(Found::Newer(Release {
+        tag: release.tag_name,
+        asset_url,
+        sums_url,
+    }))
+}
+
+// ---- checksums ----
+
+/// Read `sha256sum` output: `<64 hex>  <name>` (or `<hash> *<name>`) per line.
+pub fn parse_sums(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let Some((hash, name)) = line.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let name = name.trim().trim_start_matches('*').trim_start_matches("./");
+        if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) && !name.is_empty() {
+            map.insert(name.to_string(), hash.to_ascii_lowercase());
+        }
+    }
+    map
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Refuse unless `bytes` hashes to the line for `name` in `sums`.
+pub fn verify(bytes: &[u8], name: &str, sums: &str) -> Result<(), String> {
+    let expected = parse_sums(sums)
+        .remove(name)
+        .ok_or(format!("SHA256SUMS has no line for {name}"))?;
+    if bytes.is_empty() {
+        return Err("the download is empty".into());
+    }
+    let actual = sha256_hex(bytes);
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "the download does not match SHA256SUMS (expected {expected}, got {actual}); not installing"
+        ))
+    }
+}
+
+/// Download this release's binary and check it. Nothing is written to disk.
+pub fn download_verified(http: &dyn Http, rel: &Release, asset: &str) -> Result<Vec<u8>, String> {
+    let sums = http.get(&rel.sums_url, MAX_TEXT)?;
+    let sums = String::from_utf8(sums).map_err(|_| "SHA256SUMS is not text".to_string())?;
+    let bytes = http.get(&rel.asset_url, MAX_BINARY)?;
+    verify(&bytes, asset, &sums)?;
+    Ok(bytes)
+}
+
+// ---- replacing the binary ----
+
+fn beside(exe: &Path, suffix: &str) -> PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    exe.with_file_name(name)
+}
+
+/// Write the new binary next to `exe`, flushed to disk, so a rename can follow.
+fn write_beside(exe: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let tmp = beside(exe, ".update-tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o755);
+    }
+    let result = options
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()));
+    match result {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("cannot write {}: {e}", tmp.display()))
+        }
+    }
+}
+
+/// Unix: write beside, fsync, rename over the old binary. The rename is atomic,
+/// so anything running `ember` sees the old file or the new one, never half of one.
+pub fn swap_unix(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = write_beside(exe, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, exe) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot replace {}: {e}", exe.display()));
+    }
+    // Make the rename itself durable (best effort).
+    if let Some(dir) = exe.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Windows: a running exe can be renamed but not overwritten. Move it to
+/// `<name>.old`, put the new one in its place, and put the old one back if that fails.
+/// [`cleanup_old_binary`] deletes `.old` the next time Ember starts.
+pub fn swap_windows(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    let old = beside(exe, ".old");
+    let tmp = write_beside(exe, bytes)?;
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) = std::fs::rename(exe, &old) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot move {} aside: {e}", exe.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, exe) {
+        let _ = std::fs::rename(&old, exe);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot install the new {}: {e}", exe.display()));
+    }
+    Ok(())
+}
+
+/// Replace `exe` with `bytes` the right way for this system.
+pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    if cfg!(windows) {
+        swap_windows(exe, bytes)
+    } else {
+        swap_unix(exe, bytes)
+    }
+}
+
+/// Delete the `.old` file a Windows update leaves behind. Cheap; called on every start.
+pub fn cleanup_old_binary() {
+    if !cfg!(windows) {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(beside(&exe, ".old"));
+    }
+}
+
+// ---- hooks ----
+
+/// The tools whose hook file already has an Ember command in it, under `home`.
+/// (Git's hook lives in each repository, so it is left for `ember setup git`.)
+pub fn installed_tools(home: &Path) -> Vec<&'static str> {
+    let copilot = match std::env::var_os("COPILOT_HOME") {
+        Some(h) => PathBuf::from(h),
+        None => home.join(".copilot"),
+    };
+    let files = [
+        ("claude-code", home.join(".claude").join("settings.json")),
+        ("cursor", home.join(".cursor").join("hooks.json")),
+        ("copilot", copilot.join("hooks").join("ember.json")),
+        ("gemini", home.join(".gemini").join("settings.json")),
+        ("qwen", home.join(".qwen").join("settings.json")),
+        (
+            "antigravity",
+            home.join(".gemini").join("config").join("hooks.json"),
+        ),
+    ];
+    files
+        .into_iter()
+        .filter(|(tool, path)| {
+            std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
+        })
+        .map(|(tool, _)| tool)
+        .collect()
+}
+
+/// Re-run `ember setup <tool> --write` with the new binary for each tool that
+/// has Ember's hook. Setup only rewrites Ember's own commands and does nothing
+/// if they are already right, so this is safe to repeat.
+fn refresh_hooks(exe: &Path) {
+    let Ok(home) = crate::setup::home() else {
+        return;
+    };
+    for tool in installed_tools(&home) {
+        let ok = std::process::Command::new(exe)
+            .args(["setup", tool, "--write"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("ember: couldn't refresh the {tool} hook; run `ember setup {tool} --write`");
+        }
+    }
+}
+
+// ---- the command ----
+
+/// Remember the answer so other commands can show "update available" without a network call.
+fn remember(latest: &str) {
+    if let Ok(dir) = store::data_dir() {
+        let text = serde_json::json!({ "checked_at": store::now(), "latest": latest });
+        let _ = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join("update_check.json"), text.to_string()));
+    }
+}
+
+pub fn run(rest: &[&str]) -> Result<(), String> {
+    let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH).ok_or(format!(
+        "there is no release build for {} {} yet",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_with(
+        &UreqHttp,
+        rest.contains(&"--check"),
+        current_version(),
+        asset,
+        &exe,
+        true,
+    )
+}
+
+/// The whole command with the network and target injected, for tests. `real`
+/// is false in tests: no cache file is written and no hooks are refreshed.
+pub fn run_with(
+    http: &dyn Http,
+    check_only: bool,
+    current: &str,
+    asset: &str,
+    exe: &Path,
+    real: bool,
+) -> Result<(), String> {
+    let found = check(http, current, asset)?;
+    match found {
+        Found::UpToDate { latest } => {
+            if real {
+                remember(&latest);
+            }
+            println!("ember {current} is up to date (latest is {latest}).");
+        }
+        Found::Newer(rel) => {
+            if real {
+                remember(&rel.tag);
+            }
+            if check_only {
+                println!(
+                    "A newer version is available: {} (you have {current}). Run `ember update` to get it.",
+                    rel.tag
+                );
+                return Ok(());
+            }
+            println!("Downloading {} ...", rel.tag);
+            let bytes = download_verified(http, &rel, asset)?;
+            println!("Checksum matches. Installing to {} ...", exe.display());
+            install(exe, &bytes)?;
+            if real {
+                refresh_hooks(exe);
+            }
+            println!("Updated ember {current} -> {}.", rel.tag);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A fake network: answers from a table and remembers what was asked.
+    struct Fake {
+        answers: HashMap<String, Vec<u8>>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl Http for Fake {
+        fn get(&self, url: &str, _max: usize) -> Result<Vec<u8>, String> {
+            self.asked.borrow_mut().push(url.to_string());
+            self.answers
+                .get(url)
+                .cloned()
+                .ok_or(format!("no answer for {url}"))
+        }
+    }
+
+    const ASSET: &str = "ember-linux-x86_64";
+    const ASSET_URL: &str =
+        "https://github.com/ims-asb/ember/releases/download/v0.2.0/ember-linux-x86_64";
+    const SUMS_URL: &str = "https://github.com/ims-asb/ember/releases/download/v0.2.0/SHA256SUMS";
+
+    fn release_json(tag: &str, asset_url: &str) -> Vec<u8> {
+        serde_json::json!({
+            "tag_name": tag,
+            "assets": [
+                {"name": ASSET, "browser_download_url": asset_url},
+                {"name": "ember-macos-arm64", "browser_download_url": "https://github.com/x/y"},
+                {"name": "SHA256SUMS", "browser_download_url": SUMS_URL},
+            ]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn fake(tag: &str, binary: &[u8], sums_hash_of: &[u8]) -> Fake {
+        let mut answers = HashMap::new();
+        answers.insert(latest_url(), release_json(tag, ASSET_URL));
+        answers.insert(ASSET_URL.to_string(), binary.to_vec());
+        let sums = format!(
+            "{}  {ASSET}\n{}  other\n",
+            sha256_hex(sums_hash_of),
+            "0".repeat(64)
+        );
+        answers.insert(SUMS_URL.to_string(), sums.into_bytes());
+        Fake {
+            answers,
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ember-update-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn picks_the_asset_for_each_target() {
+        assert_eq!(asset_name("linux", "x86_64"), Some("ember-linux-x86_64"));
+        assert_eq!(asset_name("linux", "aarch64"), Some("ember-linux-arm64"));
+        assert_eq!(asset_name("macos", "aarch64"), Some("ember-macos-arm64"));
+        assert_eq!(asset_name("macos", "x86_64"), Some("ember-macos-x86_64"));
+        assert_eq!(
+            asset_name("windows", "x86_64"),
+            Some("ember-windows-x86_64.exe")
+        );
+        assert_eq!(asset_name("freebsd", "x86_64"), None);
+        assert_eq!(asset_name("windows", "aarch64"), None);
+    }
+
+    #[test]
+    fn asset_names_match_release_yml() {
+        let yml = include_str!("../../../.github/workflows/release.yml");
+        for (os, arch) in [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("windows", "x86_64"),
+        ] {
+            let name = asset_name(os, arch).unwrap();
+            assert!(
+                yml.contains(&format!("name: {name} ")),
+                "{name} is not in release.yml"
+            );
+        }
+    }
+
+    #[test]
+    fn versions_compare() {
+        assert_eq!(parse_version("v1.2.3"), Some([1, 2, 3]));
+        assert_eq!(parse_version("0.10.0"), Some([0, 10, 0]));
+        assert_eq!(parse_version("1.2"), None);
+        assert_eq!(parse_version("1.2.3-beta"), None);
+        assert!(is_newer("0.1.0", "v0.2.0"));
+        assert!(is_newer("0.9.0", "v0.10.0"));
+        assert!(!is_newer("0.2.0", "v0.2.0"));
+        assert!(!is_newer("0.3.0", "v0.2.0"));
+        assert!(!is_newer("0.1.0", "nightly"));
+    }
+
+    #[test]
+    fn only_github_https_urls_are_allowed() {
+        for ok in [
+            "https://github.com/ims-asb/ember/releases/download/v1/x",
+            "https://objects.githubusercontent.com/abc?x=1",
+            "https://api.github.com/repos/ims-asb/ember/releases/latest",
+            "https://GitHub.com/x",
+        ] {
+            assert!(url_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://github.com/x",
+            "https://github.com.evil.example/x",
+            "https://evil.example/github.com/x",
+            "https://github.com@evil.example/x",
+            "https://evil.example@github.com/x",
+            "https://github.com:8443/x",
+            "https://evilgithub.com/x",
+            "https://sub.github.com/x",
+            "ftp://github.com/x",
+            "file:///etc/passwd",
+            "https://github.com\\@evil.example/",
+            "",
+        ] {
+            assert!(!url_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn checksum_lines_parse() {
+        let h1 = "a".repeat(64);
+        let h2 = "B".repeat(64);
+        let text = format!(
+            "{h1}  ember-linux-x86_64\n{h2} *ember-windows-x86_64.exe\n{h1}  ./dot\nshort  bad\n\n"
+        );
+        let m = parse_sums(&text);
+        assert_eq!(m["ember-linux-x86_64"], h1);
+        assert_eq!(m["ember-windows-x86_64.exe"], "b".repeat(64));
+        assert_eq!(m["dot"], h1);
+        assert_eq!(m.len(), 3);
+    }
+
+    #[test]
+    fn a_mismatch_or_missing_line_is_refused() {
+        let good = b"binary".to_vec();
+        let sums = format!("{}  {ASSET}\n", sha256_hex(&good));
+        assert!(verify(&good, ASSET, &sums).is_ok());
+        let err = verify(b"tampered", ASSET, &sums).unwrap_err();
+        assert!(err.contains("does not match"));
+        assert!(verify(&good, "ember-macos-arm64", &sums)
+            .unwrap_err()
+            .contains("no line"));
+        assert!(verify(&good, ASSET, "").is_err());
+        assert!(verify(b"", ASSET, &format!("{}  {ASSET}\n", sha256_hex(b""))).is_err());
+    }
+
+    #[test]
+    fn check_finds_a_newer_release() {
+        let http = fake("v0.2.0", b"new", b"new");
+        match check(&http, "0.1.0", ASSET).unwrap() {
+            Found::Newer(r) => {
+                assert_eq!(r.tag, "v0.2.0");
+                assert_eq!(r.asset_url, ASSET_URL);
+                assert_eq!(r.sums_url, SUMS_URL);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            check(&http, "0.2.0", ASSET).unwrap(),
+            Found::UpToDate {
+                latest: "v0.2.0".into()
+            }
+        );
+        assert!(check(&http, "0.1.0", "ember-windows-x86_64.exe")
+            .unwrap_err()
+            .contains("no file named"));
+    }
+
+    #[test]
+    fn a_release_pointing_off_github_is_refused() {
+        let mut http = fake("v0.2.0", b"new", b"new");
+        http.answers.insert(
+            latest_url(),
+            release_json("v0.2.0", "https://evil.example/ember-linux-x86_64"),
+        );
+        assert!(check(&http, "0.1.0", ASSET)
+            .unwrap_err()
+            .contains("won't use"));
+    }
+
+    #[test]
+    fn download_checks_the_hash() {
+        let ok = fake("v0.2.0", b"new", b"new");
+        let Found::Newer(rel) = check(&ok, "0.1.0", ASSET).unwrap() else {
+            panic!()
+        };
+        assert_eq!(download_verified(&ok, &rel, ASSET).unwrap(), b"new");
+
+        let bad = fake("v0.2.0", b"evil", b"new");
+        let err = download_verified(&bad, &rel, ASSET).unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+    }
+
+    #[test]
+    fn unix_swap_replaces_the_file_and_leaves_nothing_behind() {
+        let dir = temp("unix");
+        let exe = dir.join("ember");
+        std::fs::write(&exe, "old").unwrap();
+        swap_unix(&exe, b"new binary").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1, "no temp file left");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "still executable");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_swap_keeps_the_old_binary_as_dot_old() {
+        let dir = temp("win");
+        let exe = dir.join("ember.exe");
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::write(dir.join("ember.exe.old"), "older").unwrap();
+        swap_windows(&exe, b"new binary").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(dir.join("ember.exe.old")).unwrap(), b"old");
+        assert!(!dir.join("ember.exe.update-tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_swap_leaves_the_old_binary_alone() {
+        let dir = temp("fail");
+        let exe = dir.join("missing-dir").join("ember");
+        assert!(swap_unix(&exe, b"x").is_err());
+        assert!(swap_windows(&exe, b"x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_whole_update_runs_against_a_fake_binary() {
+        let dir = temp("full");
+        let exe = dir.join("ember");
+        std::fs::write(&exe, "old").unwrap();
+
+        // --check changes nothing.
+        let http = fake("v0.2.0", b"new", b"new");
+        run_with(&http, true, "0.1.0", ASSET, &exe, false).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert_eq!(http.asked.borrow().len(), 1, "only the release lookup");
+
+        // A tampered download is refused and the binary stays.
+        let bad = fake("v0.2.0", b"evil", b"new");
+        assert!(run_with(&bad, false, "0.1.0", ASSET, &exe, false).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+
+        // The real thing.
+        run_with(&http, false, "0.1.0", ASSET, &exe, false).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+
+        // Already current: nothing is downloaded.
+        let http = fake("v0.2.0", b"new", b"new");
+        run_with(&http, false, "0.2.0", ASSET, &exe, false).unwrap();
+        assert_eq!(http.asked.borrow().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_tools_with_an_ember_hook() {
+        let home = temp("home");
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join("settings.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"\"/x/ember\" hook claude-code"}]}]}}"#,
+        )
+        .unwrap();
+        let gemini = home.join(".gemini");
+        std::fs::create_dir_all(&gemini).unwrap();
+        std::fs::write(gemini.join("settings.json"), r#"{"model":"x"}"#).unwrap();
+        std::env::remove_var("COPILOT_HOME");
+        assert_eq!(installed_tools(&home), vec!["claude-code"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+}

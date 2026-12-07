@@ -247,10 +247,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "stoke"
+name = "ember"
 version = "0.1.0"
 dependencies = [
- "stoke-core",
+ "ember-core",
  "getrandom 0.4.3",
  "rusqlite",
  "serde",
@@ -260,7 +260,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "stoke-core"
+name = "ember-core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -269,11 +269,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "stoke-server"
+name = "ember-server"
 version = "0.1.0"
 dependencies = [
  "axum",
- "stoke-core",
+ "ember-core",
  "futures-util",
  "getrandom 0.4.3",
  "http-body-util",
