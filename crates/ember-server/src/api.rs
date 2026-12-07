@@ -50,6 +50,8 @@ pub struct AppState {
     seal_key: Arc<Vec<u8>>,
     /// The most active computers one account may sync from.
     max_devices: i64,
+    /// Finished share cards, kept per server so tests never share them.
+    pub(crate) cards: Arc<crate::graphics::Cache>,
 }
 
 /// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
@@ -72,6 +74,7 @@ impl AppState {
             proxy_hint: Arc::default(),
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
+            cards: Arc::default(),
         }
     }
 

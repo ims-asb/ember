@@ -442,9 +442,8 @@ const CACHE_TTL: i64 = 300;
 const CACHE_CAP: usize = 128;
 
 type CardKey = (i64, i64, bool);
-type Cache = std::sync::Mutex<std::collections::HashMap<CardKey, (i64, std::sync::Arc<Vec<u8>>)>>;
-
-static CARDS: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Cache::default);
+pub(crate) type Cache =
+    std::sync::Mutex<std::collections::HashMap<CardKey, (i64, std::sync::Arc<Vec<u8>>)>>;
 
 fn cache_get(cache: &Cache, key: CardKey, at: i64) -> Option<std::sync::Arc<Vec<u8>>> {
     let map = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -489,7 +488,7 @@ async fn card_bytes(
     }
     .ok_or(CardError::NotFound)?;
     let key = (user, at.div_euclid(DAY), png);
-    if let Some(hit) = cache_get(&CARDS, key, at) {
+    if let Some(hit) = cache_get(&s.cards, key, at) {
         return Ok(hit);
     }
     let svg = {
@@ -507,7 +506,7 @@ async fn card_bytes(
         svg.into_bytes()
     };
     let bytes = std::sync::Arc::new(bytes);
-    cache_put(&CARDS, key, at, bytes.clone());
+    cache_put(&s.cards, key, at, bytes.clone());
     Ok(bytes)
 }
 
