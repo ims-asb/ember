@@ -1,7 +1,7 @@
 # Event format
 
 Every plugin (a Claude Code hook, an editor extension, a browser extension) turns
-"something happened" into one small event and hands it to the local `stoke` agent.
+"something happened" into one small event and hands it to the local `ember` agent.
 Events hold counts and timestamps only. Prompt text, code and file contents are
 never part of an event.
 
@@ -43,10 +43,10 @@ before, so old logs still verify. Each source gives what it cheaply can:
 | Claude Code `PostToolUse` for `Edit`, `MultiEdit`, `Write` | lines in the old and new text, and the larger of the two sizes in bytes |
 | Cursor `afterFileEdit` | the same, from its `edits` list |
 | the git commit hook | `git diff-tree --numstat` against the first parent, and the size of the patch in bytes |
-| `stoke event human_edit` | how the working tree changed since the last `human_edit` (`git diff HEAD` and untracked file sizes). The first time, outside a git repository, or if git fails, the size is unknown |
+| `ember event human_edit` | how the working tree changed since the last `human_edit` (`git diff HEAD` and untracked file sizes). The first time, outside a git repository, or if git fails, the size is unknown |
 
-For `stoke event human_edit` the last-seen state is kept in
-`~/.stoke/worktree.json`: line counts, sizes and a hash. It stays on your
+For `ember event human_edit` the last-seen state is kept in
+`~/.ember/worktree.json`: line counts, sizes and a hash. It stays on your
 computer and is never synced. If the tree is exactly as it was, the diffstat is
 zero lines. If something changed but the counts didn't (one line edited in
 place), it counts as one line.
@@ -56,7 +56,7 @@ parent). If its message has a `Co-Authored-By` trailer naming an AI (Claude,
 Copilot, Cursor, Codex, Devin, Gemini and similar), it is logged as `agent_tool`.
 
 **Test-run evidence.** A `test_run` can carry `"diff": {"files": 3, "secs": 42}`:
-how many files differ from HEAD and how long the run took (`stoke event test_run
+how many files differ from HEAD and how long the run took (`ember event test_run
 --secs 42`). Counts only. A `test_run` with neither does not start the prompt
 streak again (rule 8), so a script can't reset the streak by logging bare test
 runs. The git hook's commit diffstat also carries the number of files changed,
@@ -83,13 +83,13 @@ or no is kept, never the command line. If more than half of a receipt's prompts
 (at least 10) are headless, the receipt is flagged and held. `codex exec` runs
 read from Codex's own session logs are still skipped entirely, as before.
 
-The log is trusted by the machine's owner: `stoke event ...` is a plain command,
+The log is trusted by the machine's owner: `ember event ...` is a plain command,
 so these checks make cheating harder, not impossible. The server-side checks on
 receipts are what reviewers should rely on.
 
 ## How time is credited
 
-The rules live in `crates/stoke-core/src/credit.rs` and are covered by tests.
+The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
 
 1. Only the gap before a human event can earn credit. A lone event earns nothing.
 2. Two human events in the same project at most 2 minutes apart: the gap counts.
@@ -122,24 +122,24 @@ The rules live in `crates/stoke-core/src/credit.rs` and are covered by tests.
 
 ## The local log
 
-Events are appended to `~/.stoke/ledger.jsonl` (or `$STOKE_DIR/ledger.jsonl`).
+Events are appended to `~/.ember/ledger.jsonl` (or `$EMBER_DIR/ledger.jsonl`).
 Each line links to the previous line's SHA-256 hash, so editing, removing or
-reordering a line is caught by `stoke verify`.
+reordering a line is caught by `ember verify`.
 
 ## Writing a plugin
 
-Call the agent with a JSON payload on stdin (`stoke hook <tool>`), or log a human
+Call the agent with a JSON payload on stdin (`ember hook <tool>`), or log a human
 event directly:
 
 ```sh
-stoke event commit --project my-game --tool git
+ember event commit --project my-game --tool git
 ```
 
 ## What a sync will send
 
 (Session blocks, which a sync also sends, have their own section below.)
 
-`stoke export` prints exactly what a future sync to the server sends for logged
+`ember export` prints exactly what a future sync to the server sends for logged
 hours: one row per project per day (your own day, see "Time zones" below) with
 credited, inferred and AI-alone seconds and prompt counts, plus the ledger's
 entry count and head hash, your UTC offset and where the window of days begins.
@@ -172,7 +172,7 @@ session blocks: the same credited time, as stretches with a start and an end.
   worked in another, your time wins and the agent block is cut short.
 - **Where they go:** the sync request gets two optional fields, `blocks` and
   `blocks_from` (the unix time the window starts, your own midnight). Old
-  clients leave them out and everything still works. `stoke export` prints them
+  clients leave them out and everything still works. `ember export` prints them
   too.
 - **The server** keeps them in a `blocks` table and replaces everything from
   `blocks_from` on, so syncing the same window again never makes duplicates. A
@@ -206,7 +206,7 @@ session blocks: the same credited time, as stretches with a start and an end.
 
 "Today" means the person's own day. The CLI asks the computer for its UTC offset
 (`date +%z` on macOS and Linux, PowerShell on Windows; set
-`STOKE_UTC_OFFSET_MINUTES` to override it) and sends it with every sync as
+`EMBER_UTC_OFFSET_MINUTES` to override it) and sends it with every sync as
 `utc_offset_minutes`, from -720 to +840 (UTC-12 to UTC+14). Only the offset is
 sent, never a place name, and it is asked for fresh each time, so summer time
 follows on its own. The server keeps the last one on the account.
@@ -232,8 +232,8 @@ follows on its own. The server keeps the last one on the account.
 
 ## Several computers (device ids)
 
-Each computer keeps its own log, so each is a "device". The first time Stoke
-syncs it makes a random 128-bit id and saves it in `~/.stoke/device` (mode
+Each computer keeps its own log, so each is a "device". The first time Ember
+syncs it makes a random 128-bit id and saves it in `~/.ember/device` (mode
 0600). The id says nothing about the machine (no host name, no user name). It
 goes with every sync as `device` and in each receipt as `device`.
 
@@ -254,7 +254,7 @@ goes with every sync as `device` and in each receipt as `device`.
   `"default"`, which also holds everything synced before this change.
 - **Privacy:** an id is never on a public page, API or board. `GET /api/devices`
   (account token only) lists `{device, first_seen, last_seen, entries}`, and
-  `stoke devices` prints it. `GET /api/me/export` includes the ids (a `devices`
+  `ember devices` prints it. `GET /api/me/export` includes the ids (a `devices`
   list and `device` on each sync).
 - **Format:** 1 to 64 characters of letters, digits, `-` and `_`. Anything else
   is refused with 400.
@@ -264,18 +264,18 @@ goes with every sync as `device` and in each receipt as `device`.
   a security boundary. What stops invented ids from multiplying time is the
   rest of the checks (the per-date caps, which apply to the sum over devices,
   and receipts counting the same wall-clock time once), plus the cap below.
-- **Cap:** an account may have 10 active computers (`STOKE_MAX_DEVICES` on the
+- **Cap:** an account may have 10 active computers (`EMBER_MAX_DEVICES` on the
   server changes it). A sync from an 11th is refused with 409 and a message
   that says so and how to free a slot. Computers already on the list keep
   syncing.
-- **Retiring:** `stoke devices remove <id-prefix>` (any 4 or more leading
+- **Retiring:** `ember devices remove <id-prefix>` (any 4 or more leading
   characters of the id, or `default`; `DELETE /api/devices/{prefix}`) takes a
   computer off the active list and frees its slot. Its day rows, blocks and
   syncs stay, so time it already counted still counts, and it still shows in
   the account export. If a retired computer syncs again it is added back, if
   there is a free slot. To give a computer a new id, retire it and delete
-  `~/.stoke/device` on it.
-- **Listing:** `stoke devices` shows a short label (the first 8 characters of
+  `~/.ember/device` on it.
+- **Listing:** `ember devices` shows a short label (the first 8 characters of
   the id), its entry count and when it last synced, and marks this computer.
 
 ## What the server will not believe
@@ -309,7 +309,7 @@ Day rows come from your computer, so the server limits what they can say:
 
 ## Receipts: proof for submitted hours
 
-`stoke receipt [--project NAME] [--hours N]` builds a receipt for one project:
+`ember receipt [--project NAME] [--hours N]` builds a receipt for one project:
 the unbroken run of ledger entries in the window, plus the git commits made in
 it. Entries for that project are included whole. Every other entry is cut down
 to its `seq`, `prev` and `hash`, so the chain still links up but your other
@@ -377,10 +377,10 @@ verified:
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
 timestamp. Later ones, and entries no sync had covered yet, are listed as
-unwitnessed and left out of the verified total (`stoke receipt --submit` syncs
+unwitnessed and left out of the verified total (`ember receipt --submit` syncs
 first so your newest entries are covered). Codex events get their own softer
 wording ("N Codex events were imported more than 6 hours after they
-happened"), because Stoke reads Codex's logs after the fact; they are still
+happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
@@ -415,7 +415,7 @@ prompt longer. A generic prompt can claim at most 1 minute. This replaces an
 exact phrase list that a paraphrase ("please carry on") slipped past.
 
 Each prompt event also carries `sim`: a 64-bit SimHash of its words, mixed
-with a random salt kept in `~/.stoke/simhash_salt` (mode 0600). The salt never
+with a random salt kept in `~/.ember/simhash_salt` (mode 0600). The salt never
 leaves your computer and is not in the config, so the hash can only be compared
 with others from the same ledger, and it holds no text. A receipt is flagged when
 more than 30% of its prompts (at least 6 with a hash) have a near-duplicate:
@@ -460,9 +460,9 @@ hash and breaks the chain check for that receipt.
 
 Each time the server accepts a sync it returns a seal: an HMAC-SHA256 over
 `user id | ledger_entries | ledger_head | server_time`, keyed by a secret that
-only the server knows (`STOKE_SEAL_KEY`; if unset, a random key is made on first
-start and kept in the database). `stoke sync` appends each seal to
-`seals.jsonl` in the data folder, and `stoke receipt` includes the seals that
+only the server knows (`EMBER_SEAL_KEY`; if unset, a random key is made on first
+start and kept in the database). `ember sync` appends each seal to
+`seals.jsonl` in the data folder, and `ember receipt` includes the seals that
 fall inside the receipt's run of entries. The server checks each seal's HMAC
 and shows the number of sealed checkpoints on `/s/<id>`; a seal that fails
 raises a flag.
@@ -475,12 +475,12 @@ one. Old receipts without seals still work.
 ## For YSWS programs: reading hours
 
 Programs that read hours from [Hackatime](https://github.com/hackclub/hackatime)
-can read Stoke hours with the same field names. Every number is **human-credited
+can read Ember hours with the same field names. Every number is **human-credited
 time** (`credited_secs`). The AI's time alone is never counted as work.
 `verified_secs` is an extra field: time backed by clean receipts, counting only
 receipts whose whole window falls inside the date range.
 
-Stoke keeps time per day (a person's own day, UTC if they never sent an offset), so ranges are whole days, both ends included.
+Ember keeps time per day (a person's own day, UTC if they never sent an offset), so ranges are whole days, both ends included.
 `start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
 UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
@@ -488,7 +488,7 @@ stops today.
 **Public, no key** (public profiles are already public; Hackatime's stats
 lookups are public too). Public routes take a **username only**
 (case-insensitive). A Slack id, Hack Club id or number never finds an account
-there, so knowing someone's Slack id can't unmask their Stoke account, and public
+there, so knowing someone's Slack id can't unmask their Ember account, and public
 routes never show those ids. Errors are `{"error": "..."}`.
 
 | Route | Like Hackatime's |
@@ -537,7 +537,7 @@ again) and a `repo_url` (the linked GitHub repo, or `null`). They appear in
 but shows as "Private project" with no `id` and no `repo_url`, on every route.
 
 **Trust factor.** Hackatime's `trust_factor` is `{trust_level, trust_value}` with
-blue 0 (unscored), red 1 (convicted) and green 2 (trusted). Stoke has no human
+blue 0 (unscored), red 1 (convicted) and green 2 (trusted). Ember has no human
 convictions, so it derives the level from a user's receipts:
 
 | Level | When |
@@ -552,20 +552,20 @@ should still look at the receipt page.
 **Needs a program key** (`Authorization: Bearer <key>`; a user's own token does
 not work here). These read many users at once and are the only routes that show
 identity fields: `user_id`, `hca_id` (the Hack Club identity id) and `slack_uid`,
-both `null` for an account that never signed in with Hack Club. Stoke stores the
+both `null` for an account that never signed in with Hack Club. Ember stores the
 Slack id Hack Club reports at sign-in (accounts made earlier get it the next
 time their owner signs in).
 
 | Route | What it does |
 |---|---|
 | `GET /api/v1/stats?start_date=&end_date=&username=` | Like Hackatime's `#show`: seconds as plain text, for one user, or for everyone with no `username`. `username` may also be a Slack id, Hack Club id or numeric id. Add `format=json` for `{total_seconds, username, user_id, hca_id, slack_uid}` |
-| `GET /api/v1/users/lookup_email/{email}` | Exists so programs get a clear answer: always 404 `{error, email}`, because Stoke keeps no email addresses |
+| `GET /api/v1/users/lookup_email/{email}` | Exists so programs get a clear answer: always 404 `{error, email}`, because Ember keeps no email addresses |
 | `GET /api/v1/users/lookup_slack_uid/{slack_uid}` | Like Hackatime's `users#lookup_slack_uid`: `{user_id, slack_uid}` plus `username` and `hca_id`; 404 is `{"error": "User not found", "slack_uid": "..."}` |
-| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Stoke only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
+| `GET /api/v1/programs/users/stats?usernames=a,b,c` | Ember only: up to 200 users per call (each a username, Slack id, Hack Club id or numeric id). Each has identity fields, `total_seconds`, `verified_secs`, `trust_factor` and project rows. Takes `start_date`, `end_date`, `filter_by_project`. Unknown names come back, as given, in `not_found` |
 
 ```
 GET /api/v1/programs/users/stats?usernames=luke,U0ADA,ghost&start_date=2026-12-01
-Authorization: Bearer stoke_pk_...
+Authorization: Bearer ember_pk_...
 ```
 ```json
 {"start": "2026-12-01T00:00:00Z", "end": "2026-12-04T23:59:59Z",
@@ -587,9 +587,9 @@ Authorization: Bearer stoke_pk_...
 Whoever runs the server makes keys on the server's machine:
 
 ```
-stoke-server keys create <program-name>   # prints the key once; only its sha256 is stored
-stoke-server keys list
-stoke-server keys revoke <program-name>   # the key stops working at once
+ember-server keys create <program-name>   # prints the key once; only its sha256 is stored
+ember-server keys list
+ember-server keys revoke <program-name>   # the key stops working at once
 ```
 
 To deal with cheaters or abuse (suspend, rename, a log of what you did), see
@@ -602,20 +602,20 @@ Over that, you get `429` with a `Retry-After` header.
 hand-written OpenAPI 3.1 description of every route above and of the WakaTime
 heartbeat routes (`/api/hackatime/v1/users/{id}/heartbeats` and `.bulk`).
 
-**Switching Hackatime-reading code.** Change the host to your Stoke server. If your
+**Switching Hackatime-reading code.** Change the host to your Ember server. If your
 code names users by Slack id or Hack Club id (Hackatime accepts those on its
 public routes), first turn each id into a username with the program-key routes
 (`lookup_slack_uid`, or the bulk route, which returns `username`), then call the
 public routes with the username. `data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
 daily summaries and `lookup_slack_uid`. If you check a whole cohort, call the
-bulk route instead of one request per person. What Stoke leaves empty because
+bulk route instead of one request per person. What Ember leaves empty because
 it can't know it:
 
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
   `branches`, `entities`, `labels` (and the matching lists in daily
-  summaries): Stoke never sees these, so they are `[]` or `{}`.
-- `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Stoke stores no email.
-- `ai_input_tokens` and other AI fields in daily summaries: Stoke never
+  summaries): Ember never sees these, so they are `[]` or `{}`.
+- `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Ember stores no email.
+- `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
 - Times inside a day: ranges are whole days, the way each person's days are cut.
 
@@ -630,17 +630,17 @@ Field names, formats and routes were copied from Hackatime's
 `app/controllers/api/summary_controller.rb`, `lib/wakatime_service.rb` and
 `app/helpers/application_helper.rb` (the time helpers), and the trust levels
 from `app/models/user.rb`. Hackatime's `ProjectStatsQuery` could not be found, so
-the `projects/details` shape is Stoke's own.
+the `projects/details` shape is Ember's own.
 
 ## Signing in
 
 On a public server, people sign in with Hack Club at `/auth/login`. The server
 asks Hack Club only for the `name` and `slack_id` scopes, creates an account
 the first time (username from the first name), and shows a token to paste into
-`stoke login`. Signing in again issues a new token and retires the old one.
-Self-hosters set `STOKE_PUBLIC_URL`, `STOKE_HC_CLIENT_ID` and
-`STOKE_HC_CLIENT_SECRET`, with the app's redirect URI set to
-`<STOKE_PUBLIC_URL>/auth/callback`.
+`ember login`. Signing in again issues a new token and retires the old one.
+Self-hosters set `EMBER_PUBLIC_URL`, `EMBER_HC_CLIENT_ID` and
+`EMBER_HC_CLIENT_SECRET`, with the app's redirect URI set to
+`<EMBER_PUBLIC_URL>/auth/callback`.
 
 ## Rotating and revoking your token
 
@@ -654,9 +654,9 @@ Tokens are stored on the server only as SHA-256 hashes.
   request has `?force=1`.
 
 Both count against the sign-in rate limit (10 a minute per address), and a bad
-or old token gets `401`. `stoke token rotate` saves the new token to the config;
-`stoke logout` only removes the token from this computer (it says the token
-still works on the server). `stoke logout --revoke` also revokes it on the
+or old token gets `401`. `ember token rotate` saves the new token to the config;
+`ember logout` only removes the token from this computer (it says the token
+still works on the server). `ember logout --revoke` also revokes it on the
 server; for an account with no Hack Club sign-in it warns that this locks you
 out for good and needs a typed `yes` (or `--yes`). If the server can't be
 reached, `--revoke` still removes the token locally and says so. Anything using the old token sees the usual "Your token
@@ -665,8 +665,8 @@ was replaced or revoked" hint.
 ## Codex
 
 Codex keeps a log of every session in `~/.codex/sessions` (or `$CODEX_HOME/sessions`),
-so it needs no hook. `stoke report`, `sync`, `export` and `receipt` first read the
-new part of those logs (`stoke import` does it on demand) and take only:
+so it needs no hook. `ember report`, `sync`, `export` and `receipt` first read the
+new part of those logs (`ember import` does it on demand) and take only:
 
 - each prompt you sent, as word and character counts (the text is dropped);
 - each finished turn, as an `agent_stop` (an interrupted turn logs nothing);
@@ -674,7 +674,7 @@ new part of those logs (`stoke import` does it on demand) and take only:
 
 Text Codex adds on its own (environment context, AGENTS.md instructions) is not
 counted as a prompt, and `codex exec` runs are skipped because a script, not you,
-started them. Where each file was read up to is kept in `~/.stoke/codex.json`, so
+started them. Where each file was read up to is kept in `~/.ember/codex.json`, so
 nothing is logged twice.
 
 Imported lines are ignored if their time is more than 5 minutes in the future or
@@ -685,44 +685,44 @@ shows a project's events in full only when they fall inside its time window.
 
 ## Copilot, Gemini CLI, opencode, Qwen Code, Amp and Antigravity
 
-`stoke setup copilot|gemini|opencode|qwen|amp|antigravity --write` installs each tool's hooks. They
+`ember setup copilot|gemini|opencode|qwen|amp|antigravity --write` installs each tool's hooks. They
 send the same three things as the Claude Code hooks: a prompt (as counts only),
 a finished turn (`agent_stop`) and a tool use (`agent_tool`). Agent events never
 earn credit.
 
 | Tool | Where it installs | Prompt | Turn finished | Tool use |
 | --- | --- | --- | --- | --- |
-| GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/stoke.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
-| opencode | `~/.config/opencode/plugins/stoke.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
 | Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
-| Amp | `~/.config/amp/plugins/stoke.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
+| Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
 | Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |
 
-Antigravity has no "prompt submitted" hook, so Stoke reads the latest user
+Antigravity has no "prompt submitted" hook, so Ember reads the latest user
 prompt (`lastUserInput`) on the first model call of a turn. Its hooks live under
-one entry named `stoke`; your other hooks are untouched.
+one entry named `ember`; your other hooks are untouched.
 
 Existing settings are kept, a backup is saved, and installing twice changes
 nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
 "no opinion", so a hook can never block a prompt. The opencode plugin is a
-small JavaScript file you can read; it runs `stoke hook opencode` and ignores
-any error. It will not overwrite an `stoke.js` plugin that is not Stoke's.
+small JavaScript file you can read; it runs `ember hook opencode` and ignores
+any error. It will not overwrite an `ember.js` plugin that is not Ember's.
 
 ## Editor time (WakaTime plugins)
 
 Work you type by hand in an editor leaves no trace in an agent's hooks. If your
-editor has a WakaTime or Hackatime plugin, you can point it at an Stoke server
+editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
 and that time is counted too. In `~/.wakatime.cfg` (on Windows,
 `%USERPROFILE%\.wakatime.cfg`) set:
 
 ```ini
 [settings]
 api_url = https://YOUR-SERVER/api/hackatime/v1
-api_key = YOUR-STOKE-TOKEN
+api_key = YOUR-EMBER-TOKEN
 ```
 
-`api_key` is the same token `stoke login` uses. The plugin sends it as
+`api_key` is the same token `ember login` uses. The plugin sends it as
 `Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
 are accepted, with `/users/current/heartbeats` for one heartbeat and
 `/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
@@ -769,7 +769,7 @@ It is also not backed by receipts, so it counts as logged, not verified.
 
 ### Status bar
 
-WakaTime plugins ask the server for the text in the editor's status bar. Stoke
+WakaTime plugins ask the server for the text in the editor's status bar. Ember
 answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
 `/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
 

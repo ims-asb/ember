@@ -1,29 +1,29 @@
-# Running a program on Stoke
+# Running a program on Ember
 
 This page is for the person who organises a program (a YSWS, for example) and
-wants Stoke to hold the roster, take reviewer decisions and add up hours.
+wants Ember to hold the roster, take reviewer decisions and add up hours.
 Everything here is JSON over HTTP. Reviewers who prefer a browser can use the
 pages at `/p/<slug>` (see the end of this page).
 
 ## The idea in one minute
 
-- People in your program use Stoke as usual (`stoke setup`, `stoke login`,
-  `stoke link`). Stoke counts their hours.
-- You tell Stoke who is in which **crew** and **team**, and which project each
+- People in your program use Ember as usual (`ember setup`, `ember login`,
+  `ember link`). Ember counts their hours.
+- You tell Ember who is in which **crew** and **team**, and which project each
   person's hours count for (their **linked project**). Side projects don't count.
 - Each week, reviewers look at the receipts people submitted and **approve** hours.
-- Hours Stoke can't see, like soldering or CAD, are added by a reviewer as
+- Hours Ember can't see, like soldering or CAD, are added by a reviewer as
   **manual (hardware)** hours, with a link as evidence.
 - One call gives you the week's totals per person, crew and team.
 
-Weeks run **Monday 00:00 to Sunday 23:59 UTC**, because Stoke stores time per UTC day.
+Weeks run **Monday 00:00 to Sunday 23:59 UTC**, because Ember stores time per UTC day.
 Tell your members what that is in their own time zone.
 
 ## Four kinds of hours, kept apart
 
 | Name in the JSON | What it is |
 |---|---|
-| `credited_secs` | What Stoke counted by its rules: human time only, never the AI's time alone. Linked project only. |
+| `credited_secs` | What Ember counted by its rules: human time only, never the AI's time alone. Linked project only. |
 | `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no flags. |
 | `approved_secs` | What a reviewer signed off on. |
 | `manual_secs` | Manual (hardware) hours a reviewer entered. Always labelled "manual (hardware)". |
@@ -33,19 +33,19 @@ to credited or verified time. All numbers are in seconds; divide by 3600 for hou
 
 ## Setting up (you, on the server)
 
-These commands run on the machine that runs `stoke-server`.
+These commands run on the machine that runs `ember-server`.
 
 ```
-stoke-server programs create afterglow "Afterglow"
-stoke-server programs key afterglow          # prints the key once; keep it safe
-stoke-server programs cap afterglow 10       # at most 10 h approved per person per week
-stoke-server programs cap afterglow none     # no cap (the default)
-stoke-server programs list
+ember-server programs create afterglow "Afterglow"
+ember-server programs key afterglow          # prints the key once; keep it safe
+ember-server programs cap afterglow 10       # at most 10 h approved per person per week
+ember-server programs cap afterglow none     # no cap (the default)
+ember-server programs list
 ```
 
 A program key only works for its own program. Revoke one with
-`stoke-server keys revoke <name>` (the name is printed when you make it).
-Older keys made with `stoke-server keys create` can still read hours but are not
+`ember-server keys revoke <name>` (the name is printed when you make it).
+Older keys made with `ember-server keys create` can still read hours but are not
 tied to a program, so they cannot use anything on this page.
 
 Every call sends the key as `Authorization: Bearer <key>`. Below, `$P` is
@@ -62,7 +62,7 @@ DELETE $P/crews/<crew id>/members/<username>
 
 - `team` is free text (Sun, Moon, anything up to 30 characters).
 - `PUT` adds the person, or changes their linked project if they are in the crew.
-  Use their Stoke username. A person can be in one crew per program.
+  Use their Ember username. A person can be in one crew per program.
 - `GET $P/crews` lists every crew with its members, their linked project and a
   `suspended` flag.
 
@@ -131,8 +131,8 @@ average. `labels` in the reply names each field in plain words.
 
 ## Suspended accounts
 
-If whoever runs the server suspends an account (`stoke-server users suspend`),
-Stoke leaves that person out of the totals, the review list, approvals and manual
+If whoever runs the server suspends an account (`ember-server users suspend`),
+Ember leaves that person out of the totals, the review list, approvals and manual
 hours. They still show in the crew list, marked `suspended`, so you know.
 Unsuspending brings them back.
 
@@ -143,7 +143,7 @@ code as the JSON API, so the same rules apply: the override reason, the weekly
 cap, suspended accounts, and the audit table.
 
 - `/p/<slug>/login`: enter the program key and your name. The key is checked
-  once. The browser gets a random session id in a cookie (`stoke_review`:
+  once. The browser gets a random session id in a cookie (`ember_review`:
   HttpOnly, Secure, SameSite=Strict). The server keeps only a hash of it, with
   your name and an 8-hour expiry. The key itself is never in the cookie. Revoking
   the key ends every session made with it. Sign-in is rate-limited like other

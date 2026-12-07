@@ -28,8 +28,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      # Includes crates/stoke/tests/e2e.rs, which builds and runs the real
-      # stoke and stoke-server binaries against each other on localhost.
+      # Includes crates/ember/tests/e2e.rs, which builds and runs the real
+      # ember and ember-server binaries against each other on localhost.
       - run: cargo test --workspace --locked
 
   lint:

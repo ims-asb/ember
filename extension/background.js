@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Stoke localhost time. Every 30 seconds, if you turned it on, the focused tab
+// Ember localhost time. Every 30 seconds, if you turned it on, the focused tab
 // is a localhost page and you were active in the last minute, send ONE tick to
-// the local `stoke` program. The tick has no URL, no title and no page text.
+// the local `ember` program. The tick has no URL, no title and no page text.
 const api = typeof browser !== "undefined" ? browser : chrome;
-const HOST = "dev.stoke.host";
+const HOST = "dev.ember.host";
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function isLocal(url) {

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/stoke-core", "crates/stoke", "crates/stoke-server"]
+members = ["crates/ember-core", "crates/ember", "crates/ember-server"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-repository = "https://github.com/ims-asb/stoke"
+repository = "https://github.com/ims-asb/ember"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

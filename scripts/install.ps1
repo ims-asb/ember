@@ -1,36 +1,36 @@
-# Install the Stoke agent on Windows.
+# Install the Ember agent on Windows.
 #
-#   irm https://raw.githubusercontent.com/ims-asb/stoke/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex
 #
 # Settings (all optional):
-#   $env:STOKE_INSTALL_DIR   where to put stoke.exe (default: %LOCALAPPDATA%\Stoke\bin)
-#   $env:STOKE_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
+#   $env:EMBER_INSTALL_DIR   where to put ember.exe (default: %LOCALAPPDATA%\Ember\bin)
+#   $env:EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 draws a progress bar that makes downloads much slower.
 $ProgressPreference = 'SilentlyContinue'
 
-$base = if ($env:STOKE_DOWNLOAD_BASE) { $env:STOKE_DOWNLOAD_BASE } else { 'https://github.com/ims-asb/stoke/releases/latest/download' }
-$dir = if ($env:STOKE_INSTALL_DIR) { $env:STOKE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Stoke\bin' }
-$name = 'stoke-windows-x86_64.exe'
+$base = if ($env:EMBER_DOWNLOAD_BASE) { $env:EMBER_DOWNLOAD_BASE } else { 'https://github.com/ims-asb/ember/releases/latest/download' }
+$dir = if ($env:EMBER_INSTALL_DIR) { $env:EMBER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Ember\bin' }
+$name = 'ember-windows-x86_64.exe'
 
 # https only. Plain http is allowed for this machine alone, so tests can serve
 # files locally.
 if (-not ($base.StartsWith('https://') -or $base -match '^http://(127\.0\.0\.1|localhost)(:\d+)?(/|$)')) {
-    Write-Error 'STOKE_DOWNLOAD_BASE must start with https://'
+    Write-Error 'EMBER_DOWNLOAD_BASE must start with https://'
 }
 # Windows PowerShell 5 may default to old TLS versions.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 if (-not [Environment]::Is64BitOperatingSystem) {
-    Write-Error 'Stoke needs 64-bit Windows.'
+    Write-Error 'Ember needs 64-bit Windows.'
 }
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("stoke-" + [Guid]::NewGuid())
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("ember-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     Write-Host "Downloading $name..."
-    $exe = Join-Path $tmp 'stoke.exe'
+    $exe = Join-Path $tmp 'ember.exe'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $exe
 
     # The download must match the release's published checksum. A missing
@@ -49,11 +49,11 @@ try {
     $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
     if ($want -ne $got) { Write-Error "Checksum mismatch for $name; not installing." }
 
-    Move-Item -Force $exe (Join-Path $dir 'stoke.exe')
+    Move-Item -Force $exe (Join-Path $dir 'ember.exe')
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
-Write-Host "Installed $(Join-Path $dir 'stoke.exe')"
+Write-Host "Installed $(Join-Path $dir 'ember.exe')"
 
 # Add the folder to the user's PATH (no admin rights needed).
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -61,16 +61,16 @@ if (-not $userPath) { $userPath = '' }
 if (-not ($userPath -split ';' | Where-Object { $_ -eq $dir })) {
     $newPath = if ($userPath) { $userPath.TrimEnd(';') + ";$dir" } else { $dir }
     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    Write-Host "Added $dir to your PATH. Open a new terminal to use ``stoke``."
+    Write-Host "Added $dir to your PATH. Open a new terminal to use ``ember``."
 }
 
 Write-Host ''
 Write-Host 'Next step: connect your AI tools. This shows what it would change:'
-Write-Host '  stoke setup all'
+Write-Host '  ember setup all'
 Write-Host 'and this applies it (Codex needs no setup):'
-Write-Host '  stoke setup all --write'
+Write-Host '  ember setup all --write'
 Write-Host 'Then check that tracking works:'
-Write-Host '  stoke doctor'
+Write-Host '  ember doctor'
 Write-Host ''
-Write-Host 'Later, inside each project:  stoke setup git --write'
-Write-Host 'To sign in (optional):       stoke login --server URL --browser'
+Write-Host 'Later, inside each project:  ember setup git --write'
+Write-Host 'To sign in (optional):       ember login --server URL --browser'
