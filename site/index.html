@@ -7,7 +7,100 @@
 <meta name="description" content="Ember counts the hours you build with Claude Code, Cursor, Codex and git. Your prompts stay on your computer, and every hour has a receipt.">
 <meta name="theme-color" content="#ff8c37">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
+<style>
+@font-face{font-family:Figtree;font-weight:300 900;font-style:normal;font-display:swap;src:url(fonts/figtree-latin.woff2) format("woff2")}
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#17171d);--fg:light-dark(#17171d,#fff6eb);--surface:light-dark(#f9fafc,#1f1f27);
+ --line:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.1));--muted:light-dark(rgba(23,23,29,.72),rgba(255,246,235,.72));
+ --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--ink:#17171d;--cream:#fff6eb;
+ --sans:"Phantom Sans",Figtree,system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.5 var(--sans)}
+h1,h2,h3{font-weight:800;letter-spacing:-.03em;line-height:1;margin:0}
+p{margin:0;max-width:60ch}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.wrap{max-width:1200px;margin:0 auto}
+.band{padding:clamp(32px,5vw,64px) max(5vw,16px)}
+.band.tight{padding-block:clamp(28px,4vw,56px)}
+
+/* header */
+.field{background:var(--orange);color:var(--ink);padding:0 max(5vw,16px)}
+.nav{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:76px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:28px;letter-spacing:-.04em;text-decoration:none}
+.brand svg{width:28px;height:28px}
+.links{display:flex;gap:22px;align-items:center;font-weight:600;font-size:16px}
+.links a{text-decoration:none}
+.links a:not(.btn2):hover{text-decoration:underline}
+.btn2{display:inline-block;background:var(--ink);color:var(--cream);border-radius:6px;padding:8px 16px;font-weight:700;font-size:16px;text-decoration:none}
+.btn2:hover{background:#000}
+.btn2.big{font-size:18px;padding:12px 22px;margin-top:22px}
+.field .btn2:focus-visible{outline-color:var(--ink)}
+.hero{padding-block:clamp(40px,7vw,96px) clamp(28px,4vw,48px)}
+.hero h1{font-size:clamp(52px,10vw,128px);letter-spacing:-.05em;line-height:.9}
+.hero p{font-size:clamp(18px,2vw,22px);margin-top:20px;max-width:30ch;font-weight:600}
+.drip{display:grid;gap:3px;margin-top:-1px}
+.drip div{position:relative;height:9px}
+.drip i{position:absolute;top:0;bottom:0;background:var(--orange);border-radius:2px}
+@media(max-width:600px){.hide-s{display:none}}
+
+/* week card */
+.share{background:var(--ink);color:var(--cream);border-radius:16px;padding:clamp(20px,4vw,44px);display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(20px,4vw,48px);align-items:center;border:1px solid rgba(255,255,255,.08)}
+.share-brand{display:flex;align-items:center;gap:10px;margin-bottom:22px;font-weight:800;font-size:24px;letter-spacing:-.04em}
+.share .big{font-size:clamp(44px,6vw,72px);font-weight:800;letter-spacing:-.03em;line-height:1}
+.share .sm{color:rgba(255,246,235,.72);font-size:16px;margin-top:8px}
+.strips{display:grid;gap:8px}
+.strip{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:10px;align-items:center;font-size:13px;color:rgba(255,246,235,.65)}
+.track{position:relative;height:22px;background:rgba(255,255,255,.06);border-radius:4px}
+.track i{position:absolute;top:0;bottom:0;border-radius:4px}
+.hours{display:flex;justify-content:space-between;margin-left:calc(2.4em + 10px);font-size:12px;color:rgba(255,246,235,.55);margin-top:4px}
+.key{display:flex;flex-wrap:wrap;gap:8px 22px;list-style:none;margin:16px 0 0;padding:0;font-size:15px;color:var(--muted)}
+.key li{display:flex;align-items:center;gap:8px}
+.key i{width:12px;height:12px;border-radius:3px;display:block}
+.key .sample{margin-left:auto}
+
+/* rows */
+.two{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.4fr);gap:clamp(20px,4vw,56px);border-top:1px solid var(--line);padding-top:clamp(24px,3vw,40px)}
+.two h2{font-size:clamp(32px,4.4vw,52px)}
+.lead{font-size:clamp(20px,2.2vw,26px);font-weight:600;line-height:1.25;margin-bottom:24px}
+code{font:700 .9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.split h3{font-size:16px;letter-spacing:0;margin-bottom:10px;color:var(--muted);font-weight:600}
+ul{margin:0;padding:0;list-style:none}
+.split li{font-size:20px;font-weight:600;padding-block:8px;border-top:1px solid var(--line)}
+.split div:last-child li{text-decoration:line-through;text-decoration-thickness:2px;text-decoration-color:var(--red)}
+
+.tbl-wrap{overflow-x:auto}
+.receipt{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}
+.receipt th,.receipt td{padding:12px 10px 12px 0;text-align:left;border-top:1px solid var(--line);white-space:nowrap}
+.receipt thead th{border-top:0;color:var(--muted);font-weight:600;font-size:15px}
+.receipt .num{text-align:right;padding-right:0;padding-left:16px}
+.receipt tfoot th,.receipt tfoot td{font-weight:800;border-top:2px solid var(--fg)}
+.receipt tfoot td:nth-last-child(2){color:inherit}
+.checks{margin-top:20px;display:flex;flex-wrap:wrap;gap:8px 24px;font-weight:600;font-size:16px}
+.checks li::before{content:"";display:inline-block;width:.6em;height:.6em;border-radius:2px;background:var(--orange);margin-right:.6em}
+
+/* footer */
+.foot{padding-block:32px;border-top:1px solid var(--line)}
+.foot-row{display:flex;gap:24px;align-items:center;flex-wrap:wrap;font-size:16px;color:var(--muted)}
+.foot-row .brand{color:var(--fg);font-size:22px;margin-right:auto}
+.foot-row .brand svg{width:22px;height:22px}
+
+@media(max-width:760px){
+ .share,.two{grid-template-columns:minmax(0,1fr)}
+ .key .sample{margin-left:0}
+ .two{gap:16px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media(max-width:520px){
+ .receipt{font-size:13px}
+ .receipt th,.receipt td{padding:10px 6px 10px 0;white-space:normal}
+ .receipt .num{padding-left:8px;white-space:nowrap}
+}
+</style>
 </head>
 <body>
 
