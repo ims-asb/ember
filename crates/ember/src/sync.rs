@@ -571,7 +571,8 @@ pub(crate) mod tests {
         assert!(remove_config().unwrap());
         assert!(!dir.join("config.json").exists());
         assert!(!remove_config().unwrap(), "nothing left to remove");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Windows may refuse while another test thread has a file open there.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A server that answers the given (status, body) pairs, one request each,
@@ -586,13 +587,24 @@ pub(crate) mod tests {
             let mut seen = Vec::new();
             for (status, body) in replies {
                 let (mut conn, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = conn.read(&mut buf).unwrap();
+                // Read the whole request. Closing with part of it unread makes
+                // Windows reset the connection under the client.
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = conn.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let n = buf.len();
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 conn.write_all(reply.as_bytes()).unwrap();
+                let _ = conn.shutdown(std::net::Shutdown::Write);
                 seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
             }
             seen
