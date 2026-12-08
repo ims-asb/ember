@@ -51,6 +51,8 @@ Write-Host '  %USERPROFILE%\.cursor\hooks.json'
 Write-Host '  %USERPROFILE%\.gemini\settings.json'
 Write-Host '  %USERPROFILE%\.qwen\settings.json'
 Write-Host '  %USERPROFILE%\.gemini\config\hooks.json   (Antigravity: delete the "ember" entry)'
+Write-Host '  %USERPROFILE%\.factory\settings.json   (Droid)'
+Write-Host '  %USERPROFILE%\.codeium\windsurf\hooks.json   (Windsurf)'
 Write-Host 'A copy of each file from before Ember changed it is next to it, named *.ember-backup.'
 
 $data = if ($env:EMBER_DIR) { $env:EMBER_DIR } else { Join-Path $home_ '.ember' }

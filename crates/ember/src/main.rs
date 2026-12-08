@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -24,7 +24,7 @@
 //!                                 retire one (its counted time stays)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -85,7 +85,7 @@ use std::process::ExitCode;
 use ember_core::{credit, DiffStat, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember verify
@@ -97,7 +97,7 @@ const USAGE: &str = "usage:
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|git|browser|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -308,6 +308,9 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_antigravity(&input, store::now())?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
+        // Droid reads hook stdout like Claude Code does: print nothing.
+        "droid" => hooks::from_droid(&input, store::now())?,
+        "windsurf" => hooks::from_windsurf(&input, store::now())?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -326,6 +329,8 @@ const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("gemini", &[".gemini"]),
     ("opencode", &[".config", "opencode"]),
     ("qwen", &[".qwen"]),
+    ("droid", &[".factory"]),
+    ("windsurf", &[".codeium", "windsurf"]),
 ];
 
 /// `ember setup all`: set up every supported tool found in your home folder.
@@ -576,6 +581,18 @@ fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
                 new,
                 "Run `plugins: reload` in Amp (or restart it) to pick it up.",
             )
+        }
+        "droid" => {
+            let path = setup::home()?.join(".factory").join("settings.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_droid_settings(old.as_deref(), &exe)?;
+            (path, new, "Restart Droid to pick it up.")
+        }
+        "windsurf" => {
+            let path = setup::windsurf_hooks_path()?;
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_windsurf_hooks(old.as_deref(), &exe)?;
+            (path, new, "Restart Windsurf to pick it up.")
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

@@ -258,6 +258,8 @@ fn hook_checks(env: &Env) -> Vec<Check> {
         ("qwen", "Qwen Code"),
         ("amp", "Amp"),
         ("antigravity", "Antigravity"),
+        ("droid", "Factory Droid"),
+        ("windsurf", "Windsurf"),
     ];
     let mut out = Vec::new();
     for (tool, name) in tools {
@@ -345,7 +347,7 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
         Check::bad(
             label,
             "no tool is hooked up yet, so nothing is being logged",
-            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity), \
+            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf), \
              or just use Codex",
         )
         .essential()

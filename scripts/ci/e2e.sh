@@ -47,11 +47,13 @@ declare -A files=(
   [qwen]=".qwen/settings.json"
   [antigravity]=".gemini/config/hooks.json"
   [amp]=".config/amp/plugins/ember.js"
+  [droid]=".factory/settings.json"
+  [windsurf]=".codeium/windsurf/hooks.json"
 )
 # A user who already has settings must not lose them.
 mkdir -p "$home/.claude"
 echo '{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}' > "$home/.claude/settings.json"
-for t in claude-code cursor copilot gemini opencode qwen antigravity amp; do
+for t in claude-code cursor copilot gemini opencode qwen antigravity amp droid windsurf; do
   f="$homeish/${files[$t]}"
   [ "$t" = claude-code ] || { [ ! -e "$f" ] || bad "$t: file existed before setup"; }
   em setup "$t" >/dev/null 2>&1 || bad "$t: dry run failed"
@@ -66,7 +68,7 @@ f="$homeish/.claude/settings.json"
 grep -q '"theme"' "$f" && grep -q 'echo mine' "$f" && ok "claude-code: kept the user's own settings and hooks" || bad "claude-code: lost user settings"
 [ -e "$f.ember-backup" ] && ok "claude-code: backup written" || bad "claude-code: no backup"
 jq . "$f" >/dev/null && ok "claude-code: valid JSON" || bad "claude-code: invalid JSON"
-for t in cursor copilot gemini qwen antigravity; do jq . "$homeish/${files[$t]}" >/dev/null && ok "$t: valid JSON" || bad "$t: invalid JSON"; done
+for t in cursor copilot gemini qwen antigravity droid windsurf; do jq . "$homeish/${files[$t]}" >/dev/null && ok "$t: valid JSON" || bad "$t: invalid JSON"; done
 if command -v node >/dev/null; then node --check "$homeish/${files[opencode]}" 2>/dev/null && ok "opencode: plugin parses" || bad "opencode: plugin does not parse"; node --check "$homeish/${files[amp]}" 2>/dev/null && ok "amp: plugin parses" || bad "amp: plugin does not parse"; fi
 
 echo "== git hook"
@@ -90,6 +92,8 @@ for pair in 'cursor|{"hook_event_name":"beforeSubmitPrompt","workspace_roots":["
             'opencode|{"event":"prompt","cwd":"/a/bot","prompt":"add a slash command now"}' \
             'qwen|{"hook_event_name":"UserPromptSubmit","cwd":"/a/rover","prompt":"add a lidar driver now"}' \
             'antigravity|{"hookEventName":"PreInvocation","cwd":"/a/arm","invocationNum":1,"lastUserInput":"tune the servo loop"}' \
+            'droid|{"hook_event_name":"UserPromptSubmit","cwd":"/a/rig","prompt":"add a retry to the uploader"}' \
+            'windsurf|{"agent_action_name":"pre_user_prompt","tool_info":{"user_prompt":"add a retry to the uploader"}}' \
             'amp|{"event":"prompt","cwd":"/a/bot","prompt":"add a slash command now"}'; do
   t="${pair%%|*}"; body="${pair#*|}"
   b="$(em export | jq '.ledger_entries')"
