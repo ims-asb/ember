@@ -359,6 +359,98 @@ pub fn review(r: &Receipt) -> Review {
     }
 }
 
+/// Facts about a receipt for the reviewer card: counts only, from the same
+/// events `review` uses, so the card never disagrees with the holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardFacts {
+    /// Prompts, hand edits, test runs and commit events.
+    pub human_events: usize,
+    pub prompts: usize,
+    pub hand_edits: usize,
+    pub test_runs: usize,
+    /// Test runs that report a duration or changed files.
+    pub test_runs_with_evidence: usize,
+    /// `Commit` events in the log (not the git list in the receipt).
+    pub commit_events: usize,
+    /// Distinct UTC dates with a human event.
+    pub days: usize,
+    /// Prompts the submitter's computer marked as non-interactive.
+    pub headless_prompts: usize,
+    /// Whether there were enough actions for the rhythm check to run.
+    pub rhythm_checked: bool,
+    pub rhythm_found: bool,
+    /// Sizes of the receipt's git commits that report one. None if none do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sizes: Option<CommitSizes>,
+    /// What the edit vs commit size check gave. None when it could not run
+    /// (no commit sizes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_check: Option<CommitCheck>,
+}
+
+/// Totals over the commits that report a size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSizes {
+    pub commits: usize,
+    pub added: u64,
+    pub removed: u64,
+    pub files: u64,
+}
+
+/// The result of the edit vs commit size check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitCheck {
+    Hold,
+    NoHold,
+}
+
+/// Work out the reviewer card's facts for a receipt.
+pub fn card_facts(r: &Receipt) -> CardFacts {
+    let events = project_events(r);
+    let mut f = CardFacts::default();
+    let mut days = std::collections::BTreeSet::new();
+    for e in &events {
+        if !e.kind.is_human() {
+            continue;
+        }
+        f.human_events += 1;
+        days.insert(crate::day::utc_date(e.ts));
+        match e.kind {
+            EventKind::Prompt(_) => f.prompts += 1,
+            EventKind::HumanEdit => f.hand_edits += 1,
+            EventKind::TestRun => {
+                f.test_runs += 1;
+                if e.diff.is_some_and(|d| d.secs > 0 || d.files > 0) {
+                    f.test_runs_with_evidence += 1;
+                }
+            }
+            EventKind::Commit => f.commit_events += 1,
+            _ => {}
+        }
+    }
+    f.days = days.len();
+    f.headless_prompts = headless_prompts(&events).0;
+    f.rhythm_checked = f.human_events > REGULAR_GAPS;
+    f.rhythm_found = regular_rhythm(&events).is_some();
+    let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
+    if !stats.is_empty() {
+        f.commit_sizes = Some(CommitSizes {
+            commits: stats.len(),
+            added: stats.iter().map(|s| u64::from(s.added)).sum(),
+            removed: stats.iter().map(|s| u64::from(s.removed)).sum(),
+            files: stats.iter().map(|s| u64::from(s.files)).sum(),
+        });
+        let credited = recompute(r).credited;
+        f.commit_check = Some(if commit_evidence_flag(r, &events, credited).is_some() {
+            CommitCheck::Hold
+        } else {
+            CommitCheck::NoHold
+        });
+    }
+    f
+}
+
 /// Two prompts whose SimHashes differ in at most this many bits are
 /// near-duplicates.
 const NEAR_BITS: u32 = 3;
@@ -1199,6 +1291,49 @@ mod tests {
         let rev = review(&r);
         assert!(rev.notes.iter().any(|n| n.contains("ran alone")), "{rev:?}");
         assert!(!rev.flags.iter().any(|n| n.contains("ran alone")));
+    }
+
+    #[test]
+    fn card_facts_count_the_same_events_as_the_review() {
+        let r = build(&session(), "game", 0, 600, commit());
+        let f = card_facts(&r);
+        assert_eq!(f.prompts, 2);
+        assert_eq!(f.hand_edits, 1, "the other project's edit is not counted");
+        assert_eq!(f.commit_events, 1);
+        assert_eq!(f.human_events, 4);
+        assert_eq!(f.days, 1);
+        assert!(!f.rhythm_checked && !f.rhythm_found);
+        assert_eq!(f.commit_sizes, None);
+        assert_eq!(f.commit_check, None);
+        // A long terminal-only session is checked for rhythm.
+        let f = card_facts(&terminal_only());
+        assert!(f.rhythm_checked && !f.rhythm_found);
+        // Commit sizes, and the check that uses them.
+        let mut commits = commit();
+        commits[0].stat = Some(CommitStat {
+            added: 5,
+            removed: 1,
+            files: 2,
+        });
+        let f = card_facts(&build(&session(), "game", 0, 600, commits));
+        assert_eq!(
+            f.commit_sizes,
+            Some(CommitSizes {
+                commits: 1,
+                added: 5,
+                removed: 1,
+                files: 2
+            })
+        );
+        assert_eq!(f.commit_check, Some(CommitCheck::NoHold));
+        let mut t = ev(10, "game", EventKind::TestRun);
+        t.diff = Some(crate::event::DiffStat {
+            secs: 4,
+            ..Default::default()
+        });
+        let events = vec![t, ev(20, "game", EventKind::TestRun)];
+        let f = card_facts(&build(&ledger(events), "game", 0, 30, vec![]));
+        assert_eq!((f.test_runs, f.test_runs_with_evidence), (2, 1));
     }
 
     #[test]

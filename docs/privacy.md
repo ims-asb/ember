@@ -104,7 +104,10 @@ available as JSON.
   accounts) are public at `/.well-known/trackertracker.json`. Your time is part
   of the sum even if you never joined a leaderboard. Nothing in it names you.
 - A reviewer opening a receipt sees the project name, claimed and recomputed
-  hours, prompt counts, commit subjects, and holds and notes. A YSWS program with a key
+  hours, prompt counts, commit subjects, and holds and notes. The reviewer card
+  at the top of a receipt also shows counts of hand edits, test runs, commit
+  events, days with activity and non-interactive prompts, for private projects
+  too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
   can read per-user totals and project names (private ones hidden).
 - Nobody can read prompts, code or files, because the server never gets them.
 

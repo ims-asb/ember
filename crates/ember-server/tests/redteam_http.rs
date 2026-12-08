@@ -427,6 +427,10 @@ fn rt12_two_unsynced_copies_are_both_flagged() {
         None,
     );
     assert_eq!(earlier.1["held"], true, "{}", earlier.1);
+    // The hold names no other account, project or submission.
+    let later = s.flags_of(second["id"].as_str().unwrap());
+    assert!(!later.contains("alice"), "{later}");
+    assert!(!later.contains(first["id"].as_str().unwrap()), "{later}");
     assert_eq!(second["held"], true, "{second}");
     assert_eq!(s.verified("alice"), 0);
     assert_eq!(s.verified("bob"), 0);

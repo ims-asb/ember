@@ -359,7 +359,7 @@ fn hours_field(secs: i64) -> String {
     h.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value) -> String {
+fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) -> String {
     let id = sub["id"].as_str().unwrap_or("");
     let verified = sub["verified_secs"].as_i64().unwrap_or(0);
     let block = |key: &str, label: &str| -> String {
@@ -379,7 +379,7 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value) -> String {
             )
         }
     };
-    let flags = block("flags", "held") + &block("notes", "notes");
+    let flags = block("flags", "held") + &block("notes", "notes") + card;
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -457,6 +457,7 @@ fn hardware_form(slug: &str, week: &Week, csrf: &str, people: &[String]) -> Stri
 }
 
 fn queue_view(
+    public_url: &str,
     conn: &Connection,
     slug: &str,
     sess: &Session,
@@ -510,7 +511,12 @@ fn queue_view(
             escape(team)
         ));
         for s in mine {
-            body.push_str(&submission_card(slug, &start, &sess.csrf, s));
+            let id = s["id"].as_str().unwrap_or("");
+            let card = match crate::card::load(conn, id) {
+                Ok(Some(l)) => crate::card::details_html(&l.input(public_url)),
+                _ => String::new(),
+            };
+            body.push_str(&submission_card(slug, &start, &sess.csrf, s, &card));
         }
     }
     let done: Vec<&Value> = subs.iter().filter(|s| s["state"] != "pending").collect();
@@ -567,7 +573,15 @@ async fn queue_page(
         Ok(w) => w,
         Err(r) => return r,
     };
-    queue_view(&conn, &slug, &sess, &week, None, StatusCode::OK)
+    queue_view(
+        &s.public_url,
+        &conn,
+        &slug,
+        &sess,
+        &week,
+        None,
+        StatusCode::OK,
+    )
 }
 
 // ---- deciding --------------------------------------------------------------------------------
@@ -638,6 +652,7 @@ async fn review_post(
             }
             _ => {
                 return queue_view(
+                    &s.public_url,
                     &conn,
                     &slug,
                     &sess,
@@ -671,6 +686,7 @@ async fn review_post(
                 )
             };
             queue_view(
+                &s.public_url,
                 &conn,
                 &slug,
                 &sess,
@@ -680,6 +696,7 @@ async fn review_post(
             )
         }
         Err(e) => queue_view(
+            &s.public_url,
             &conn,
             &slug,
             &sess,
@@ -728,6 +745,7 @@ async fn hardware_post(
     };
     let Ok(hours_value) = f.hours.trim().parse::<f64>() else {
         return queue_view(
+            &s.public_url,
             &conn,
             &slug,
             &sess,
@@ -752,6 +770,7 @@ async fn hardware_post(
                 v["username"].as_str().unwrap_or("")
             );
             queue_view(
+                &s.public_url,
                 &conn,
                 &slug,
                 &sess,
@@ -761,6 +780,7 @@ async fn hardware_post(
             )
         }
         Err(e) => queue_view(
+            &s.public_url,
             &conn,
             &slug,
             &sess,
@@ -941,7 +961,7 @@ mod tests {
             "flags": ["Activity is unusually regular. Held out of verified time."],
             "notes": [], "held": true,
         });
-        let html = submission_card("afterglow", WEEK, "x", &sub);
+        let html = submission_card("afterglow", WEEK, "x", &sub, "");
         assert!(html.contains("1 held · 0 notes"), "{html}");
         assert!(html.contains("<summary>1 held</summary>"));
         assert!(!html.contains("<summary>0 notes"));

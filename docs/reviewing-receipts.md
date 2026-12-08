@@ -14,6 +14,23 @@ client wrote, so any the server doesn't know (anything but `claude-code`, `codex
 `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
 
+The page opens with the **reviewer card**: the holds and notes, then one list of
+facts, then text to paste.
+
+- Rows marked "reported by the submitter", "from the submitter's git" or "from the
+  submitter's computer" are the submitter's word: commits, commit sizes, test run
+  evidence and the non-interactive mark. The server checked the rest: the chain,
+  the hours under the rules, matches with earlier syncs, seals, and the time it saw
+  within 6 hours.
+- Hours show as hours and minutes, then hours with two decimals.
+- A check that did not run says "not checked" (the rhythm check needs 21 actions,
+  the commit size check needs commit sizes).
+- Verified time says "held" when a hold stops it.
+- The text to paste (labelled "Override Hours Spent Justification") lists the
+  project, the window in UTC, the hours, prompts, commits, the server's checks and
+  every note in full, and the receipt link. A held receipt has no paste text.
+- The same card, folded, is on each submission on the program reviewer page.
+
 The server did these checks itself, without trusting the client:
 
 1. **Chain.** Every entry carries the hash of the one before. Editing, removing or

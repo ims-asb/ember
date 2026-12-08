@@ -690,6 +690,10 @@ pub(crate) fn queue(
                     .cloned()
                     .unwrap_or_else(|| json!([])),
                 "held": crate::db::review_held(&review),
+                "card": crate::card::public_card(
+                    &review,
+                    crate::db::is_private(conn, m.user, project).map_err(internal)?,
+                ),
                 "state": state,
                 "decision": dec,
             }));

@@ -80,7 +80,8 @@ The list shows submissions (receipts) from roster members for their **linked
 project**, for the week the receipt's window ends in. `week` is any date in the
 week (default: this week). `status` is `pending`, `approved` or `rejected`.
 Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
-seconds, its holds and notes (`flags`, `notes` and `held`), and the latest decision.
+seconds, its holds and notes (`flags`, `notes` and `held`), the reviewer `card`
+(the same as on `/api/submissions/<id>`), and the latest decision.
 
 To decide:
 

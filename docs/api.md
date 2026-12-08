@@ -69,7 +69,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/.well-known/trackertracker.json` | no | three totals for all accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
-| GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
+| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
 
 ### GET /.well-known/trackertracker.json
@@ -125,7 +125,13 @@ The review has `flags` (holds) and `notes`, and `held` is true when the time is 
 See [reviewing-receipts.md](reviewing-receipts.md).
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
-per tool, most first. `known` is false for a tool name the server doesn't recognise.
+per tool, most first. `verified_secs` is the receipt's verified time now (it drops to
+0 if the receipt is held later), and `card` holds the reviewer card's counts:
+`human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
+`commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
+`commit_sizes` (left out for a private project, or when no commit reports a size)
+and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
+`null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
 ## Limits
 

@@ -736,6 +736,10 @@ pub struct Submission {
     pub created_at: i64,
     pub receipt: String,
     pub review: String,
+    /// Verified seconds as stored now: `flag_submission` can zero it later.
+    pub verified_secs: i64,
+    pub win_from: i64,
+    pub win_to: i64,
 }
 
 pub struct NewSubmission<'a> {
@@ -835,7 +839,8 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
 
 pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submission>> {
     conn.query_row(
-        "SELECT s.user_id, u.username, s.project, s.created_at, s.receipt, s.review
+        "SELECT s.user_id, u.username, s.project, s.created_at, s.receipt, s.review,
+                s.verified_secs, s.win_from, s.win_to
          FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1",
         params![id],
         |r| {
@@ -846,6 +851,9 @@ pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submis
                 created_at: r.get(3)?,
                 receipt: r.get(4)?,
                 review: r.get(5)?,
+                verified_secs: r.get(6)?,
+                win_from: r.get(7)?,
+                win_to: r.get(8)?,
             })
         },
     )

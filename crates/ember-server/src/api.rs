@@ -105,9 +105,11 @@ impl AppState {
 }
 
 /// AGPL-3.0 section 13: every user of this server can reach its source.
-pub(crate) const SOURCE_FOOTER: &str =
-    "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
-     (AGPL-3.0)</p>";
+pub(crate) const SOURCE_FOOTER: &str = concat!(
+    "<p class=muted><a href='",
+    crate::source_url!(),
+    "'>Source code</a> (AGPL-3.0)</p>"
+);
 
 async fn landing() -> Html<String> {
     Html(format!(
@@ -956,7 +958,7 @@ async fn sync(
 }
 
 /// What public pages show instead of a private project's name.
-const PRIVATE_NAME: &str = "Private project";
+pub(crate) const PRIVATE_NAME: &str = "Private project";
 
 #[derive(Deserialize)]
 struct VisibilityBody {
@@ -1868,6 +1870,8 @@ struct Checked {
     verified_secs: i64,
     /// True when the time is held (any hold in `review.flags`).
     held: bool,
+    /// Counts for the reviewer card.
+    card: receipt::CardFacts,
     /// The stretches of the clock this receipt's credit covers.
     intervals: Vec<(i64, i64)>,
     /// The part of them that counts as verified, after leaving out time an
@@ -1947,6 +1951,7 @@ fn check_receipt(
         witnessed_secs,
         verified_secs: intervals::total(&verified_intervals),
         held: !clean,
+        card: receipt::card_facts(r),
         intervals,
         verified_intervals,
     }
@@ -2019,6 +2024,7 @@ async fn submit(
         witnessed_secs,
         mut verified_secs,
         mut held,
+        card,
         intervals,
         mut verified_intervals,
     } = checked;
@@ -2067,6 +2073,7 @@ async fn submit(
         "anchored_heads": anchored,
         "sealed": sealed,
         "witnessed_secs": witnessed_secs,
+        "card": card,
     });
     let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
@@ -2146,6 +2153,9 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "created_at": sub.created_at,
         "review": review["review"],
         "held": db::review_held(&review),
+        "verified_secs": sub.verified_secs,
+        "witnessed_secs": review["witnessed_secs"],
+        "card": crate::card::public_card(&review, private),
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
@@ -2265,10 +2275,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         return Ok(suspended_html(&sub.username));
     }
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let r = &review["review"];
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
-    let n = |k: &str| r[k].as_i64().unwrap_or(0);
-    let flag_html = holds_and_notes_html(r);
     // A private project's name, page and repo stay off the receipt page.
     let (private, repo) = {
         let conn = db::lock(&s.conn);
@@ -2317,41 +2324,34 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     } else {
         format!("<ul>{commits}</ul>")
     };
-    let chain = if r["chain_ok"].as_bool() == Some(true) {
-        "intact"
-    } else {
-        "<strong>broken</strong>"
-    };
+    let card = crate::card::card_html(&crate::card::Input {
+        id: &id,
+        project: &sub.project,
+        private,
+        from: sub.win_from,
+        to: sub.win_to,
+        stored: &review,
+        verified_secs: sub.verified_secs,
+        repo: repo.as_deref(),
+        public_url: &s.public_url,
+    });
     let page = format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Ember receipt</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
          dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
-         .flags li,span.flags{{color:#a40}}table{{border-collapse:collapse}}th,td{{text-align:left;padding:2px 16px 2px 0}}.ok{{color:#070}}a{{color:#c2410c}}.muted{{color:#666;font-size:.9rem}}h1{{overflow-wrap:anywhere}}\
+         .flags li,span.flags{{color:#a40}}textarea{{width:100%;font:inherit}}table{{border-collapse:collapse}}th,td{{text-align:left;padding:2px 16px 2px 0}}.ok{{color:#070}}a{{color:#c2410c}}.muted{{color:#666;font-size:.9rem}}h1{{overflow-wrap:anywhere}}\
          @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.muted{{color:#999}}.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
          <h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
-         {strip}<dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
-         <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
-         <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
-         <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd>\
-         <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
-         <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
-         {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
+         {card}{strip}\
+         {tools}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         tools = tools_html(&receipt),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
-        claimed = hours(n("claimed_secs")),
-        credited = hours(n("recomputed_secs")),
-        alone = hours(n("agent_alone_secs")),
-        prompts = n("prompts"),
-        generic = n("generic_prompts"),
-        anchored = review["anchored_heads"].as_i64().unwrap_or(0),
-        sealed = review["sealed"].as_i64().unwrap_or(0),
-        witnessed = hours(review["witnessed_secs"].as_i64().unwrap_or(0)),
     );
     Ok(Html(page).into_response())
 }
@@ -3039,6 +3039,44 @@ mod tests {
         assert!(holds.contains("Held") && !holds.contains("Notes") && !holds.contains("No holds"));
         let old = holds_and_notes_html(&json!({"flags": []}));
         assert_eq!(old, "<p class=ok>No holds. No notes.</p>");
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_card_is_stored_shown_first_and_matches_the_json() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        sync_ledger(&app, &token, &ledger).await;
+        let first = submit_ok(&app, &token, r.clone()).await;
+        let id = first["id"].as_str().unwrap();
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let v = reply(&body);
+        let want = receipt::card_facts(&parse(r));
+        assert_eq!(v["card"], serde_json::to_value(&want).unwrap());
+        assert_eq!(v["card"]["prompts"], 2);
+        assert_eq!(v["card"]["hand_edits"], 1);
+        assert_eq!(v["verified_secs"], v["review"]["claimed_secs"]);
+        assert_eq!(v["witnessed_secs"], v["review"]["claimed_secs"]);
+        assert!(!body.contains("secret"), "{body}");
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains("secret"), "other projects stay hidden");
+        let card = html.find("<h2>For the reviewer</h2>").unwrap();
+        assert!(card < html.find("Credited time by tool").unwrap());
+        assert!(html.contains("Override Hours Spent Justification"));
+        assert!(
+            html.contains(&format!("Receipt id: {id}")),
+            "no address set"
+        );
+        assert!(html.contains("<dt>Server address</dt><dd>not set</dd>"));
+        assert!(html.contains("not checked (3 actions, needs 21)"), "{html}");
+        assert_no_verdict_words(&html);
     }
 
     #[tokio::test]

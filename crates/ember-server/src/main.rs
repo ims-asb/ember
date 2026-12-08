@@ -22,6 +22,7 @@
 mod api;
 mod auth;
 mod blocks;
+mod card;
 mod db;
 mod device;
 mod graphics;
