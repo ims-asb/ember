@@ -110,6 +110,13 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
  .ticket .r{grid-template-columns:5em minmax(0,1fr) auto;gap:10px}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+.drip{display:flex;flex-direction:column;gap:3px;height:96px;overflow:hidden;background:var(--orange)}
+.drip.up{flex-direction:column-reverse;background:var(--paper);height:96px}
+.drip div{position:relative;height:9px;flex:none}
+.drip i{position:absolute;top:0;bottom:0;border-radius:2px;background:var(--orange)}
+.drip:not(.up){background:var(--ink)}
+.drip.up{background:var(--paper)}
+.drip.up i{background:var(--c)}
 </style>
 </head>
 <body>
@@ -137,6 +144,7 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
  <div class="row"><p>Ember logs the hours you build with Claude Code, Cursor, Codex and git.</p></div>
 </header>
 
+<div class="drip" id="drip" aria-hidden="true"></div>
 <section class="day pad" aria-label="A sample week">
  <div class="day-head"><b>18h 24m</b><span>built this week by @sample</span></div>
  <div class="strips" id="fp" role="img" aria-label="Sample week of build sessions, one 24-hour strip per day, Monday to Sunday. 18h 24m in total."></div>
@@ -207,6 +215,7 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
 </div></section>
 </main>
 
+<div class="drip up" id="drip2" aria-hidden="true"></div>
 <footer>
  <div class="close pad">
   <h2>Show you did it.</h2>
@@ -236,9 +245,27 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
   document.getElementById('fp').innerHTML = week.map(([d, ss]) =>
     `<div class="strip"><span>${d}</span><div class="track">${ss.map(([a, l, t]) =>
       `<i style="left:${(a / 24) * 100}%;width:${(l / 24) * 100}%;background:${COLOR[t]}"></i>`).join('')}</div></div>`).join('');
+  const cols = ['var(--orange)', 'var(--red)', 'var(--yellow)', 'var(--blue)'];
+  const drip = (el, seed, colored) => {
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let h = '<div><i style="left:0;width:100%;border-radius:0;--c:var(--orange)"></i></div>';
+    for (let r = 1; r < 8; r++) {
+      const cov = 0.92 - r * 0.11; let x = 0, line = '';
+      while (x < 100) {
+        const len = 1 + rnd() * 9, on = rnd() < cov;
+        const c = colored ? cols[Math.floor(rnd() * 4)] : 'var(--orange)';
+        if (on) line += `<i style="left:${x}%;width:${Math.min(len, 100 - x)}%;--c:${c}"></i>`;
+        x += len + (on ? 0.35 : 0);
+      }
+      h += `<div>${line}</div>`;
+    }
+    el.innerHTML = h;
+  };
+  drip(document.getElementById('drip'), 11, false);
+  drip(document.getElementById('drip2'), 29, true);
   // Closing skyline: one bar per hour of a day, height = minutes built.
   const hrs = [0,0,0,0,0,0,0,.1,.2,.5,.4,.6,.5,.7,.6,.9,1,.8,.7,.6,.9,.8,.5,.2];
-  document.getElementById('sky').innerHTML = hrs.map(h => `<i style="height:${Math.max(4, h * 100)}%"></i>`).join('');
+  document.getElementById('sky').innerHTML = hrs.map((h, n) => `<i style="height:${Math.max(4, h * 100)}%;background:${['var(--ink)','var(--red)','var(--yellow)','var(--blue)'][n % 4]}"></i>`).join('');
   document.querySelectorAll('.cmd button').forEach(b => b.onclick = () => {
     const t = b.parentNode.querySelector('code').textContent;
     navigator.clipboard?.writeText(t).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1500); });
