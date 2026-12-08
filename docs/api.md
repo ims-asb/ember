@@ -179,7 +179,7 @@ Two pictures made of bars, drawn on the server as SVG. Neither runs script.
   strips stacked, the ember wordmark, the total of server-verified time for those
   seven days, and the tagline. `GET /u/<name>/fingerprint.png` is the same card as a PNG
   (link previews in Slack, Discord and X don't draw SVG), drawn with `resvg` and the
-  bundled Inter Bold font (SIL Open Font License, `crates/ember-server/assets/`). Profile
+  bundled Figtree Bold and ExtraBold fonts (SIL Open Font License, `crates/ember-server/assets/`). Profile
   pages point `og:image` (the PNG) and `twitter:card=summary_large_image` at it. See
   `docs/fingerprint-sample.svg` and `docs/fingerprint-sample.png`.
 

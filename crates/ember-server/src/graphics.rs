@@ -31,7 +31,7 @@ const BLUE: &str = "#338EDA";
 const SLATE: &str = "#8492A6";
 const PRIVATE_GREY: &str = "#B5ADA3";
 
-const FONT: &str = "system-ui,-apple-system,'Segoe UI',Roboto,sans-serif";
+const FONT: &str = "'Phantom Sans',Figtree,system-ui,sans-serif";
 
 /// The only tagline (the same as the README and the site).
 pub const TAGLINE: &str = "Show you did it.";
@@ -56,10 +56,13 @@ pub fn routes() -> Router<AppState> {
         .route("/u/{username}/fingerprint.png", get(fingerprint_png))
 }
 
-/// The font the PNG is drawn with: Inter Bold (SIL Open Font License, see
-/// `assets/Inter-LICENSE.txt`), cut down to printable ASCII so it is 17 KB.
-/// The server has no system fonts to rely on.
-const FONT_DATA: &[u8] = include_bytes!("../assets/Inter-Bold-ascii.otf");
+/// The fonts the PNG is drawn with: Figtree Bold and ExtraBold (SIL Open Font
+/// License, see `assets/Figtree-LICENSE.txt`), cut down to printable ASCII so
+/// they are 10 KB each. The server has no system fonts to rely on.
+const FONT_DATA: [&[u8]; 2] = [
+    include_bytes!("../assets/Figtree-Bold-ascii.ttf"),
+    include_bytes!("../assets/Figtree-ExtraBold-ascii.ttf"),
+];
 
 /// The largest PNG the server will send.
 const MAX_PNG_BYTES: usize = 512 * 1024;
@@ -70,14 +73,16 @@ pub fn render_png(svg: &str) -> Option<Vec<u8>> {
     static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
         let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_font_data(FONT_DATA.to_vec());
-        db.set_sans_serif_family("Inter");
-        db.set_serif_family("Inter");
+        for data in FONT_DATA {
+            db.load_font_data(data.to_vec());
+        }
+        db.set_sans_serif_family("Figtree");
+        db.set_serif_family("Figtree");
         Arc::new(db)
     });
     let opt = resvg::usvg::Options {
         fontdb: fonts.clone(),
-        font_family: "Inter".into(),
+        font_family: "Figtree".into(),
         // The card makes no outside requests, whatever an SVG says.
         resources_dir: None,
         ..Default::default()
@@ -107,9 +112,9 @@ fn tool_style(tool: &str) -> (&'static str, &'static str) {
     }
     match tool {
         "claude-code" => (ORANGE, "claude-code"),
-        "codex" => (RED, "codex"),
-        "cursor" => (BLUE, "cursor"),
-        "git" => (YELLOW, "git"),
+        "cursor" => (RED, "cursor"),
+        "codex" => (YELLOW, "codex"),
+        "git" => (BLUE, "git"),
         "copilot" | "gemini" | "opencode" | "vscode" | "cli" => (SLATE, "other"),
         _ => (SLATE, "other"),
     }
@@ -336,17 +341,18 @@ pub fn fingerprint_svg(
          <rect width='{cw}' height='14' fill='{ORANGE}'/>\
          <rect y='14' width='400' height='6' fill='{RED}'/>"
     ));
-    // The wordmark: three rising bars, then the name.
-    for (i, bh) in [18.0, 30.0, 42.0].iter().enumerate() {
-        s.push_str(&format!(
-            "<rect x='{}' y='{}' width='10' height='{bh}' rx='2' fill='{}'/>",
-            60 + i * 15,
-            86.0 - bh,
-            [YELLOW, ORANGE, RED][i]
-        ));
-    }
+    // The wordmark: the v7 "E" from site/favicon.svg without its square, then
+    // the name.
     s.push_str(&format!(
-        "<text x='118' y='86' font-size='44' font-weight='800' fill='{INK}' font-family=\"{FONT}\">ember</text>\
+        "<g transform='translate(55.4 45.5) scale(.46)'>\
+         <rect x='10' y='12' width='20' height='76' rx='5' fill='{ORANGE}'/>\
+         <rect x='10' y='12' width='56' height='20' rx='5' fill='{ORANGE}'/>\
+         <rect x='72' y='12' width='18' height='20' rx='5' fill='{ORANGE}'/>\
+         <rect x='10' y='40' width='62' height='20' rx='5' fill='{RED}'/>\
+         <rect x='10' y='68' width='80' height='20' rx='5' fill='{ORANGE}'/></g>"
+    ));
+    s.push_str(&format!(
+        "<text x='112' y='86' font-size='44' font-weight='800' fill='{INK}' font-family=\"{FONT}\">ember</text>\
          <text x='60' y='150' font-size='34' font-weight='700' fill='{INK}' font-family=\"{FONT}\">{name}</text>\
          <text x='1140' y='86' font-size='64' font-weight='800' text-anchor='end' fill='{INK}' font-family=\"{FONT}\">{total}</text>\
          <text x='1140' y='122' font-size='22' text-anchor='end' fill='{INK}' fill-opacity='.7' font-family=\"{FONT}\">verified, last {n} days</text>",

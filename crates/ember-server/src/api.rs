@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth;
+use crate::brand::{self, HEADER};
 use crate::db::{self, DayRow};
 use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
@@ -108,14 +109,9 @@ pub(crate) const SOURCE_FOOTER: &str =
 
 async fn landing() -> Html<String> {
     Html(format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Ember</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         .muted{{color:#666;font-size:.9rem}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
-         <h1>Ember</h1><p>Open source time tracking for AI-assisted coding.</p>\
-         <p><a href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}"
+        "{head}{HEADER}<h1>Show you did it.</h1>\
+         <p><a class=btn href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}",
+        head = brand::head("ember"),
     ))
 }
 
@@ -177,6 +173,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", get(login))
         .route("/auth/login/device", post(login_device))
         .route("/auth/callback", get(callback))
+        .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
         .merge(crate::program::routes())
@@ -209,7 +206,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
     res
 }
 
-const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; \
+const CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; \
     script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
     base-uri 'none'; frame-ancestors 'none'";
 
@@ -394,15 +392,10 @@ const SUSPENDED_PAGE: &str = "This account is suspended";
 /// The page that stands in for a suspended account's pages: no numbers.
 fn suspended_html(username: &str) -> Response {
     Html(format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Account suspended</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         .muted{{color:#666}}h1{{overflow-wrap:anywhere}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}.muted{{color:#999}}}}</style>\
-         <h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
+        "{head}{HEADER}<h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
          <p class=muted>Its time, projects and receipts are hidden.</p>",
-        escape(username)
+        escape(username),
+        head = brand::head("Account suspended")
     ))
     .into_response()
 }
@@ -1271,17 +1264,10 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
         }
     }
     format!(
-        "<svg viewBox='0 0 {w} {}' role=img aria-label='Time per day, last {days} days'>{bars}</svg>",
+        "<svg class=chart viewBox='0 0 {w} {}' role=img aria-label='Time per day, last {days} days'>{bars}</svg>",
         h + 22.0
     )
 }
-
-pub(crate) const CSS: &str = "body{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}\
-    table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd;overflow-wrap:anywhere}\
-    td+td,th+th{white-space:nowrap}h1{overflow-wrap:anywhere}a{color:#c2410c}.today{font-size:2.5rem;font-weight:700;margin:.5rem 0 0}.muted{color:#666;font-size:.9rem}\
-    svg{width:100%;height:auto;margin:1rem 0}.lbl{font-size:12px;fill:#666}.bar{fill:#e8590c}.alone{fill:#ccc}\
-    ul.list{padding-left:1.2rem}ul.list li{margin:.3rem 0;overflow-wrap:anywhere}\
-    @media(prefers-color-scheme:dark){body{color:#eee;background:#111}td,th{border-color:#333}a{color:#ffa94d}.muted{color:#999}.alone{fill:#444}.lbl{fill:#999}}";
 
 /// Every 30 seconds, ask the JSON route for fresh numbers and update the
 /// "today" total and the "last synced" text. The page's own address for the
@@ -1299,11 +1285,9 @@ document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(
 /// `title` and `json_url` must already be escaped.
 fn live_page(title: &str, json_url: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <noscript><meta http-equiv=refresh content=60></noscript>\
-         <title>{title}</title><style>{CSS}</style>\
-         <body data-json='{json_url}'>{body}<script>{LIVE_JS}</script>"
+        "{head}<noscript><meta http-equiv=refresh content=60></noscript>\
+         <body data-json='{json_url}'>{HEADER}{body}<script>{LIVE_JS}</script>",
+        head = brand::head(title),
     )
 }
 
@@ -2288,14 +2272,10 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         "<strong>broken</strong>"
     };
     let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Ember receipt</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:#555}}dd{{margin:0}}\
-         .flags li,span.flags{{color:#a40}}table{{border-collapse:collapse}}th,td{{text-align:left;padding:2px 16px 2px 0}}.ok{{color:#070}}a{{color:#c2410c}}.muted{{color:#666;font-size:.9rem}}h1{{overflow-wrap:anywhere}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}dt{{color:#aaa}}a{{color:#ffa94d}}.muted{{color:#999}}.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
-         <h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
+        "{head}<style>dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:var(--muted)}}dd{{margin:0}}\
+         .flags li,span.flags{{color:#a40}}th,td{{padding:2px 16px 2px 0;border:0}}.ok{{color:#070}}\
+         @media(prefers-color-scheme:dark){{.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
+         {HEADER}<h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
          {strip}<dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
          <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
@@ -2305,6 +2285,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
          {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
+        head = brand::head("Ember receipt"),
         tools = tools_html(&receipt),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
@@ -2367,14 +2348,8 @@ async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiRes
     }
     let nonce = random_hex(16)?;
     let html = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Sign in to your terminal</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         .code{{font:600 2rem ui-monospace,monospace;letter-spacing:.1em;margin:1rem 0}}\
-         button{{font:inherit;padding:.5rem 1rem}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}}}</style>\
-         <h1>Sign in to Ember from your terminal</h1>\
+        "{head}<style>.code{{font:700 2rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;margin:1rem 0}}</style>\
+         {HEADER}<h1>Sign in to Ember from your terminal</h1>\
          <p>Your terminal should show this code:</p>\
          <p class=code>{code}</p>\
          <p>If it does, continue. If you didn't just run <code>ember login --browser</code>, \
@@ -2385,6 +2360,7 @@ async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiRes
          <button>Continue with Hack Club</button></form>{SOURCE_FOOTER}",
         code = escape(code),
         nonce = nonce,
+        head = brand::head("Sign in to your terminal"),
     );
     let cookie = format!(
         "{DEVICE_COOKIE}={nonce}; Path=/auth; Max-Age=600; HttpOnly; SameSite=Strict{}",
@@ -2522,13 +2498,9 @@ async fn callback(
 
     if s.devices.complete(&state, &token, now()) {
         let name = escape(&username);
+        let head = brand::head("Signed in to Ember");
         let page = format!(
-            "<!doctype html><html lang=en><meta charset=utf-8>\
-             <meta name=viewport content='width=device-width,initial-scale=1'>\
-             <title>Signed in to Ember</title>\
-             <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-             @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}}}</style>\
-             <h1>Signed in as {name}</h1>\
+            "{head}{HEADER}<h1>Signed in as {name}</h1>\
              <p>Go back to your terminal. You can close this tab.</p>\
              <p>This is a new token: any older one stops working.</p>{SOURCE_FOOTER}"
         );
@@ -2557,14 +2529,10 @@ async fn callback(
             "Signed in as <strong>{name}</strong>. This is a new token: the old one stops working."
         )
     };
+    let head = brand::head("Signed in to Ember");
     let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Signed in to Ember</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         pre{{white-space:pre-wrap;word-break:break-all;background:#f3f3f3;padding:12px;border-radius:6px}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}pre{{background:#222}}}}</style>\
-         <h1>You're in</h1><p>{intro}</p>\
+        "{head}<style>pre{{white-space:pre-wrap;word-break:break-all;background:var(--cream);color:#17171d;border:1px solid var(--line);padding:12px;border-radius:6px}}</style>\
+         {HEADER}<h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
          <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
@@ -6123,7 +6091,7 @@ mod tests {
         assert_eq!(h["referrer-policy"], "same-origin");
         assert_eq!(h["content-security-policy"], CSP);
         let csp = h["content-security-policy"].to_str().unwrap();
-        assert!(csp.starts_with("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), "{csp}");
+        assert!(csp.starts_with("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), "{csp}");
 
         let res = raw_get(&app, "/api/users/luke").await;
         assert_eq!(res.headers()["x-content-type-options"], "nosniff");
