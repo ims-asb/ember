@@ -1187,6 +1187,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
         println!(
             "Next step: `ember sync` (it also runs on its own every few minutes while you work)."
         );
+        offer_public_board();
         return Ok(());
     }
     let env_token = std::env::var("EMBER_TOKEN").ok();
@@ -1205,6 +1206,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
         sync::Who::User(name) => {
             println!("Signed in as {name} on {}.", cfg.server);
             println!("Next step: `ember sync` (it also runs on its own every few minutes while you work).");
+            offer_public_board();
         }
         sync::Who::Rejected => {
             println!(
@@ -1221,6 +1223,41 @@ fn login(rest: &[&str]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Only an explicit yes counts. Empty, unknown or closed input is no.
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Sign-in ends with one question: join the public board? Asked only at a
+/// terminal, only if you are not on it already, and the default is no.
+fn offer_public_board() {
+    use std::io::{BufRead, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let Ok(cfg) = sync::load_config() else { return };
+    if sync::leaderboard_joined(&cfg).unwrap_or(true) {
+        return;
+    }
+    eprintln!(
+        "\nMake your data public? You may land on the Ember front page :D\n\
+         Public: your username and daily and weekly hours.\n\
+         Never public: project names, prompts, AI time.\n\
+         Change it any time: `ember leaderboard join|leave`."
+    );
+    eprint!("Go public? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() || !is_yes(&line) {
+        println!("Staying private.");
+        return;
+    }
+    match sync::set_leaderboard(&cfg, true) {
+        Ok(()) => println!("You are public: {}/leaderboard.", cfg.server),
+        Err(e) => println!("Still private ({e}). Try `ember leaderboard join`."),
+    }
 }
 
 /// `ember link`: tell the server which GitHub repo a project lives in, so
@@ -1651,6 +1688,16 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_yes_goes_public() {
+        for yes in ["y", "Y\n", " yes ", "YES"] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["", "\n", "n", "no", "yeah", "ok", "1"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
+    }
 
     #[test]
     fn windows_start_at_utc_midnight() {
