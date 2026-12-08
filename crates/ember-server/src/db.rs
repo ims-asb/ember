@@ -2187,7 +2187,17 @@ pub fn claim_conflicts(
     Ok(found.into_iter().collect())
 }
 
-/// Add a flag to an earlier submission's review and take its hours out of
+/// Whether a stored review's time is held: its `held` value, or for a review
+/// stored before `held` existed, whether it has any hold in `flags`.
+pub fn review_held(review: &serde_json::Value) -> bool {
+    review["held"].as_bool().unwrap_or_else(|| {
+        review["review"]["flags"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty())
+    })
+}
+
+/// Add a hold to an earlier submission's review and take its hours out of
 /// verified time.
 pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Result<()> {
     let Some(text): Option<String> = conn
@@ -2205,6 +2215,9 @@ pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Res
         if !flags.iter().any(|f| f == flag) {
             flags.push(flag.into());
         }
+    }
+    if review.is_object() {
+        review["held"] = true.into();
     }
     conn.execute(
         "UPDATE submissions SET review = ?1, verified_secs = 0 WHERE id = ?2",

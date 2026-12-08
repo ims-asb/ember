@@ -71,7 +71,7 @@ a username made from the first name are kept; the name is not.
 | Who | Sees |
 |---|---|
 | Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions |
-| A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, flags |
+| A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |
 | Nobody | Prompt text, code, files (never sent) |

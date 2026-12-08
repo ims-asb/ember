@@ -67,8 +67,8 @@ and a commit that reports nothing changed doesn't reset the streak either.
 content, so private projects reveal nothing. When the receipt's measured edits
 claim at least 400 lines and more than 8 times as many as its commits show, or it
 credits 3 hours or more while its commits show over 10 minutes of credit per
-changed line, it is flagged and the time is held. (Only commits that report a
-size count; a receipt with none is never flagged for this, so a session with
+changed line, it is held. (Only commits that report a
+size count; a receipt with none is never held for this, so a session with
 few commits is not held for that alone. The numbers are the client's word, but
 each commit has its hash, so a reviewer can check one against the repository.)
 The limits are `commit_ratio`, `commit_min_edit_lines`, `commit_min_secs` and
@@ -80,7 +80,7 @@ logged it was started by a non-interactive run: an ancestor process that is
 and the like, or `CI` set in the environment (a person driving Claude Code through
 an IDE extension with `--input-format stream-json` is not counted). Only a yes
 or no is kept, never the command line. If more than half of a receipt's prompts
-(at least 10) are headless, the receipt is flagged and held. `codex exec` runs
+(at least 10) are headless, the receipt is held. `codex exec` runs
 read from Codex's own session logs are still skipped entirely, as before.
 
 The log is trusted by the machine's owner: `ember event ...` is a plain command,
@@ -302,9 +302,9 @@ Day rows come from your computer, so the server limits what they can say:
   carries a hash another account already presented, one of them is a copy. The
   account whose sync covered the log first (with a matching hash, in the order
   the server recorded them) owns it. Only the other account's submission gets the
-  "looks copied" flag and 0 verified time; the owner keeps its time. Copying
+  "looks copied" hold and 0 verified time; the owner keeps its time. Copying
   someone's public receipt therefore can't hurt them. When no account's sync ever
-  covered the shared entries (two forged receipts), both are flagged. Two
+  covered the shared entries (two forged receipts), both are held. Two
   separate logs share no hashes, so they never collide.
 
 ## Receipts: proof for submitted hours
@@ -334,13 +334,14 @@ no `--yes`, it refuses instead of guessing. The server:
 3. checks the entries against every ledger head you synced earlier (a log
    rebuilt after the fact won't match),
 4. counts only entries it saw in time (below), and
-5. lists anything a human reviewer should look at: generic-prompt spam, the same
-   prompt sent over and over (below), long
-   stretches with no commits, the AI running alone far longer than you worked,
-   no hand edits at all.
+5. lists holds and notes. Holds stop verified time: the same prompt sent over
+   and over (below), scripted rhythm, and the others in
+   [reviewing-receipts.md](reviewing-receipts.md). Notes never stop time:
+   generic-prompt spam, long stretches with no commits, the AI running alone far
+   longer than you worked, and no hand edits logged.
 
-The result is a page at `/s/<id>` a reviewer can open. Flags are prompts for a
-person, never automatic rejections.
+The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
+are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
 `codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`). Each credited gap goes to the tool
@@ -350,9 +351,9 @@ know is shown as "unknown tool, reported by the client". Names are escaped and
 cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
 numbers as `tools: [{tool, secs, known}]`.
 
-Three flags help spot scripts. Like other flags, they hold the receipt's time
-out of verified time until a reviewer has looked and cleared it (an honest
-marathon can trip one; a person decides, nothing is rejected automatically):
+Three holds help spot scripts. Like other holds, they keep the receipt's time
+out of verified time (an honest marathon can trip one; nothing is rejected
+automatically):
 
 - "Activity is unusually regular": over at least 20 gaps in a row between your
   actions, the gaps are almost the same length (spread under 3 seconds, or more
@@ -399,9 +400,9 @@ two devices, or on two receipts) counts once.
 When a new receipt overlaps verified time an earlier receipt already has, the
 earliest receipt keeps those seconds and the new one gets only the remainder.
 Its page says "N min overlap an earlier receipt for another project", and an
-overlap with the same project says "the overlap counts once". Neither is a
-flag, since the account's totals are already right. A receipt that verified
-nothing (no sync yet, or flagged) holds no time, so the same hours can be
+overlap with the same project says "the overlap counts once". Both are notes,
+since the account's totals are already right. A receipt that verified
+nothing (no sync yet, or held) holds no time, so the same hours can be
 submitted again later. The profile, project page and Hackatime-style
 `verified_secs` all use this union. Receipts from before this existed are
 counted by their stored seconds, with the old per-project overlap rule.
@@ -417,7 +418,7 @@ exact phrase list that a paraphrase ("please carry on") slipped past.
 Each prompt event also carries `sim`: a 64-bit SimHash of its words, mixed
 with a random salt kept in `~/.ember/simhash_salt` (mode 0600). The salt never
 leaves your computer and is not in the config, so the hash can only be compared
-with others from the same ledger, and it holds no text. A receipt is flagged when
+with others from the same ledger, and it holds no text. A receipt is held when
 more than 30% of its prompts (at least 6 with a hash) have a near-duplicate:
 another prompt whose SimHash differs in 3 bits or fewer. Events from before
 this existed have no `sim` and are skipped.
@@ -433,8 +434,7 @@ text; the salt stays on your machine, so the numbers can't be turned back into
 words by anyone who only has the receipt. They do reveal one thing, as the SimHash
 does: that two prompts in the same account share words (or are the same prompt).
 Two prompts about the same subject agree in many slots even when reworded. These
-checks are flags, and a flagged receipt's time is held out of verified time until
-a reviewer clears it:
+checks are holds, and a held receipt's time is kept out of verified time:
 
 - Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
   prompt in 8 or more of 16 slots (about half their content words): one request,
@@ -465,7 +465,7 @@ start and kept in the database). `ember sync` appends each seal to
 `seals.jsonl` in the data folder, and `ember receipt` includes the seals that
 fall inside the receipt's run of entries. The server checks each seal's HMAC
 and shows the number of sealed checkpoints on `/s/<id>`; a seal that fails
-raises a flag.
+is a hold.
 
 A seal proves the server saw this exact log state at this time, so a log can't
 be rebuilt or backdated around it. It can't stop someone from faking activity
@@ -542,9 +542,9 @@ convictions, so it derives the level from a user's receipts:
 
 | Level | When |
 |---|---|
-| green 2 | a receipt with no flags that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| green 2 | a receipt with no holds that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
 | red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
-| blue 0 | everything else: no receipts yet, flagged receipts, or clean receipts nothing sealed |
+| blue 0 | everything else: no receipts yet, held receipts, or receipts with no holds that nothing sealed |
 
 Red wins over green. It is a read of the receipts, not a verdict, and any program
 should still look at the receipt page.

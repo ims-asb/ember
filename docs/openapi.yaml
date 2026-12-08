@@ -76,7 +76,7 @@ components:
       type: object
       description: >-
         blue 0 = unscored; red 1 = a receipt's log chain is broken; green 2 =
-        a receipt with no flags that the server's own seals back.
+        a receipt with no holds that the server's own seals back.
       required: [trust_level, trust_value]
       properties:
         trust_level: { type: string, enum: [blue, red, green] }

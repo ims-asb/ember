@@ -108,6 +108,7 @@ the sync is from the device `"default"`. See "Several computers" in
 
 Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
 recomputes the hours, compares with earlier sync heads and returns the review.
+The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds

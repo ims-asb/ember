@@ -70,7 +70,7 @@ pub struct Rules {
     /// changed at least this many lines, and not if its diffstat is exactly
     /// the previous edit's.
     pub streak_reset_lines: u64,
-    /// A receipt is flagged when its measured edits claim at least
+    /// A receipt is held when its measured edits claim at least
     /// `commit_min_edit_lines` lines and more than `commit_ratio` times as
     /// many lines as the commits (that report a size) show...
     pub commit_ratio: u64,

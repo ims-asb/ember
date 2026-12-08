@@ -362,21 +362,24 @@ fn hours_field(secs: i64) -> String {
 fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value) -> String {
     let id = sub["id"].as_str().unwrap_or("");
     let verified = sub["verified_secs"].as_i64().unwrap_or(0);
-    let flags: String = sub["flags"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|f| format!("<li>{}</li>", escape(f)))
-        .collect();
-    let flags = if flags.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<details><summary>{} flags</summary><ul>{flags}</ul></details>",
-            count(&sub["flags"])
-        )
+    let block = |key: &str, label: &str| -> String {
+        let items: String = sub[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|f| format!("<li>{}</li>", escape(f)))
+            .collect();
+        if items.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<details><summary>{} {label}</summary><ul>{items}</ul></details>",
+                count(&sub[key])
+            )
+        }
     };
+    let flags = block("flags", "held") + &block("notes", "notes");
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -400,7 +403,7 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value) -> String {
     format!(
         "<div class=card><p><strong>{user}</strong> on {project} · \
          <a href='/s/{eid}'>receipt</a></p>\
-         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} flags</p>\
+         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} held · {nnotes} notes</p>\
          {flags}{decided}\
          <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=approve>\
          <label for=h-{eid}>Approved hours</label>\
@@ -421,6 +424,7 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value) -> String {
         supported = hours(sub["supported_secs"].as_i64().unwrap_or(0)),
         verified_h = hours(verified),
         nflags = count(&sub["flags"]),
+        nnotes = count(&sub["notes"]),
         field = hours_field(verified),
     )
 }
@@ -929,12 +933,28 @@ mod tests {
         r
     }
 
+    #[test]
+    fn the_card_counts_holds_and_notes_apart() {
+        let sub = serde_json::json!({
+            "id": "a1", "username": "ada", "project": "game",
+            "claimed_secs": 3_600, "supported_secs": 3_600, "verified_secs": 0,
+            "flags": ["Activity is unusually regular. Held out of verified time."],
+            "notes": [], "held": true,
+        });
+        let html = submission_card("afterglow", WEEK, "x", &sub);
+        assert!(html.contains("1 held · 0 notes"), "{html}");
+        assert!(html.contains("<summary>1 held</summary>"));
+        assert!(!html.contains("<summary>0 notes"));
+        assert!(html.contains("Activity is unusually regular"));
+    }
+
     impl Rig {
         fn submission(&self, id: &str, user: &str, claimed: i64, verified: i64) {
             let c = db::lock(&self.conn);
             let uid = db::user_id(&c, user).unwrap().unwrap();
             let review = serde_json::json!({"review": {"recomputed_secs": claimed,
-                "flags": ["Over an hour of time with no commits in the window."]}});
+                "flags": [],
+                "notes": ["Over an hour of time with no commits in the window."]}});
             db::save_submission(
                 &c,
                 &db::NewSubmission {
@@ -1134,7 +1154,9 @@ mod tests {
         );
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("href='/s/a1'") && html.contains("href='/s/g1'"));
-        assert!(html.contains("1 flags"));
+        assert!(html.contains("0 held · 1 notes"), "{html}");
+        assert!(html.contains("<summary>1 notes</summary>"));
+        assert!(!html.contains("<summary>0 held"));
         assert!(html.contains("Waiting for a decision (2)"));
         // Approved hours are prefilled with the verified time.
         assert!(html.contains("value='1'"), "ada's 3600 s verified");

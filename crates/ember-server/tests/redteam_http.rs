@@ -419,6 +419,15 @@ fn rt12_two_unsynced_copies_are_both_flagged() {
     assert!(s
         .flags_of(first["id"].as_str().unwrap())
         .contains("neither account's syncs covered it"));
+    // The earlier receipt is marked held too, and so is the new one.
+    let earlier = s.req(
+        "GET",
+        &format!("/api/submissions/{}", first["id"].as_str().unwrap()),
+        None,
+        None,
+    );
+    assert_eq!(earlier.1["held"], true, "{}", earlier.1);
+    assert_eq!(second["held"], true, "{second}");
     assert_eq!(s.verified("alice"), 0);
     assert_eq!(s.verified("bob"), 0);
 }
@@ -512,8 +521,8 @@ fn control_future_dated_receipt_is_refused() {
 // ---- RT-15/17: a live script with honest timing ----
 
 /// A cron job logs an edit every 100 s, synced and sealed as it goes, so the
-/// seals and witness rule are satisfied. The steady beat is a flag, and a flag
-/// holds the time at zero until a reviewer clears it.
+/// seals and witness rule are satisfied. The steady beat is a hold, and a hold
+/// keeps the time at zero.
 #[test]
 fn rt17_a_sealed_but_scripted_log_is_held_for_a_reviewer() {
     let s = start();

@@ -988,7 +988,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "no tracked time for `{project}` in the last {hours} hours"
         ));
     }
-    let review = ember_core::receipt::review(&receipt);
+    let mut review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
     if submit {
         confirm_submit(&receipt, yes)?;
@@ -1005,6 +1005,10 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Submitted {} for `{project}`: {url}",
             duration(receipt.claimed_secs)
         );
+        // The server adds its own holds and notes: show its lists.
+        if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
+            review = server;
+        }
     } else if let Some(out) = flag(rest, "--out")? {
         std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
         println!(
@@ -1020,10 +1024,17 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{json}");
         return Ok(());
     }
-    for f in review.flags.iter().chain(&review.notes) {
-        println!("  note: {f}");
+    for f in review_lines(&review) {
+        println!("{f}");
     }
     Ok(())
+}
+
+/// The review as CLI lines: holds as `held:`, then notes as `note:`.
+fn review_lines(review: &ember_core::receipt::Review) -> Vec<String> {
+    let held = review.flags.iter().map(|f| format!("  held: {f}"));
+    let notes = review.notes.iter().map(|f| format!("  note: {f}"));
+    held.chain(notes).collect()
 }
 
 /// Without `--yes`, a person has to be there to say yes.
@@ -1705,6 +1716,20 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cli_prints_holds_as_held_and_notes_as_note() {
+        let review: ember_core::receipt::Review = serde_json::from_value(serde_json::json!({
+            "chain_ok": true, "recomputed_secs": 0, "claimed_secs": 0, "inferred_secs": 0,
+            "agent_alone_secs": 0, "prompts": 0, "generic_prompts": 0, "commits": 0,
+            "events": 0, "flags": ["A hold."], "notes": ["A note."]
+        }))
+        .unwrap();
+        assert_eq!(
+            review_lines(&review),
+            vec!["  held: A hold.".to_string(), "  note: A note.".to_string()]
+        );
+    }
 
     #[test]
     fn only_an_explicit_yes_goes_public() {
