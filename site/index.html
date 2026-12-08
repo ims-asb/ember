@@ -101,25 +101,32 @@ ul{margin:0;padding:0;list-style:none}
  .receipt .num{padding-left:8px;white-space:nowrap}
 }
 
-/* color bands */
-.c-red{background:var(--red);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.78);--line:rgba(23,23,29,.25)}
-.c-cream{background:var(--cream);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.72);--line:rgba(23,23,29,.15);--surface:#fff}
-.c-ink{background:var(--ink);color:var(--cream);--fg:var(--cream);--muted:rgba(255,246,235,.75);--line:rgba(255,246,235,.18);--surface:#25252e}
-.c-orange{background:var(--orange);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.78);--line:rgba(23,23,29,.25);--surface:rgba(255,255,255,.35)}
-.c-red .band,.c-cream .band{padding-block:clamp(40px,6vw,80px)}
-.c-red .share{border-color:transparent}
-.c-red .key i,.c-red .key li{color:var(--ink)}
-.c-ink .checks li:nth-child(2)::before{background:var(--red)}
-.c-ink .checks li:nth-child(3)::before{background:var(--yellow)}
-.c-ink .checks li:nth-child(4)::before{background:var(--blue)}
-.c-cream .split div:first-child li{border-top:0;box-shadow:inset 8px 0 0 var(--orange);padding-left:20px;margin-bottom:6px;background:#fff;border-radius:4px}
-.c-cream .split div:last-child li{border-top:0;box-shadow:inset 8px 0 0 var(--red);padding-left:20px;margin-bottom:6px;background:#fff;border-radius:4px}
-.c-orange .btn2.big{margin-top:22px}
+/* lower page */
+#privacy .split div:first-child li,#privacy .split div:last-child li{border-top:0;padding-left:20px;margin-bottom:6px;background:var(--surface);border-radius:4px}
+#privacy .split div:first-child li{box-shadow:inset 8px 0 0 var(--orange)}
+#privacy .split div:last-child li{box-shadow:inset 8px 0 0 var(--red)}
+.checks li:nth-child(2)::before{background:var(--red)}
+.checks li:nth-child(3)::before{background:var(--blue)}
+.steps{display:grid;gap:14px;counter-reset:s}
+.step{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 16px;align-items:start}
+.step b{display:grid;place-items:center;width:34px;height:34px;border-radius:6px;background:var(--orange);color:var(--ink);font-weight:800}
+.step:nth-child(2) b{background:var(--red)}.step:nth-child(3) b{background:var(--yellow)}
+.step h3{font-size:20px;letter-spacing:-.01em;align-self:center}
+pre{grid-column:2;margin:0;background:var(--ink);color:var(--cream);border-radius:8px;padding:14px 16px;overflow-x:auto;font:600 14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.faq details{border-top:1px solid var(--line);padding-block:16px}
+.faq details:last-child{border-bottom:1px solid var(--line)}
+.faq summary{font-weight:800;font-size:20px;letter-spacing:-.02em;cursor:pointer;list-style:none;display:flex;gap:12px;align-items:center}
+.faq summary::before{content:"";width:14px;height:14px;border-radius:3px;background:var(--orange);flex:none}
+.faq details:nth-child(2) summary::before{background:var(--red)}.faq details:nth-child(3) summary::before{background:var(--yellow)}.faq details:nth-child(4) summary::before{background:var(--blue)}
+.faq summary::-webkit-details-marker{display:none}
+.faq details p{margin-top:10px;padding-left:26px}
+.banner{background:var(--orange);color:var(--ink);padding:clamp(40px,6vw,80px) max(5vw,16px)}
+.banner h2{font-size:clamp(40px,7vw,88px);letter-spacing:-.05em;line-height:.95}
+.banner .row{display:flex;flex-wrap:wrap;gap:20px 32px;align-items:center;justify-content:space-between}
+.banner .btn2.big{margin-top:0}
+.bfoot{display:flex;gap:24px;flex-wrap:wrap;align-items:center;margin-top:clamp(32px,5vw,56px);padding-top:20px;border-top:2px solid var(--ink);font-weight:600;font-size:16px}
+.bfoot .brand{margin-right:auto;font-size:22px}.bfoot .brand svg{width:22px;height:22px}
 .stripe{display:flex;height:14px}.stripe i{flex:1}
-.c-ink .receipt tfoot th,.c-ink .receipt tfoot td{border-top-color:var(--orange)}
-.c-ink code{background:#2f2f3a;color:var(--cream)}
-.c-cream code,.c-orange code{background:#fff;color:var(--ink)}
-.c-orange .two{border-top-color:var(--line)}
 </style>
 </head>
 <body>
@@ -161,7 +168,7 @@ ul{margin:0;padding:0;list-style:none}
 
 <main>
 
-<section class="c-red"><div class="band" aria-label="A week of sessions">
+<section><div class="band" aria-label="A week of sessions">
  <div class="wrap">
   <div class="share">
    <div>
@@ -184,7 +191,7 @@ ul{margin:0;padding:0;list-style:none}
  </div>
 </div></section>
 
-<section class="c-cream"><div class="band tight" id="privacy">
+<section><div class="band tight" id="privacy">
  <div class="wrap two">
   <h2>Your prompts stay on your computer.</h2>
   <div>
@@ -204,7 +211,7 @@ ul{margin:0;padding:0;list-style:none}
  </div>
 </div></section>
 
-<section class="c-ink"><div class="band tight" id="receipts">
+<section><div class="band tight" id="receipts">
  <div class="wrap two">
   <h2>Every hour has a receipt.</h2>
   <div>
@@ -230,24 +237,37 @@ ul{margin:0;padding:0;list-style:none}
  </div>
 </div></section>
 
-<section class="c-orange"><div class="band tight" id="install">
+<section><div class="band tight" id="install">
  <div class="wrap two">
-  <h2>Install.</h2>
-  <div>
-   <p class="lead">Mac, Windows and Linux. One small binary, no background daemon.</p>
-   <a class="btn2 big" href="https://github.com/ims-asb/ember">Get ember on GitHub</a>
+  <h2>How to install.</h2>
+  <div class="steps">
+   <div class="step"><b>1</b><h3>macOS and Linux</h3><pre>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</pre></div>
+   <div class="step"><b>2</b><h3>Windows (PowerShell)</h3><pre>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</pre></div>
+   <div class="step"><b>3</b><h3>Connect your tools</h3><pre>ember setup all --write</pre></div>
   </div>
  </div>
 </div></section>
-<div class="stripe" aria-hidden="true"><i style="background:var(--orange)"></i><i style="background:var(--red)"></i><i style="background:var(--yellow)"></i><i style="background:var(--blue)"></i></div>
+
+<section><div class="band tight" id="faq">
+ <div class="wrap two">
+  <h2>FAQ.</h2>
+  <div class="faq">
+   <details><summary>What does Ember send?</summary><p>Hours per project per day, the project name, and how many prompts. Never prompts, replies, code or file names.</p></details>
+   <details><summary>Which tools work?</summary><p>Claude Code, Cursor, Codex and git.</p></details>
+   <details><summary>Can I hide a project?</summary><p>Yes. <code>ember private on</code> hides its name.</p></details>
+   <details><summary>How do I update?</summary><p><code>ember update</code>. Use <code>--check</code> to only look.</p></details>
+   <details><summary>Is it open source?</summary><p>Yes, AGPL-3.0.</p></details>
+  </div>
+ </div>
+</div></section>
 
 </main>
 
-<footer class="band foot">
- <div class="wrap foot-row">
-  <a class="brand" href="#"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a>
-  <span>Open source, AGPL-3.0.</span>
-  <a href="https://github.com/ims-asb/ember">Source</a>
+<div class="stripe" aria-hidden="true"><i style="background:var(--red)"></i><i style="background:var(--yellow)"></i><i style="background:var(--blue)"></i><i style="background:var(--ink)"></i></div>
+<footer class="banner">
+ <div class="wrap">
+  <div class="row"><h2>Show you did it.</h2><a class="btn2 big" href="#install">Install ember</a></div>
+  <div class="bfoot"><a class="brand" href="#"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a><span>Open source, AGPL-3.0.</span><a href="https://github.com/ims-asb/ember">Source</a></div>
  </div>
 </footer>
 
