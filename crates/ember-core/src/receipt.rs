@@ -169,7 +169,7 @@ fn backwards_entries(r: &Receipt) -> usize {
     let mut latest = i64::MIN;
     let mut count = 0;
     for e in r.entries.iter().filter_map(SegmentEntry::event) {
-        if e.tool == "codex" {
+        if crate::event::is_imported_tool(&e.tool) {
             continue;
         }
         if e.ts < latest.saturating_sub(JITTER) {
@@ -1244,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn clocks_running_backwards_are_flagged_except_for_codex() {
+    fn clocks_running_backwards_are_held_except_for_imported_tools() {
         let mut events = vec![
             prompt(1_000, "game", false),
             ev(1_060, "game", EventKind::HumanEdit),
@@ -1264,11 +1264,29 @@ mod tests {
             "{flags:?}"
         );
 
-        // A late Codex import is allowed to be out of order.
-        let last = events.last_mut().unwrap();
-        last.tool = "codex".into();
-        let r = build(&ledger(events), "game", 0, 9_999, vec![]);
-        assert!(review(&r).flags.is_empty(), "{:?}", review(&r).flags);
+        // A late import from a tool read after the fact may be out of order.
+        for tool in [
+            "codex",
+            "pi",
+            "hermes",
+            "freebuff",
+            "cline",
+            "roo-code",
+            "kilo-code",
+        ] {
+            let mut events = events.clone();
+            events.last_mut().unwrap().tool = tool.into();
+            let r = build(&ledger(events), "game", 0, 9_999, vec![]);
+            assert!(
+                review(&r).flags.is_empty(),
+                "{tool}: {:?}",
+                review(&r).flags
+            );
+        }
+        // Every imported tool is a known one.
+        for tool in crate::event::IMPORTED_TOOLS {
+            assert!(crate::event::is_known_tool(tool), "{tool}");
+        }
     }
 
     fn seal(entries: i64, time: i64) -> Seal {

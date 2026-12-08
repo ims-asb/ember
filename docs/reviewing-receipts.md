@@ -40,7 +40,7 @@ Neither is a verdict.
 | --- | --- |
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
-| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Codex imports are skipped. |
+| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are skipped. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. |
 | N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. |
