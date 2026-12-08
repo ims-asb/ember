@@ -445,7 +445,7 @@ pub fn panel(stats: &Value) -> String {
          <div class=goals id=goals{goals_hidden}>{g_day}{g_week}</div>\
          <h2>This week <span class=muted id=week-total>{week_total}</span></h2>\
          <div class=strips id=strips role=group aria-label='Time per day this week'>{strips}</div>\
-         <p class=muted>Each bar is one day ({zone}), from midnight to midnight.<span id=goal-key{key_hidden}> The tick is your daily goal.</span></p>\
+         <p class=muted>Each bar is one day ({zone}), from midnight to midnight.<span id=goal-key{key_hidden}> Tick: daily goal.</span></p>\
          </section>",
         note = streak_note(streak),
         goals_hidden = if has_goals { "" } else { " hidden" },
@@ -464,17 +464,16 @@ const CSS: &str = "#live-panel{margin:1.5rem 0}\
     .streak .muted{margin:.2rem 0 0}\
     .goals{display:grid;gap:.8rem;margin-top:1rem}\
     .gl{display:flex;justify-content:space-between;gap:1rem;font-weight:600;margin-bottom:.3rem}\
-    .meter{height:10px;border-radius:3px;background:#0001;outline:1px solid #0004;overflow:hidden}\
-    .meter i{display:block;height:100%;background:#e8590c;transition:width .4s}\
-    .goal.done .meter i{background:#c92a2a}\
+    .meter{height:10px;border-radius:6px;background:var(--track);overflow:hidden}\
+    .meter i{display:block;height:100%;background:#ff8c37;transition:width .4s}\
     .strips{display:grid;gap:6px}\
     .strip{display:grid;grid-template-columns:2.6em minmax(0,1fr) 5.5em;gap:10px;align-items:center;font-size:.9rem}\
-    .strip.later{color:#666}.strip.later .track{opacity:.5}.strip.now span{font-weight:700}\
+    .strip.later{color:var(--muted)}.strip.later .track{opacity:.5}.strip.now span{font-weight:700}\
     .strip em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}\
-    .track{position:relative;height:18px;border-radius:3px;background:#0001;outline:1px solid #0004}\
-    .track i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:#e8590c;transition:width .4s}\
+    .track{position:relative;height:18px;border-radius:6px;background:var(--track)}\
+    .track i{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:#ff8c37;transition:width .4s}\
     .tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:#17171d}\
-    @media(prefers-color-scheme:dark){.meter,.track{background:#fff2;outline-color:#fff4}.meter i,.track i{background:#ff8c37}.goal.done .meter i{background:#ff6b81}.strip.later{color:#999}.tick{background:#fff6eb}}\
+    @media(prefers-color-scheme:dark){.tick{background:#fff6eb}}\
     @media(prefers-reduced-motion:reduce){.meter i,.track i{transition:none}}";
 
 /// Listens to the live stream and updates the panel in place. While the stream

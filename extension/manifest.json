@@ -6,6 +6,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxNGUKPdmSgDC382YT4ClIVBc0eGq/cv0p6PTXEYau9iat1ZuipRO6IvrCDiV6/rtCF2PEnexzoJqC2CudHHkVK2X5yGH5GHHJ0JFwpNko+fUtreKB+LvLoUAVF5FbhOto302bmLzFNQhM8tCwRjTDv9qgxcFQFjFDXT9FBgNzbtBGJAY0NoH7rr7aXrYyKh/eaP9g/R3LgBCKKvEFOhkIuYJt0c2bSjEREB5Vl5F8wL5GHe9oTRqT4V88wuvNh05WAx89DhjjALwbN5Qcs9r6NkKoqnGh1ow1n3HO5i4lSi2P2uFSQnHcG8BpINhuoQGxYMY3NSRhQL9GdeXGmXgAwIDAQAB",
   "permissions": ["nativeMessaging", "alarms", "idle", "storage", "tabs"],
   "background": { "service_worker": "background.js", "scripts": ["background.js"] },
-  "action": { "default_popup": "popup.html", "default_title": "Ember" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Ember", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } },
   "browser_specific_settings": { "gecko": { "id": "ember@ember.dev" } }
 }

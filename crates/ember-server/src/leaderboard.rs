@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::{self, bearer, err, escape, hours, internal, now, ApiResult, AppState};
+use crate::brand::{self, HEADER};
 use crate::db;
 
 /// Created when the database opens (see `db::open`).
@@ -269,23 +270,16 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
         )
     };
     let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Ember leaderboard</title>\
-         <style>body{{font:16px system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 16px;color:#111;background:#fff}}\
-         table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:6px 8px;border-bottom:1px solid #ddd}}\
-         .muted{{color:#666;font-size:.9rem}}\
-         @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}}td,th{{border-color:#333}}.muted{{color:#999}}}}</style>\
-         <h1>Leaderboard</h1>\
+        "{head}{HEADER}<h1>Leaderboard</h1>\
          <p>{} · {} · {when} (UTC)</p>{body}\
          <p class=muted>Only people who joined are listed. Time is what each person synced, \
          at most {} hours a day, and is not reviewed. Project names are never shown. \
-         Join or leave with <code>PUT /api/leaderboard/me</code> \
-         (<code>{{\"joined\": true}}</code>) and your token.</p>{}",
+         Join: <code>ember leaderboard join</code></p>{}",
         tab(Period::Day, "Today"),
         tab(Period::Week, "This week"),
         DAY_CAP_SECS / 3_600,
         api::SOURCE_FOOTER,
+        head = brand::head("Ember leaderboard"),
     );
     Ok(cached(Html(page).into_response()))
 }
