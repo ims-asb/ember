@@ -31,7 +31,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember wakatime [on|off|status]
+//!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember leaderboard [join|leave|status]
 //!                                 show up on the public daily and weekly boards (off by default)
@@ -115,7 +115,7 @@ const USAGE: &str = "usage:
   ember update [--check]
   ember import
   ember leaderboard [join|leave|status]
-  ember wakatime [on|off|status]";
+  ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
 fn overview(next: &str) -> String {
