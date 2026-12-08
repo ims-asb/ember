@@ -342,6 +342,73 @@ pub fn antigravity_reply(input: &str) -> &'static str {
     }
 }
 
+/// Map one Factory Droid hook payload to an event. Droid uses Claude Code's
+/// event names and payload (`hook_event_name`, `cwd`, `prompt`); its tools are
+/// named differently, so no diff is taken.
+pub fn from_droid(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let kind = match v
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "UserPromptSubmit" => prompt_kind(&v),
+        "Stop" => EventKind::AgentStop,
+        "PostToolUse" => EventKind::AgentTool,
+        _ => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project: project_from_cwd(&v),
+        tool: "droid".into(),
+        kind,
+        diff: None,
+    }))
+}
+
+/// Map one Windsurf (Cascade) hook payload to an event.
+///
+/// The payload is `{"agent_action_name", "trajectory_id", "timestamp",
+/// "tool_info": {...}}`. `pre_user_prompt` carries `tool_info.user_prompt`;
+/// `post_cascade_response` means Cascade finished; the `post_write_code` and
+/// `post_run_command` hooks are the agent working. Windsurf runs hooks in the
+/// workspace root, so the folder is `tool_info.cwd` when present, else the
+/// folder the hook runs in.
+pub fn from_windsurf(input: &str, now: i64) -> Result<Option<Event>, String> {
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let info = v.get("tool_info");
+    let kind = match v
+        .get("agent_action_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "pre_user_prompt" => {
+            let text = info
+                .and_then(|i| i.get("user_prompt"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            EventKind::Prompt(crate::store::live_prompt_stats(text))
+        }
+        "post_cascade_response" => EventKind::AgentStop,
+        "post_write_code" | "post_run_command" => EventKind::AgentTool,
+        _ => return Ok(None),
+    };
+    let cwd = info
+        .and_then(|i| i.get("cwd"))
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| ".".into());
+    Ok(Some(Event {
+        ts: now,
+        project: project_name(&cwd),
+        tool: "windsurf".into(),
+        kind,
+        diff: None,
+    }))
+}
+
 /// Map one event from Ember's Amp plugin (same shape as the opencode plugin).
 pub fn from_amp(input: &str, now: i64) -> Result<Option<Event>, String> {
     Ok(from_opencode(input, now)?.map(|mut e| {
@@ -643,5 +710,61 @@ mod tests {
         assert_eq!((e.project.as_str(), e.tool.as_str()), ("bot", "amp"));
         assert_eq!(prompt_of(&e).words, 4);
         assert!(from_amp(r#"{"event":"other"}"#, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn droid_hooks_map_like_claude_code_and_keep_counts() {
+        let p = r#"{"hook_event_name":"UserPromptSubmit","cwd":"/w/robot","prompt":"fix the arm joint","has_images":false}"#;
+        let e = from_droid(p, 1).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("robot", "droid"));
+        let EventKind::Prompt(s) = e.kind else {
+            panic!()
+        };
+        assert_eq!(s.words, 4);
+        assert!(!format!("{s:?}").contains("joint"));
+        let stop = from_droid(r#"{"hook_event_name":"Stop","cwd":"/w/robot"}"#, 1).unwrap();
+        assert!(matches!(stop.unwrap().kind, EventKind::AgentStop));
+        let tool = from_droid(
+            r#"{"hook_event_name":"PostToolUse","cwd":"/w/robot","tool_name":"Execute"}"#,
+            1,
+        )
+        .unwrap();
+        assert!(matches!(tool.unwrap().kind, EventKind::AgentTool));
+        assert!(from_droid(r#"{"hook_event_name":"SessionStart"}"#, 1)
+            .unwrap()
+            .is_none());
+        assert!(from_droid("nope", 1).is_err());
+    }
+
+    #[test]
+    fn windsurf_hooks_map_prompt_stop_and_tools() {
+        let p = r#"{"agent_action_name":"pre_user_prompt","trajectory_id":"t","execution_id":"e","timestamp":"2026-12-08T01:00:00Z","tool_info":{"user_prompt":"can you run the echo hello command"}}"#;
+        let e = from_windsurf(p, 1).unwrap().unwrap();
+        assert_eq!(e.tool, "windsurf");
+        let EventKind::Prompt(s) = e.kind else {
+            panic!()
+        };
+        assert_eq!(s.words, 7);
+        assert!(!format!("{s:?}").contains("echo"));
+        let stop = r#"{"agent_action_name":"post_cascade_response","tool_info":{"response":"Planner Response secret text"}}"#;
+        assert!(matches!(
+            from_windsurf(stop, 1).unwrap().unwrap().kind,
+            EventKind::AgentStop
+        ));
+        let run = r#"{"agent_action_name":"post_run_command","tool_info":{"command_line":"ls","cwd":"/w/game"}}"#;
+        let e = from_windsurf(run, 1).unwrap().unwrap();
+        assert!(matches!(e.kind, EventKind::AgentTool));
+        assert_eq!(e.project, "game");
+        let write =
+            r#"{"agent_action_name":"post_write_code","tool_info":{"file_path":"/w/a.rs"}}"#;
+        assert!(matches!(
+            from_windsurf(write, 1).unwrap().unwrap().kind,
+            EventKind::AgentTool
+        ));
+        assert!(from_windsurf(r#"{"agent_action_name":"pre_read_code"}"#, 1)
+            .unwrap()
+            .is_none());
+        assert!(from_windsurf("{}", 1).unwrap().is_none());
+        assert!(from_windsurf("nope", 1).is_err());
     }
 }

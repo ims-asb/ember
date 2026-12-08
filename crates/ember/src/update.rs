@@ -369,6 +369,11 @@ pub fn installed_tools(home: &Path) -> Vec<&'static str> {
             "antigravity",
             home.join(".gemini").join("config").join("hooks.json"),
         ),
+        ("droid", home.join(".factory").join("settings.json")),
+        (
+            "windsurf",
+            home.join(".codeium").join("windsurf").join("hooks.json"),
+        ),
     ];
     files
         .into_iter()

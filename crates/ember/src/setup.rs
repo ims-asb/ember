@@ -228,6 +228,68 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+/// Merge Ember's hooks into the text of `~/.factory/settings.json` (Factory
+/// Droid). Same shape as Claude Code's hooks.
+pub fn merge_droid_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Droid settings")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Droid settings is not an object")?;
+    let cmd = hook_cmd(exe, "droid");
+    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Droid hooks.{event} is not a list"))?;
+        let found = list
+            .iter_mut()
+            .fold(false, |found, v| refresh_commands(v, "droid", &cmd) | found);
+        if !found {
+            let mut group =
+                json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 10 }] });
+            if event == "PostToolUse" {
+                group["matcher"] = json!("*");
+            }
+            list.push(group);
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Merge Ember's hooks into the text of Windsurf's `~/.codeium/windsurf/hooks.json`.
+pub fn merge_windsurf_hooks(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Windsurf hooks.json")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Windsurf hooks.json is not an object")?;
+    let cmd = hook_cmd(exe, "windsurf");
+    for event in [
+        "pre_user_prompt",
+        "post_cascade_response",
+        "post_write_code",
+        "post_run_command",
+    ] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Windsurf hooks.{event} is not a list"))?;
+        let found = list.iter_mut().fold(false, |found, v| {
+            refresh_commands(v, "windsurf", &cmd) | found
+        });
+        if !found {
+            list.push(json!({ "command": cmd }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
+/// Where Windsurf reads user-level hooks.
+pub fn windsurf_hooks_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".codeium").join("windsurf").join("hooks.json"))
+}
+
 /// Merge Ember's hooks into the text of Antigravity's `~/.gemini/config/hooks.json`.
 /// Everything lives under one hook named `ember`; other hooks, and an
 /// `"enabled": false` the user set on ours, are left alone.
@@ -418,6 +480,8 @@ pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
         "gemini" => home.join(".gemini").join("settings.json"),
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
+        "droid" => home.join(".factory").join("settings.json"),
+        "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
         "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(x) => PathBuf::from(x),
             None => home.join(".config"),
@@ -443,6 +507,8 @@ pub const TOOLS: &[&str] = &[
     "qwen",
     "amp",
     "antigravity",
+    "droid",
+    "windsurf",
 ];
 
 /// What `ember setup <tool> --remove` would do to a file.
@@ -976,5 +1042,26 @@ mod tests {
         let moved = opencode_plugin(Some(&out), EXE).unwrap();
         assert!(moved.contains("/usr/local/bin/ember") && !moved.contains("C:/Users"));
         assert!(opencode_plugin(Some("export const Mine = 1"), EXE).is_err());
+    }
+
+    #[test]
+    fn droid_and_windsurf_hooks_merge_idempotently_and_keep_other_settings() {
+        let d = merge_droid_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
+        assert!(d.contains("\"theme\""));
+        assert_eq!(merge_droid_settings(Some(&d), EXE).unwrap(), d);
+        assert_eq!(json_hook_state(&d, "droid", EXE), Install::Current);
+        assert_eq!(json_hook_state(&d, "droid", "/moved/ember"), Install::Stale);
+        let w = merge_windsurf_hooks(
+            Some(r#"{"hooks":{"pre_read_code":[{"command":"mine"}]}}"#),
+            EXE,
+        )
+        .unwrap();
+        assert!(w.contains("pre_read_code") && w.contains("pre_user_prompt"));
+        assert_eq!(merge_windsurf_hooks(Some(&w), EXE).unwrap(), w);
+        assert_eq!(json_hook_state(&w, "windsurf", EXE), Install::Current);
+        let Removal::Rewrite(out) = remove_json_hooks(&w, "hooks.json").unwrap() else {
+            panic!("rewrite")
+        };
+        assert!(out.contains("pre_read_code") && !out.contains("windsurf"));
     }
 }

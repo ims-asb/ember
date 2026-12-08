@@ -38,7 +38,7 @@ the price of not paying out on scripts automatically.
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
-- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity) are
+- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf) are
   tested against fixtures and unit tests, not seen working in each real tool.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.

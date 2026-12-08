@@ -24,6 +24,8 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Qwen Code | hooks (`ember setup qwen`) |
 | Amp | plugin (`ember setup amp`) |
 | Antigravity | hooks (`ember setup antigravity`) |
+| Factory Droid | hooks (`ember setup droid`) |
+| Windsurf | hooks (`ember setup windsurf`) |
 | git | post-commit hook (`ember setup git`) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 

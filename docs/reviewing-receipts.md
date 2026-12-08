@@ -11,7 +11,7 @@ run of log entries, plus the git commits made in the window. The same data is at
 
 The page has a small table of credited time per tool. Tool names are whatever the
 client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
-`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
 
 The server did these checks itself, without trusting the client:
