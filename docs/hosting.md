@@ -12,6 +12,16 @@ listens on port 8787.
 Run everything below as `root` inside your container. Run one copy of Ember only:
 the data is a single SQLite file.
 
+## Fast path
+
+As `root` in your container, one command does steps 1 to 5 (it needs a few minutes to compile):
+
+```
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/deploy/nest/setup.sh | bash -s -- https://USERNAME.hackclub.app
+```
+
+Then do steps 6, 7 and 9. The long version follows.
+
 ## 1. Install the tools
 
 ```
