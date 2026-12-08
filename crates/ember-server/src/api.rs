@@ -2982,6 +2982,31 @@ mod tests {
         assert_eq!(code, StatusCode::UNAUTHORIZED);
     }
 
+    #[tokio::test]
+    async fn a_public_receipt_never_shows_the_device_id() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let id = "0123456789abcdef0123456789abcdef";
+        let (mut r, _) = receipt_json();
+        r["device"] = json!(id);
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let sub = reply(&body)["id"].as_str().unwrap().to_string();
+
+        let uri = format!("/api/submissions/{sub}");
+        let (code, text) = call(&app, "GET", &uri, None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        assert!(
+            reply(&text)["receipt"].is_object(),
+            "a public receipt: {text}"
+        );
+        assert!(!text.contains(id), "{uri} shows a device id");
+        let uri = format!("/s/{sub}");
+        let (code, html) = call(&app, "GET", &uri, None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!html.contains(id), "{uri} shows a device id");
+    }
+
     /// An app plus its database, so a test can act as the operator.
     fn app_and_conn() -> (Router, Arc<Mutex<Connection>>) {
         let state = AppState::new(db::open(":memory:").unwrap(), true);

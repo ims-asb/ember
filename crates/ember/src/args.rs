@@ -155,7 +155,7 @@ const COMMANDS: &[Command] = &[
         name: "wakatime",
         positional: &["[on|off|status]"],
         valued: &[],
-        switches: &[],
+        switches: &["--yes"],
     },
     Command {
         name: "resume",
@@ -360,6 +360,7 @@ mod tests {
             &["verify"],
             &["import"],
             &["wakatime", "on"],
+            &["wakatime", "on", "--yes"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],
