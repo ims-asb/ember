@@ -52,6 +52,8 @@ pub struct AppState {
     max_devices: i64,
     /// Finished share cards, kept per server so tests never share them.
     pub(crate) cards: Arc<crate::graphics::Cache>,
+    /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
+    pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
 }
 
 /// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
@@ -75,6 +77,7 @@ impl AppState {
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
             cards: Arc::default(),
+            totals: Arc::default(),
         }
     }
 
@@ -184,6 +187,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
+        .merge(crate::trackertracker::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))

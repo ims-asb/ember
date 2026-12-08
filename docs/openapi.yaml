@@ -199,6 +199,30 @@ paths:
                         username: { type: string }
                         credited_secs: { type: integer }
         "400": { $ref: "#/components/responses/Error" }
+  /.well-known/trackertracker.json:
+    get:
+      tags: [Stats]
+      summary: Totals for all accounts together (tracker race board)
+      description: |
+        Tracked human time for all accounts, as synced and not reviewed, with
+        each person's day capped at 14 hours. Not approved hours. Suspended
+        accounts, editor time and hardware hours are left out. Worked out at
+        most every 10 minutes. No names or per-user rows.
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trackertracker, hours_total, hours_week, users, updated_at]
+                additionalProperties: false
+                properties:
+                  trackertracker: { type: integer, enum: [1] }
+                  hours_total: { type: number }
+                  hours_week: { type: number, description: The 7 most recent dates (each user's local date) from UTC today minus 6 days. }
+                  users: { type: integer, description: Accounts with any credited time. }
+                  updated_at: { type: string, format: date-time }
   /api/v1/users/{username}/stats:
     get:
       tags: [Stats]

@@ -1507,6 +1507,29 @@ pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Re
     )
 }
 
+/// All accounts together, for the public totals file: credited seconds over all
+/// dates, the same from `week_from` on, and how many accounts have any. Each
+/// user's day is capped at `day_cap`. Suspended accounts, editor time and
+/// hardware hours are left out.
+pub fn public_totals(
+    conn: &Connection,
+    week_from: &str,
+    day_cap: i64,
+) -> rusqlite::Result<(i64, i64, i64)> {
+    conn.query_row(
+        "SELECT
+           COALESCE(SUM(MIN(d.secs, ?2)), 0),
+           COALESCE(SUM(CASE WHEN d.date >= ?1 THEN MIN(d.secs, ?2) ELSE 0 END), 0),
+           COUNT(DISTINCT CASE WHEN d.secs > 0 THEN d.user_id END)
+         FROM (SELECT user_id, date, SUM(credited_secs) AS secs
+               FROM days GROUP BY user_id, date) d
+         JOIN users u ON u.id = d.user_id
+         WHERE u.suspended_at IS NULL",
+        params![week_from, day_cap],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+}
+
 /// Every project name a user has logged time on, A to Z.
 pub fn project_names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt =
