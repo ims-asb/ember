@@ -1,13 +1,18 @@
 <!doctype html>
 <meta charset="utf-8">
 <style>
-  body { font: 14px system-ui, sans-serif; width: 280px; margin: 12px; color: #222; }
+  @font-face { font-family: Figtree; font-weight: 300 900; src: url(fonts/figtree-latin.woff2) format("woff2"); }
+  :root { --fg: #17171d; --bg: #fffdf9; --muted: #55555c; --line: #e3ddd3; --red: #ec3750; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #fff6eb; --bg: #17171d; --muted: #b5aea4; --line: #3a3a42; } }
+  body { font: 14px/1.4 "Phantom Sans", Figtree, system-ui, sans-serif; width: 280px; margin: 0; padding: 12px; color: var(--fg); background: var(--bg); }
+  h3 { margin: 0 0 8px; font-size: 18px; font-weight: 800; letter-spacing: -.03em; }
   label { display: block; margin: 8px 0; }
-  input[type=text] { width: 100%; box-sizing: border-box; }
-  small { color: #555; display: block; margin-top: 8px; }
+  input[type=checkbox] { accent-color: var(--red); }
+  input[type=text] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--muted); border-radius: 6px; padding: 6px; }
+  small { color: var(--muted); display: block; margin-top: 8px; }
   #status { margin-top: 8px; }
 </style>
-<h3 style="margin:0 0 8px">Ember localhost time</h3>
+<h3>Ember localhost time</h3>
 <label><input type="checkbox" id="enabled"> Count time on localhost pages</label>
 <label>Project name (optional)
   <input type="text" id="project" maxlength="100" placeholder="default: your latest project">

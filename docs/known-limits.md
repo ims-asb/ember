@@ -57,6 +57,7 @@ never hold time. There is no way to clear a hold yet.
   and Windows). Run the same checks by hand before a pull request:
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace`.
+- Editor tracking through Ember replaces Hackatime. It does not run next to it.
 - The browser extension works on macOS and Linux only.
 - Plain syncs are self-reported: they show on the public profile as logged time.
   Only a receipt (with its checks) adds *verified* time.

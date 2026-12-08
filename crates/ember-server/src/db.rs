@@ -335,7 +335,71 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              CREATE INDEX IF NOT EXISTS users_slack_id ON users(slack_id);",
         )?;
     }
+    users_ids_never_reused(&conn)?;
     Ok(conn)
+}
+
+/// Databases made before `users.id` was `AUTOINCREMENT` hand a deleted
+/// account's id to the next sign-up, and with it the approvals and hand-entered
+/// hours that deletion keeps. Rebuild such a table once with `AUTOINCREMENT`,
+/// and start new ids above every id any table still names.
+fn users_ids_never_reused(conn: &Connection) -> rusqlite::Result<()> {
+    let sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+        [],
+        |r| r.get(0),
+    )?;
+    if sql.to_ascii_uppercase().contains("AUTOINCREMENT") {
+        return Ok(());
+    }
+    let Some(open) = sql
+        .find('(')
+        .filter(|_| sql.contains("INTEGER PRIMARY KEY"))
+    else {
+        return Err(rusqlite::Error::InvalidQuery);
+    };
+    let columns = sql[open..].replacen(
+        "INTEGER PRIMARY KEY",
+        "INTEGER PRIMARY KEY AUTOINCREMENT",
+        1,
+    );
+    // Every id still named anywhere, so none of them is handed out again.
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
+             AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'user_id')",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut floor: i64 =
+        conn.query_row("SELECT COALESCE(MAX(id), 0) FROM users", [], |r| r.get(0))?;
+    for t in &tables {
+        let top: i64 = conn.query_row(
+            &format!("SELECT COALESCE(MAX(user_id), 0) FROM \"{t}\""),
+            [],
+            |r| r.get(0),
+        )?;
+        floor = floor.max(top);
+    }
+    // Foreign keys can only be switched off outside a transaction.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let rebuilt = conn.execute_batch(&format!(
+        "BEGIN;
+         CREATE TABLE users_new {columns};
+         INSERT INTO users_new SELECT * FROM users;
+         DROP TABLE users;
+         ALTER TABLE users_new RENAME TO users;
+         CREATE UNIQUE INDEX IF NOT EXISTS users_hc_id ON users(hc_id);
+         CREATE INDEX IF NOT EXISTS users_slack_id ON users(slack_id);
+         DELETE FROM sqlite_sequence WHERE name = 'users';
+         INSERT INTO sqlite_sequence (name, seq) VALUES ('users', {floor});
+         COMMIT;"
+    ));
+    if rebuilt.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    rebuilt
 }
 
 pub fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -2094,6 +2158,110 @@ mod prune_tests {
         }
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 1"), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM users WHERE id = 2"), 1);
+    }
+
+    #[test]
+    fn a_deleted_account_id_is_never_handed_out_again() {
+        let mut conn = two_accounts();
+        delete_account(&mut conn, 2).unwrap();
+        create_user(&conn, "newcomer", "tok-new", 5).unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = 'newcomer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(id, 3, "not the deleted account's id");
+    }
+
+    #[test]
+    fn an_old_users_table_is_rebuilt_so_ids_are_not_reused() {
+        let dir = std::env::temp_dir().join(format!("ember-db-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        let path = path.to_str().unwrap();
+        {
+            // Make the database, then turn its users table into the old shape,
+            // as a server from before AUTOINCREMENT left it.
+            let conn = open(path).unwrap();
+            create_user(&conn, "luke", "tok-luke", 1).unwrap();
+            create_user(&conn, "sam", "tok-sam", 2).unwrap();
+            conn.execute(
+                "UPDATE users SET hc_id = 'hc-luke' WHERE username = 'luke'",
+                [],
+            )
+            .unwrap();
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = 'users'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let old = sql.replace(" AUTOINCREMENT", "");
+            assert_ne!(old, sql);
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = '{}' WHERE name = 'users';
+                 PRAGMA writable_schema = OFF;",
+                old.replace('\'', "''")
+            ))
+            .unwrap();
+        }
+        {
+            // Sam (the newest) is deleted, but his hand-entered hours stay.
+            let mut conn = Connection::open(path).unwrap();
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = 'users'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!sql.contains("AUTOINCREMENT"), "{sql}");
+            conn.execute_batch(
+                "INSERT INTO programs (slug, name, created_at) VALUES ('prog', 'Prog', 1);
+                 INSERT INTO manual_hours (program, user_id, week, secs, evidence_url, note, reviewer, at)
+                   VALUES ('prog', 2, '2026-W49', 600, 'https://x', '', 'rev', 1);",
+            )
+            .unwrap();
+            delete_account(&mut conn, 2).unwrap();
+        }
+        let conn = open(path).unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'users'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM users"), 1);
+        let hc: String = conn
+            .query_row("SELECT hc_id FROM users WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hc, "hc-luke", "rows and columns survive");
+        create_user(&conn, "newcomer", "tok-new", 5).unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = 'newcomer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(id, 3, "not sam's id, which his kept hours still name");
+        let dup = conn.execute(
+            "UPDATE users SET hc_id = 'hc-luke' WHERE username = 'newcomer'",
+            [],
+        );
+        assert!(dup.is_err(), "the hc_id index came back");
+        // Opening again leaves it alone.
+        drop(conn);
+        open(path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

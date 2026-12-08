@@ -715,7 +715,7 @@ any error. It will not overwrite an `ember.js` plugin that is not Ember's.
 
 Work you type by hand in an editor leaves no trace in an agent's hooks. If your
 editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
-and that time is counted too. In `~/.wakatime.cfg` (on Windows,
+and that time is counted too. **This replaces Hackatime: that server gets no new editor time while it is on.** `ember wakatime on --yes` does the edit below for you and keeps your old settings so `ember wakatime off` can put them back. The config file can also live at `$WAKATIME_HOME/.wakatime.cfg` or `~/.config/wakatime/wakatime.cfg`. In `~/.wakatime.cfg` (on Windows,
 `%USERPROFILE%\.wakatime.cfg`) set:
 
 ```ini

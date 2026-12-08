@@ -16,7 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::api::{escape, hours, now, AppState, CSS};
+use crate::api::{escape, hours, now, AppState};
+use crate::brand::{self, HEADER};
 use crate::db;
 use crate::programs::{self, ManualBody, Program, ReviewBody, Week};
 
@@ -25,14 +26,15 @@ const COOKIE: &str = "ember_review";
 const SESSION_SECS: i64 = 8 * 3600;
 
 const EXTRA_CSS: &str = "form{margin:.5rem 0}label{display:block;margin:.4rem 0 .1rem}\
-    input,select,textarea,button{font:inherit;padding:.4rem;max-width:100%;box-sizing:border-box}\
+    input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--muted);padding:.4rem;max-width:100%;box-sizing:border-box}\
+    button{max-width:100%}\
     input[type=text],input[type=password],input[type=url],input[type=number],input[type=date],select,textarea{width:100%}\
-    input,select,textarea,button{border-radius:6px}\
-    button{cursor:pointer;min-height:44px;padding:.4rem 1rem}.card{border:1px solid #ddd;border-radius:8px;padding:.6rem .8rem;margin:.8rem 0}\
+    input,select,textarea{border-radius:6px}\
+    button{min-height:44px;padding:.4rem 1rem}.card{border:1px solid var(--line);border-radius:8px;padding:.6rem .8rem;margin:.8rem 0}\
     .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}.row{display:flex;gap:.5rem;flex-wrap:wrap}\
     .scroll{overflow-x:auto}.scroll table{min-width:34rem}\
     .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.3rem 0}\
-    @media(prefers-color-scheme:dark){.card{border-color:#333}.err{color:#ff8a80}.good{color:#6d6}}";
+    @media(prefers-color-scheme:dark){.err{color:#ff8a80}.good{color:#6d6}}";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -48,10 +50,8 @@ pub fn routes() -> Router<AppState> {
 
 fn page(title: &str, status: StatusCode, body: &str) -> Response {
     let html = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>{}</title><style>{CSS}{EXTRA_CSS}</style><body>{body}",
-        escape(title)
+        "{head}<style>{EXTRA_CSS}</style><body>{HEADER}{body}",
+        head = brand::head(&escape(title))
     );
     (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
 }
