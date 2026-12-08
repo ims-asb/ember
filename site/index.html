@@ -100,6 +100,26 @@ ul{margin:0;padding:0;list-style:none}
  .receipt th,.receipt td{padding:10px 6px 10px 0;white-space:normal}
  .receipt .num{padding-left:8px;white-space:nowrap}
 }
+
+/* color bands */
+.c-red{background:var(--red);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.78);--line:rgba(23,23,29,.25)}
+.c-cream{background:var(--cream);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.72);--line:rgba(23,23,29,.15);--surface:#fff}
+.c-ink{background:var(--ink);color:var(--cream);--fg:var(--cream);--muted:rgba(255,246,235,.75);--line:rgba(255,246,235,.18);--surface:#25252e}
+.c-orange{background:var(--orange);color:var(--ink);--fg:var(--ink);--muted:rgba(23,23,29,.78);--line:rgba(23,23,29,.25);--surface:rgba(255,255,255,.35)}
+.c-red .band,.c-cream .band{padding-block:clamp(40px,6vw,80px)}
+.c-red .share{border-color:transparent}
+.c-red .key i,.c-red .key li{color:var(--ink)}
+.c-ink .checks li:nth-child(2)::before{background:var(--red)}
+.c-ink .checks li:nth-child(3)::before{background:var(--yellow)}
+.c-ink .checks li:nth-child(4)::before{background:var(--blue)}
+.c-cream .split div:first-child li{border-top:0;box-shadow:inset 8px 0 0 var(--orange);padding-left:20px;margin-bottom:6px;background:#fff;border-radius:4px}
+.c-cream .split div:last-child li{border-top:0;box-shadow:inset 8px 0 0 var(--red);padding-left:20px;margin-bottom:6px;background:#fff;border-radius:4px}
+.c-orange .btn2.big{margin-top:22px}
+.stripe{display:flex;height:14px}.stripe i{flex:1}
+.c-ink .receipt tfoot th,.c-ink .receipt tfoot td{border-top-color:var(--orange)}
+.c-ink code{background:#2f2f3a;color:var(--cream)}
+.c-cream code,.c-orange code{background:#fff;color:var(--ink)}
+.c-orange .two{border-top-color:var(--line)}
 </style>
 </head>
 <body>
@@ -141,7 +161,7 @@ ul{margin:0;padding:0;list-style:none}
 
 <main>
 
-<section class="band" aria-label="A week of sessions">
+<section class="c-red"><div class="band" aria-label="A week of sessions">
  <div class="wrap">
   <div class="share">
    <div>
@@ -162,9 +182,9 @@ ul{margin:0;padding:0;list-style:none}
    <li class="sample">Sample data</li>
   </ul>
  </div>
-</section>
+</div></section>
 
-<section class="band tight" id="privacy">
+<section class="c-cream"><div class="band tight" id="privacy">
  <div class="wrap two">
   <h2>Your prompts stay on your computer.</h2>
   <div>
@@ -182,9 +202,9 @@ ul{margin:0;padding:0;list-style:none}
    <p style="margin-top:22px">Your profile and receipts are public. <code>ember export</code> shows what a sync sends, <code>ember private on</code> hides a project's name, and <a href="https://github.com/ims-asb/ember/blob/main/docs/privacy.md">the privacy page</a> has the rest.</p>
   </div>
  </div>
-</section>
+</div></section>
 
-<section class="band tight" id="receipts">
+<section class="c-ink"><div class="band tight" id="receipts">
  <div class="wrap two">
   <h2>Every hour has a receipt.</h2>
   <div>
@@ -208,9 +228,9 @@ ul{margin:0;padding:0;list-style:none}
    </ul>
   </div>
  </div>
-</section>
+</div></section>
 
-<section class="band tight" id="install">
+<section class="c-orange"><div class="band tight" id="install">
  <div class="wrap two">
   <h2>Install.</h2>
   <div>
@@ -218,7 +238,8 @@ ul{margin:0;padding:0;list-style:none}
    <a class="btn2 big" href="https://github.com/ims-asb/ember">Get ember on GitHub</a>
   </div>
  </div>
-</section>
+</div></section>
+<div class="stripe" aria-hidden="true"><i style="background:var(--orange)"></i><i style="background:var(--red)"></i><i style="background:var(--yellow)"></i><i style="background:var(--blue)"></i></div>
 
 </main>
 
