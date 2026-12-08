@@ -9,128 +9,119 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
 @font-face{font-family:Figtree;font-weight:300 900;font-style:normal;font-display:swap;src:url(fonts/figtree-latin.woff2) format("woff2")}
-:root{color-scheme:light dark;
- --bg:light-dark(#ffffff,#17171d);--fg:light-dark(#17171d,#fff6eb);--surface:light-dark(#f9fafc,#1f1f27);
- --line:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.1));--muted:light-dark(rgba(23,23,29,.72),rgba(255,246,235,.72));
+:root{--bg:#fff;--fg:#17171d;--surface:#f6f3ee;--line:rgba(23,23,29,.14);--muted:rgba(23,23,29,.72);
  --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--ink:#17171d;--cream:#fff6eb;
  --sans:"Phantom Sans",Figtree,system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth}
 html,body{overflow-x:clip}
-body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.5 var(--sans)}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.5 var(--sans)}
 h1,h2,h3{font-weight:800;letter-spacing:-.03em;line-height:1;margin:0}
 p{margin:0;max-width:60ch}
 a{color:inherit}
 :focus-visible{outline:3px solid var(--blue);outline-offset:3px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.wrap{max-width:1200px;margin:0 auto}
-.band{padding:clamp(32px,5vw,64px) max(5vw,16px)}
-.band.tight{padding-block:clamp(28px,4vw,56px)}
-
-/* header */
-.field{background:var(--orange);color:var(--ink);padding:0 max(5vw,16px)}
-.nav{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:76px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:28px;letter-spacing:-.04em;text-decoration:none}
-.brand svg{width:28px;height:28px}
-.links{display:flex;gap:22px;align-items:center;font-weight:600;font-size:16px}
-.links a{text-decoration:none}
-.links a:not(.btn2):hover{text-decoration:underline}
-.btn2{display:inline-block;background:var(--ink);color:var(--cream);border-radius:6px;padding:8px 16px;font-weight:700;font-size:16px;text-decoration:none}
-.btn2:hover{background:#000}
-.btn2.big{font-size:18px;padding:12px 22px;margin-top:22px}
-.field .btn2:focus-visible{outline-color:var(--ink)}
-.hero{padding-block:clamp(40px,7vw,96px) clamp(28px,4vw,48px)}
-.hero h1{font-size:clamp(52px,10vw,128px);letter-spacing:-.05em;line-height:.9}
-.hero p{font-size:clamp(18px,2vw,22px);margin-top:20px;max-width:30ch;font-weight:600}
-.drip{display:grid;gap:3px;margin-top:-1px}
-.drip div{position:relative;height:9px}
-.drip i{position:absolute;top:0;bottom:0;background:var(--orange);border-radius:2px}
-@media(max-width:600px){.hide-s{display:none}}
-
-/* week card */
-.share{background:var(--ink);color:var(--cream);border-radius:16px;padding:clamp(20px,4vw,44px);display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(20px,4vw,48px);align-items:center;border:1px solid rgba(255,255,255,.08)}
-.share-brand{display:flex;align-items:center;gap:10px;margin-bottom:22px;font-weight:800;font-size:24px;letter-spacing:-.04em}
-.share .big{font-size:clamp(44px,6vw,72px);font-weight:800;letter-spacing:-.03em;line-height:1}
-.share .sm{color:rgba(255,246,235,.72);font-size:16px;margin-top:8px}
-.strips{display:grid;gap:8px}
-.strip{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:10px;align-items:center;font-size:13px;color:rgba(255,246,235,.65)}
-.track{position:relative;height:22px;background:rgba(255,255,255,.06);border-radius:4px}
-.track i{position:absolute;top:0;bottom:0;border-radius:4px}
-.hours{display:flex;justify-content:space-between;margin-left:calc(2.4em + 10px);font-size:12px;color:rgba(255,246,235,.55);margin-top:4px}
-.key{display:flex;flex-wrap:wrap;gap:8px 22px;list-style:none;margin:16px 0 0;padding:0;font-size:15px;color:var(--muted)}
-.key li{display:flex;align-items:center;gap:8px}
-.key i{width:12px;height:12px;border-radius:3px;display:block}
-.key .sample{margin-left:auto}
-
-/* rows */
-.two{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.4fr);gap:clamp(20px,4vw,56px);border-top:1px solid var(--line);padding-top:clamp(24px,3vw,40px)}
-.two h2{font-size:clamp(32px,4.4vw,52px)}
-.lead{font-size:clamp(20px,2.2vw,26px);font-weight:600;line-height:1.25;margin-bottom:24px}
+.wrap{max-width:1160px;margin:0 auto;padding:0 20px}
+.sec{padding-top:clamp(72px,10vw,130px)}
+.sec.last{padding-bottom:clamp(80px,12vw,170px)}
+.sec h2{font-size:clamp(36px,5vw,55px);letter-spacing:-.04em}
+.lead{font-size:20px;margin-top:18px;font-weight:500}
 code{font:700 .9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:1px 6px;white-space:nowrap}
-.split{display:grid;grid-template-columns:1fr 1fr;gap:24px}
-.split h3{font-size:16px;letter-spacing:0;margin-bottom:10px;color:var(--muted);font-weight:600}
-ul{margin:0;padding:0;list-style:none}
-.split li{font-size:20px;font-weight:600;padding-block:8px;border-top:1px solid var(--line)}
-.split div:last-child li{text-decoration:line-through;text-decoration-thickness:2px;text-decoration-color:var(--red)}
 
-.tbl-wrap{overflow-x:auto}
-.receipt{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}
-.receipt th,.receipt td{padding:12px 10px 12px 0;text-align:left;border-top:1px solid var(--line);white-space:nowrap}
-.receipt thead th{border-top:0;color:var(--muted);font-weight:600;font-size:15px}
-.receipt .num{text-align:right;padding-right:0;padding-left:16px}
-.receipt tfoot th,.receipt tfoot td{font-weight:800;border-top:2px solid var(--fg)}
-.receipt tfoot td:nth-last-child(2){color:inherit}
-.checks{margin-top:20px;display:flex;flex-wrap:wrap;gap:8px 24px;font-weight:600;font-size:16px}
+/* hero */
+.hero{background:var(--orange);color:var(--ink);padding-bottom:40px}
+.nav{display:flex;justify-content:space-between;align-items:center;min-height:88px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:32px;letter-spacing:-.04em;text-decoration:none}
+.brand svg{width:30px;height:30px}
+.links{display:flex;gap:26px;align-items:center;font-weight:600;font-size:16px}
+.links a{text-decoration:none}
+.links a:not(.btn):hover{text-decoration:underline}
+.btn{display:inline-block;background:var(--ink);color:var(--cream);border-radius:6px;padding:10px 18px;font-weight:700;font-size:16px;text-decoration:none}
+.btn:hover{background:#000}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(24px,5vw,64px);align-items:center;padding-top:48px}
+.hero h1{font-size:clamp(46px,6vw,80px);letter-spacing:-.05em;line-height:.92}
+.hero .sub{font-size:20px;font-weight:600;margin-top:22px;max-width:32ch}
+.tabs{display:flex;gap:4px;margin-top:28px}
+.tabs button{font:700 14px var(--sans);border:0;background:rgba(23,23,29,.18);color:var(--ink);padding:8px 14px;border-radius:6px 6px 0 0;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--cream)}
+.cmd{display:flex;align-items:center;gap:12px;background:var(--ink);color:var(--cream);border-radius:0 6px 6px 6px;padding:16px 16px 16px 18px;font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace}
+.cmd span.p{color:var(--orange)}
+.cmd code{flex:1;overflow-x:auto;background:none;border:0;padding:0;color:inherit;font:inherit}
+.cmd button{font:700 13px var(--sans);background:var(--cream);color:var(--ink);border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
+.fine{font-size:15px;margin-top:14px;font-weight:600}
+.share{background:var(--ink);color:var(--cream);border-radius:16px;padding:clamp(20px,3vw,36px)}
+.share .top{display:flex;justify-content:space-between;align-items:end;gap:16px;margin-bottom:22px}
+.share .big{font-size:clamp(44px,5.4vw,68px);font-weight:800;letter-spacing:-.04em;line-height:1}
+.share .sm{color:rgba(255,246,235,.72);font-size:15px;margin-top:6px}
+.strips{display:grid;gap:7px}
+.strip{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:10px;align-items:center;font-size:13px;color:rgba(255,246,235,.65)}
+.track{position:relative;height:20px;background:rgba(255,255,255,.07);border-radius:4px}
+.track i{position:absolute;top:0;bottom:0;border-radius:4px}
+.hours{display:flex;justify-content:space-between;margin-left:calc(2.4em + 10px);font-size:12px;color:rgba(255,246,235,.55);margin-top:6px}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;list-style:none;margin:16px 0 0;padding:0;font-size:14px;color:rgba(255,246,235,.8)}
+.key li{display:flex;align-items:center;gap:7px}
+.key i{width:11px;height:11px;border-radius:3px;display:block}
+.cap{font-size:14px;margin-top:12px;font-weight:600;text-align:right}
+
+/* drips */
+.drip{display:flex;flex-direction:column;gap:3px;margin-top:-1px;height:96px;overflow:hidden}
+.drip.up{flex-direction:column-reverse;margin-top:0;margin-bottom:-1px}
+.drip div{position:relative;height:9px;flex:none}
+.drip i{position:absolute;top:0;bottom:0;background:var(--orange);border-radius:2px}
+
+/* sections */
+.rule-grid{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.3fr);gap:clamp(24px,5vw,72px);align-items:start}
+.log{list-style:none;margin:0;padding:0;font-variant-numeric:tabular-nums}
+.log li{display:grid;grid-template-columns:5.5em minmax(0,1fr) auto 14px;gap:14px;align-items:center;padding:14px 0;border-top:1px solid var(--line);font-size:17px}
+.log li:last-child{border-bottom:1px solid var(--line)}
+.log time{color:var(--muted);font-weight:600}
+.log b{font-weight:700}
+.log i{width:14px;height:14px;border-radius:3px;display:block}
+.log li.total{border-top:2px solid var(--ink);font-weight:800}
+.log li.total i{display:none}
+.checks{display:flex;flex-wrap:wrap;gap:8px 22px;list-style:none;padding:0;margin:24px 0 0;font-weight:600;font-size:16px}
 .checks li::before{content:"";display:inline-block;width:.6em;height:.6em;border-radius:2px;background:var(--orange);margin-right:.6em}
+.checks li:nth-child(2)::before{background:var(--red)}.checks li:nth-child(3)::before{background:var(--blue)}
+.how-head p{margin-top:14px;font-size:20px;font-weight:500}
+.how-grid{display:grid;gap:0;margin-top:44px}
+.step{display:grid;grid-template-columns:56px minmax(0,1fr) minmax(0,1.3fr);gap:20px;align-items:center;padding:24px 0;border-top:1px solid var(--line)}
+.step:last-child{border-bottom:1px solid var(--line)}
+.step b{display:grid;place-items:center;width:44px;height:44px;border-radius:6px;background:var(--orange);font-size:22px;font-weight:800}
+.step:nth-child(2) b{background:var(--red)}.step:nth-child(3) b{background:var(--yellow)}.step:nth-child(4) b{background:var(--blue)}
+.step h3{font-size:26px;letter-spacing:-.03em}
+.step p{font-size:17px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,4vw,56px);margin-top:44px}
+.cols h3{font-size:16px;letter-spacing:0;color:var(--muted);font-weight:700;margin-bottom:12px}
+.cols ul{list-style:none;margin:0;padding:0}
+.cols li{font-size:19px;font-weight:600;padding:12px 16px 12px 22px;margin-bottom:6px;background:var(--surface);border-radius:4px;box-shadow:inset 8px 0 0 var(--orange)}
+.cols div:last-child li{box-shadow:inset 8px 0 0 var(--red);text-decoration:line-through;text-decoration-thickness:2px;text-decoration-color:var(--red)}
+.faq details{border-top:1px solid var(--line);padding-block:20px}
+.faq details:last-child{border-bottom:1px solid var(--line)}
+.faq summary{font-weight:800;font-size:22px;letter-spacing:-.02em;cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:16px;align-items:center}
+.faq summary::after{content:"+";font-size:28px;font-weight:600;line-height:1}
+.faq details[open] summary::after{content:"\2212"}
+.faq summary::-webkit-details-marker{display:none}
+.faq details p{margin-top:12px}
 
 /* footer */
-.foot{padding-block:32px;border-top:1px solid var(--line)}
-.foot-row{display:flex;gap:24px;align-items:center;flex-wrap:wrap;font-size:16px;color:var(--muted)}
-.foot-row .brand{color:var(--fg);font-size:22px;margin-right:auto}
-.foot-row .brand svg{width:22px;height:22px}
+.foot{background:var(--orange);color:var(--ink);padding:90px 0 40px}
+.foot-top{display:flex;flex-wrap:wrap;gap:24px 48px;align-items:center;justify-content:space-between}
+.foot-top h2{font-size:clamp(40px,6vw,72px);letter-spacing:-.05em}
+.foot-top .cmd{min-width:min(100%,460px);border-radius:6px}
+.bigword{display:flex;align-items:center;gap:2%;margin:70px 0 50px;font-weight:800;font-size:clamp(90px,24vw,300px);letter-spacing:-.06em;line-height:.8}
+.bigword svg{width:.62em;height:.62em;flex:none}
+.foot-row{display:flex;gap:24px;flex-wrap:wrap;font-weight:600;font-size:15px;border-top:2px solid var(--ink);padding-top:18px}
+.foot-row a:first-of-type{margin-left:auto}
 
-@media(max-width:760px){
- .share,.two{grid-template-columns:minmax(0,1fr)}
- .key .sample{margin-left:0}
- .two{gap:16px}
+@media(max-width:820px){
+ .hero-grid,.rule-grid,.cols{grid-template-columns:minmax(0,1fr)}
+ .step{grid-template-columns:44px minmax(0,1fr);gap:8px 16px}.step p{grid-column:2}
+ .log li{grid-template-columns:4.6em minmax(0,1fr) auto 14px;gap:10px;font-size:15px}
+ .links .hide-s{display:none}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-@media(max-width:520px){
- .receipt{font-size:13px}
- .receipt th,.receipt td{padding:10px 6px 10px 0;white-space:normal}
- .receipt .num{padding-left:8px;white-space:nowrap}
-}
-
-/* lower page */
-#privacy .split div:first-child li,#privacy .split div:last-child li{border-top:0;padding-left:20px;margin-bottom:6px;background:var(--surface);border-radius:4px}
-#privacy .split div:first-child li{box-shadow:inset 8px 0 0 var(--orange)}
-#privacy .split div:last-child li{box-shadow:inset 8px 0 0 var(--red)}
-.checks li:nth-child(2)::before{background:var(--red)}
-.checks li:nth-child(3)::before{background:var(--blue)}
-.steps{display:grid;gap:14px;counter-reset:s}
-.step{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 16px;align-items:start}
-.step b{display:grid;place-items:center;width:34px;height:34px;border-radius:6px;background:var(--orange);color:var(--ink);font-weight:800}
-.step:nth-child(2) b{background:var(--red)}.step:nth-child(3) b{background:var(--yellow)}
-.step h3{font-size:20px;letter-spacing:-.01em;align-self:center}
-pre{grid-column:2;margin:0;background:var(--ink);color:var(--cream);border-radius:8px;padding:14px 16px;overflow-x:auto;font:600 14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
-.faq details{border-top:1px solid var(--line);padding-block:16px}
-.faq details:last-child{border-bottom:1px solid var(--line)}
-.faq summary{font-weight:800;font-size:20px;letter-spacing:-.02em;cursor:pointer;list-style:none;display:flex;gap:12px;align-items:center}
-.faq summary::before{content:"";width:14px;height:14px;border-radius:3px;background:var(--orange);flex:none}
-.faq details:nth-child(2) summary::before{background:var(--red)}.faq details:nth-child(3) summary::before{background:var(--yellow)}.faq details:nth-child(4) summary::before{background:var(--blue)}
-.faq summary::-webkit-details-marker{display:none}
-.faq details p{margin-top:10px;padding-left:26px}
-.banner{background:var(--orange);color:var(--ink);padding:clamp(40px,6vw,80px) max(5vw,16px)}
-.banner h2{font-size:clamp(40px,7vw,88px);letter-spacing:-.05em;line-height:.95}
-.banner .row{display:flex;flex-wrap:wrap;gap:20px 32px;align-items:center;justify-content:space-between}
-.banner .btn2.big{margin-top:0}
-.bfoot{display:flex;gap:24px;flex-wrap:wrap;align-items:center;margin-top:clamp(32px,5vw,56px);padding-top:20px;border-top:2px solid var(--ink);font-weight:600;font-size:16px}
-.bfoot .brand{margin-right:auto;font-size:22px}.bfoot .brand svg{width:22px;height:22px}
-.stripe{display:flex;height:14px}.stripe i{flex:1}
 </style>
 </head>
 <body>
-
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
  <symbol id="mk" viewBox="0 0 100 100" fill="currentColor">
   <rect x="10" y="12" width="20" height="76" rx="5"/>
@@ -146,134 +137,107 @@ pre{grid-column:2;margin:0;background:var(--ink);color:var(--cream);border-radiu
  </symbol>
 </defs></svg>
 
-<header class="field">
+<header class="hero">
  <div class="wrap">
   <nav class="nav" aria-label="Main">
    <a class="brand" href="#" aria-label="ember, home"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a>
    <span class="links">
-    <a class="hide-s" href="#privacy">Privacy</a>
-    <a class="hide-s" href="#receipts">Receipts</a>
-    <a class="hide-s" href="https://github.com/ims-asb/ember">Source</a>
-    <a class="btn2" href="#install">Install</a>
+    <a class="hide-s" href="#how">How it works</a>
+    <a class="hide-s" href="#faq">FAQ</a>
+    <a class="btn" href="https://github.com/ims-asb/ember">Source</a>
    </span>
   </nav>
-  <div class="hero">
-   <h1>Show you did it.</h1>
-   <p>Ember logs the hours you build with Claude Code, Cursor, Codex and git.</p>
-   <a class="btn2 big" href="#install">Install ember</a>
+  <div class="hero-grid">
+   <div>
+    <h1>Show you did it.</h1>
+    <p class="sub">Ember logs the hours you build with Claude Code, Cursor, Codex and git.</p>
+    <div class="tabs" role="tablist" aria-label="Operating system">
+     <button role="tab" aria-selected="false" data-os="win">Windows</button>
+     <button role="tab" aria-selected="true" data-os="mac">macOS</button>
+     <button role="tab" aria-selected="false" data-os="lin">Linux</button>
+    </div>
+    <div class="cmd"><span class="p">$</span><code id="cmd"></code><button type="button" id="copy">Copy</button></div>
+    <p class="fine">Free and open source (AGPL-3.0).</p>
+   </div>
+   <div>
+    <div class="share">
+     <div class="top"><div><div class="big">18h 24m</div><div class="sm">built this week by @sample</div></div><svg width="44" height="44" aria-hidden="true"><use href="#m"/></svg></div>
+     <div class="strips" id="fp" role="img" aria-label="Sample week of build sessions, one 24-hour strip per day, Monday to Sunday. 18h 24m in total."></div>
+     <div class="hours" aria-hidden="true"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
+     <ul class="key" aria-label="Tools"><li><i style="background:var(--orange)"></i>Claude Code</li><li><i style="background:var(--red)"></i>Cursor</li><li><i style="background:var(--yellow)"></i>Codex</li><li><i style="background:var(--blue)"></i>git</li></ul>
+    </div>
+    <p class="cap">Sample week</p>
+   </div>
   </div>
  </div>
 </header>
 <div class="drip" id="drip" aria-hidden="true"></div>
 
 <main>
-
-<section><div class="band" aria-label="A week of sessions">
- <div class="wrap">
-  <div class="share">
-   <div>
-    <div class="share-brand"><svg width="30" height="30" aria-hidden="true"><use href="#m"/></svg>ember</div>
-    <div class="big">18h 24m</div>
-    <div class="sm">built this week by @sample</div>
-   </div>
-   <div>
-    <div class="strips" id="fp" role="img" aria-label="Sample week of build sessions, one 24-hour strip per day, Monday to Sunday. 18h 24m in total."></div>
-    <div class="hours" aria-hidden="true"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
-   </div>
-  </div>
-  <ul class="key" aria-label="Tools">
-   <li><i style="background:var(--orange)"></i>Claude Code</li>
-   <li><i style="background:var(--red)"></i>Cursor</li>
-   <li><i style="background:var(--yellow)"></i>Codex</li>
-   <li><i style="background:var(--blue)"></i>git</li>
-   <li class="sample">Sample data</li>
-  </ul>
- </div>
-</div></section>
-
-<section><div class="band tight" id="privacy">
- <div class="wrap two">
-  <h2>Your prompts stay on your computer.</h2>
+<section class="sec" id="receipts">
+ <div class="wrap rule-grid">
   <div>
-   <p class="lead">Ember sends hours per project per day.</p>
-   <div class="split">
-    <div>
-     <h3>Sent</h3>
-     <ul><li>Hours per project, per day</li><li>Project name (your repo's folder name)</li><li>How many prompts, not what they said</li><li>With a receipt: commit titles and times</li></ul>
-    </div>
-    <div>
-     <h3>Never sent</h3>
-     <ul><li>Prompts or AI replies</li><li>Your code</li><li>File names or paths</li><li>Screenshots or keystrokes</li></ul>
-    </div>
-   </div>
-   <p style="margin-top:22px">Your profile and receipts are public. <code>ember export</code> shows what a sync sends, <code>ember private on</code> hides a project's name, and <a href="https://github.com/ims-asb/ember/blob/main/docs/privacy.md">the privacy page</a> has the rest.</p>
-  </div>
- </div>
-</div></section>
-
-<section><div class="band tight" id="receipts">
- <div class="wrap two">
-  <h2>Every hour has a receipt.</h2>
-  <div>
+   <h2>Every hour has a receipt.</h2>
    <p class="lead">Run <code>ember receipt</code> and send the link. Anyone can check it.</p>
-   <div class="tbl-wrap">
-    <table class="receipt">
-     <caption class="sr">Sample receipt, Thursday</caption>
-     <thead><tr><th scope="col">Session</th><th scope="col">Tool</th><th scope="col" class="num">Counted</th><th scope="col" class="num">AI alone</th></tr></thead>
-     <tbody>
-      <tr><td>9:02 to 9:41am</td><td>Claude Code</td><td class="num">0h 36m</td><td class="num">0h 03m</td></tr>
-      <tr><td>3:05 to 5:12pm</td><td>Claude Code</td><td class="num">1h 54m</td><td class="num">0h 13m</td></tr>
-      <tr><td>8:00 to 9:38pm</td><td>Cursor</td><td class="num">1h 30m</td><td class="num">0h 08m</td></tr>
-     </tbody>
-     <tfoot><tr><th scope="row" colspan="2">Thursday</th><td class="num">4h 00m</td><td class="num">0h 24m</td></tr></tfoot>
-    </table>
-   </div>
-   <ul class="checks">
-    <li>Hash chain verified</li>
-    <li>Credit rules re-run by the server</li>
-    <li>Other projects hidden</li>
-   </ul>
+   <ul class="checks"><li>Hash chain verified</li><li>Credit rules re-run by the server</li><li>Other projects hidden</li></ul>
+  </div>
+  <ol class="log" aria-label="Sample receipt, Thursday">
+   <li><time>9:02am</time><b>Claude Code</b><span>0h 36m</span><i style="background:var(--orange)"></i></li>
+   <li><time>3:05pm</time><b>Claude Code</b><span>1h 54m</span><i style="background:var(--orange)"></i></li>
+   <li><time>8:00pm</time><b>Cursor</b><span>1h 30m</span><i style="background:var(--red)"></i></li>
+   <li class="total"><time>Thursday</time><b>Counted</b><span>4h 00m</span><i></i></li>
+  </ol>
+ </div>
+</section>
+
+<section class="sec" id="how">
+ <div class="wrap">
+  <div class="how-head"><h2>How it works</h2><p>Do the first 2 steps and Ember starts working.</p></div>
+  <div class="how-grid">
+   <div class="step"><b>1</b><h3>Install it</h3><p>Paste one line into your terminal.</p></div>
+   <div class="step"><b>2</b><h3>Connect your tools</h3><p><code>ember setup all --write</code></p></div>
+   <div class="step"><b>3</b><h3>Build like you normally do</h3><p>Claude Code, Cursor, Codex and git.</p></div>
+   <div class="step"><b>4</b><h3>Send a receipt</h3><p><code>ember receipt</code></p></div>
   </div>
  </div>
-</div></section>
+</section>
 
-<section><div class="band tight" id="install">
- <div class="wrap two">
-  <h2>How to install.</h2>
-  <div class="steps">
-   <div class="step"><b>1</b><h3>macOS and Linux</h3><pre>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</pre></div>
-   <div class="step"><b>2</b><h3>Windows (PowerShell)</h3><pre>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</pre></div>
-   <div class="step"><b>3</b><h3>Connect your tools</h3><pre>ember setup all --write</pre></div>
+<section class="sec" id="privacy">
+ <div class="wrap">
+  <h2>What Ember sends</h2>
+  <p class="lead">Your prompts stay on your computer.</p>
+  <div class="cols">
+   <div><h3>Sent</h3><ul><li>Hours per project, per day</li><li>Project name (your repo's folder name)</li><li>How many prompts, not what they said</li><li>With a receipt: commit titles and times</li></ul></div>
+   <div><h3>Stays on your computer</h3><ul><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
   </div>
+  <p style="margin-top:24px">Your profile and receipts are public. <code>ember export</code> shows what a sync sends. <a href="https://github.com/ims-asb/ember/blob/main/docs/privacy.md">Privacy page</a>.</p>
  </div>
-</div></section>
+</section>
 
-<section><div class="band tight" id="faq">
- <div class="wrap two">
-  <h2>FAQ.</h2>
+<section class="sec last" id="faq">
+ <div class="wrap rule-grid">
+  <h2>Questions</h2>
   <div class="faq">
-   <details><summary>What does Ember send?</summary><p>Hours per project per day, the project name, and how many prompts. Never prompts, replies, code or file names.</p></details>
-   <details><summary>Which tools work?</summary><p>Claude Code, Cursor, Codex and git.</p></details>
-   <details><summary>Can I hide a project?</summary><p>Yes. <code>ember private on</code> hides its name.</p></details>
-   <details><summary>How do I update?</summary><p><code>ember update</code>. Use <code>--check</code> to only look.</p></details>
+   <details open><summary>Which tools work?</summary><p>Claude Code, Cursor, Codex and git.</p></details>
+   <details><summary>Can I keep a project private?</summary><p>Yes. <code>ember private on</code> hides its name.</p></details>
+   <details><summary>How do I update it?</summary><p><code>ember update</code>. Add <code>--check</code> to only look.</p></details>
+   <details><summary>Which systems does it run on?</summary><p>Mac, Windows and Linux. One small binary, no background daemon.</p></details>
    <details><summary>Is it open source?</summary><p>Yes, AGPL-3.0.</p></details>
   </div>
  </div>
-</div></section>
-
+</section>
 </main>
 
-<div class="stripe" aria-hidden="true"><i style="background:var(--red)"></i><i style="background:var(--yellow)"></i><i style="background:var(--blue)"></i><i style="background:var(--ink)"></i></div>
-<footer class="banner">
+<div class="drip up" id="drip2" aria-hidden="true"></div>
+<footer class="foot">
  <div class="wrap">
-  <div class="row"><h2>Show you did it.</h2><a class="btn2 big" href="#install">Install ember</a></div>
-  <div class="bfoot"><a class="brand" href="#"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a><span>Open source, AGPL-3.0.</span><a href="https://github.com/ims-asb/ember">Source</a></div>
+  <div class="foot-top"><h2>Show you did it.</h2><div class="cmd"><span class="p">$</span><code id="cmd2"></code><button type="button" id="copy2">Copy</button></div></div>
+  <div class="bigword" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#mk"/></svg>ember</div>
+  <div class="foot-row"><span>Open source, AGPL-3.0.</span><a href="https://github.com/ims-asb/ember">Source</a><a href="https://github.com/ims-asb/ember/blob/main/docs/privacy.md">Privacy</a></div>
  </div>
 </footer>
 
 <script>
-// Sample week for the hero card and the drip under the header.
-// Each session: [start hour, length in hours, tool]
 (() => {
   const COLOR = { cc: 'var(--orange)', cu: 'var(--red)', cx: 'var(--yellow)', git: 'var(--blue)' };
   const week = [
@@ -285,32 +249,42 @@ pre{grid-column:2;margin:0;background:var(--ink);color:var(--cream);border-radiu
     ['Sat', [[10.0, 1.4, 'cc'], [13.0, 0.7, 'cx'], [19.5, 1.4, 'cu']]],
     ['Sun', [[11.0, 1.7, 'cc'], [15.0, 0.7, 'cx'], [20.0, 1.0, 'cu'], [22.5, 0.2, 'git']]],
   ];
-  const row = (d, ss) =>
-    `<div class="strip"><span>${d}</span><div class="track">${ss
-      .map(([a, l, t]) => `<i style="left:${(a / 24) * 100}%;width:${(l / 24) * 100}%;background:${COLOR[t]}"></i>`)
-      .join('')}</div></div>`;
-  const fp = document.getElementById('fp');
-  if (fp) fp.innerHTML = week.map(([d, ss]) => row(d, ss)).join('');
+  document.getElementById('fp').innerHTML = week.map(([d, ss]) =>
+    `<div class="strip"><span>${d}</span><div class="track">${ss.map(([a, l, t]) =>
+      `<i style="left:${(a / 24) * 100}%;width:${(l / 24) * 100}%;background:${COLOR[t]}"></i>`).join('')}</div></div>`).join('');
 
-  // Drip: solid bar that breaks up into session-like dashes going down.
-  const dr = document.getElementById('drip');
-  if (dr) {
-    let seed = 11;
+  const drip = (el, seed) => {
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     let h = '<div><i style="left:0;width:100%;border-radius:0"></i></div>';
-    for (let r = 1; r < 6; r++) {
-      const cov = 0.9 - r * 0.16;
-      let x = 0, line = '';
+    for (let r = 1; r < 8; r++) {
+      const cov = 0.92 - r * 0.12; let x = 0, line = '';
       while (x < 100) {
-        const len = 1 + rnd() * 9;
-        const on = rnd() < cov;
+        const len = 1 + rnd() * 9, on = rnd() < cov;
         if (on) line += `<i style="left:${x}%;width:${Math.min(len, 100 - x)}%"></i>`;
         x += len + (on ? 0.35 : 0);
       }
       h += `<div>${line}</div>`;
     }
-    dr.innerHTML = h;
-  }
+    el.innerHTML = h;
+  };
+  drip(document.getElementById('drip'), 11);
+  const d2 = document.getElementById('drip2'); drip(d2, 29);
+  d2.querySelectorAll('i').forEach(i => i.style.background = 'var(--orange)');
+
+  const base = 'https://raw.githubusercontent.com/ims-asb/ember/main/scripts/';
+  const CMD = { mac: 'curl -fsSL ' + base + 'install.sh | sh', lin: 'curl -fsSL ' + base + 'install.sh | sh', win: 'irm ' + base + 'install.ps1 | iex' };
+  let os = /Win/.test(navigator.platform) ? 'win' : /Linux/.test(navigator.platform) ? 'lin' : 'mac';
+  const show = () => {
+    document.getElementById('cmd').textContent = CMD[os];
+    document.getElementById('cmd2').textContent = CMD[os];
+    document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.os === os));
+  };
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { os = b.dataset.os; show(); });
+  [['copy', 'cmd'], ['copy2', 'cmd2']].forEach(([b, c]) => {
+    const btn = document.getElementById(b);
+    btn.onclick = () => navigator.clipboard?.writeText(document.getElementById(c).textContent).then(() => { btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy', 1500); });
+  });
+  show();
 })();
 </script>
 </body>
