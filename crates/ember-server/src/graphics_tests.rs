@@ -165,12 +165,7 @@ fn the_card_is_bars_in_brand_colours_with_the_wordmark_and_tagline() {
 #[test]
 fn a_bar_moves_with_the_users_utc_offset() {
     // 08:00 UTC is 10:00 on a +02:00 clock.
-    let bars = [bar(
-        MIDNIGHT + 8 * 3600,
-        MIDNIGHT + 9 * 3600,
-        "cursor",
-        false,
-    )];
+    let bars = [bar(MIDNIGHT + 8 * 3600, MIDNIGHT + 9 * 3600, "git", false)];
     let utc = fingerprint_svg("luke", &bars, 3600, local_day(NOW, 0), 0);
     let plus2 = fingerprint_svg("luke", &bars, 3600, local_day(NOW, 120), 120);
     let (sx, sw) = (170.0, 970.0);
@@ -236,7 +231,7 @@ fn private_projects_are_grey_and_unlabeled() {
     assert!(svg.contains(">private<"));
     // The public project is labeled and coloured.
     assert!(svg.contains("open-web"));
-    assert!(svg.contains(&format!("fill='{BLUE}'><title>cursor")));
+    assert!(svg.contains(&format!("fill='{RED}'><title>cursor")));
     // The page strip follows the same rule.
     let strip = profile_strip(&conn, user, NOW).unwrap();
     assert!(!strip.contains("secret-game"));
@@ -287,7 +282,7 @@ fn the_receipt_strip_shows_only_that_project() {
         MIDNIGHT + 14_400,
     );
     let strip = receipt_strip(&conn, user, "web", MIDNIGHT + 8000).unwrap();
-    assert!(strip.contains(BLUE) && !strip.contains(RED));
+    assert!(strip.contains(RED) && !strip.contains(YELLOW));
     assert!(!strip.contains("other"));
     assert_eq!(
         receipt_strip(&conn, user, "none", MIDNIGHT + 8000).unwrap(),
