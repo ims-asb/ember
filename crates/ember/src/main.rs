@@ -31,6 +31,8 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
+//!   ember auto [on|off hackatime] [--yes]
+//!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
 //!   ember leaderboard [join|leave|status]
@@ -116,6 +118,7 @@ const USAGE: &str = "usage:
   ember update [--check]
   ember import
   ember leaderboard [join|leave|status]
+  ember auto [on|off hackatime] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -235,6 +238,7 @@ fn main() -> ExitCode {
         ["import"] => result(import_cmd()),
         ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
         ["setup", "all", rest @ ..] if rest.contains(&"--remove") => {
             result(remove_all(rest.contains(&"--write")))
@@ -1360,6 +1364,12 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
             if let Some(seal) = seal {
                 sync::append_seal(&store::data_dir()?, &seal)?;
             }
+            // Never fails the sync: a Hackatime problem is only noted.
+            if let Ok(dir) = store::data_dir() {
+                hackatime::sync_step(&cfg, &dir, store::now(), hackatime::DEFAULT_TIMEOUT, |c| {
+                    hackatime::source(Some(c))
+                });
+            }
         }
         Err(e) => {
             // A quiet background sync can't tell you, so leave a note for next time.
@@ -1643,6 +1653,10 @@ fn status() -> Result<(), String> {
         Ok(cfg) => println!("Signed in to: {}", cfg.server),
         Err(_) => println!("Signed in: no (local only; `ember login` to sync)"),
     }
+    println!(
+        "{}",
+        hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
+    );
     import_quietly();
     let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
     match events.last() {

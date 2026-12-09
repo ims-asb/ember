@@ -33,6 +33,10 @@ pub struct Control {
     pub paused: bool,
     #[serde(default)]
     pub excluded: Vec<Excluded>,
+    /// Read daily totals from Hackatime at each sync. `None` means never
+    /// asked, and acts as off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hackatime: Option<bool>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -61,6 +65,13 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
     c.paused = paused;
     save(dir, &c)?;
     Ok(changed)
+}
+
+/// Turn reading Hackatime on or off.
+pub fn set_hackatime(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.hackatime = Some(on);
+    save(dir, &c)
 }
 
 /// The folder as an absolute path, resolving symlinks when it exists.
@@ -192,6 +203,7 @@ mod tests {
                 path: "/work/secret".into(),
                 project: "secret".into(),
             }],
+            ..Default::default()
         };
         assert!(c.blocks(&ev("whatever"), Some(Path::new("/work/secret/src"))));
         assert!(!c.blocks(&ev("whatever"), Some(Path::new("/work/secretary"))));

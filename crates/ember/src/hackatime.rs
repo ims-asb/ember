@@ -9,13 +9,16 @@
 //! They are never added to any Ember total.
 
 use std::fmt;
+use std::io::BufRead;
+use std::path::Path;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::sync::Config;
-use crate::wakatime;
+use crate::{control, preview, store, sync, wakatime};
 
 const SUFFIX: &str = "/api/hackatime/v1";
-#[allow(dead_code)] // used by `ember auto` in the next PR
 const STATS_OFF_BODY: &str = "user has disabled public stats";
 const MAX_RANGE_DAYS: i64 = 366;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -339,7 +342,6 @@ pub fn fetch_days(
 
 /// Whether the person turned public stats off on Hackatime. Asked with no key,
 /// because with the person's own key Hackatime answers 200 either way.
-#[allow(dead_code)] // used by `ember auto` in the next PR
 pub fn public_stats_off(src: &Source, id: &str, timeout: Duration) -> Option<bool> {
     let base = src.api_url.strip_suffix(SUFFIX)?;
     let r = http_get(&format!("{base}/api/v1/users/{id}/stats"), None, timeout).ok()?;
@@ -384,6 +386,354 @@ fn status_text(src: &Source, timeout: Duration) -> String {
             )
         }
         Err(e) => format!("{first}\nHackatime: {e}"),
+    }
+}
+
+// ---- `ember auto`: the switch, the state, and the sync step ----
+
+/// Seconds between two reads of Hackatime.
+const READ_EVERY: i64 = 600;
+/// Seconds between two checks of Hackatime's public stats setting.
+const STATS_EVERY: i64 = 86_400;
+const STATE_FILE: &str = "hackatime.json";
+
+/// What the background sync remembers about Hackatime. The key is never here.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub last_read: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub stats_checked: Option<i64>,
+    #[serde(default)]
+    pub stats_off: Option<bool>,
+    #[serde(default)]
+    pub retry_until: Option<i64>,
+    /// The server still has to be told to forget the totals.
+    #[serde(default)]
+    pub delete_pending: bool,
+    /// Totals were deleted because public stats are off.
+    #[serde(default)]
+    pub deleted_for_stats: bool,
+}
+
+pub fn load_state(dir: &Path) -> State {
+    std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_state(dir: &Path, st: &State) {
+    if let Ok(text) = serde_json::to_string_pretty(st) {
+        let _ = store::write_private(&dir.join(STATE_FILE), &text);
+    }
+}
+
+fn ago(now: i64, then: i64) -> String {
+    let m = ((now - then).max(0) + 30) / 60;
+    if m < 1 {
+        "just now".into()
+    } else {
+        format!("{m} min ago")
+    }
+}
+
+/// At each sync, after the sync itself worked. Never fails and never slows
+/// anything: a Hackatime problem is written down for `ember auto` to show.
+pub fn sync_step(
+    cfg: &Config,
+    dir: &Path,
+    now: i64,
+    timeout: Duration,
+    find: impl Fn(&Config) -> Option<Source>,
+) {
+    let mut st = load_state(dir);
+    if st.delete_pending {
+        if sync::delete_external(cfg).is_ok() {
+            st.delete_pending = false;
+            save_state(dir, &st);
+        }
+        return;
+    }
+    let Ok(c) = control::load(dir) else { return };
+    if c.hackatime != Some(true) || c.paused {
+        return;
+    }
+    if st.last_read.is_some_and(|t| now - t < READ_EVERY) || st.retry_until.is_some_and(|t| now < t)
+    {
+        return;
+    }
+    let Some(src) = find(cfg) else { return };
+    st.last_read = Some(now);
+    let account = match st.account.clone() {
+        Some(a) => a,
+        None => match account(&src, timeout) {
+            Ok(a) => {
+                st.account = Some(a.clone());
+                a
+            }
+            Err(e) => {
+                st.last_error = Some(e.msg);
+                save_state(dir, &st);
+                return;
+            }
+        },
+    };
+    if st.stats_checked.is_none_or(|t| now - t >= STATS_EVERY) {
+        if let Some(off) = public_stats_off(&src, &account, timeout) {
+            st.stats_off = Some(off);
+            st.stats_checked = Some(now);
+        }
+    }
+    if st.stats_off == Some(true) {
+        if !st.deleted_for_stats {
+            match sync::delete_external(cfg) {
+                Ok(()) => st.deleted_for_stats = true,
+                Err(e) => st.last_error = Some(e),
+            }
+        }
+        save_state(dir, &st);
+        return;
+    }
+    st.deleted_for_stats = false;
+    let today = ember_core::day::utc_date(now);
+    let yesterday = ember_core::day::utc_date(now - 86_400);
+    let days = match fetch_days(&src, &yesterday, &today, timeout) {
+        Ok(d) => d,
+        Err(e) => {
+            st.retry_until = e.retry_after.map(|s| now + s as i64);
+            st.last_error = Some(e.msg);
+            save_state(dir, &st);
+            return;
+        }
+    };
+    let rows: Vec<_> = days
+        .iter()
+        .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
+        .map(|d| serde_json::json!({"date": d.date, "project": d.project, "secs": d.secs}))
+        .collect();
+    let payload = serde_json::json!({
+        "account": account, "from": yesterday, "to": today, "days": rows,
+    });
+    match sync::put_external(cfg, &payload) {
+        Ok(()) => {
+            st.last_error = None;
+            st.retry_until = None;
+        }
+        Err(e) => st.last_error = Some(e),
+    }
+    save_state(dir, &st);
+}
+
+/// One line for `ember status`.
+pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> String {
+    let st = load_state(dir);
+    let now = store::now();
+    match c.hackatime {
+        Some(true) if st.stats_off == Some(true) => {
+            "Hackatime: on, not sent: Hackatime public stats off".into()
+        }
+        Some(true) => match (&st.last_error, st.last_read) {
+            (Some(e), _) => format!("Hackatime: on, last read failed: {e}"),
+            (None, Some(t)) => format!("Hackatime: on, last read {}", ago(now, t)),
+            (None, None) => "Hackatime: on, not read yet".into(),
+        },
+        _ => match source(cfg) {
+            Some(_) if c.hackatime.is_none() => {
+                "Hackatime: key found, off. Turn on: ember auto on hackatime".into()
+            }
+            Some(_) => "Hackatime: off".into(),
+            None => "Hackatime: not found".into(),
+        },
+    }
+}
+
+/// `ember auto`, `ember auto on hackatime`, `ember auto off hackatime`.
+pub fn auto_run(rest: &[&str]) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let mut words: Vec<&str> = rest.to_vec();
+    let yes = words.contains(&"--yes");
+    words.retain(|w| *w != "--yes");
+    let dir = store::data_dir()?;
+    let cfg = sync::load_config().ok();
+    match words.as_slice() {
+        [] => {
+            print!("{}", auto_list(&dir, cfg.as_ref(), store::now()));
+            Ok(())
+        }
+        ["on", "hackatime"] => {
+            let cfg = cfg.ok_or("not logged in yet: run `ember login` first")?;
+            let src = source(Some(&cfg)).ok_or("no Hackatime key found on this computer")?;
+            store::ensure_dir()?;
+            let stdin = std::io::stdin();
+            let mut out = std::io::stdout();
+            auto_on(
+                &cfg,
+                &src,
+                &dir,
+                yes,
+                stdin.is_terminal(),
+                &mut stdin.lock(),
+                &mut out,
+                DEFAULT_TIMEOUT,
+                store::now(),
+            )
+        }
+        ["off", "hackatime"] => {
+            println!("{}", auto_off(cfg.as_ref(), &dir)?);
+            Ok(())
+        }
+        _ => Err("usage: ember auto [on|off hackatime] [--yes]".into()),
+    }
+}
+
+fn auto_list(dir: &Path, cfg: Option<&Config>, now: i64) -> String {
+    let c = control::load(dir).unwrap_or_default();
+    let st = load_state(dir);
+    let src = source(cfg);
+    let mut out = String::new();
+    let host = src.as_ref().map(Source::host).unwrap_or_default();
+    let line = match (c.hackatime, &src) {
+        (Some(true), _) if st.stats_off == Some(true) => {
+            "on    not sent: Hackatime public stats off".to_string()
+        }
+        (Some(true), _) if st.last_error.is_some() => {
+            format!(
+                "on    last read failed: {}",
+                st.last_error.clone().unwrap_or_default()
+            )
+        }
+        (Some(true), _) => match st.last_read {
+            Some(t) => format!(
+                "on    reading daily totals from {host}, last read {}",
+                ago(now, t)
+            ),
+            None => format!("on    reading daily totals from {host}, not read yet"),
+        },
+        (_, Some(_)) => format!("off   key found for {host}. Turn on: ember auto on hackatime"),
+        (_, None) => "not found  no Hackatime key on this computer".to_string(),
+    };
+    out.push_str(&format!("hackatime   {line}\n"));
+    if src.as_ref().is_some_and(|s| s.from_backup) {
+        out.push_str("Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off\n");
+    }
+    out.push_str("Turn one off:  ember auto off hackatime\n");
+    out
+}
+
+fn consent_text(hackatime_host: &str, server_host: &str) -> String {
+    format!(
+        "Ember found a Hackatime key on this computer ({hackatime_host}).\n\
+         \n\
+         If you turn this on, Ember will:\n\
+         \x20 ask Hackatime for your daily totals per project, using that key\n\
+         \x20 send to {server_host}: each day, project name and seconds,\n\
+         \x20   and your Hackatime user number\n\
+         \x20 show them on your profile as \"From Hackatime\", marked as reported\n\
+         \x20   by your computer and not checked by Ember\n\
+         \n\
+         It will not:\n\
+         \x20 send your Hackatime key anywhere but Hackatime\n\
+         \x20 change anything in Hackatime or in your editor\n\
+         \x20 add Hackatime time to any Ember total\n\
+         \n\
+         Anyone can see on your profile: your Hackatime hours per project.\n\
+         A project you made private in Ember stays hidden only if Hackatime uses\n\
+         the exact same name.\n\
+         Deleted from {server_host} while your Hackatime public stats are off (checked once a day).\n\
+         Kept on {server_host} until you turn this off or delete your account.\n\
+         \n\
+         Turn off: ember auto off hackatime (also deletes them from {server_host})\n"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_on(
+    cfg: &Config,
+    src: &Source,
+    dir: &Path,
+    yes: bool,
+    tty: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+    timeout: Duration,
+    now: i64,
+) -> Result<(), String> {
+    if !yes && !tty {
+        return Err(
+            "not turned on: there is no terminal to ask you, and --yes was not given.\n\
+             Run it in a terminal, or add --yes to turn it on without being asked."
+                .into(),
+        );
+    }
+    let id = account(src, timeout).map_err(|e| e.msg)?;
+    match public_stats_off(src, &id, timeout) {
+        Some(true) => return Err("Hackatime public stats: off. Not turned on.".into()),
+        None => return Err("Hackatime public stats: could not check. Not turned on.".into()),
+        Some(false) => {}
+    }
+    let _ = write!(
+        out,
+        "{}",
+        consent_text(&src.host(), &wakatime::host_of(&cfg.server))
+    );
+    if !yes {
+        let _ = write!(out, "Turn on? [y/N] ");
+        let _ = out.flush();
+        let mut answer = String::new();
+        if input.read_line(&mut answer).is_err() || !preview::is_yes(&answer) {
+            let _ = writeln!(out, "Not turned on.");
+            return Ok(());
+        }
+    }
+    control::set_hackatime(dir, true)?;
+    save_state(
+        dir,
+        &State {
+            account: Some(id),
+            stats_off: Some(false),
+            stats_checked: Some(now),
+            ..State::default()
+        },
+    );
+    let _ = writeln!(out, "On. Ember reads your Hackatime totals at each sync.");
+    if src.from_backup {
+        let _ = writeln!(
+            out,
+            "Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off"
+        );
+    }
+    Ok(())
+}
+
+fn auto_off(cfg: Option<&Config>, dir: &Path) -> Result<String, String> {
+    control::set_hackatime(dir, false)?;
+    let Some(cfg) = cfg else {
+        let _ = std::fs::remove_file(dir.join(STATE_FILE));
+        return Ok("Off.".into());
+    };
+    let host = wakatime::host_of(&cfg.server);
+    match sync::delete_external(cfg) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(dir.join(STATE_FILE));
+            Ok(format!("Off. Hackatime totals deleted from {host}."))
+        }
+        Err(_) => {
+            save_state(
+                dir,
+                &State {
+                    delete_pending: true,
+                    ..State::default()
+                },
+            );
+            Ok(format!(
+                "Off. Not deleted from {host} yet. Run again: ember auto off hackatime"
+            ))
+        }
     }
 }
 
@@ -602,5 +952,304 @@ mod tests {
         let t = status_text(&fake_src(&url), quick());
         h.join().unwrap();
         assert!(t.contains("Hackatime said 404") && !t.contains("Today"));
+    }
+
+    // ---- ember auto and the sync step ----
+
+    use crate::sync::tests::recording_server;
+    use std::sync::mpsc::Receiver;
+
+    const NOW: i64 = 1_765_000_000;
+
+    struct Rig {
+        dir: std::path::PathBuf,
+        cfg: Config,
+        rx: Receiver<String>,
+    }
+
+    fn rig(name: &str) -> Rig {
+        let dir = std::env::temp_dir().join(format!("ember-ht-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (server, rx) = recording_server("{}");
+        Rig {
+            dir,
+            cfg: Config {
+                server,
+                token: "ember-token".into(),
+            },
+            rx,
+        }
+    }
+
+    impl Rig {
+        fn turn_on(&self, account: Option<&str>, stats_checked: i64) {
+            control::set_hackatime(&self.dir, true).unwrap();
+            save_state(
+                &self.dir,
+                &State {
+                    account: account.map(String::from),
+                    stats_off: Some(false),
+                    stats_checked: Some(stats_checked),
+                    ..State::default()
+                },
+            );
+        }
+        fn step(&self, src: &Source, now: i64) {
+            let s = src.clone();
+            sync_step(
+                &self.cfg,
+                &self.dir,
+                now,
+                Duration::from_secs(5),
+                move |_| Some(s.clone()),
+            );
+        }
+        fn requests(&self) -> Vec<String> {
+            std::thread::sleep(Duration::from_millis(50));
+            self.rx.try_iter().collect()
+        }
+    }
+
+    const DAYS: &str = r#"{"data":[{"range":{"date":"2025-12-06"},"projects":[{"name":"game","total_seconds":600},{"name":"secret","total_seconds":60}]}]}"#;
+
+    #[test]
+    fn off_or_unset_reads_nothing() {
+        let r = rig("off");
+        let (url, h) = fake_server_seq(vec![]);
+        r.step(&fake_src(&url), NOW);
+        assert!(r.requests().is_empty());
+        assert!(h.join().unwrap().is_empty());
+        assert!(!r.dir.join(STATE_FILE).exists());
+    }
+
+    #[test]
+    fn on_sends_a_two_day_window_and_never_the_key() {
+        let r = rig("on");
+        r.turn_on(Some("42"), NOW);
+        let (url, h) = fake_server_seq(vec![("200 OK", DAYS)]);
+        r.step(&fake_src(&url), NOW + 5);
+        let seen = h.join().unwrap();
+        assert!(seen[0].contains(&format!("Bearer {KEY}")));
+        let reqs = r.requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert!(
+            reqs[0].starts_with("PUT /api/external/hackatime "),
+            "{}",
+            reqs[0]
+        );
+        assert!(!reqs[0].contains(KEY), "the key never reaches Ember");
+        let body: serde_json::Value =
+            serde_json::from_str(reqs[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["account"], "42");
+        let today = ember_core::day::utc_date(NOW + 5);
+        let yday = ember_core::day::utc_date(NOW + 5 - 86_400);
+        assert_eq!(
+            (body["from"].as_str(), body["to"].as_str()),
+            (Some(yday.as_str()), Some(today.as_str()))
+        );
+        assert_eq!(body["days"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn paused_reads_nothing() {
+        let r = rig("paused");
+        r.turn_on(Some("42"), NOW);
+        control::set_paused(&r.dir, true).unwrap();
+        let (url, h) = fake_server_seq(vec![]);
+        r.step(&fake_src(&url), NOW + 5);
+        assert!(h.join().unwrap().is_empty() && r.requests().is_empty());
+    }
+
+    #[test]
+    fn excluded_projects_are_not_sent() {
+        let r = rig("excluded");
+        r.turn_on(Some("42"), NOW);
+        let proj = r.dir.join("secret");
+        std::fs::create_dir_all(&proj).unwrap();
+        control::exclude(&r.dir, &proj).unwrap();
+        let (url, h) = fake_server_seq(vec![("200 OK", DAYS)]);
+        r.step(&fake_src(&url), NOW + 5);
+        h.join().unwrap();
+        let reqs = r.requests();
+        assert!(
+            reqs[0].contains("game") && !reqs[0].contains("secret"),
+            "{}",
+            reqs[0]
+        );
+    }
+
+    #[test]
+    fn a_hackatime_failure_is_noted_without_the_key() {
+        let r = rig("fail");
+        r.turn_on(Some("42"), NOW);
+        let body: &'static str = Box::leak(format!(r#"{{"error":"x {KEY}"}}"#).into_boxed_str());
+        let (url, h) = fake_server_seq(vec![("500 Server Error", body)]);
+        r.step(&fake_src(&url), NOW + 5);
+        h.join().unwrap();
+        assert!(r.requests().is_empty(), "no PUT");
+        let st = load_state(&r.dir);
+        let e = st.last_error.unwrap();
+        assert!(e.contains("500") && !e.contains(KEY));
+    }
+
+    #[test]
+    fn users_current_failing_means_no_put() {
+        let r = rig("noacct");
+        r.turn_on(None, NOW);
+        let (url, h) = fake_server_seq(vec![("404 Not Found", "{}")]);
+        r.step(&fake_src(&url), NOW + 5);
+        h.join().unwrap();
+        assert!(r.requests().is_empty());
+        assert!(load_state(&r.dir).last_error.is_some());
+        assert!(load_state(&r.dir).account.is_none());
+    }
+
+    #[test]
+    fn reads_are_ten_minutes_apart_and_a_429_waits() {
+        let r = rig("rate");
+        r.turn_on(Some("42"), NOW);
+        let (url, h) = fake_server_seq(vec![("200 OK", DAYS)]);
+        r.step(&fake_src(&url), NOW + 5);
+        h.join().unwrap();
+        assert_eq!(r.requests().len(), 1);
+        // Within 10 minutes: no second read (a listener with no replies would fail the test).
+        let (url2, h2) = fake_server_seq(vec![]);
+        r.step(&fake_src(&url2), NOW + 100);
+        assert!(h2.join().unwrap().is_empty() && r.requests().is_empty());
+        // After 10 minutes a 429 sets a wait.
+        let (url3, h3) = fake_server_seq(vec![("429 Too Many Requests\r\nRetry-After: 600", "{}")]);
+        r.step(&fake_src(&url3), NOW + 700);
+        h3.join().unwrap();
+        assert_eq!(load_state(&r.dir).retry_until, Some(NOW + 1300));
+        let (url4, h4) = fake_server_seq(vec![]);
+        r.step(&fake_src(&url4), NOW + 1300 - 1);
+        assert!(h4.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn public_stats_off_deletes_and_sends_nothing() {
+        let r = rig("stats");
+        r.turn_on(Some("42"), NOW - STATS_EVERY - 1);
+        let (url, h) = fake_server_seq(vec![(
+            "403 Forbidden",
+            r#"{"error":"user has disabled public stats"}"#,
+        )]);
+        r.step(&fake_src(&url), NOW);
+        h.join().unwrap();
+        let reqs = r.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].starts_with("DELETE /api/external/hackatime "),
+            "{}",
+            reqs[0]
+        );
+        assert_eq!(load_state(&r.dir).stats_off, Some(true));
+    }
+
+    #[test]
+    fn an_unknown_403_does_not_stop_the_put() {
+        let r = rig("stats2");
+        r.turn_on(Some("42"), NOW - STATS_EVERY - 1);
+        let (url, h) = fake_server_seq(vec![
+            ("403 Forbidden", r#"{"error":"proxy page"}"#),
+            ("200 OK", DAYS),
+        ]);
+        r.step(&fake_src(&url), NOW);
+        h.join().unwrap();
+        let reqs = r.requests();
+        assert!(reqs[0].starts_with("PUT "), "{reqs:?}");
+    }
+
+    fn on_with(
+        r: &Rig,
+        src: &Source,
+        yes: bool,
+        tty: bool,
+        answer: &str,
+    ) -> (Result<(), String>, String) {
+        let mut out = Vec::new();
+        let res = auto_on(
+            &r.cfg,
+            src,
+            &r.dir,
+            yes,
+            tty,
+            &mut answer.as_bytes(),
+            &mut out,
+            Duration::from_secs(5),
+            NOW,
+        );
+        (res, String::from_utf8(out).unwrap())
+    }
+
+    fn account_and_stats(stats: (&'static str, &'static str)) -> Vec<(&'static str, &'static str)> {
+        vec![("200 OK", r#"{"data":{"id":"42"}}"#), stats]
+    }
+
+    #[test]
+    fn auto_on_needs_a_clear_yes() {
+        // No terminal and no --yes: refuses before any request.
+        let r = rig("consent1");
+        let (url, h) = fake_server_seq(vec![]);
+        let (res, _) = on_with(&r, &fake_src(&url), false, false, "");
+        assert!(res.is_err() && h.join().unwrap().is_empty());
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, None);
+        // Enter, or n: refuses and changes nothing.
+        for answer in ["\n", "n\n", "maybe\n"] {
+            let (url, h) = fake_server_seq(account_and_stats(("200 OK", "{}")));
+            let (res, out) = on_with(&r, &fake_src(&url), false, true, answer);
+            h.join().unwrap();
+            assert!(res.is_ok() && out.contains("Not turned on."), "{answer:?}");
+            assert_eq!(control::load(&r.dir).unwrap().hackatime, None);
+        }
+        // Stats off or unknown: refuses.
+        let (url, h) = fake_server_seq(account_and_stats((
+            "403 Forbidden",
+            r#"{"error":"user has disabled public stats"}"#,
+        )));
+        let (res, _) = on_with(&r, &fake_src(&url), true, true, "");
+        h.join().unwrap();
+        assert!(res.unwrap_err().contains("public stats: off"));
+        let (url, h) = fake_server_seq(account_and_stats(("500 Server Error", "{}")));
+        let (res, _) = on_with(&r, &fake_src(&url), true, true, "");
+        h.join().unwrap();
+        assert!(res.unwrap_err().contains("could not check"));
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, None);
+        // A yes turns it on and stores the account.
+        let (url, h) = fake_server_seq(account_and_stats(("200 OK", "{}")));
+        let (res, out) = on_with(&r, &fake_src(&url), false, true, "yes\n");
+        h.join().unwrap();
+        assert!(res.is_ok());
+        assert!(out.contains("Turn on? [y/N]") && out.contains("not checked by Ember"));
+        assert!(!out.contains(KEY));
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, Some(true));
+        assert_eq!(load_state(&r.dir).account.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn auto_off_deletes_and_survives_a_dead_server() {
+        let r = rig("off2");
+        r.turn_on(Some("42"), NOW);
+        let msg = auto_off(Some(&r.cfg), &r.dir).unwrap();
+        assert!(msg.starts_with("Off. Hackatime totals deleted"), "{msg}");
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, Some(false));
+        assert!(!r.dir.join(STATE_FILE).exists());
+        assert!(r.requests()[0].starts_with("DELETE /api/external/hackatime "));
+        // Server down: still off, with a mark, and later runs retry.
+        let dead = Config {
+            server: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+        };
+        r.turn_on(Some("42"), NOW);
+        let msg = auto_off(Some(&dead), &r.dir).unwrap();
+        assert!(msg.contains("Not deleted"), "{msg}");
+        assert!(load_state(&r.dir).delete_pending);
+        // The next sync retries and clears the mark.
+        let (url, h) = fake_server_seq(vec![]);
+        r.step(&fake_src(&url), NOW);
+        h.join().unwrap();
+        assert!(!load_state(&r.dir).delete_pending);
+        assert!(r.requests()[0].starts_with("DELETE "));
     }
 }
