@@ -66,10 +66,25 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/u/{username}` | no | public profile page |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
-| GET | `/api/submissions/{id}` | no | receipt and its review as JSON |
+| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
+
+### GET /.well-known/trackertracker.json
+
+Only accounts that chose to go public (asked at `ember login`, the same opt-in
+as `ember leaderboard join`) count. `hours_total` is tracked time for those
+accounts, with each person's day capped
+at 14 hours. Hours are as synced from each user's computer, not reviewed. It is
+not approved hours and not progress toward any bounty, and Ember's own docs and
+site never call it that. `hours_week` counts the 7 most recent dates (each user's
+local date), from UTC today minus 6 days; it is not exactly the last 168 hours.
+`users` counts accounts with any credited time, and Ember cannot tell when one
+person has two. Suspended accounts, editor time and hardware hours are left out.
+Hours have one decimal. The numbers are worked out at most every 10 minutes, and
+`updated_at` says when. It sends `access-control-allow-origin: *`.
 
 ### POST /api/sync
 
@@ -108,10 +123,17 @@ the sync is from the device `"default"`. See "Several computers" in
 
 Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
 recomputes the hours, compares with earlier sync heads and returns the review.
+The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
-per tool, most first. `known` is false for a tool name the server doesn't recognise.
+per tool, most first. `verified_secs` is the receipt's verified time now (it drops to
+0 if the receipt is held later), and `card` holds the reviewer card's counts:
+`human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
+`commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
+`commit_sizes` (left out for a private project, or when no commit reports a size)
+and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
+`null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
 ## Limits
 

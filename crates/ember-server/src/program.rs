@@ -334,9 +334,9 @@ fn user_by_any_id(
 /// (unscored), red 1 (convicted), green 2 (trusted). Ember maps its receipts:
 ///
 /// - red: a receipt's log chain is broken (the log was edited or has gaps);
-/// - green: a receipt with no flags that the server's own seals back (it has
+/// - green: a receipt with no holds that the server's own seals back (it has
 ///   verified time and at least one valid seal);
-/// - blue: everything else, including no receipts yet and receipts with flags.
+/// - blue: everything else, including no receipts yet and held receipts.
 ///
 /// Hackatime's hidden fourth level, yellow, shows as blue there too.
 fn trust_of(reviews: &[(i64, String)]) -> (&'static str, i64) {

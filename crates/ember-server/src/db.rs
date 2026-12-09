@@ -800,6 +800,10 @@ pub struct Submission {
     pub created_at: i64,
     pub receipt: String,
     pub review: String,
+    /// Verified seconds as stored now: `flag_submission` can zero it later.
+    pub verified_secs: i64,
+    pub win_from: i64,
+    pub win_to: i64,
 }
 
 pub struct NewSubmission<'a> {
@@ -899,7 +903,8 @@ pub fn save_submission(conn: &Connection, s: &NewSubmission, now: i64) -> rusqli
 
 pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submission>> {
     conn.query_row(
-        "SELECT s.user_id, u.username, s.project, s.created_at, s.receipt, s.review
+        "SELECT s.user_id, u.username, s.project, s.created_at, s.receipt, s.review,
+                s.verified_secs, s.win_from, s.win_to
          FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1",
         params![id],
         |r| {
@@ -910,6 +915,9 @@ pub fn submission(conn: &Connection, id: &str) -> rusqlite::Result<Option<Submis
                 created_at: r.get(3)?,
                 receipt: r.get(4)?,
                 review: r.get(5)?,
+                verified_secs: r.get(6)?,
+                win_from: r.get(7)?,
+                win_to: r.get(8)?,
             })
         },
     )
@@ -1568,6 +1576,31 @@ pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Re
          WHERE u.suspended_at IS NULL AND d.date >= ?1 AND d.date <= ?2",
         params![from, to],
         |r| r.get(0),
+    )
+}
+
+/// All public accounts together, for the public totals file: credited seconds
+/// over all dates, the same from `week_from` on, and how many accounts have any.
+/// Only accounts that chose to go public (the leaderboard opt-in) count. Each
+/// user's day is capped at `day_cap`. Suspended accounts, editor time and
+/// hardware hours are left out.
+pub fn public_totals(
+    conn: &Connection,
+    week_from: &str,
+    day_cap: i64,
+) -> rusqlite::Result<(i64, i64, i64)> {
+    conn.query_row(
+        "SELECT
+           COALESCE(SUM(MIN(d.secs, ?2)), 0),
+           COALESCE(SUM(CASE WHEN d.date >= ?1 THEN MIN(d.secs, ?2) ELSE 0 END), 0),
+           COUNT(DISTINCT CASE WHEN d.secs > 0 THEN d.user_id END)
+         FROM (SELECT user_id, date, SUM(credited_secs) AS secs
+               FROM days GROUP BY user_id, date) d
+         JOIN users u ON u.id = d.user_id
+         JOIN leaderboard_optin o ON o.user_id = d.user_id
+         WHERE u.suspended_at IS NULL",
+        params![week_from, day_cap],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
 }
 
@@ -2355,7 +2388,17 @@ pub fn claim_conflicts(
     Ok(found.into_iter().collect())
 }
 
-/// Add a flag to an earlier submission's review and take its hours out of
+/// Whether a stored review's time is held: its `held` value, or for a review
+/// stored before `held` existed, whether it has any hold in `flags`.
+pub fn review_held(review: &serde_json::Value) -> bool {
+    review["held"].as_bool().unwrap_or_else(|| {
+        review["review"]["flags"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty())
+    })
+}
+
+/// Add a hold to an earlier submission's review and take its hours out of
 /// verified time.
 pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Result<()> {
     let Some(text): Option<String> = conn
@@ -2373,6 +2416,9 @@ pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Res
         if !flags.iter().any(|f| f == flag) {
             flags.push(flag.into());
         }
+    }
+    if review.is_object() {
+        review["held"] = true.into();
     }
     conn.execute(
         "UPDATE submissions SET review = ?1, verified_secs = 0 WHERE id = ?2",
