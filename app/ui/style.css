@@ -1,0 +1,33 @@
+@font-face{font-family:Figtree;src:url(fonts/figtree-latin.woff2);font-weight:100 900}
+:root{--red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--green:#33d6a6;--ink:#17171d;--cream:#fff6eb;--mute:#17171d99;--track:#17171d14}
+@media (prefers-color-scheme:dark){:root{--ink:#fff6eb;--cream:#17171d;--mute:#fff6eb99;--track:#fff6eb18}}
+*{box-sizing:border-box;margin:0}
+body{background:var(--cream);color:var(--ink);font-family:Figtree,system-ui,sans-serif}
+main{padding:0 0 70px}
+header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:2px solid var(--ink)}
+.logo{display:flex;flex-direction:column;gap:2px;width:16px}.logo i{display:block;height:4px;background:var(--orange);border-radius:1px}.logo i:nth-child(2){background:var(--red)}
+.name{font-weight:800;font-size:20px;letter-spacing:-.5px}
+section{padding:14px 18px}
+.big{padding-top:18px}.num{font-size:56px;font-weight:800;letter-spacing:-2px;line-height:1}.num small{font-size:20px;font-weight:700;letter-spacing:0}
+.split{display:flex;gap:16px;font-size:13px;font-weight:700;margin-top:8px}
+.split b{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+.you{background:var(--orange)}.ai{background:var(--blue)}
+h2{font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--mute);margin-bottom:8px}
+.strip{position:relative;height:34px;background:var(--track);border-radius:4px;overflow:hidden}
+.strip i{position:absolute;top:0;bottom:0}
+.axis{display:flex;justify-content:space-between;font-size:10px;font-weight:700;color:var(--mute);margin-top:4px}
+.week{display:flex;align-items:flex-end;gap:8px;height:96px}
+.week div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;height:100%;font-size:10px;font-weight:700;text-align:center}
+.week span{display:block;border-radius:3px 3px 0 0;min-height:0}
+.week .now span:last-of-type{outline:2px solid var(--ink)}
+.rows{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
+.row .bar{width:5px;height:18px;border-radius:2px}
+.row em{font-style:normal;margin-left:auto;font-size:12px;color:var(--mute)}
+.row.idle{opacity:.45}
+.row.run .bar{animation:p 1.4s infinite}
+@keyframes p{50%{opacity:.3}}
+footer{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 18px;border-top:2px solid var(--ink);background:var(--cream)}
+.btn{font:700 14px Figtree,system-ui,sans-serif;padding:9px 16px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+.btn.on{background:var(--red);border-color:var(--red);color:#fff}
+#err{padding:18px;color:var(--red);font-weight:700}

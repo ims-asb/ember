@@ -92,6 +92,7 @@ const USAGE: &str = "usage:
   ember exclude [FOLDER] [--list]
   ember include [FOLDER]
   ember status
+  ember live
   ember doctor
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
@@ -210,6 +211,7 @@ pub fn run() -> ExitCode {
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
         ["status"] => result(status()),
+        ["live"] => result(live_cmd()),
         ["doctor"] => doctor::run_cli(),
         ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
@@ -1667,6 +1669,17 @@ fn include_cmd(rest: &[&str]) -> Result<(), String> {
         Some(x) => println!("{} is recorded again.", x.path),
         None => println!("That folder wasn't excluded (see `ember exclude --list`)."),
     }
+    Ok(())
+}
+
+/// `ember live`: the app's main screen as JSON (see `live.rs`).
+fn live_cmd() -> Result<(), String> {
+    import_quietly();
+    let snap = crate::live::snapshot()?;
+    println!(
+        "{}",
+        serde_json::to_string(&snap).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 

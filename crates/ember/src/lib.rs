@@ -19,6 +19,7 @@ pub mod headless;
 pub mod hermes;
 pub mod hooks;
 pub mod journal;
+pub mod live;
 pub mod logread;
 pub mod native_host;
 pub mod pi;

@@ -1,0 +1,19 @@
+# The desktop app. It is its own workspace on purpose: it needs system web
+# libraries (webkit2gtk on Linux) that the CLI, server and their CI do not.
+[package]
+name = "ember-app"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Ember desktop app"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ember = { path = "../crates/ember" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde_json = "1"
