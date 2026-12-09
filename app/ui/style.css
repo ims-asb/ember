@@ -41,3 +41,10 @@ input{width:100%;font:700 14px Figtree,system-ui,sans-serif;padding:9px 12px;bor
 .row .x{margin-left:auto;font:700 12px Figtree,system-ui,sans-serif;border:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
 .row .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #setup{padding-bottom:20px}
+
+details>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--mute);margin-bottom:8px;user-select:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);transition:transform .15s}
+details[open]>summary::after{transform:rotate(-135deg)}
+details.live>summary{color:var(--ink)}
+details.live>summary::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red);animation:p 1.4s infinite}

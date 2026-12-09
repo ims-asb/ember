@@ -39,6 +39,9 @@ function render(s) {
   $("ai").textContent = "ai " + dur(s.ai);
 
   $("agents-sec").hidden = s.agents.length === 0;
+  const running = s.agents.filter((a) => a.running).length;
+  $("agents-n").textContent = running ? `${running} agent${running === 1 ? "" : "s"} running` : "no agents running";
+  $("agents-d").classList.toggle("live", running > 0);
   $("agents").replaceChildren(...s.agents.map((a) =>
     row(a.tool, `${a.project} · ${a.running ? dur(s.now - a.since) : "idle"}`, a.running ? "run" : "idle")));
 
