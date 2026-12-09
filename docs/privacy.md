@@ -85,7 +85,7 @@ Ember server, the plugin sends file paths, line numbers and branches. The server
 reads them and throws them away. It keeps only time, project, category and
 whether it was a write.
 
-**Hackatime totals (optional, off until you say yes).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. At most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
+**Hackatime totals (optional, off until you say yes).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. The first time, your past days back to 2020-01-01 are sent too, a window at a time over several syncs. After that, at most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
 
 ## Who can see what
 
