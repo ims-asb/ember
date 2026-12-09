@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! Ember's local engine: everything the `ember` command and the desktop app share.
+
+pub mod args;
+pub mod cli;
+pub mod codex;
+pub mod commits;
+pub mod control;
+pub mod device;
+pub mod diffstat;
+pub mod doctor;
+pub mod freebuff;
+pub mod goals;
+pub mod hackatime;
+pub mod headless;
+pub mod hermes;
+pub mod hooks;
+pub mod journal;
+pub mod logread;
+pub mod native_host;
+pub mod pi;
+pub mod preview;
+#[cfg(test)]
+pub mod reader_fixtures;
+pub mod setup;
+pub mod store;
+pub mod sync;
+pub mod taskui;
+pub mod tokens;
+pub mod tz;
+pub mod update;
+pub mod wakatime;

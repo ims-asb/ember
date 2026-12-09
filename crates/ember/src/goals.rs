@@ -146,8 +146,8 @@ pub fn describe(goal: &Goal, done: i64) -> String {
         "{:<7} {:<24} {} of {} ({percent}%){state}",
         goal.period.name(),
         what,
-        crate::duration(done),
-        crate::duration(goal.secs),
+        crate::cli::duration(done),
+        crate::cli::duration(goal.secs),
     )
 }
 
