@@ -6,7 +6,7 @@ Ember tracks the time *you* spend building with AI: steering, reading, testing a
 fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
 backed by a receipt that a reviewer can check.
 
-Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad's arm pain. AGPL-3.0.
+Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad's shoulder tear. AGPL-3.0.
 
 | Works with | How |
 | --- | --- |
