@@ -8,6 +8,8 @@
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
+//!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
+//!                                 where one day's time went, and the rule behind each action
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
@@ -60,6 +62,7 @@ mod control;
 mod device;
 mod diffstat;
 mod doctor;
+mod explain;
 mod freebuff;
 mod goals;
 mod hackatime;
@@ -91,6 +94,7 @@ const USAGE: &str = "usage:
   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
+  ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
@@ -213,6 +217,7 @@ fn main() -> ExitCode {
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
         ["report", rest @ ..] => result(report(rest)),
+        ["explain", rest @ ..] => result(explain_cmd(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
@@ -742,6 +747,63 @@ fn report(rest: &[&str]) -> Result<(), String> {
     }
     println!("\nTotal credited: {}", duration(sum));
     Ok(())
+}
+
+/// `ember explain`: one day's actions, what each earned and why. Days are
+/// cut at local midnight and credited on their own, like a sync does, so the
+/// total matches the profile.
+fn explain_cmd(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let date = match flag(rest, "--date")? {
+        Some(d) if valid_date(d) => d.to_string(),
+        Some(d) => return Err(format!("--date needs YYYY-MM-DD, got `{d}`")),
+        None => ember_core::utc_date(store::now() + offset),
+    };
+    let project = flag(rest, "--project")?;
+    let events: Vec<Event> = store::load()?
+        .into_iter()
+        .map(|e| e.event)
+        .filter(|e| ember_core::utc_date(e.ts + offset) == date)
+        .collect();
+    let rules = Rules::default();
+    // Credit the whole day, then pick the project: switching projects
+    // affects what each one earns.
+    let whys: Vec<ember_core::Why> = ember_core::explain(&events, rules)
+        .into_iter()
+        .filter(|w| project.is_none_or(|p| w.project == p))
+        .collect();
+    let agent_alone: i64 = credit(&events, rules)
+        .iter()
+        .filter(|(p, _)| project.is_none_or(|want| p.as_str() == want))
+        .map(|(_, t)| t.agent_alone)
+        .sum();
+    let title = format!("{date}, {}", project.unwrap_or("all projects"));
+    print!(
+        "{}",
+        explain::render(
+            &whys,
+            agent_alone,
+            &title,
+            offset,
+            rest.contains(&"--all"),
+            &rules
+        )
+    );
+    Ok(())
+}
+
+/// `YYYY-MM-DD` with digits where they belong.
+fn valid_date(d: &str) -> bool {
+    let b = d.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 /// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.

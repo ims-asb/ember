@@ -69,7 +69,7 @@ pub(crate) type Span = Block;
 /// apart, are joined; the joined block keeps the tool of its longest piece.
 pub fn blocks(events: &[Event], rules: Rules) -> Vec<Block> {
     let mut spans = Vec::new();
-    credit_spans(events, rules, &mut spans);
+    credit_spans(events, rules, &mut spans, None);
     let placed = remove_overlaps(spans);
     merge(placed)
 }
