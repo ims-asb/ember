@@ -143,13 +143,20 @@ impl ClientAddr {
 /// Walk `X-Forwarded-For` from the right, past trusted proxies. None if the header
 /// is missing or unreadable, or holds nothing but trusted proxies.
 fn forwarded(headers: &HeaderMap, trusted: &dyn Fn(IpAddr) -> bool) -> Option<IpAddr> {
-    let mut entries = Vec::new();
+    let mut parts: Vec<&str> = Vec::new();
     for value in headers.get_all("x-forwarded-for") {
-        for part in value.to_str().ok()?.split(',') {
-            entries.push(entry_ip(part.trim())?);
+        parts.extend(value.to_str().ok()?.split(',').map(str::trim));
+    }
+    // Walk from the right, where our own proxy wrote. The first address that is
+    // not a trusted proxy is the visitor; nothing to its left was written by us,
+    // so an unreadable entry there cannot matter.
+    for part in parts.into_iter().rev() {
+        let ip = entry_ip(part)?;
+        if !trusted(ip) {
+            return Some(ip);
         }
     }
-    entries.into_iter().rev().find(|ip| !trusted(*ip))
+    None
 }
 
 /// An address as a proxy writes it: `1.2.3.4`, `1.2.3.4:5`, `::1`, `[::1]:5`.
@@ -251,6 +258,15 @@ mod tests {
         // The visitor sent "6.6.6.6"; the proxy appended the real address.
         assert_eq!(
             c.visitor(ip("10.0.0.1"), &xff("6.6.6.6, 198.51.100.7")),
+            "198.51.100.7"
+        );
+    }
+
+    #[test]
+    fn junk_left_of_the_visitor_is_ignored() {
+        let c = proxies("10.0.0.1");
+        assert_eq!(
+            c.visitor(ip("10.0.0.1"), &xff("x, 198.51.100.7")),
             "198.51.100.7"
         );
     }
