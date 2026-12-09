@@ -26,9 +26,9 @@ facts, then text to paste.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
 - Verified time says "held" when a hold stops it.
-- The text to paste is for the Unified YSWS DB field "Override Hours Spent
-  Justification" (in a program's own Airtable base: "Optional - Override Hours
-  Spent Justification"). It lists the
+- The text to paste is for the field "Optional - Override Hours Spent
+  Justification" in a program's own YSWS Airtable base (it reaches the Unified
+  YSWS DB as "Override Hours Spent Justification"). It lists the
   project, the window in UTC, the hours, prompts, commits, the server's checks and
   every note in full, and the receipt link. A held receipt has no paste text.
 - The same card, folded, is on each submission on the program reviewer page.

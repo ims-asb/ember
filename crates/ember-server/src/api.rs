@@ -3055,7 +3055,7 @@ mod tests {
         assert!(!html.contains("secret"), "other projects stay hidden");
         let card = html.find("<h2>For the reviewer</h2>").unwrap();
         assert!(card < html.find("Credited time by tool").unwrap());
-        assert!(html.contains("Override Hours Spent Justification"));
+        assert!(html.contains("Optional - Override Hours Spent Justification"));
         assert!(
             html.contains(&format!("Receipt id: {id}")),
             "no address set"

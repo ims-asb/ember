@@ -22,12 +22,12 @@ macro_rules! source_url {
     };
 }
 
-/// The Unified YSWS DB field the paste text is for. Hack Club's own sync jobs
-/// write it as "Override Hours Spent Justification" in the Unified DB, and as
-/// "Optional - Override Hours Spent Justification" in each program's own
-/// Airtable base (checked in hackclub/summer-of-making, flavortown, forge on
-/// 2026-12-09). Hours go in "Override Hours Spent" as a decimal.
-pub const JUSTIFICATION_FIELD: &str = "Override Hours Spent Justification";
+/// The Airtable field the paste text is for, as a program's own YSWS base
+/// names it, where reviewers work. Hack Club's sync jobs copy it into the
+/// Unified YSWS DB as "Override Hours Spent Justification" (checked in
+/// hackclub/stardance, summer-of-making, flavortown and forge on 2026-12-09).
+/// Hours go in "Optional - Override Hours Spent" as a decimal.
+pub const JUSTIFICATION_FIELD: &str = "Optional - Override Hours Spent Justification";
 
 /// How many actions the rhythm check needs (it looks at 20 gaps).
 const RHYTHM_NEEDS: usize = 21;
@@ -508,7 +508,7 @@ mod tests {
         let html = card_html(&i);
         assert!(html.contains("<p class=ok>No holds. No notes.</p>"));
         assert!(html.contains("<textarea"));
-        assert!(html.contains("Override Hours Spent Justification"));
+        assert!(html.contains("Optional - Override Hours Spent Justification"));
         assert!(html.contains("What a receipt cannot prove"));
         assert_no_verdicts(&html);
         assert_no_verdicts(&paste);
