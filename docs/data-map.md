@@ -59,6 +59,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `submissions` | the full receipt and the server's review of it |
 | `heartbeats` | editor plugin only: time, project, category, is_write |
 | `editor_days` | rolled-up editor seconds |
+| `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
@@ -70,7 +71,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile (and Hackatime hours per project, labelled as reported and unchecked, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |
@@ -80,7 +81,7 @@ a username made from the first name are kept; the name is not.
 
 - Local: until you delete `~/.ember`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
-  the totals). Nothing else expires: no code deletes `days`, `syncs` or
+  the totals). `external_days` is not pruned: it stays until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.

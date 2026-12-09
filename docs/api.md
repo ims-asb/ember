@@ -55,6 +55,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
+| PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -117,7 +118,9 @@ the sync is from the device `"default"`. See "Several computers" in
 
 `GET /api/users/{username}` returns `total_credited_secs`, `today_credited_secs`,
 `last_sync_at`, `verified_secs` (from clean receipts), per-project totals and a
-`daily` list.
+`daily` list. `external.hackatime` (`secs`, `projects`, `last_received_at`) holds totals the person's
+computer reported from Hackatime: `reported_by` is the user's computer and `checked` is false. They are
+never part of any other number.
 
 ### POST /api/submissions
 
@@ -144,6 +147,7 @@ Per minute, per client address (and per token where noted):
 | signup, sign-in, token rotate and revoke | 10 | |
 | `/api/sync` | 300 | 30 |
 | `/api/submissions` | 30 | 10 |
+| `/api/external/*` | 300 | 10 |
 | everything else | 240 | |
 
 Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address

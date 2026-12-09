@@ -793,3 +793,20 @@ times a minute, each address 600.
 Heartbeat rows are only needed to work out editor time, so rows older than 45
 days are deleted, at most once an hour, when a heartbeat request comes in. The
 per-day editor time that was already worked out stays.
+
+## Hackatime totals reported by your computer
+
+`PUT /api/external/hackatime` takes `{"account": "12345", "from": "2026-12-05",
+"to": "2026-12-06", "days": [{"date": "2026-12-06", "project": "game", "secs": 4800}]}`
+with the account's token. The rows replace that user's earlier Hackatime rows
+for every day from `from` to `to`, so a project renamed or deleted on Hackatime
+leaves nothing behind. Days are UTC days. At most 366 days and 400 rows, nothing
+before 2020-01-01, nothing more than a day ahead, at most 86,400 seconds a day.
+The first `account` sticks: a different one gets 409 until `DELETE
+/api/external/hackatime`, which removes every row and forgets the account.
+
+These numbers are reported by the person's computer and the server cannot
+check them, because the Hackatime key never leaves that computer. They show on
+the profile under `external.hackatime` (`reported_by`, `checked: false`), are
+never added to credited, verified or editor time, and no leaderboard, program
+total, share card, status bar or Hackatime-shaped route reads them.

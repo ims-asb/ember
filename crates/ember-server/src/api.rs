@@ -156,6 +156,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/export", get(export_me))
         .route("/api/devices", get(devices))
         .route("/api/devices/{prefix}", delete(retire_device))
+        .route(
+            "/api/external/hackatime",
+            put(put_external_hackatime).delete(delete_external_hackatime),
+        )
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
@@ -243,6 +247,13 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             ("signin", Rate::per_minute(10), None)
         }
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
+        // Totals another tracker reports. An address limit like sync's, since a
+        // school network puts many people behind one address.
+        p if p.starts_with("/api/external/") => (
+            "external",
+            Rate::per_minute(300),
+            Some(Rate::per_minute(10)),
+        ),
         "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
         // Plugins send a heartbeat every time you type after a pause, and
@@ -978,6 +989,132 @@ async fn set_visibility(
     Ok(Json(json!({ "project": project, "private": body.private })).into_response())
 }
 
+#[derive(Deserialize)]
+struct ExternalBody {
+    account: String,
+    from: String,
+    to: String,
+    days: Vec<ExternalRow>,
+}
+
+#[derive(Deserialize)]
+struct ExternalRow {
+    date: String,
+    project: String,
+    secs: i64,
+}
+
+/// Hackatime's totals started long after this day.
+const EXTERNAL_EARLIEST: &str = "2020-01-01";
+const EXTERNAL_MAX_DAYS: i64 = 366;
+
+fn day_index(d: &str) -> Option<i64> {
+    ember_core::parse_rfc3339(&format!("{d}T00:00:00Z")).map(|t| t.div_euclid(86_400))
+}
+
+/// Check a Hackatime totals upload. The numbers are reported by the person's
+/// computer and can't be checked here, so only their shape is.
+fn check_external(b: &ExternalBody, today: &str) -> Result<(), String> {
+    if b.account.is_empty()
+        || b.account.len() > 20
+        || !b.account.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err("account must be 1 to 20 digits".into());
+    }
+    if !valid_date(&b.from) || !valid_date(&b.to) {
+        return Err("from and to must be days like 2026-12-06".into());
+    }
+    let (Some(a), Some(z)) = (day_index(&b.from), day_index(&b.to)) else {
+        return Err("from and to must be days like 2026-12-06".into());
+    };
+    if z < a {
+        return Err("from must not be after to".into());
+    }
+    if z - a + 1 > EXTERNAL_MAX_DAYS {
+        return Err("at most 366 days at a time".into());
+    }
+    if b.from.as_str() < EXTERNAL_EARLIEST {
+        return Err(format!("nothing before {EXTERNAL_EARLIEST}"));
+    }
+    let limit = day_index(today).map_or(i64::MAX, |t| t + 1);
+    if z > limit {
+        return Err("to is too far in the future".into());
+    }
+    if b.days.len() > MAX_DAY_ROWS {
+        return Err(format!("too many rows: at most {MAX_DAY_ROWS} per upload"));
+    }
+    let mut per_day: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for r in &b.days {
+        if !valid_date(&r.date) || r.date < b.from || r.date > b.to {
+            return Err("a row is outside the from..to window".into());
+        }
+        if r.project.is_empty() || r.project.len() > 100 || r.project.chars().any(char::is_control)
+        {
+            return Err("project names must be 1-100 bytes with no control characters".into());
+        }
+        if r.secs < 0 {
+            return Err("secs must not be negative".into());
+        }
+        if !seen.insert((r.date.as_str(), r.project.as_str())) {
+            return Err("a project appears twice on one day".into());
+        }
+        let day = per_day.entry(r.date.as_str()).or_insert(0);
+        *day += r.secs;
+        if *day > 86_400 {
+            return Err("a day can't hold more than 86400 seconds".into());
+        }
+    }
+    Ok(())
+}
+
+/// `PUT /api/external/hackatime`: this computer reports its Hackatime totals.
+/// They are shown apart, labelled as unchecked, and never added to a total.
+async fn put_external_hackatime(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ExternalBody>,
+) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let mut conn = db::lock(&s.conn);
+    let (user, _) = writer(&conn, token)?;
+    check_external(&body, &ember_core::utc_date(now()))
+        .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    let rows: Vec<(String, String, i64)> = body
+        .days
+        .iter()
+        .filter(|r| r.secs > 0)
+        .map(|r| (r.date.clone(), r.project.clone(), r.secs))
+        .collect();
+    db::put_external(
+        &mut conn,
+        user,
+        "hackatime",
+        &body.account,
+        (&body.from, &body.to),
+        &rows,
+        now(),
+    )
+    .map_err(|e| match e {
+        db::ExternalError::OtherAccount => err(
+            StatusCode::CONFLICT,
+            "this Ember account already reads a different Hackatime account. \
+             Run `ember auto off hackatime` first.",
+        ),
+        db::ExternalError::Db(m) => internal(m),
+    })?;
+    Ok(Json(json!({ "stored": rows.len() })).into_response())
+}
+
+/// `DELETE /api/external/hackatime`: remove what was reported, and forget the account.
+async fn delete_external_hackatime(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let mut conn = db::lock(&s.conn);
+    let (user, _) = writer(&conn, token)?;
+    let n = db::delete_external(&mut conn, user, "hackatime").map_err(internal)?;
+    Ok(Json(json!({ "removed": n })).into_response())
+}
+
 /// A thousand heartbeats with long file paths can pass the default limit.
 const HEARTBEAT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -1155,6 +1292,33 @@ fn profile_data(
             json!({"project": name, "secs": secs})
         })
         .collect();
+    // Totals the person's computer reported from Hackatime. Not checked, and
+    // never added to anything above.
+    let (ext, ext_last) =
+        db::external_projects(&conn, user, "hackatime", &since).map_err(internal)?;
+    let external = if ext.is_empty() {
+        json!({})
+    } else {
+        let secs: i64 = ext.iter().map(|(_, s)| s).sum();
+        let projects: Vec<_> = ext
+            .iter()
+            .map(|(project, secs)| {
+                let name = if private.contains(project) {
+                    PRIVATE_NAME
+                } else {
+                    project
+                };
+                json!({"project": name, "secs": secs})
+            })
+            .collect();
+        json!({"hackatime": {
+            "secs": secs,
+            "projects": projects,
+            "last_received_at": ext_last,
+            "reported_by": "user's computer",
+            "checked": false,
+        }})
+    };
     // Worked out from the heartbeats, so it follows the user's midnight. The
     // per-day totals above stay on UTC days.
     let (from_ms, to_ms) = local_day_ms(now(), offset);
@@ -1170,6 +1334,7 @@ fn profile_data(
         "editor_secs": editor_secs,
         "editor_today_secs": editor_today,
         "editor_projects": editor_projects,
+        "external": external,
         "projects": projects,
         "daily": daily,
     }))
@@ -1336,6 +1501,28 @@ fn editor_html(data: &serde_json::Value, days: i64) -> String {
     )
 }
 
+fn external_html(data: &serde_json::Value, days: i64) -> String {
+    let h = &data["external"]["hackatime"];
+    let total = h["secs"].as_i64().unwrap_or(0);
+    if total == 0 {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for p in h["projects"].as_array().into_iter().flatten() {
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td></tr>",
+            escape(p["project"].as_str().unwrap_or("")),
+            hours(p["secs"].as_i64().unwrap_or(0)),
+        ));
+    }
+    format!(
+        "<p><strong>From Hackatime:</strong> {} in the last {days} days, as Hackatime counts it. \
+         Reported by this person's computer. Not checked by Ember. Not in any Ember total.</p>\
+         <table><tr><th>Project</th><th>From Hackatime</th></tr>{rows}</table>",
+        hours(total)
+    )
+}
+
 async fn profile_html(
     State(s): State<AppState>,
     Path(username): Path<String>,
@@ -1367,6 +1554,7 @@ async fn profile_html(
         ));
     }
     let editor = editor_html(&data, days);
+    let external = external_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
     let strip = {
@@ -1388,7 +1576,7 @@ async fn profile_html(
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}<script>{script}</script>{SOURCE_FOOTER}",
+         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
@@ -6539,6 +6727,194 @@ mod tests {
         assert_eq!(v["editor_secs"], 120, "still counted");
         let (_, html) = call(&app, "GET", "/u/luke?days=3", None, json!(null)).await;
         assert!(!html.contains("secret-editor"));
+    }
+
+    const EXT: &str = "/api/external/hackatime";
+
+    fn day_ago(n: i64) -> String {
+        ember_core::utc_date(now() - n * 86_400)
+    }
+
+    fn ext_body(
+        account: &str,
+        from: &str,
+        to: &str,
+        rows: &[(&str, &str, i64)],
+    ) -> serde_json::Value {
+        let days: Vec<_> = rows
+            .iter()
+            .map(|(d, p, s)| json!({"date": d, "project": p, "secs": s}))
+            .collect();
+        json!({"account": account, "from": from, "to": to, "days": days})
+    }
+
+    #[tokio::test]
+    async fn external_totals_show_labelled_and_change_no_total() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let before = profile(&app, "luke").await;
+        let summaries = "/api/hackatime/v1/users/current/summaries?start=2026-01-01&end=2026-12-31";
+        let (_, sum_before) = call(&app, "GET", summaries, Some(&token), json!(null)).await;
+        let (d1, d2) = (day_ago(1), day_ago(0));
+        let body = ext_body(
+            "12345",
+            &d1,
+            &d2,
+            &[(&d2, "game", 4800), (&d1, "site", 600)],
+        );
+        let (code, v) = call(&app, "PUT", EXT, Some(&token), body).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        let after = profile(&app, "luke").await;
+        let h = &after["external"]["hackatime"];
+        assert_eq!(h["secs"], 5400);
+        assert_eq!(h["reported_by"], "user's computer");
+        assert_eq!(h["checked"], false);
+        assert_eq!(h["projects"][0], json!({"project": "game", "secs": 4800}));
+        assert_eq!(before["external"], json!({}));
+        for k in [
+            "total_credited_secs",
+            "verified_secs",
+            "today_credited_secs",
+            "editor_secs",
+        ] {
+            assert_eq!(before[k], after[k], "{k}");
+        }
+        let (_, sum_after) = call(&app, "GET", summaries, Some(&token), json!(null)).await;
+        assert_eq!(sum_before, sum_after, "the Hackatime-shaped API ignores it");
+        let (_, html) = call(&app, "GET", "/u/luke?days=7", None, json!(null)).await;
+        assert!(html.contains("From Hackatime") && html.contains("Not checked by Ember"));
+    }
+
+    #[tokio::test]
+    async fn external_window_replace_drops_old_rows() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (d1, d2) = (day_ago(1), day_ago(0));
+        let first = ext_body("1", &d1, &d2, &[(&d1, "game", 60), (&d1, "site", 60)]);
+        call(&app, "PUT", EXT, Some(&token), first).await;
+        let second = ext_body("1", &d1, &d2, &[(&d1, "game", 90)]);
+        call(&app, "PUT", EXT, Some(&token), second).await;
+        let p = profile(&app, "luke").await;
+        assert_eq!(
+            p["external"]["hackatime"]["projects"],
+            json!([{"project": "game", "secs": 90}])
+        );
+    }
+
+    #[tokio::test]
+    async fn external_refuses_bad_uploads() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (d1, d2) = (day_ago(1), day_ago(0));
+        let ok_row = [(d1.as_str(), "game", 60)];
+        let many: Vec<(String, String, i64)> =
+            (0..401).map(|i| (d1.clone(), format!("p{i}"), 1)).collect();
+        let many_rows: Vec<_> = many
+            .iter()
+            .map(|(d, p, s)| (d.as_str(), p.as_str(), *s))
+            .collect();
+        let long = "x".repeat(101);
+        let cases: Vec<(&str, serde_json::Value)> = vec![
+            ("2019", ext_body("1", "2019-12-30", "2019-12-31", &[])),
+            (
+                "two days ahead",
+                ext_body("1", &d2, &ember_core::utc_date(now() + 2 * 86_400), &[]),
+            ),
+            ("outside window", ext_body("1", &d2, &d2, &ok_row)),
+            ("401 rows", ext_body("1", &d1, &d2, &many_rows)),
+            (
+                "101 byte project",
+                ext_body("1", &d1, &d2, &[(&d1, &long, 1)]),
+            ),
+            ("negative", ext_body("1", &d1, &d2, &[(&d1, "g", -1)])),
+            (
+                "over a day",
+                ext_body("1", &d1, &d2, &[(&d1, "a", 50_000), (&d1, "b", 40_000)]),
+            ),
+            ("367 days", ext_body("1", &day_ago(366), &d2, &[])),
+            ("letters", ext_body("12a", &d1, &d2, &[])),
+            ("from after to", ext_body("1", &d2, &d1, &[])),
+        ];
+        for (what, body) in cases {
+            let (code, v) = call(&app, "PUT", EXT, Some(&token), body).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{what}: {v}");
+        }
+        let (code, _) = call(&app, "PUT", EXT, None, ext_body("1", &d1, &d2, &[])).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        assert_eq!(profile(&app, "luke").await["external"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn external_second_account_is_refused_until_delete() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (d1, d2) = (day_ago(1), day_ago(0));
+        let rows = [(d1.as_str(), "game", 60)];
+        let (code, _) = call(
+            &app,
+            "PUT",
+            EXT,
+            Some(&token),
+            ext_body("1", &d1, &d2, &rows),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _) = call(
+            &app,
+            "PUT",
+            EXT,
+            Some(&token),
+            ext_body("2", &d1, &d2, &rows),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        let (code, v) = call(&app, "DELETE", EXT, Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(v.contains("\"removed\":1"), "{v}");
+        let (code, _) = call(&app, "DELETE", EXT, Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "also when there is nothing");
+        let (code, _) = call(
+            &app,
+            "PUT",
+            EXT,
+            Some(&token),
+            ext_body("2", &d1, &d2, &rows),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn external_private_names_are_hidden() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (d1, d2) = (day_ago(1), day_ago(0));
+        call(
+            &app,
+            "PUT",
+            "/api/projects/secret-ht/visibility",
+            Some(&token),
+            json!({"private": true}),
+        )
+        .await;
+        call(
+            &app,
+            "PUT",
+            EXT,
+            Some(&token),
+            ext_body("1", &d1, &d2, &[(&d1, "secret-ht", 60)]),
+        )
+        .await;
+        let (_, body) = call(&app, "GET", "/api/users/luke?days=7", None, json!(null)).await;
+        assert!(!body.contains("secret-ht"), "{body}");
+        assert!(body.contains("Private project"));
+        let (_, html) = call(&app, "GET", "/u/luke?days=7", None, json!(null)).await;
+        assert!(!html.contains("secret-ht"));
+    }
+
+    #[test]
+    fn external_routes_have_their_own_rate_class() {
+        assert_eq!(rates_for(EXT).0, "external");
     }
 
     fn block(start: i64, end: i64, project: &str) -> serde_json::Value {

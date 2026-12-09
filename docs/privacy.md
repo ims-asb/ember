@@ -85,10 +85,12 @@ Ember server, the plugin sends file paths, line numbers and branches. The server
 reads them and throws them away. It keeps only time, project, category and
 whether it was a write.
 
+**Hackatime totals (optional, off until you say yes).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off deletes them.
+
 ## Who can see what
 
 Public, no sign-in needed: your username, hours per project and per day,
-your last sync time, verified hours, receipt pages, and the repo URL you linked.
+your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
 
@@ -138,6 +140,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Daily totals (`days`) and editor time (`editor_days`) | until you delete the account | numbers only |
 | Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
+| Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Private-project flags, linked repo URLs | until you delete the account | |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
