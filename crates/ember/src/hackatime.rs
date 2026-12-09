@@ -396,6 +396,11 @@ const READ_EVERY: i64 = 600;
 /// Seconds between two checks of Hackatime's public stats setting.
 const STATS_EVERY: i64 = 86_400;
 const STATE_FILE: &str = "hackatime.json";
+/// History goes back no further than this day.
+const HISTORY_FLOOR: &str = "2020-01-01";
+/// Server rows per upload, and uploads per sync run.
+const CHUNK_ROWS: usize = 400;
+const MAX_PUTS_PER_RUN: usize = 8;
 
 /// What the background sync remembers about Hackatime. The key is never here.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,6 +423,11 @@ pub struct State {
     /// Totals were deleted because public stats are off.
     #[serde(default)]
     pub deleted_for_stats: bool,
+    /// The oldest day of history already sent (history is sent newest first).
+    #[serde(default)]
+    pub history_oldest: Option<String>,
+    #[serde(default)]
+    pub history_done: bool,
 }
 
 pub fn load_state(dir: &Path) -> State {
@@ -490,6 +500,9 @@ pub fn sync_step(
         }
     }
     if st.stats_off == Some(true) {
+        // History starts again when public stats are back on.
+        st.history_oldest = None;
+        st.history_done = false;
         if !st.deleted_for_stats {
             match sync::delete_external(cfg) {
                 Ok(()) => st.deleted_for_stats = true,
@@ -524,9 +537,100 @@ pub fn sync_step(
             st.last_error = None;
             st.retry_until = None;
         }
-        Err(e) => st.last_error = Some(e),
+        Err(e) => {
+            st.last_error = Some(e);
+            save_state(dir, &st);
+            return;
+        }
+    }
+    if !st.history_done {
+        history_step(cfg, &src, &mut st, &account, &c, now, timeout);
     }
     save_state(dir, &st);
+}
+
+/// `date` moved by `n` days.
+fn shift(date: &str, n: i64) -> Option<String> {
+    Some(ember_core::day::utc_date((day_number(date)? + n) * 86_400))
+}
+
+/// One window of history, newest first, in uploads of at most 400 rows that
+/// touch end to end (so every day in the window is inside exactly one upload,
+/// and the server's window replace also clears days with no rows). Progress is
+/// kept per upload, and a run sends at most 8.
+fn history_step(
+    cfg: &Config,
+    src: &Source,
+    st: &mut State,
+    account: &str,
+    c: &control::Control,
+    now: i64,
+    timeout: Duration,
+) {
+    let today = ember_core::day::utc_date(now);
+    let end = match &st.history_oldest {
+        None => today,
+        Some(o) => shift(o, -1).unwrap_or_default(),
+    };
+    if end.as_str() < HISTORY_FLOOR {
+        st.history_done = true;
+        return;
+    }
+    let start = shift(&end, -(MAX_RANGE_DAYS - 1))
+        .filter(|s| s.as_str() > HISTORY_FLOOR)
+        .unwrap_or_else(|| HISTORY_FLOOR.to_string());
+    let days = match fetch_days(src, &start, &end, timeout * 3) {
+        Ok(d) => d,
+        Err(e) => {
+            st.retry_until = e.retry_after.map(|s| now + s as i64);
+            st.last_error = Some(e.msg);
+            return;
+        }
+    };
+    // Rows by day, newest day first.
+    let mut by_day: std::collections::BTreeMap<String, Vec<&Day>> = Default::default();
+    for d in days
+        .iter()
+        .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
+    {
+        by_day.entry(d.date.clone()).or_default().push(d);
+    }
+    let mut chunks: Vec<(String, String, Vec<&Day>)> = Vec::new(); // (from, to, rows)
+    let mut to = end.clone();
+    let mut rows: Vec<&Day> = Vec::new();
+    for (date, mut day_rows) in by_day.into_iter().rev() {
+        day_rows.sort_by_key(|d| std::cmp::Reverse(d.secs));
+        day_rows.truncate(CHUNK_ROWS);
+        if !rows.is_empty() && rows.len() + day_rows.len() > CHUNK_ROWS {
+            // This chunk ends just after the day that does not fit.
+            let from = shift(&date, 1).unwrap_or(date.clone());
+            chunks.push((from.clone(), to.clone(), std::mem::take(&mut rows)));
+            to = shift(&from, -1).unwrap_or_default();
+        }
+        rows.extend(day_rows);
+    }
+    chunks.push((start.clone(), to, rows));
+    for (i, (from, to, rows)) in chunks.into_iter().enumerate() {
+        if i >= MAX_PUTS_PER_RUN {
+            return;
+        }
+        let payload = serde_json::json!({
+            "account": account, "from": from, "to": to,
+            "days": rows.iter().map(|d| serde_json::json!({
+                "date": d.date, "project": d.project, "secs": d.secs
+            })).collect::<Vec<_>>(),
+        });
+        match sync::put_external(cfg, &payload) {
+            Ok(()) => st.history_oldest = Some(from),
+            Err(e) => {
+                st.last_error = Some(e);
+                return;
+            }
+        }
+    }
+    if start == HISTORY_FLOOR {
+        st.history_done = true;
+    }
 }
 
 /// One line for `ember status`.
@@ -607,13 +711,20 @@ fn auto_list(dir: &Path, cfg: Option<&Config>, now: i64) -> String {
                 st.last_error.clone().unwrap_or_default()
             )
         }
-        (Some(true), _) => match st.last_read {
-            Some(t) => format!(
-                "on    reading daily totals from {host}, last read {}",
-                ago(now, t)
-            ),
-            None => format!("on    reading daily totals from {host}, not read yet"),
-        },
+        (Some(true), _) => {
+            let history = match (&st.history_oldest, st.history_done) {
+                (_, true) => ", history done".to_string(),
+                (Some(o), false) => format!(", history: back to {o}, in progress"),
+                (None, false) => ", history: starting".to_string(),
+            };
+            match st.last_read {
+                Some(t) => format!(
+                    "on    reading daily totals from {host}, last read {}{history}",
+                    ago(now, t)
+                ),
+                None => format!("on    reading daily totals from {host}, not read yet{history}"),
+            }
+        }
         (_, Some(_)) => format!("off   key found for {host}. Turn on: ember auto on hackatime"),
         (_, None) => "not found  no Hackatime key on this computer".to_string(),
     };
@@ -630,7 +741,8 @@ fn consent_text(hackatime_host: &str, server_host: &str) -> String {
         "Ember found a Hackatime key on this computer ({hackatime_host}).\n\
          \n\
          If you turn this on, Ember will:\n\
-         \x20 ask Hackatime for your daily totals per project, using that key\n\
+         \x20 ask Hackatime for your daily totals per project, using that key:\n\
+         \x20   all past days back to 2020, then the last two days at each sync\n\
          \x20 send to {server_host}: each day, project name and seconds,\n\
          \x20   and your Hackatime user number\n\
          \x20 show them on your profile as \"From Hackatime\", marked as reported\n\
@@ -1251,5 +1363,229 @@ mod tests {
         h.join().unwrap();
         assert!(!load_state(&r.dir).delete_pending);
         assert!(r.requests()[0].starts_with("DELETE "));
+    }
+
+    // ---- history ----
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A Hackatime that answers every summaries request from `rows_for(date)`.
+    fn multi_fake(
+        rows_for: impl Fn(&str) -> usize + Send + Sync + 'static,
+        failing: Arc<AtomicBool>,
+        asked: Arc<Mutex<Vec<(String, String)>>>,
+    ) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut c) = conn else { break };
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let q = |k: &str| {
+                    line.split(&format!("{k}="))
+                        .nth(1)
+                        .and_then(|r| r.split(['&', ' ']).next())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                let (a, b) = (q("start"), q("end"));
+                asked.lock().unwrap().push((a.clone(), b.clone()));
+                let (status, body) = if failing.load(Ordering::SeqCst) && a.as_str() < "2024-06-01"
+                {
+                    ("500 Server Error", "{}".to_string())
+                } else {
+                    let mut days = Vec::new();
+                    let mut d = a.clone();
+                    while d <= b {
+                        let projects: Vec<_> = (0..rows_for(&d))
+                            .map(|i| serde_json::json!({"name": format!("p{i}"), "total_seconds": 60 + i}))
+                            .collect();
+                        days.push(serde_json::json!({"range": {"date": d}, "projects": projects}));
+                        d = shift(&d, 1).unwrap();
+                    }
+                    ("200 OK", serde_json::json!({"data": days}).to_string())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(reply.as_bytes());
+            }
+        });
+        url
+    }
+
+    type Put = (String, String, Vec<(String, String)>);
+
+    /// (from, to, rows) of every PUT Ember got.
+    fn puts(r: &Rig) -> Vec<Put> {
+        r.requests()
+            .iter()
+            .filter(|q| q.starts_with("PUT "))
+            .map(|q| {
+                let v: serde_json::Value =
+                    serde_json::from_str(q.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                let rows = v["days"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| {
+                        (
+                            d["date"].as_str().unwrap().to_string(),
+                            d["project"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect();
+                (
+                    v["from"].as_str().unwrap().to_string(),
+                    v["to"].as_str().unwrap().to_string(),
+                    rows,
+                )
+            })
+            .collect()
+    }
+
+    fn run_until_done(r: &Rig, src: &Source, max_runs: i64) -> i64 {
+        for i in 0..max_runs {
+            r.step(src, NOW + 700 * (i + 1));
+            if load_state(&r.dir).history_done {
+                return i + 1;
+            }
+        }
+        panic!("history never finished");
+    }
+
+    #[test]
+    fn history_walks_back_to_2020_in_small_touching_chunks() {
+        let r = rig("hist");
+        r.turn_on(Some("42"), NOW);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        // 2025 is dense (3 projects a day, over 400 rows a window); the rest has one.
+        let url = multi_fake(
+            |d| if d.starts_with("2025") { 3 } else { 1 },
+            Arc::new(AtomicBool::new(false)),
+            asked.clone(),
+        );
+        let src = fake_src(&url);
+        run_until_done(&r, &src, 30);
+        let all = puts(&r);
+        assert!(all.iter().any(|p| p.0 < p.1), "history was sent");
+        for (from, to, rows) in &all {
+            assert!(rows.len() <= CHUNK_ROWS, "{from}..{to} has {}", rows.len());
+            assert!(from.as_str() >= HISTORY_FLOOR, "{from}");
+            assert!(day_number(to).unwrap() - day_number(from).unwrap() < MAX_RANGE_DAYS);
+            assert!(rows.iter().all(|(d, _)| d >= from && d <= to));
+        }
+        for (a, b) in asked.lock().unwrap().iter() {
+            assert!(a.as_str() >= HISTORY_FLOOR);
+            assert!(
+                day_number(b).unwrap() - day_number(a).unwrap() < MAX_RANGE_DAYS,
+                "{a}..{b}"
+            );
+        }
+        // Every day from the floor to today is inside an upload.
+        let mut covered = std::collections::BTreeMap::new();
+        let mut chunks: Vec<_> = all.iter().map(|p| (p.0.clone(), p.1.clone())).collect();
+        chunks.sort();
+        chunks.dedup();
+        for d in 0..(day_number("2025-12-06").unwrap() - day_number(HISTORY_FLOOR).unwrap()) {
+            let day = shift(HISTORY_FLOOR, d).unwrap();
+            covered.insert(
+                day.clone(),
+                chunks.iter().any(|(a, b)| *a <= day && day <= *b),
+            );
+        }
+        assert!(covered.values().all(|v| *v), "a day was not covered");
+        // After done: only the two-day refresh runs.
+        let before = asked.lock().unwrap().len();
+        r.step(&src, NOW + 700 * 40);
+        assert_eq!(asked.lock().unwrap().len(), before + 1);
+    }
+
+    #[test]
+    fn a_failure_resumes_where_it_stopped() {
+        let r = rig("resume");
+        r.turn_on(Some("42"), NOW);
+        let failing = Arc::new(AtomicBool::new(true));
+        let url = multi_fake(|_| 1, failing.clone(), Arc::new(Mutex::new(Vec::new())));
+        let src = fake_src(&url);
+        for i in 1..=4 {
+            r.step(&src, NOW + 700 * i);
+        }
+        let st = load_state(&r.dir);
+        assert!(!st.history_done);
+        let stuck = st.history_oldest.clone().unwrap();
+        assert!(stuck.as_str() < "2025-01-01" && stuck.as_str() >= "2024-06-01");
+        let first = puts(&r);
+        failing.store(false, Ordering::SeqCst);
+        run_until_done(&r, &src, 20);
+        let second = puts(&r);
+        // The windows already sent are not sent again.
+        let sent_before: Vec<_> = first.iter().map(|p| (p.0.clone(), p.1.clone())).collect();
+        for p in &second {
+            if p.0 == p.1 || p.0 >= stuck {
+                continue;
+            }
+            assert!(!sent_before.contains(&(p.0.clone(), p.1.clone())));
+            assert!(p.1 < stuck, "{}..{} overlaps what was done", p.0, p.1);
+        }
+    }
+
+    #[test]
+    fn a_huge_window_takes_several_syncs_and_loses_no_rows() {
+        let r = rig("huge");
+        r.turn_on(Some("42"), NOW);
+        let url = multi_fake(
+            |d| if d >= "2024-12-07" { 14 } else { 0 },
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let src = fake_src(&url);
+        r.step(&src, NOW + 700);
+        let first_run = puts(&r);
+        assert!(
+            first_run.len() <= 1 + MAX_PUTS_PER_RUN,
+            "{}",
+            first_run.len()
+        );
+        assert!(!load_state(&r.dir).history_done);
+        let runs = run_until_done(&r, &src, 30);
+        assert!(runs >= 1);
+        let mut rows = std::collections::HashSet::new();
+        for p in first_run.iter().chain(puts(&r).iter()) {
+            assert!(p.2.len() <= CHUNK_ROWS);
+            rows.extend(p.2.iter().cloned());
+        }
+        // 365 days (2024-12-07 to 2025-12-06) with 14 projects each.
+        assert_eq!(rows.len(), 365 * 14);
+    }
+
+    #[test]
+    fn public_stats_off_resets_history_progress() {
+        let r = rig("histreset");
+        control::set_hackatime(&r.dir, true).unwrap();
+        save_state(
+            &r.dir,
+            &State {
+                account: Some("42".into()),
+                stats_off: Some(false),
+                stats_checked: Some(NOW - STATS_EVERY - 1),
+                history_oldest: Some("2024-01-01".into()),
+                ..State::default()
+            },
+        );
+        let (url, h) = fake_server_seq(vec![(
+            "403 Forbidden",
+            r#"{"error":"user has disabled public stats"}"#,
+        )]);
+        r.step(&fake_src(&url), NOW);
+        h.join().unwrap();
+        let st = load_state(&r.dir);
+        assert!(st.history_oldest.is_none() && !st.history_done);
     }
 }
