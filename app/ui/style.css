@@ -31,3 +31,13 @@ footer{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 
 .btn{font:700 14px Figtree,system-ui,sans-serif;padding:9px 16px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
 .btn.on{background:var(--red);border-color:var(--red);color:#fff}
 #err{padding:18px;color:var(--red);font-weight:700}
+
+footer .r{margin-left:auto}
+.btn.small{padding:5px 12px;font-size:13px}header .r{margin-left:auto}
+.btn:disabled{opacity:.5;cursor:default}
+.actions{display:flex;align-items:center;gap:8px;margin-top:12px}
+.msg{font-size:13px;font-weight:700;color:var(--mute)}
+input{width:100%;font:700 14px Figtree,system-ui,sans-serif;padding:9px 12px;border-radius:6px;border:2px solid var(--ink);background:var(--cream);color:var(--ink)}
+.row .x{margin-left:auto;font:700 12px Figtree,system-ui,sans-serif;border:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
+.row .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#setup{padding-bottom:20px}

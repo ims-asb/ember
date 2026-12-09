@@ -310,7 +310,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
 
 /// Tools `ember setup all` looks for: the name, and the folder whose presence
 /// means it is installed. `git` is left out: it is per repository.
-const DETECTED_TOOLS: &[(&str, &[&str])] = &[
+pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("claude-code", &[".claude"]),
     ("cursor", &[".cursor"]),
     ("copilot", &[".copilot"]),
@@ -496,7 +496,7 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
+pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }

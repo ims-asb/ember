@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! What the desktop app's setup, sign-in and folder screens do. Each function
+//! wraps something the command line already does (`setup all --write`,
+//! `login --browser`, `exclude`), so the two cannot drift apart.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::control::{self, Excluded};
+use crate::setup::{self, Install};
+use crate::{cli, store, sync};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolSetup {
+    pub tool: String,
+    /// The tool's folder exists in your home folder.
+    pub found: bool,
+    /// `on` (hook installed), `stale` (points at an old ember) or `off`.
+    pub state: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    pub tools: Vec<ToolSetup>,
+    pub server: Option<String>,
+    pub username: Option<String>,
+    pub excluded: Vec<Excluded>,
+}
+
+/// Hook state of every tool `ember setup all` knows, under `home`.
+pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
+    cli::DETECTED_TOOLS
+        .iter()
+        .map(|(tool, dir)| {
+            let found = dir
+                .iter()
+                .fold(home.to_path_buf(), |p, d| p.join(d))
+                .is_dir();
+            let text =
+                std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
+            let state = match match *tool {
+                "opencode" => setup::opencode_state(&text, exe),
+                _ => setup::json_hook_state(&text, tool, exe),
+            } {
+                Install::Current => "on",
+                Install::Stale => "stale",
+                Install::No => "off",
+            };
+            ToolSetup {
+                tool: (*tool).to_string(),
+                found,
+                state,
+            }
+        })
+        .collect()
+}
+
+/// Everything the setup screen shows. Asks the server who you are, so it can
+/// take a few seconds when the server is slow; the app calls it on demand only.
+pub fn settings() -> Result<Settings, String> {
+    let dir = store::data_dir()?;
+    let cfg = sync::load_config().ok();
+    let username =
+        cfg.as_ref().and_then(
+            |c| match sync::whoami(c, std::time::Duration::from_secs(4)) {
+                sync::Who::User(name) => Some(name),
+                _ => None,
+            },
+        );
+    Ok(Settings {
+        tools: tools_at(&setup::home()?, &store::self_path()),
+        server: cfg.map(|c| c.server),
+        username,
+        excluded: control::load(&dir)?.excluded,
+    })
+}
+
+/// Install Ember's hook into every found tool that doesn't have a current one.
+/// Returns the tools it installed. Codex needs nothing; git is per repository.
+pub fn setup_all() -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+    for t in tools_at(&setup::home()?, &store::self_path()) {
+        if t.found && t.state != "on" {
+            cli::run_setup(&t.tool, true, false)?;
+            done.push(t.tool);
+        }
+    }
+    Ok(done)
+}
+
+/// A server address the app will sign in to: https only (plain http only to
+/// this computer, for testing), no path or login.
+pub fn clean_server(input: &str) -> Result<String, String> {
+    let s = input.trim().trim_end_matches('/');
+    let (rest, plain) = match s.strip_prefix("https://") {
+        Some(r) => (r, false),
+        None => (
+            s.strip_prefix("http://")
+                .ok_or("the address must start with https://")?,
+            true,
+        ),
+    };
+    if rest.is_empty() || rest.contains(['/', '\\', '@', ' ', '?', '#']) {
+        return Err("use just the server's address, like https://ember.example.com".into());
+    }
+    if plain {
+        let host = rest.rsplit_once(':').map_or(rest, |(h, _)| h);
+        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return Err("the address must start with https://".into());
+        }
+    }
+    Ok(s.to_string())
+}
+
+/// Sign in with Hack Club in the browser, like `ember login --server URL --browser`.
+/// Blocks until sign-in finishes or times out; returns your username.
+pub fn sign_in(server: &str) -> Result<String, String> {
+    let server = clean_server(server)?;
+    let token = sync::browser_login(&server)?;
+    let cfg = sync::Config { server, token };
+    sync::save_config(&cfg)?;
+    match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
+        sync::Who::User(name) => Ok(name),
+        sync::Who::Rejected => Err("the server didn't accept the new sign-in".into()),
+        sync::Who::Failed(why) => Err(format!("signed in, but couldn't check it: {why}")),
+    }
+}
+
+/// Forget the token on this computer (it stays valid on the server).
+pub fn sign_out() -> Result<bool, String> {
+    sync::remove_config()
+}
+
+/// Your public profile page, once you're signed in.
+pub fn profile_url() -> Result<String, String> {
+    let cfg = sync::load_config().map_err(|_| "sign in first".to_string())?;
+    match sync::whoami(&cfg, std::time::Duration::from_secs(5)) {
+        sync::Who::User(name) => Ok(format!("{}/u/{name}", cfg.server.trim_end_matches('/'))),
+        _ => Err("couldn't reach the server".into()),
+    }
+}
+
+pub fn open_url(url: &str) {
+    sync::open_in_browser(url);
+}
+
+pub fn exclude_folder(folder: &Path) -> Result<Excluded, String> {
+    control::exclude(&store::data_dir()?, folder).map(|(_, x)| x)
+}
+
+pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {
+    control::include(&store::data_dir()?, folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ember-appctl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn tools_show_found_and_hook_state() {
+        let home = temp("tools");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let exe = "/opt/ember";
+        let t = tools_at(&home, exe);
+        let claude = t.iter().find(|t| t.tool == "claude-code").unwrap();
+        assert_eq!((claude.found, claude.state), (true, "off"));
+        let cursor = t.iter().find(|t| t.tool == "cursor").unwrap();
+        assert_eq!((cursor.found, cursor.state), (false, "off"));
+
+        let new = setup::merge_claude_settings(None, exe).unwrap();
+        std::fs::write(home.join(".claude").join("settings.json"), new).unwrap();
+        let t = tools_at(&home, exe);
+        assert_eq!(
+            t.iter().find(|t| t.tool == "claude-code").unwrap().state,
+            "on"
+        );
+        let t = tools_at(&home, "/somewhere/else");
+        assert_eq!(
+            t.iter().find(|t| t.tool == "claude-code").unwrap().state,
+            "stale"
+        );
+    }
+
+    #[test]
+    fn server_addresses_are_checked() {
+        assert_eq!(
+            clean_server(" https://a.example.com/ ").unwrap(),
+            "https://a.example.com"
+        );
+        assert!(clean_server("a.example.com").is_err());
+        assert!(clean_server("https://a.example.com/x").is_err());
+        assert!(clean_server("https://user@a.example.com").is_err());
+        assert!(clean_server("javascript:alert(1)").is_err());
+        assert!(clean_server("https://").is_err());
+        assert!(clean_server("http://a.example.com").is_err());
+        assert!(clean_server("http://localhost.evil.com:80").is_err());
+        assert!(clean_server("https://a.example.com\\x").is_err());
+        assert_eq!(
+            clean_server("http://127.0.0.1:8080").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert!(clean_server("http://localhost").is_ok());
+    }
+}

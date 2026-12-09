@@ -3,6 +3,7 @@
 
 //! Ember's local engine: everything the `ember` command and the desktop app share.
 
+pub mod appctl;
 pub mod args;
 pub mod cli;
 pub mod codex;

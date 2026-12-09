@@ -69,18 +69,81 @@ function render(s) {
   p.textContent = s.paused ? "resume" : "pause";
   p.classList.toggle("on", s.paused);
   p.onclick = async () => { await call("set_paused", { paused: !s.paused }); refresh(); };
-  $("app").hidden = false;
+  lastOk = true;
+  $("app").hidden = inSetup;
   $("err").hidden = true;
 }
 
 const tauri = window.__TAURI__ && window.__TAURI__.core;
 async function call(cmd, args) {
   if (tauri) return tauri.invoke(cmd, args);
-  // Opened in a plain browser (design preview): read a saved snapshot.
+  // Opened in a plain browser (design preview): read saved sample data.
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
+  if (cmd === "settings") return (await fetch("settings.json")).json();
 }
 
+// ---- setup screen ----
+const TOOL_STATE = { on: "on", stale: "update needed", off: "off" };
+let inSetup = false;
+
+function show(view) {
+  inSetup = view === "setup";
+  $("app").hidden = inSetup || !lastOk;
+  $("setup").hidden = !inSetup;
+  if (inSetup) loadSettings();
+}
+let lastOk = false;
+
+async function loadSettings() {
+  let s;
+  try { s = await call("settings"); } catch (e) { $("account-msg").textContent = String(e); return; }
+  $("tool-rows").replaceChildren(...s.tools.map((t) =>
+    row(t.tool, t.found ? TOOL_STATE[t.state] : "not found", t.found ? (t.state === "on" ? "" : "") : "idle")));
+  const todo = s.tools.some((t) => t.found && t.state !== "on");
+  $("setup-all").disabled = !todo;
+  $("setup-all").textContent = todo ? "set up all" : "all set";
+
+  $("signed-in").hidden = !s.username;
+  $("signed-out").hidden = !!s.username;
+  if (s.username) $("who").textContent = "signed in as " + s.username;
+  else if (s.server && !$("server").value) $("server").value = s.server;
+
+  $("excluded").replaceChildren(...(s.excluded.length ? s.excluded : []).map((x) => {
+    const r = el("div", "row");
+    const p = el("span", "path", x.path);
+    p.title = x.path;
+    const b = el("button", "x", "remove");
+    b.onclick = async () => { await call("include_folder", { path: x.path }); loadSettings(); };
+    r.append(p, b);
+    return r;
+  }));
+}
+
+async function busy(btn, msgEl, working, f) {
+  btn.disabled = true; msgEl.textContent = working;
+  try { msgEl.textContent = (await f()) || ""; }
+  catch (e) { msgEl.textContent = String(e); }
+  btn.disabled = false;
+}
+
+$("open-setup").onclick = () => show("setup");
+$("back").onclick = () => { show("main"); refresh(); };
+$("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up...", async () => {
+  const done = await call("setup_all");
+  await loadSettings();
+  return done.length ? "restart " + done.map(name).join(", ") : "nothing to do";
+});
+$("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser...", async () => {
+  await call("sign_in", { server: $("server").value });
+  await loadSettings();
+  return "";
+});
+$("sign-out").onclick = async () => { await call("sign_out"); loadSettings(); };
+$("profile").onclick = () => busy($("profile"), $("account-msg"), "", () => call("open_profile").then(() => ""));
+$("exclude").onclick = async () => { try { await call("exclude_folder"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
+
 async function refresh() {
+  if (inSetup) return;
   try { render(await call("snapshot")); }
   catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
 }
