@@ -91,15 +91,26 @@ pub fn setup_all() -> Result<Vec<String>, String> {
     Ok(done)
 }
 
-/// A server address the app will sign in to: http(s) only, no path or login.
+/// A server address the app will sign in to: https only (plain http only to
+/// this computer, for testing), no path or login.
 pub fn clean_server(input: &str) -> Result<String, String> {
     let s = input.trim().trim_end_matches('/');
-    let rest = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .ok_or("the address must start with https://")?;
-    if rest.is_empty() || rest.contains(['/', '@', ' ', '?', '#']) {
+    let (rest, plain) = match s.strip_prefix("https://") {
+        Some(r) => (r, false),
+        None => (
+            s.strip_prefix("http://")
+                .ok_or("the address must start with https://")?,
+            true,
+        ),
+    };
+    if rest.is_empty() || rest.contains(['/', '\\', '@', ' ', '?', '#']) {
         return Err("use just the server's address, like https://ember.example.com".into());
+    }
+    if plain {
+        let host = rest.rsplit_once(':').map_or(rest, |(h, _)| h);
+        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return Err("the address must start with https://".into());
+        }
     }
     Ok(s.to_string())
 }
@@ -192,5 +203,13 @@ mod tests {
         assert!(clean_server("https://user@a.example.com").is_err());
         assert!(clean_server("javascript:alert(1)").is_err());
         assert!(clean_server("https://").is_err());
+        assert!(clean_server("http://a.example.com").is_err());
+        assert!(clean_server("http://localhost.evil.com:80").is_err());
+        assert!(clean_server("https://a.example.com\\x").is_err());
+        assert_eq!(
+            clean_server("http://127.0.0.1:8080").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert!(clean_server("http://localhost").is_ok());
     }
 }

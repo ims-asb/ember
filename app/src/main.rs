@@ -92,7 +92,9 @@ fn show(app: &tauri::AppHandle) {
 
 fn main() -> std::process::ExitCode {
     // Hooks and scripts call this binary like `ember`: no window, no startup cost.
-    if std::env::args_os().len() > 1 {
+    // Old macOS passes `-psn_...` when Finder opens the app: that is not a command.
+    let first = std::env::args_os().nth(1);
+    if first.is_some_and(|a| !a.to_string_lossy().starts_with("-psn_")) {
         return ember::cli::run();
     }
     tauri::Builder::default()
