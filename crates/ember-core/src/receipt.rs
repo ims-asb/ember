@@ -304,8 +304,13 @@ pub fn review(r: &Receipt) -> Review {
             "{missing} prompts have a SimHash but no MinHash (bag): the client is too old to send it, or it was stripped to dodge the reworded-prompt check. Held out of verified time."
         ));
     }
-    if let Some(flag) = commit_evidence_flag(r, &events, t.credited) {
-        flags.push(flag);
+    match commit_evidence(r, &events, t.credited) {
+        Some(CommitEvidence::Hold(text)) => flags.push(text),
+        // The few-lines note already makes the same point.
+        Some(CommitEvidence::Note(text)) if few_lines_note(&events, t.credited).is_none() => {
+            notes.insert(0, text)
+        }
+        _ => {}
     }
     let (headless, prompts_seen) = headless_prompts(&events);
     if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
@@ -402,6 +407,8 @@ pub struct CommitSizes {
 #[serde(rename_all = "snake_case")]
 pub enum CommitCheck {
     Hold,
+    /// Many hours over few committed lines: a note, not a hold.
+    Note,
     NoHold,
 }
 
@@ -442,10 +449,10 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
             files: stats.iter().map(|s| u64::from(s.files)).sum(),
         });
         let credited = recompute(r).credited;
-        f.commit_check = Some(if commit_evidence_flag(r, &events, credited).is_some() {
-            CommitCheck::Hold
-        } else {
-            CommitCheck::NoHold
+        f.commit_check = Some(match commit_evidence(r, &events, credited) {
+            Some(CommitEvidence::Hold(_)) => CommitCheck::Hold,
+            Some(CommitEvidence::Note(_)) => CommitCheck::Note,
+            None => CommitCheck::NoHold,
         });
     }
     f
@@ -519,12 +526,22 @@ fn headless_prompts(events: &[Event]) -> (usize, usize) {
     (headless, total)
 }
 
-/// A hold when the edits claim far more change than the commits show. Only
+/// The edit vs commit size check. Only
 /// commits that report a size count (older ones and tools that can't measure
 /// say nothing), and a receipt with none of those is never flagged for this.
 /// The sizes are the client's word, but each commit carries its hash, so a
 /// reviewer can check one against the repository.
-fn commit_evidence_flag(r: &Receipt, events: &[Event], credited: i64) -> Option<String> {
+/// What the commit check found: a hold when the edits claim far more lines than
+/// the commits show, a note when many hours sit over few committed lines.
+enum CommitEvidence {
+    Hold(String),
+    Note(String),
+}
+
+/// How the many-hours note starts, so a reviewer sees it first.
+pub const MANY_HOURS_NOTE: &str = "Many hours, few committed lines:";
+
+fn commit_evidence(r: &Receipt, events: &[Event], credited: i64) -> Option<CommitEvidence> {
     let rules = Rules::default();
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if stats.is_empty() {
@@ -544,14 +561,18 @@ fn commit_evidence_flag(r: &Receipt, events: &[Event], credited: i64) -> Option<
         && edit_lines > commit_lines.saturating_mul(rules.commit_ratio);
     let many_hours = credited >= rules.commit_min_secs
         && (commit_lines as i64).saturating_mul(rules.commit_secs_per_line) < credited;
-    if !many_lines && !many_hours {
-        return None;
+    let n = stats.len();
+    if many_lines {
+        return Some(CommitEvidence::Hold(format!(
+            "Edits reported by the submitter: {edit_lines} changed lines. The {n} commits show {commit_lines} changed lines in {commit_files} files (from the submitter's git). The edits claim over 8 times as many. Held out of verified time."
+        )));
     }
-    Some(format!(
-        "Edits reported by the submitter: {edit_lines} changed lines over {} min of credit. The {} commits show only {commit_lines} changed lines in {commit_files} files (from the submitter's git). Held out of verified time.",
-        credited / 60,
-        stats.len()
-    ))
+    many_hours.then(|| {
+        CommitEvidence::Note(format!(
+            "{MANY_HOURS_NOTE} {} min of credit. The {n} commits show {commit_lines} changed lines in {commit_files} files (from the submitter's git). Over 10 min of credit a line.",
+            credited / 60
+        ))
+    })
 }
 
 /// Two prompts whose MinHash bags agree in at least this many of their 16

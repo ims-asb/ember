@@ -368,7 +368,13 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .map(|f| format!("<li>{}</li>", escape(f)))
+            .map(|f| {
+                if f.starts_with(ember_core::receipt::MANY_HOURS_NOTE) {
+                    format!("<li><strong>{}</strong></li>", escape(f))
+                } else {
+                    format!("<li>{}</li>", escape(f))
+                }
+            })
             .collect();
         if items.is_empty() {
             String::new()
@@ -379,7 +385,16 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
             )
         }
     };
-    let flags = block("flags", "held") + &block("notes", "notes") + card;
+    // The many-hours note is shown open, not folded, so a reviewer sees it.
+    let obvious: String = sub["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|n| n.starts_with(ember_core::receipt::MANY_HOURS_NOTE))
+        .map(|n| format!("<p><strong>{}</strong></p>", escape(n)))
+        .collect();
+    let flags = obvious + &block("flags", "held") + &block("notes", "notes") + card;
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -966,6 +981,24 @@ mod tests {
         assert!(html.contains("<summary>1 held</summary>"));
         assert!(!html.contains("<summary>0 notes"));
         assert!(html.contains("Activity is unusually regular"));
+        assert!(!html.contains("Many hours"));
+        let note = format!(
+            "{} 240 min of credit. The 1 commits show 3 changed lines in 1 files (from the submitter's git). Over 10 min of credit a line.",
+            ember_core::receipt::MANY_HOURS_NOTE
+        );
+        let sub = serde_json::json!({
+            "id": "a1", "username": "ada", "project": "game",
+            "verified_secs": 14_400, "flags": [], "notes": [note], "held": false,
+        });
+        let html = submission_card("afterglow", WEEK, "x", &sub, "");
+        assert!(html.contains("0 held · 1 notes"), "{html}");
+        let open = html
+            .find(&format!("<p><strong>{}</strong></p>", escape(&note)))
+            .unwrap();
+        assert!(
+            open < html.find("<details>").unwrap(),
+            "shown before the folds"
+        );
     }
 
     impl Rig {

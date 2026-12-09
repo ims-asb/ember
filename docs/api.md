@@ -66,7 +66,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/u/{username}` | no | public profile page |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
-| GET | `/.well-known/trackertracker.json` | no | three totals for all accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
+| GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
@@ -74,7 +74,9 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 
 ### GET /.well-known/trackertracker.json
 
-`hours_total` is tracked time for all accounts, with each person's day capped
+Only accounts that chose to go public (asked at `ember login`, the same opt-in
+as `ember leaderboard join`) count. `hours_total` is tracked time for those
+accounts, with each person's day capped
 at 14 hours. Hours are as synced from each user's computer, not reviewed. It is
 not approved hours and not progress toward any bounty, and Ember's own docs and
 site never call it that. `hours_week` counts the 7 most recent dates (each user's

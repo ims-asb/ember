@@ -2248,7 +2248,19 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
         _ => {}
     }
     if !notes.is_empty() {
-        out += &format!("<p><strong>Notes</strong></p><ul>{}</ul>", list(&notes));
+        // The many-hours note comes first and stands out: it is a note, not a
+        // hold, but the reviewer should not miss it.
+        let items: String = notes
+            .iter()
+            .map(|f| {
+                if f.starts_with(receipt::MANY_HOURS_NOTE) {
+                    format!("<li><strong>{}</strong></li>", escape(f))
+                } else {
+                    format!("<li>{}</li>", escape(f))
+                }
+            })
+            .collect();
+        out += &format!("<p><strong>Notes</strong></p><ul>{items}</ul>");
     }
     out
 }
@@ -3005,6 +3017,12 @@ mod tests {
         );
         let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}));
         assert!(holds.contains("Held") && !holds.contains("Notes") && !holds.contains("No holds"));
+        let many = format!("{} 300 min of credit.", receipt::MANY_HOURS_NOTE);
+        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}));
+        assert!(
+            html.contains(&format!("<li><strong>{many}</strong></li><li>x</li>")),
+            "{html}"
+        );
         let old = holds_and_notes_html(&json!({"flags": []}));
         assert_eq!(old, "<p class=ok>No holds. No notes.</p>");
     }

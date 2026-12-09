@@ -70,7 +70,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile, per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |

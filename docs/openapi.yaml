@@ -202,9 +202,10 @@ paths:
   /.well-known/trackertracker.json:
     get:
       tags: [Stats]
-      summary: Totals for all accounts together (tracker race board)
+      summary: Totals for all public accounts together (tracker race board)
       description: |
-        Tracked human time for all accounts, as synced and not reviewed, with
+        Tracked human time for accounts that chose to go public (the leaderboard
+        opt-in), as synced and not reviewed, with
         each person's day capped at 14 hours. Not approved hours. Suspended
         accounts, editor time and hardware hours are left out. Worked out at
         most every 10 minutes. No names or per-user rows.

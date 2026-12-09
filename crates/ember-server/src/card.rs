@@ -22,6 +22,13 @@ macro_rules! source_url {
     };
 }
 
+/// The Unified YSWS DB field the paste text is for. Hack Club's own sync jobs
+/// write it as "Override Hours Spent Justification" in the Unified DB, and as
+/// "Optional - Override Hours Spent Justification" in each program's own
+/// Airtable base (checked in hackclub/summer-of-making, flavortown, forge on
+/// 2026-12-09). Hours go in "Override Hours Spent" as a decimal.
+pub const JUSTIFICATION_FIELD: &str = "Override Hours Spent Justification";
+
 /// How many actions the rhythm check needs (it looks at 20 gaps).
 const RHYTHM_NEEDS: usize = 21;
 
@@ -254,7 +261,7 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
             "Edit vs commit size check",
             match card["commit_check"].as_str() {
                 Some("hold") => "held".into(),
-                Some("note") => "note".into(),
+                Some("note") => "note: many hours, few committed lines".into(),
                 Some(_) => "no hold".into(),
                 None => "not checked (no commit sizes)".into(),
             },
@@ -331,8 +338,9 @@ pub fn paste_html(i: &Input) -> String {
         Some(text) => {
             let eid = escape(i.id);
             format!(
-                "<p><label for=paste-{eid}>Override Hours Spent Justification</label></p>\
+                "<p><label for=paste-{eid}>{}</label></p>\
                  <textarea id=paste-{eid} readonly rows=8>{}</textarea>",
+                escape(JUSTIFICATION_FIELD),
                 escape(&text)
             )
         }

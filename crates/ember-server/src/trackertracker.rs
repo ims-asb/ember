@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! `/.well-known/trackertracker.json`: three totals for all accounts together,
-//! for the tracker race board.
+//! `/.well-known/trackertracker.json`: three totals for all public accounts
+//! together, for the tracker race board.
 //!
-//! Privacy: only sums. No username, id, project or per-user row. Every
-//! account's time is part of the sum, joined to a leaderboard or not.
-//! Suspended accounts are left out.
+//! Privacy: only sums. No username, id, project or per-user row. Only accounts
+//! that chose to go public (the opt-in asked at `ember login`, the same as
+//! `ember leaderboard join`) count. Suspended accounts are left out.
 //!
 //! Anti-cheat: day totals are the client's word, so each user's day counts at
 //! most [`crate::leaderboard::DAY_CAP_SECS`], like the leaderboards. Editor time
@@ -83,7 +83,19 @@ mod tests {
         (state, app)
     }
 
+    /// An account that chose to go public.
     fn user(c: &Connection, name: &str) -> i64 {
+        let id = private_user(c, name);
+        c.execute(
+            "INSERT INTO leaderboard_optin (user_id, since) VALUES (?1, 0)",
+            params![id],
+        )
+        .unwrap();
+        id
+    }
+
+    /// An account that never opted in.
+    fn private_user(c: &Connection, name: &str) -> i64 {
         c.execute(
             "INSERT INTO users (username, token_hash, created_at) VALUES (?1, ?1, 0)",
             params![name],
@@ -175,6 +187,9 @@ mod tests {
                 params![cy, date(2)],
             )
             .unwrap();
+            // Never opted in: counts nowhere.
+            let eve = private_user(&c, "eve");
+            add(&c, eve, "p", &date(1), 7 * 3_600);
             // Suspended: counts nowhere.
             add(&c, dee, "p", &date(1), 5 * 3_600);
             crate::users::run(&c, &["suspend".into(), "dee".into()], now()).unwrap();
@@ -196,7 +211,7 @@ mod tests {
         assert_eq!(body["hours_week"].as_f64(), Some(15.0), "{body}");
         assert_eq!(body["users"].as_i64(), Some(2), "{body}");
         let text = body.to_string();
-        for name in ["ann", "bob", "cy", "dee"] {
+        for name in ["ann", "bob", "cy", "dee", "eve"] {
             assert!(!text.contains(name), "{name} in {text}");
         }
     }

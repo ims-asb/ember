@@ -790,6 +790,7 @@ fn rt22_claimed_edit_lines_far_beyond_what_the_commits_changed() {
 /// RT-22b: a handful of edit hours with no measured lines at all (a tool that
 /// can't measure) but commits that changed almost nothing.
 #[test]
+#[ignore = "open: RT-22b, many hours over few committed lines is a note, not a hold"]
 fn rt22b_hours_of_editing_over_commits_that_changed_almost_nothing() {
     let wall = 4 * H;
     let mut rng = Rng(220);
@@ -817,6 +818,85 @@ fn rt22b_hours_of_editing_over_commits_that_changed_almost_nothing() {
     );
 }
 
+/// RT-22b's session is noted for the reviewer, first in the notes, and not held.
+#[test]
+fn many_hours_over_few_committed_lines_is_an_obvious_note() {
+    let wall = 4 * H;
+    let mut rng = Rng(220);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < wall {
+        let mut e = ev(t, "p", EventKind::HumanEdit);
+        e.diff = Some(DiffStat {
+            added: 1,
+            bytes: rng.range(5, 90),
+            ..Default::default()
+        });
+        events.push(e);
+        t += rng.range(60, 119) as i64;
+    }
+    let commits: Vec<Commit> = (0..=3)
+        .map(|i| commit_with(i, i * H + 60, 2, 1, 1))
+        .collect();
+    let rv = review_with_commits_full(events, commits, wall);
+    assert!(
+        !rv.flags.iter().any(|f| f.contains("commits show")),
+        "{rv:?}"
+    );
+    assert!(
+        rv.notes
+            .first()
+            .is_some_and(|n| n.starts_with(receipt::MANY_HOURS_NOTE)),
+        "{rv:?}"
+    );
+    assert_eq!(
+        rv.notes
+            .iter()
+            .filter(|n| n.contains("changed lines"))
+            .count(),
+        1,
+        "one note about lines, not two: {rv:?}"
+    );
+}
+
+/// When the few-lines note already fires, there is no second many-hours note.
+#[test]
+fn the_few_lines_note_is_not_repeated() {
+    let mut rng = Rng(221);
+    let mut events = Vec::new();
+    // One measured one-line edit, then hours of test runs that changed no lines.
+    let mut e = ev(0, "p", EventKind::HumanEdit);
+    e.diff = Some(DiffStat {
+        added: 1,
+        bytes: 20,
+        ..Default::default()
+    });
+    events.push(e);
+    let mut t = 60;
+    while t < 4 * H {
+        let mut run = ev(t, "p", EventKind::TestRun);
+        run.diff = Some(DiffStat {
+            secs: rng.range(2, 40) as u32,
+            ..Default::default()
+        });
+        events.push(run);
+        t += rng.range(60, 119) as i64;
+    }
+    let commits = vec![commit_with(1, H, 1, 0, 1)];
+    let rv = review_with_commits_full(events, commits, t + 1);
+    let few = rv
+        .notes
+        .iter()
+        .filter(|n| n.contains("min credited for"))
+        .count();
+    let many = rv
+        .notes
+        .iter()
+        .filter(|n| n.starts_with(receipt::MANY_HOURS_NOTE))
+        .count();
+    assert_eq!((few, many), (1, 0), "{rv:?}");
+}
+
 /// Controls: a normal session is not held for this. Few commits, commits
 /// without stats, and a small session with a tiny commit all pass.
 #[test]
@@ -834,10 +914,16 @@ fn control_ordinary_sessions_are_not_held_over_commit_evidence() {
         commit_with(1, H, 180, 40, 6),
         commit_with(2, 2 * H, 150, 60, 5),
     ];
-    let (_, flags) = review_with_commits(events.clone(), two, wall);
+    let rv = review_with_commits_full(events.clone(), two, wall);
     assert!(
-        !flags.iter().any(|f| f.contains("commits show")),
-        "{flags:?}"
+        !rv.flags.iter().any(|f| f.contains("commits show")),
+        "{rv:?}"
+    );
+    assert!(
+        !rv.notes
+            .iter()
+            .any(|n| n.starts_with(receipt::MANY_HOURS_NOTE)),
+        "{rv:?}"
     );
     // Commits that carry no stat say nothing either way.
     let (_, flags) = review_with_commits(events, fake_commits(0, wall), wall);

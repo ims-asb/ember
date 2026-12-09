@@ -26,7 +26,9 @@ facts, then text to paste.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
 - Verified time says "held" when a hold stops it.
-- The text to paste (labelled "Override Hours Spent Justification") lists the
+- The text to paste is for the Unified YSWS DB field "Override Hours Spent
+  Justification" (in a program's own Airtable base: "Optional - Override Hours
+  Spent Justification"). It lists the
   project, the window in UTC, the hours, prompts, commits, the server's checks and
   every note in full, and the receipt link. A held receipt has no paste text.
 - The same card, folded, is on each submission on the program reviewer page.
@@ -64,7 +66,7 @@ Neither is a verdict.
 | N prompts are all of similar length | 15 or more prompts with a nonzero length whose standard deviation is under 20% of the mean. |
 | N of M edits report the same diffstat down to the byte | Over 40% of 12 or more measured edits share one exact (added, removed, bytes). |
 | N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
-| Edits reported by the submitter ... the N commits show only X changed lines | Measured edits claim 400+ lines (over 8x the commits) or 3+ hours of credit with over 10 minutes per committed line. Commit sizes are counts from the submitter's git; check a hash against the repo. |
+| Edits reported by the submitter ... the N commits show X changed lines ... The edits claim over 8 times as many | Measured edits claim 400+ lines, over 8x what the commits show. Commit sizes are counts from the submitter's git; check a hash against the repo. |
 | N of M prompts were marked by the submitter's computer as non-interactive runs | Most of 10 or more prompts were logged under `claude -p`, `codex exec` or `CI`. |
 | Entry N differs from the one this account synced earlier | The log was rewritten after a sync. Serious. |
 | Entries timestamped after the server had received them, or in the future | The computer's clock was changed. |
@@ -78,6 +80,7 @@ Neither is a verdict.
 
 | Note | What to look at |
 | --- | --- |
+| **Many hours, few committed lines** | Shown first and in bold. 3+ hours of credit with over 10 minutes per committed line. Look at the repo: images and other binary files count 0 lines, docs and long debugging can end in small commits, and work may be committed on another branch. Not shown when the few-lines note below already says it. |
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |

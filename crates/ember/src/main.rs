@@ -1271,7 +1271,8 @@ fn offer_public_board() {
     }
     eprintln!(
         "\nMake your data public? You may land on the Ember front page :D\n\
-         Public: your username and daily and weekly hours.\n\
+         Public: your username and daily and weekly hours, and your hours\n\
+         count in Ember's public totals (a sum for all public accounts).\n\
          Never public: project names, prompts, AI time.\n\
          Change it any time: `ember leaderboard join|leave`."
     );

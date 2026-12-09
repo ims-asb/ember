@@ -1579,8 +1579,9 @@ pub fn all_secs_between(conn: &Connection, from: &str, to: &str) -> rusqlite::Re
     )
 }
 
-/// All accounts together, for the public totals file: credited seconds over all
-/// dates, the same from `week_from` on, and how many accounts have any. Each
+/// All public accounts together, for the public totals file: credited seconds
+/// over all dates, the same from `week_from` on, and how many accounts have any.
+/// Only accounts that chose to go public (the leaderboard opt-in) count. Each
 /// user's day is capped at `day_cap`. Suspended accounts, editor time and
 /// hardware hours are left out.
 pub fn public_totals(
@@ -1596,6 +1597,7 @@ pub fn public_totals(
          FROM (SELECT user_id, date, SUM(credited_secs) AS secs
                FROM days GROUP BY user_id, date) d
          JOIN users u ON u.id = d.user_id
+         JOIN leaderboard_optin o ON o.user_id = d.user_id
          WHERE u.suspended_at IS NULL",
         params![week_from, day_cap],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

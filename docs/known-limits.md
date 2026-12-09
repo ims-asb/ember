@@ -25,6 +25,9 @@ not finished. Each line was checked against `main`.
   them. `rt03_...` stays ignored on purpose for the 5-word case.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
+- **Hours of edits over commits that changed almost nothing.** These are only
+  noted (first and in bold for the reviewer), not held, so honest work on images,
+  docs or a long debug is not zeroed. `rt22b_...` stays ignored on purpose.
 
 ## What holds time, and the cost of it
 
@@ -34,8 +37,8 @@ first are *holds*. The receipt's time stays out of
 verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
-Generic prompts, no commits, the AI running alone and no hand edits are notes: they
-never hold time. There is no way to clear a hold yet.
+Generic prompts, no commits, the AI running alone, no hand edits and many hours over
+few committed lines are notes: they never hold time. There is no way to clear a hold yet.
 
 ## Not proven yet
 

@@ -65,10 +65,13 @@ and a commit that reports nothing changed doesn't reset the streak either.
 **Commit sizes.** Each commit in a receipt carries `"stat": {"added": 12,
 "removed": 3, "files": 2}` from `git log --numstat`: counts only, no file names or
 content, so private projects reveal nothing. When the receipt's measured edits
-claim at least 400 lines and more than 8 times as many as its commits show, or it
-credits 3 hours or more while its commits show over 10 minutes of credit per
-changed line, it is held. (Only commits that report a
-size count; a receipt with none is never held for this, so a session with
+claim at least 400 lines and more than 8 times as many as its commits show, it
+is held. When it credits 3 hours or more while its commits show over 10 minutes
+of credit per changed line, it gets a note that starts "Many hours, few committed
+lines:", shown first and in bold to the reviewer, but the time is not held (a game
+with images, a long debug that ends in a small fix, or work committed on another
+branch can do this honestly). (Only commits that report a
+size count; a receipt with none never gets either, so a session with
 few commits is not held for that alone. The numbers are the client's word, but
 each commit has its hash, so a reviewer can check one against the repository.)
 The limits are `commit_ratio`, `commit_min_edit_lines`, `commit_min_secs` and

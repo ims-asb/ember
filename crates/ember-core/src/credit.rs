@@ -75,8 +75,9 @@ pub struct Rules {
     /// many lines as the commits (that report a size) show...
     pub commit_ratio: u64,
     pub commit_min_edit_lines: u64,
-    /// ...or when it credits at least `commit_min_secs` and those commits
-    /// show more than `commit_secs_per_line` seconds of credit per changed line.
+    /// A receipt gets a note (not a hold) when it credits at least
+    /// `commit_min_secs` and those commits show more than
+    /// `commit_secs_per_line` seconds of credit per changed line.
     pub commit_min_secs: i64,
     pub commit_secs_per_line: i64,
     /// More than this many edits in a row with no diffstat (and no other human
