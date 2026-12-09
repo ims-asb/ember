@@ -24,7 +24,7 @@ Tell your members what that is in their own time zone.
 | Name in the JSON | What it is |
 |---|---|
 | `credited_secs` | What Ember counted by its rules: human time only, never the AI's time alone. Linked project only. |
-| `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no flags. |
+| `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no holds. |
 | `approved_secs` | What a reviewer signed off on. |
 | `manual_secs` | Manual (hardware) hours a reviewer entered. Always labelled "manual (hardware)". |
 
@@ -80,7 +80,8 @@ The list shows submissions (receipts) from roster members for their **linked
 project**, for the week the receipt's window ends in. `week` is any date in the
 week (default: this week). `status` is `pending`, `approved` or `rejected`.
 Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
-seconds, the receipt's flags, and the latest decision.
+seconds, its holds and notes (`flags`, `notes` and `held`), the reviewer `card`
+(the same as on `/api/submissions/<id>`), and the latest decision.
 
 To decide:
 
@@ -149,7 +150,7 @@ cap, suspended accounts, and the audit table.
   the key ends every session made with it. Sign-in is rate-limited like other
   sign-ins.
 - `/p/<slug>`: this week's pending submissions by crew, with claimed, verified
-  and flag counts and a link to each receipt (`/s/<id>`). Each one has an
+  held and note counts and a link to each receipt (`/s/<id>`). Each one has an
   approve form (hours start at the verified time, plus a note) and a reject form.
   Approving above the verified time needs the override reason, as in the API.
   Errors, such as going over the weekly cap, show at the top of the page.

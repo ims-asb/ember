@@ -19,20 +19,26 @@ not finished. Each line was checked against `main`.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
-  flags instead (near-duplicate prompts, prompts that keep reusing the same subject
-  words, prompts all of one length), which hold the time for a reviewer rather than
+  holds instead (near-duplicate prompts, prompts that keep reusing the same subject
+  words, prompts all of one length), which hold the time rather than
   cap it. A script that changes both its words and its length each time gets past
   them. `rt03_...` stays ignored on purpose for the 5-word case.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
+- **Hours of edits over commits that changed almost nothing.** These are only
+  noted (first and in bold for the reviewer), not held, so honest work on images,
+  docs or a long debug is not zeroed. `rt22b_...` stays ignored on purpose.
 
 ## What holds time, and the cost of it
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
 reworded or uniform prompts, repeated diffstats, and a log another account synced
 first are *holds*. The receipt's time stays out of
-verified time until a reviewer clears it. An honest long day can trip one. That is
+verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
+
+Generic prompts, no commits, the AI running alone, no hand edits and many hours over
+few committed lines are notes: they never hold time. There is no way to clear a hold yet.
 
 ## Not proven yet
 

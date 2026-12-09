@@ -684,6 +684,16 @@ pub(crate) fn queue(
                 "supported_secs": review["review"]["recomputed_secs"].as_i64().unwrap_or(0),
                 "verified_secs": sub.verified,
                 "flags": review["review"]["flags"],
+                "notes": review["review"]
+                    .get("notes")
+                    .filter(|n| n.is_array())
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+                "held": crate::db::review_held(&review),
+                "card": crate::card::public_card(
+                    &review,
+                    crate::db::is_private(conn, m.user, project).map_err(internal)?,
+                ),
                 "state": state,
                 "decision": dec,
             }));
@@ -1663,6 +1673,10 @@ mod tests {
         assert_eq!(first["state"], "pending");
         assert_eq!(first["url"], "/s/a1");
         assert_eq!(first["flags"], json!(["note"]));
+        // A review stored with no notes key still gives a list, and the
+        // fallback for `held` reads the flags.
+        assert_eq!(first["notes"], json!([]));
+        assert_eq!(first["held"], true);
 
         let (_, v) = r
             .go(

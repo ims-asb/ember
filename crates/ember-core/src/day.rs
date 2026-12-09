@@ -34,6 +34,18 @@ pub fn utc_minute(ts: i64) -> String {
     )
 }
 
+/// `YYYY-MM-DDTHH:MM:SSZ` (RFC 3339, UTC) for a unix time.
+pub fn utc_rfc3339(ts: i64) -> String {
+    let secs = ts.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        utc_date(ts),
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
+}
+
 /// Unix seconds for an RFC 3339 time like `2026-11-19T10:00:01.123Z` or
 /// `2026-11-19T02:00:01-08:00`. Fractions of a second are dropped.
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
@@ -120,6 +132,15 @@ pub fn credit_by_day_at(
 mod tests {
     use super::*;
     use crate::event::EventKind;
+
+    #[test]
+    fn utc_rfc3339_round_trips() {
+        assert_eq!(utc_rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_rfc3339(1_796_360_508), "2026-12-04T05:01:48Z");
+        for ts in [0, 1_796_360_508, 1_800_000_001] {
+            assert_eq!(parse_rfc3339(&utc_rfc3339(ts)), Some(ts));
+        }
+    }
 
     #[test]
     fn utc_minutes() {

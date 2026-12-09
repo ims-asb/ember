@@ -23,6 +23,7 @@ mod api;
 mod auth;
 mod blocks;
 mod brand;
+mod card;
 mod db;
 mod device;
 mod graphics;
@@ -36,6 +37,7 @@ mod program_ui;
 mod programs;
 mod proxy;
 mod seal;
+mod trackertracker;
 mod users;
 
 /// `ember-server keys ...` and `users ...` are admin commands: run one and

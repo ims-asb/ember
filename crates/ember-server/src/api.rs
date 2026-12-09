@@ -53,6 +53,8 @@ pub struct AppState {
     max_devices: i64,
     /// Finished share cards, kept per server so tests never share them.
     pub(crate) cards: Arc<crate::graphics::Cache>,
+    /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
+    pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
 }
 
 /// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
@@ -76,6 +78,7 @@ impl AppState {
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
             cards: Arc::default(),
+            totals: Arc::default(),
         }
     }
 
@@ -103,9 +106,11 @@ impl AppState {
 }
 
 /// AGPL-3.0 section 13: every user of this server can reach its source.
-pub(crate) const SOURCE_FOOTER: &str =
-    "<p class=muted><a href='https://github.com/ims-asb/ember'>Source code</a> \
-     (AGPL-3.0)</p>";
+pub(crate) const SOURCE_FOOTER: &str = concat!(
+    "<p class=muted><a href='",
+    crate::source_url!(),
+    "'>Source code</a> (AGPL-3.0)</p>"
+);
 
 async fn landing() -> Html<String> {
     Html(format!(
@@ -185,6 +190,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
+        .merge(crate::trackertracker::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(security_headers))
@@ -956,7 +962,7 @@ async fn sync(
 }
 
 /// What public pages show instead of a private project's name.
-const PRIVATE_NAME: &str = "Private project";
+pub(crate) const PRIVATE_NAME: &str = "Private project";
 
 #[derive(Deserialize)]
 struct VisibilityBody {
@@ -1781,10 +1787,10 @@ async fn link_repo(
 // Five minutes of slack for ordinary clock drift.
 const SLACK: i64 = 300;
 /// For the account that came second: its log was already synced elsewhere first.
-const COPIED_CHAIN_FLAG: &str = "Another account synced this same log first (it shares entries with this one): this looks copied. It is held out of verified time until a person has looked.";
+const COPIED_CHAIN_FLAG: &str = "Another account synced this same log first (it shares entries with this one): this looks copied. Held out of verified time.";
 /// When neither account's syncs ever covered the shared entries (say, two
 /// forged receipts), there is no owner to prefer.
-const SHARED_CHAIN_FLAG: &str = "Another account presented the same log and neither account's syncs covered it: one of them is a copy. Both are held out of verified time until a person has looked.";
+const SHARED_CHAIN_FLAG: &str = "Another account presented the same log and neither account's syncs covered it: one of them is a copy. Held out of verified time.";
 
 /// When the server first saw this receipt's log from `heads`: the earliest
 /// sync whose last entry is one of the receipt's entries, with a matching
@@ -2034,6 +2040,10 @@ struct Checked {
     sealed: usize,
     witnessed_secs: i64,
     verified_secs: i64,
+    /// True when the time is held (any hold in `review.flags`).
+    held: bool,
+    /// Counts for the reviewer card.
+    card: receipt::CardFacts,
     /// The stretches of the clock this receipt's credit covers.
     intervals: Vec<(i64, i64)>,
     /// The part of them that counts as verified, after leaving out time an
@@ -2057,15 +2067,13 @@ fn check_receipt(
 
     review.flags.extend(anchors.flags);
     review.flags.append(&mut seal_flags);
+    // `review.flags` holds the holds and `review.notes` the notes. For a new
+    // submission the time is held exactly when `review.flags` is not empty (a
+    // broken chain always adds one). Later holds (a copied chain, or
+    // `db::flag_submission`) also write to `flags` and zero the time.
     let clean = review.chain_ok && review.flags.is_empty();
-    // Notes from the review (few lines changed for the time) are for a person
-    // to judge: shown with the other notes, they don't block. Scripted-looking
-    // rhythm, a day over 16 h and hours without a break are review flags, so
-    // they hold the time above until a reviewer clears it.
-    let review_notes = std::mem::take(&mut review.notes);
-    review.flags.extend(review_notes);
-    review.flags.extend(anchors.notes);
-    review.flags.extend(overlap_notes);
+    review.notes.extend(anchors.notes);
+    review.notes.extend(overlap_notes);
 
     // Time is counted once across all of an account's receipts and projects.
     // Earlier receipts keep the minutes they already have; this one gets the rest.
@@ -2080,13 +2088,13 @@ fn check_receipt(
     };
     let before_all = merged(&|_| true);
     let before_other = merged(&|p| p != r.project);
-    review.flags.extend(other_project_note(intervals::overlap(
+    review.notes.extend(other_project_note(intervals::overlap(
         &intervals,
         &before_other,
     )));
     if anchors.matched == 0 && valid.is_empty() {
         review
-            .flags
+            .notes
             .push("Nothing in this receipt was seen by the server before it was submitted.".into());
     }
 
@@ -2114,6 +2122,8 @@ fn check_receipt(
         sealed: valid.len(),
         witnessed_secs,
         verified_secs: intervals::total(&verified_intervals),
+        held: !clean,
+        card: receipt::card_facts(r),
         intervals,
         verified_intervals,
     }
@@ -2185,6 +2195,8 @@ async fn submit(
         sealed,
         witnessed_secs,
         mut verified_secs,
+        mut held,
+        card,
         intervals,
         mut verified_intervals,
     } = checked;
@@ -2213,6 +2225,7 @@ async fn submit(
                 review.flags.push(flag.into());
             }
             verified_secs = 0;
+            held = true;
             // A copied chain verifies nothing, so it holds no time either.
             verified_intervals.clear();
         }
@@ -2228,9 +2241,11 @@ async fn submit(
     db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
     let review_json = json!({
         "review": review,
+        "held": held,
         "anchored_heads": anchored,
         "sealed": sealed,
         "witnessed_secs": witnessed_secs,
+        "card": card,
     });
     let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
@@ -2257,6 +2272,7 @@ async fn submit(
             "url": format!("/s/{id}"),
             "username": username,
             "review": review,
+            "held": held,
             "anchored_heads": anchored,
             "sealed": sealed,
             "witnessed_secs": witnessed_secs,
@@ -2308,6 +2324,10 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "private": private,
         "created_at": sub.created_at,
         "review": review["review"],
+        "held": db::review_held(&review),
+        "verified_secs": sub.verified_secs,
+        "witnessed_secs": review["witnessed_secs"],
+        "card": crate::card::public_card(&review, private),
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
@@ -2382,30 +2402,64 @@ fn commit_hash(repo: Option<&str>, hash: &str) -> String {
     }
 }
 
+/// The texts in one list of a stored review (`flags` or `notes`).
+pub(crate) fn review_list<'a>(review: &'a serde_json::Value, key: &str) -> Vec<&'a str> {
+    review[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .collect()
+}
+
+/// The receipt page's held and notes block, from a stored review's inner
+/// `review` object. Labels and facts only.
+pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
+    let holds = review_list(r, "flags");
+    let notes = review_list(r, "notes");
+    let list = |items: &[&str]| -> String {
+        items
+            .iter()
+            .map(|f| format!("<li>{}</li>", escape(f)))
+            .collect()
+    };
+    let mut out = String::new();
+    if !holds.is_empty() {
+        out += &format!(
+            "<p><strong>Held</strong></p><ul class=flags>{}</ul>",
+            list(&holds)
+        );
+    }
+    match (holds.is_empty(), notes.is_empty()) {
+        (true, true) => out += "<p class=ok>No holds. No notes.</p>",
+        (true, false) => out += "<p class=ok>No holds.</p>",
+        _ => {}
+    }
+    if !notes.is_empty() {
+        // The many-hours note comes first and stands out: it is a note, not a
+        // hold, but the reviewer should not miss it.
+        let items: String = notes
+            .iter()
+            .map(|f| {
+                if f.starts_with(receipt::MANY_HOURS_NOTE) {
+                    format!("<li><strong>{}</strong></li>", escape(f))
+                } else {
+                    format!("<li>{}</li>", escape(f))
+                }
+            })
+            .collect();
+        out += &format!("<p><strong>Notes</strong></p><ul>{items}</ul>");
+    }
+    out
+}
+
 async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
         return Ok(suspended_html(&sub.username));
     }
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let r = &review["review"];
     let receipt: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
-    let n = |k: &str| r[k].as_i64().unwrap_or(0);
-    let flags: Vec<&str> = r["flags"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str())
-        .collect();
-    let flag_html = if flags.is_empty() {
-        "<p class=ok>Nothing stood out.</p>".to_string()
-    } else {
-        let items: String = flags
-            .iter()
-            .map(|f| format!("<li>{}</li>", escape(f)))
-            .collect();
-        format!("<ul class=flags>{items}</ul>")
-    };
     // A private project's name, page and repo stay off the receipt page.
     let (private, repo) = {
         let conn = db::lock(&s.conn);
@@ -2454,38 +2508,31 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     } else {
         format!("<ul>{commits}</ul>")
     };
-    let chain = if r["chain_ok"].as_bool() == Some(true) {
-        "intact"
-    } else {
-        "<strong>broken</strong>"
-    };
+    let card = crate::card::card_html(&crate::card::Input {
+        id: &id,
+        project: &sub.project,
+        private,
+        from: sub.win_from,
+        to: sub.win_to,
+        stored: &review,
+        verified_secs: sub.verified_secs,
+        repo: repo.as_deref(),
+        public_url: &s.public_url,
+    });
     let page = format!(
         "{head}<style>dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:var(--muted)}}dd{{margin:0}}\
-         .flags li,span.flags{{color:#a40}}th,td{{padding:2px 16px 2px 0;border:0}}.ok{{color:#070}}\
+         .flags li,span.flags{{color:#a40}}textarea{{width:100%;font:inherit}}th,td{{padding:2px 16px 2px 0;border:0}}.ok{{color:#070}}\
          @media(prefers-color-scheme:dark){{.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
          {HEADER}<h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
-         {strip}<dl><dt>Claimed</dt><dd>{claimed}</dd><dt>Log supports</dt><dd>{credited}</dd>\
-         <dt>AI ran alone</dt><dd>{alone} (not counted)</dd>\
-         <dt>Prompts</dt><dd>{prompts} ({generic} generic)</dd>\
-         <dt>Log chain</dt><dd>{chain}</dd><dt>Matches earlier syncs</dt><dd>{anchored}</dd>\
-         <dt>Sealed checkpoints</dt><dd>{sealed}</dd>\
-         <dt>Seen by the server in time</dt><dd>{witnessed}</dd></dl>\
-         {tools}<h2>For the reviewer</h2>{flag_html}<h2>Commits (reported by the submitter, not checked)</h2>\
+         {card}{strip}\
+         {tools}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         head = brand::head("Ember receipt"),
         tools = tools_html(&receipt),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
-        claimed = hours(n("claimed_secs")),
-        credited = hours(n("recomputed_secs")),
-        alone = hours(n("agent_alone_secs")),
-        prompts = n("prompts"),
-        generic = n("generic_prompts"),
-        anchored = review["anchored_heads"].as_i64().unwrap_or(0),
-        sealed = review["sealed"].as_i64().unwrap_or(0),
-        witnessed = hours(review["witnessed_secs"].as_i64().unwrap_or(0)),
     );
     Ok(Html(page).into_response())
 }
@@ -3132,6 +3179,80 @@ mod tests {
         serde_json::from_str(body).unwrap()
     }
 
+    /// Words the receipt page never uses about a receipt.
+    fn assert_no_verdict_words(html: &str) {
+        let lower = html.to_lowercase();
+        for w in [
+            "approved",
+            "safe",
+            "clean",
+            "trusted",
+            "verified human",
+            "not fraud",
+        ] {
+            assert!(!lower.contains(w), "{w} in {html}");
+        }
+    }
+
+    #[test]
+    fn holds_and_notes_are_shown_apart() {
+        let both = json!({"flags": ["<b>hold</b>"], "notes": ["a note"]});
+        let html = holds_and_notes_html(&both);
+        assert_eq!(
+            html,
+            "<p><strong>Held</strong></p><ul class=flags><li>&lt;b&gt;hold&lt;/b&gt;</li></ul>\
+             <p><strong>Notes</strong></p><ul><li>a note</li></ul>"
+        );
+        let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}));
+        assert!(holds.contains("Held") && !holds.contains("Notes") && !holds.contains("No holds"));
+        let many = format!("{} 300 min of credit.", receipt::MANY_HOURS_NOTE);
+        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}));
+        assert!(
+            html.contains(&format!("<li><strong>{many}</strong></li><li>x</li>")),
+            "{html}"
+        );
+        let old = holds_and_notes_html(&json!({"flags": []}));
+        assert_eq!(old, "<p class=ok>No holds. No notes.</p>");
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_card_is_stored_shown_first_and_matches_the_json() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (r, ledger) = receipt_json();
+        sync_ledger(&app, &token, &ledger).await;
+        let first = submit_ok(&app, &token, r.clone()).await;
+        let id = first["id"].as_str().unwrap();
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/submissions/{id}"),
+            None,
+            json!(null),
+        )
+        .await;
+        let v = reply(&body);
+        let want = receipt::card_facts(&parse(r));
+        assert_eq!(v["card"], serde_json::to_value(&want).unwrap());
+        assert_eq!(v["card"]["prompts"], 2);
+        assert_eq!(v["card"]["hand_edits"], 1);
+        assert_eq!(v["verified_secs"], v["review"]["claimed_secs"]);
+        assert_eq!(v["witnessed_secs"], v["review"]["claimed_secs"]);
+        assert!(!body.contains("secret"), "{body}");
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(!html.contains("secret"), "other projects stay hidden");
+        let card = html.find("<h2>For the reviewer</h2>").unwrap();
+        assert!(card < html.find("Credited time by tool").unwrap());
+        assert!(html.contains("Optional - Override Hours Spent Justification"));
+        assert!(
+            html.contains(&format!("Receipt id: {id}")),
+            "no address set"
+        );
+        assert!(html.contains("<dt>Server address</dt><dd>not set</dd>"));
+        assert!(html.contains("not checked (3 actions, needs 21)"), "{html}");
+        assert_no_verdict_words(&html);
+    }
+
     #[tokio::test]
     async fn receipts_are_rechecked_and_shown() {
         let app = app();
@@ -3145,6 +3266,7 @@ mod tests {
         let reply = reply(&body);
         let flags = reply["review"]["flags"].to_string();
         assert!(flags.contains("Claims"), "{flags}");
+        assert_eq!(reply["held"], true);
         let id = reply["id"].as_str().unwrap();
 
         let (code, body) = call(
@@ -3158,9 +3280,15 @@ mod tests {
         assert_eq!(code, StatusCode::OK);
         assert!(!body.contains("secret"), "other projects must stay hidden");
         assert!(!body.contains("event_sha256"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["held"],
+            true
+        );
         let (code, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert_eq!(code, StatusCode::OK);
+        assert!(html.contains("<strong>Held</strong>"), "{html}");
         assert!(html.contains("Claims"));
+        assert_no_verdict_words(&html);
         assert!(html.contains("Sealed checkpoints"));
         assert!(!html.contains("<b>"));
 
@@ -3451,16 +3579,36 @@ mod tests {
         assert_eq!(code, StatusCode::CREATED, "{body}");
         let first = reply(&body);
         assert_eq!(first["review"]["flags"], json!([]));
+        assert_eq!(first["review"]["notes"], json!([]));
+        assert_eq!(first["held"], false);
         assert_eq!(first["anchored_heads"], 1);
         assert_eq!(first["witnessed_secs"], claimed);
+        let page = format!("/s/{}", first["id"].as_str().unwrap());
+        let (_, html) = call(&app, "GET", &page, None, json!(null)).await;
+        assert!(
+            html.contains("<p class=ok>No holds. No notes.</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("<strong>Held</strong>"));
+        assert_no_verdict_words(&html);
 
         // The second repeats the first one's hours: only a note says so.
         let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), with_seal).await;
         let second = reply(&body);
         assert_eq!(second["sealed"], 1);
+        let notes = second["review"]["notes"].to_string();
+        assert!(notes.contains("overlap counts once"), "{notes}");
         let flags = second["review"]["flags"].to_string();
-        assert!(flags.contains("overlap counts once"), "{flags}");
+        assert!(!flags.contains("overlap"), "{flags}");
         assert!(!flags.contains("did not verify"), "{flags}");
+        assert_eq!(second["held"], false);
+        let page = format!("/s/{}", second["id"].as_str().unwrap());
+        let (_, html) = call(&app, "GET", &page, None, json!(null)).await;
+        assert!(html.contains("<p class=ok>No holds.</p>"), "{html}");
+        assert!(html.contains("<strong>Notes</strong>"));
+        assert!(html.contains("overlap counts once"));
+        assert!(!html.contains("<strong>Held</strong>"));
+        assert_no_verdict_words(&html);
         let (_, body) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
         assert_eq!(reply(&body)["verified_secs"], claimed);
     }
@@ -3657,12 +3805,15 @@ mod tests {
         }
         assert_eq!(verified_of(&app, "/api/v1/users/luke/stats").await, 1_800);
         // The later receipts say why.
-        let note = replies[4]["review"]["flags"].to_string();
+        let note = replies[4]["review"]["notes"].to_string();
         assert!(
             note.contains("30 min overlap an earlier receipt for another project"),
             "{note}"
         );
-        assert!(!replies[0]["review"]["flags"]
+        assert!(!replies[4]["review"]["flags"]
+            .to_string()
+            .contains("overlap"));
+        assert!(!replies[0]["review"]["notes"]
             .to_string()
             .contains("overlap"));
     }
@@ -3714,9 +3865,10 @@ mod tests {
         sync_ledger(&app, &token, &ledger).await;
         submit_ok(&app, &token, receipt_for(&ledger, "a", base, base + 1_800)).await;
         let second = submit_ok(&app, &token, receipt_for(&ledger, "b", base, base + 1_800)).await;
-        assert!(second["review"]["flags"]
+        assert!(second["review"]["notes"]
             .to_string()
             .contains("10 min overlap an earlier receipt"));
+        assert!(!second["review"]["flags"].to_string().contains("overlap"));
         assert_eq!(verified_of(&app, "/api/users/luke/projects/a").await, 1_200);
         assert_eq!(verified_of(&app, "/api/users/luke/projects/b").await, 600);
         assert_eq!(verified_of(&app, "/api/users/luke").await, 1_800);
@@ -3921,12 +4073,19 @@ mod tests {
         // Nothing seen: a neutral note, and nothing verified.
         let none = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
         assert_eq!(none.verified_secs, 0);
-        assert!(none.review.flags.contains(
+        assert!(none.review.notes.contains(
             &"Nothing in this receipt was seen by the server before it was submitted.".to_string()
         ));
-        assert!(!full
+        assert!(!none
             .review
             .flags
+            .iter()
+            .any(|f| f.contains("Nothing in this")));
+        assert!(!none.held, "a note never holds");
+        assert!(!full.held);
+        assert!(!full
+            .review
+            .notes
             .iter()
             .any(|f| f.contains("Nothing in this")));
     }
@@ -3955,11 +4114,77 @@ mod tests {
             "{:?}",
             c.review.flags
         );
-        assert_eq!(
-            c.verified_secs, 0,
-            "scripted-looking time waits for a reviewer"
-        );
+        assert_eq!(c.verified_secs, 0, "scripted-looking time is held");
         assert!(c.verified_intervals.is_empty());
+        assert!(c.held);
+    }
+
+    #[test]
+    fn a_terminal_only_receipt_is_noted_not_held() {
+        use ember_core::event::PromptStats;
+        use ember_core::{Entry, Event, EventKind};
+        // Prompts through an AI tool, no hand edits, one commit: uneven gaps
+        // and prompt lengths, like a person.
+        let mut events = Vec::new();
+        let mut t = BASE;
+        for i in 0..24i64 {
+            let gap = 140 + (i * 37) % 90;
+            events.push(Event {
+                ts: t,
+                project: "game".into(),
+                tool: "claude-code".into(),
+                kind: EventKind::Prompt(PromptStats {
+                    chars: 20 + ((i * 53) % 170) as u32,
+                    words: 4 + ((i * 7) % 30) as u32,
+                    generic: false,
+                    sim: None,
+                    bag: None,
+                    headless: false,
+                }),
+                diff: None,
+            });
+            events.push(Event {
+                ts: t + gap / 2,
+                project: "game".into(),
+                tool: "claude-code".into(),
+                kind: EventKind::AgentStop,
+                diff: None,
+            });
+            t += gap;
+        }
+        events.push(Event {
+            ts: t,
+            project: "game".into(),
+            tool: "git".into(),
+            kind: EventKind::Commit,
+            diff: None,
+        });
+        let mut ledger: Vec<Entry> = Vec::new();
+        for e in events {
+            let next = Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+        let commits = vec![receipt::Commit {
+            hash: "abc".into(),
+            time: t,
+            subject: "Add jump".into(),
+            stat: None,
+        }];
+        let r = receipt::build(&ledger, "game", BASE, t + 1, commits);
+        let heads = [point(
+            ledger.len() as i64,
+            ledger.last().unwrap().hash.as_str(),
+            t + 60,
+        )];
+        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], t + 120);
+        assert!(c.review.flags.is_empty(), "{:?}", c.review.flags);
+        assert!(
+            c.review.notes.iter().any(|n| n == "No hand edits logged."),
+            "{:?}",
+            c.review.notes
+        );
+        assert!(c.verified_secs > 0);
+        assert!(!c.held);
     }
 
     #[test]
@@ -5480,11 +5705,14 @@ mod tests {
                 "an honest receipt is not held: {text}"
             );
             assert!(
-                reply(&text)["review"]["flags"]
+                reply(&text)["review"]["notes"]
                     .to_string()
                     .contains("overlap")
                     == (device == "desktop")
             );
+            assert!(!reply(&text)["review"]["flags"]
+                .to_string()
+                .contains("overlap"));
             let (_, profile) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
             verified.push(reply(&profile)["verified_secs"].as_i64().unwrap());
         }

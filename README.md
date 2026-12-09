@@ -6,7 +6,7 @@ Ember tracks the time *you* spend building with AI: steering, reading, testing a
 fixing. Time an AI agent runs on its own is shown but never counted. Hours can be
 backed by a receipt that a reviewer can check.
 
-Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad's arm pain. AGPL-3.0.
+Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad's shoulder tear. AGPL-3.0.
 
 | Works with | How |
 | --- | --- |
@@ -79,7 +79,7 @@ Other commands:
 | `ember verify` | checks your local log was not edited |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
-| `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards (you are off them until you join) |
+| `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |

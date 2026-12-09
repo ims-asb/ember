@@ -104,8 +104,15 @@ available as JSON.
 - Leaderboards are opt-in. Until you join (`PUT /api/leaderboard/me`), you
   are on no board. A board shows your username, rank and credited time, at most
   14 hours per day. It never shows project names. You can leave any time.
+- Three numbers for all public accounts together (hours, hours this week,
+  number of accounts) are public at `/.well-known/trackertracker.json`. Your time
+  is part of the sum only if you chose to go public (asked at `ember login`, or
+  `ember leaderboard join`). Nothing in it names you.
 - A reviewer opening a receipt sees the project name, claimed and recomputed
-  hours, prompt counts, commit subjects, and flags. A YSWS program with a key
+  hours, prompt counts, commit subjects, and holds and notes. The reviewer card
+  at the top of a receipt also shows counts of hand edits, test runs, commit
+  events, days with activity and non-interactive prompts, for private projects
+  too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
   can read per-user totals and project names (private ones hidden).
 - Nobody can read prompts, code or files, because the server never gets them.
 

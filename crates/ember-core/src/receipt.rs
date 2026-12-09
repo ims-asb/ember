@@ -169,7 +169,7 @@ fn backwards_entries(r: &Receipt) -> usize {
     let mut latest = i64::MIN;
     let mut count = 0;
     for e in r.entries.iter().filter_map(SegmentEntry::event) {
-        if e.tool == "codex" {
+        if crate::event::is_imported_tool(&e.tool) {
             continue;
         }
         if e.ts < latest.saturating_sub(JITTER) {
@@ -242,19 +242,18 @@ pub struct Review {
     pub generic_prompts: u32,
     pub commits: usize,
     pub events: usize,
-    /// Things a human reviewer should look at. Empty means nothing stood out.
+    /// Holds: each one stops verified time. The key keeps the name `flags`.
     pub flags: Vec<String>,
-    /// Softer things to look at. They don't stop the hours counting as
-    /// verified; a reviewer decides. (Scripted-looking rhythm and very long
-    /// days used to be notes; they are flags now, so they hold the time.)
+    /// Notes: shown to the reviewer, they never stop verified time.
     #[serde(default)]
     pub notes: Vec<String>,
 }
 
-/// Check a receipt and point out anything a reviewer should look at.
-/// Flags are prompts for a human, not verdicts.
+/// Check a receipt. Holds stop verified time; notes are only shown to the
+/// reviewer. Neither is a verdict.
 pub fn review(r: &Receipt) -> Review {
     let mut flags = Vec::new();
+    let mut notes = notes(r);
     let chain_ok = match verify_segment(&r.entries) {
         Ok(()) => true,
         Err(i) => {
@@ -288,7 +287,7 @@ pub fn review(r: &Receipt) -> Review {
         ));
     }
     if t.prompts >= 6 && t.generic_prompts * 3 > t.prompts {
-        flags.push(format!(
+        notes.push(format!(
             "{} of {} prompts were generic (4 words or fewer, naming no file or code, like \"continue\" or \"make it better\").",
             t.generic_prompts, t.prompts
         ));
@@ -302,39 +301,44 @@ pub fn review(r: &Receipt) -> Review {
     let missing = prompts_missing_bag(&events);
     if missing > 0 {
         flags.push(format!(
-            "{missing} prompts have a SimHash but no MinHash (bag): the client is too old to send it, or it was stripped to dodge the reworded-prompt check. Held out of verified time until a reviewer clears it."
+            "{missing} prompts have a SimHash but no MinHash (bag): the client is too old to send it, or it was stripped to dodge the reworded-prompt check. Held out of verified time."
         ));
     }
-    if let Some(flag) = commit_evidence_flag(r, &events, t.credited) {
-        flags.push(flag);
+    match commit_evidence(r, &events, t.credited) {
+        Some(CommitEvidence::Hold(text)) => flags.push(text),
+        // The few-lines note already makes the same point.
+        Some(CommitEvidence::Note(text)) if few_lines_note(&events, t.credited).is_none() => {
+            notes.insert(0, text)
+        }
+        _ => {}
     }
     let (headless, prompts_seen) = headless_prompts(&events);
     if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
         flags.push(format!(
-            "{headless} of {prompts_seen} prompts came from non-interactive runs (like `claude -p` or no terminal): a script, not a person at a keyboard. Held out of verified time until a reviewer clears it."
+            "{headless} of {prompts_seen} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
         ));
     }
     let (reworded, with_bag) = reworded_prompts(&events);
     if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
         flags.push(format!(
-            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time until a reviewer clears it."
+            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
         ));
     }
     if let Some((n, spread)) = uniform_lengths(&events) {
         flags.push(format!(
-            "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time until a reviewer clears it."
+            "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
         ));
     }
     if let Some((n, of)) = repeated_diffstat(&events) {
         flags.push(format!(
-            "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time until a reviewer clears it."
+            "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
         ));
     }
     if t.credited >= 3_600 && r.commits.is_empty() {
-        flags.push("Over an hour of time with no commits in the window.".into());
+        notes.push("Over an hour of time with no commits in the window.".into());
     }
     if t.credited > 0 && t.agent_alone > t.credited * 4 {
-        flags.push("The AI ran alone more than 4x as long as the person worked.".into());
+        notes.push("The AI ran alone more than 4x as long as the person worked.".into());
     }
     let humans = events.iter().filter(|e| e.kind.is_human()).count();
     let edits = events
@@ -342,7 +346,7 @@ pub fn review(r: &Receipt) -> Review {
         .filter(|e| matches!(e.kind, EventKind::HumanEdit))
         .count();
     if humans >= 20 && edits == 0 && t.prompts > 0 {
-        flags.push("No hand edits at all: every change came through the AI.".into());
+        notes.push("No hand edits logged.".into());
     }
     flags.extend(hold_flags(r));
     Review {
@@ -356,8 +360,102 @@ pub fn review(r: &Receipt) -> Review {
         commits: r.commits.len(),
         events: events.len(),
         flags,
-        notes: notes(r),
+        notes,
     }
+}
+
+/// Facts about a receipt for the reviewer card: counts only, from the same
+/// events `review` uses, so the card never disagrees with the holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardFacts {
+    /// Prompts, hand edits, test runs and commit events.
+    pub human_events: usize,
+    pub prompts: usize,
+    pub hand_edits: usize,
+    pub test_runs: usize,
+    /// Test runs that report a duration or changed files.
+    pub test_runs_with_evidence: usize,
+    /// `Commit` events in the log (not the git list in the receipt).
+    pub commit_events: usize,
+    /// Distinct UTC dates with a human event.
+    pub days: usize,
+    /// Prompts the submitter's computer marked as non-interactive.
+    pub headless_prompts: usize,
+    /// Whether there were enough actions for the rhythm check to run.
+    pub rhythm_checked: bool,
+    pub rhythm_found: bool,
+    /// Sizes of the receipt's git commits that report one. None if none do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sizes: Option<CommitSizes>,
+    /// What the edit vs commit size check gave. None when it could not run
+    /// (no commit sizes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_check: Option<CommitCheck>,
+}
+
+/// Totals over the commits that report a size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSizes {
+    pub commits: usize,
+    pub added: u64,
+    pub removed: u64,
+    pub files: u64,
+}
+
+/// The result of the edit vs commit size check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitCheck {
+    Hold,
+    /// Many hours over few committed lines: a note, not a hold.
+    Note,
+    NoHold,
+}
+
+/// Work out the reviewer card's facts for a receipt.
+pub fn card_facts(r: &Receipt) -> CardFacts {
+    let events = project_events(r);
+    let mut f = CardFacts::default();
+    let mut days = std::collections::BTreeSet::new();
+    for e in &events {
+        if !e.kind.is_human() {
+            continue;
+        }
+        f.human_events += 1;
+        days.insert(crate::day::utc_date(e.ts));
+        match e.kind {
+            EventKind::Prompt(_) => f.prompts += 1,
+            EventKind::HumanEdit => f.hand_edits += 1,
+            EventKind::TestRun => {
+                f.test_runs += 1;
+                if e.diff.is_some_and(|d| d.secs > 0 || d.files > 0) {
+                    f.test_runs_with_evidence += 1;
+                }
+            }
+            EventKind::Commit => f.commit_events += 1,
+            _ => {}
+        }
+    }
+    f.days = days.len();
+    f.headless_prompts = headless_prompts(&events).0;
+    f.rhythm_checked = f.human_events > REGULAR_GAPS;
+    f.rhythm_found = regular_rhythm(&events).is_some();
+    let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
+    if !stats.is_empty() {
+        f.commit_sizes = Some(CommitSizes {
+            commits: stats.len(),
+            added: stats.iter().map(|s| u64::from(s.added)).sum(),
+            removed: stats.iter().map(|s| u64::from(s.removed)).sum(),
+            files: stats.iter().map(|s| u64::from(s.files)).sum(),
+        });
+        let credited = recompute(r).credited;
+        f.commit_check = Some(match commit_evidence(r, &events, credited) {
+            Some(CommitEvidence::Hold(_)) => CommitCheck::Hold,
+            Some(CommitEvidence::Note(_)) => CommitCheck::Note,
+            None => CommitCheck::NoHold,
+        });
+    }
+    f
 }
 
 /// Two prompts whose SimHashes differ in at most this many bits are
@@ -428,12 +526,22 @@ fn headless_prompts(events: &[Event]) -> (usize, usize) {
     (headless, total)
 }
 
-/// A flag when the edits claim far more change than the commits show. Only
+/// The edit vs commit size check. Only
 /// commits that report a size count (older ones and tools that can't measure
 /// say nothing), and a receipt with none of those is never flagged for this.
 /// The sizes are the client's word, but each commit carries its hash, so a
 /// reviewer can check one against the repository.
-fn commit_evidence_flag(r: &Receipt, events: &[Event], credited: i64) -> Option<String> {
+/// What the commit check found: a hold when the edits claim far more lines than
+/// the commits show, a note when many hours sit over few committed lines.
+enum CommitEvidence {
+    Hold(String),
+    Note(String),
+}
+
+/// How the many-hours note starts, so a reviewer sees it first.
+pub const MANY_HOURS_NOTE: &str = "Many hours, few committed lines:";
+
+fn commit_evidence(r: &Receipt, events: &[Event], credited: i64) -> Option<CommitEvidence> {
     let rules = Rules::default();
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if stats.is_empty() {
@@ -453,14 +561,18 @@ fn commit_evidence_flag(r: &Receipt, events: &[Event], credited: i64) -> Option<
         && edit_lines > commit_lines.saturating_mul(rules.commit_ratio);
     let many_hours = credited >= rules.commit_min_secs
         && (commit_lines as i64).saturating_mul(rules.commit_secs_per_line) < credited;
-    if !many_lines && !many_hours {
-        return None;
+    let n = stats.len();
+    if many_lines {
+        return Some(CommitEvidence::Hold(format!(
+            "Edits reported by the submitter: {edit_lines} changed lines. The {n} commits show {commit_lines} changed lines in {commit_files} files (from the submitter's git). The edits claim over 8 times as many. Held out of verified time."
+        )));
     }
-    Some(format!(
-        "Claims {edit_lines} edited lines and {} h of credit, but the {} commits show only {commit_lines} changed lines in {commit_files} files: the edits don't match what was committed. Held out of verified time until a reviewer clears it.",
-        credited / 3_600,
-        stats.len()
-    ))
+    many_hours.then(|| {
+        CommitEvidence::Note(format!(
+            "{MANY_HOURS_NOTE} {} min of credit. The {n} commits show {commit_lines} changed lines in {commit_files} files (from the submitter's git). Over 10 min of credit a line.",
+            credited / 60
+        ))
+    })
 }
 
 /// Two prompts whose MinHash bags agree in at least this many of their 16
@@ -569,30 +681,29 @@ fn repeated_diffstat(events: &[Event]) -> Option<(usize, usize)> {
     (total >= MIN_EDITS_FOR_DIFFSTATS && most * 10 > total * 4).then_some((most, total))
 }
 
-/// A day claiming more than this much credit is held for a reviewer.
+/// A day claiming more than this much credit is held.
 const LONG_DAY_SECS: i64 = 16 * 3_600;
 
 /// How many gaps in a row it takes to call activity regular.
 const REGULAR_GAPS: usize = 20;
 
 /// Credited time with no break of at least `BREAK_SECS` longer than this is
-/// held for a reviewer: people stop for food and rest, scripts don't.
+/// held: people stop for food and rest, scripts don't.
 const UNBROKEN_SECS: i64 = 6 * 3_600;
 const BREAK_SECS: i64 = 20 * 60;
 
-/// Signs of scripted or implausible activity. Each one is a flag: the server
-/// holds the receipt's time out of verified time until a reviewer clears it.
-/// They are not accusations; an honest marathon can trip one, and a person
-/// looks before anything is paid.
+/// Signs of scripted or implausible activity. Each one is a hold: the server
+/// keeps the receipt's time out of verified time. They are not accusations; an
+/// honest marathon can trip one.
 fn hold_flags(r: &Receipt) -> Vec<String> {
     let mut flags = Vec::new();
     let events = project_events(r);
     match regular_rhythm(&events) {
         Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
-            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time until a reviewer clears it."
+            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
         )),
         Some(Rhythm { events, secs, cycle }) => flags.push(format!(
-            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time until a reviewer clears it."
+            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time."
         )),
         None => {}
     }
@@ -602,14 +713,14 @@ fn hold_flags(r: &Receipt) -> Vec<String> {
     }
     for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
         flags.push(format!(
-            "{date} claims {} hours of credit in one day (over 16). Held out of verified time until a reviewer clears it.",
+            "{date} claims {} hours of credit in one day (over 16). Held out of verified time.",
             secs / 3_600
         ));
     }
     if let Some(secs) = longest_unbroken(&credited_intervals(r)) {
         if secs > UNBROKEN_SECS {
             flags.push(format!(
-                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time until a reviewer clears it.",
+                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time.",
                 secs / 3_600
             ));
         }
@@ -1063,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn continue_spam_without_commits_is_flagged() {
+    fn continue_spam_is_held_for_its_rhythm_and_noted_for_the_rest() {
         let mut events = Vec::new();
         for i in 0..40 {
             events.push(prompt(i * 100, "game", i % 2 == 0));
@@ -1072,15 +1183,188 @@ mod tests {
         let r = build(&ledger(events), "game", 0, 10_000, vec![]);
         let rev = review(&r);
         assert!(
-            rev.flags.iter().any(|f| f.contains("generic")),
+            rev.notes.iter().any(|f| f.contains("generic")),
             "{:?}",
-            rev.flags
+            rev.notes
         );
         assert!(
-            rev.flags.iter().any(|f| f.contains("No hand edits")),
+            rev.notes.iter().any(|f| f.contains("No hand edits")),
+            "{:?}",
+            rev.notes
+        );
+        assert!(
+            rev.flags.iter().any(|f| f.contains("scripted")),
             "{:?}",
             rev.flags
         );
+        assert!(!rev.flags.iter().any(|f| f.contains("generic")));
+        assert!(!rev.flags.iter().any(|f| f.contains("No hand edits")));
+    }
+
+    /// A person who works only through an AI tool in a terminal: many prompts,
+    /// no hand edits, one commit, uneven gaps and prompt lengths.
+    fn terminal_only() -> Receipt {
+        let mut events = Vec::new();
+        let mut t = 0;
+        for i in 0..24i64 {
+            let gap = 140 + (i * 37) % 90;
+            events.push(ev(
+                t,
+                "game",
+                EventKind::Prompt(PromptStats {
+                    chars: 20 + ((i * 53) % 170) as u32,
+                    words: 4 + ((i * 7) % 30) as u32,
+                    generic: false,
+                    sim: None,
+                    bag: None,
+                    headless: false,
+                }),
+            ));
+            events.push(ev(t + gap / 2, "game", EventKind::AgentStop));
+            t += gap;
+        }
+        events.push(ev(t, "game", EventKind::Commit));
+        let commits = vec![Commit {
+            hash: "abc".into(),
+            time: t,
+            subject: "Add jump".into(),
+            stat: None,
+        }];
+        build(&ledger(events), "game", 0, t + 1, commits)
+    }
+
+    #[test]
+    fn a_terminal_only_session_is_noted_not_held() {
+        let rev = review(&terminal_only());
+        assert!(rev.flags.is_empty(), "{:?}", rev.flags);
+        assert!(
+            rev.notes.iter().any(|n| n == "No hand edits logged."),
+            "{:?}",
+            rev.notes
+        );
+        assert!(rev.recomputed_secs > 0);
+    }
+
+    #[test]
+    fn the_four_ways_of_working_are_notes_not_holds() {
+        // Generic prompts, an hour with no commits and the AI running alone.
+        let mut events = Vec::new();
+        let mut t = 0;
+        for i in 0..30i64 {
+            let gap = 170 + (i * 41) % 80;
+            events.push(ev(
+                t,
+                "game",
+                EventKind::Prompt(PromptStats {
+                    chars: 10 + ((i * 29) % 140) as u32,
+                    words: 2 + ((i * 5) % 20) as u32,
+                    generic: i % 2 == 0,
+                    sim: None,
+                    bag: None,
+                    headless: false,
+                }),
+            ));
+            events.push(ev(t + 5, "game", EventKind::AgentStop));
+            t += gap;
+        }
+        let r = build(&ledger(events), "game", 0, t + 1, vec![]);
+        let rev = review(&r);
+        for want in ["generic", "No hand edits logged."] {
+            assert!(
+                rev.notes.iter().any(|n| n.contains(want)),
+                "{want}: {rev:?}"
+            );
+            assert!(
+                !rev.flags.iter().any(|n| n.contains(want)),
+                "{want}: {rev:?}"
+            );
+        }
+        // Over an hour of hand edits with no commits.
+        let mut events = Vec::new();
+        let mut t = 0;
+        for i in 0..80i64 {
+            let mut e = ev(t, "game", EventKind::HumanEdit);
+            e.diff = Some(crate::event::DiffStat {
+                added: 3 + (i % 7) as u32,
+                removed: (i % 3) as u32,
+                bytes: 40 + (i * 13 % 200) as u64,
+                ..Default::default()
+            });
+            events.push(e);
+            t += 30 + (i * 47) % 85;
+        }
+        let r = build(&ledger(events), "game", 0, t + 1, vec![]);
+        let rev = review(&r);
+        assert!(rev.recomputed_secs >= 3_600, "{rev:?}");
+        assert!(
+            rev.notes.iter().any(|n| n.contains("no commits")),
+            "{rev:?}"
+        );
+        assert!(!rev.flags.iter().any(|n| n.contains("no commits")));
+        // The AI running alone for long stretches.
+        let mut events = Vec::new();
+        for i in 0..4i64 {
+            events.push(prompt(i * 3_000, "game", false));
+            events.push(ev(i * 3_000 + 30, "game", EventKind::HumanEdit));
+            events.push(ev(i * 3_000 + 2_900, "game", EventKind::AgentStop));
+        }
+        let r = build(&ledger(events), "game", 0, 12_000, commit());
+        let rev = review(&r);
+        assert!(rev.notes.iter().any(|n| n.contains("ran alone")), "{rev:?}");
+        assert!(!rev.flags.iter().any(|n| n.contains("ran alone")));
+    }
+
+    #[test]
+    fn card_facts_count_the_same_events_as_the_review() {
+        let r = build(&session(), "game", 0, 600, commit());
+        let f = card_facts(&r);
+        assert_eq!(f.prompts, 2);
+        assert_eq!(f.hand_edits, 1, "the other project's edit is not counted");
+        assert_eq!(f.commit_events, 1);
+        assert_eq!(f.human_events, 4);
+        assert_eq!(f.days, 1);
+        assert!(!f.rhythm_checked && !f.rhythm_found);
+        assert_eq!(f.commit_sizes, None);
+        assert_eq!(f.commit_check, None);
+        // A long terminal-only session is checked for rhythm.
+        let f = card_facts(&terminal_only());
+        assert!(f.rhythm_checked && !f.rhythm_found);
+        // Commit sizes, and the check that uses them.
+        let mut commits = commit();
+        commits[0].stat = Some(CommitStat {
+            added: 5,
+            removed: 1,
+            files: 2,
+        });
+        let f = card_facts(&build(&session(), "game", 0, 600, commits));
+        assert_eq!(
+            f.commit_sizes,
+            Some(CommitSizes {
+                commits: 1,
+                added: 5,
+                removed: 1,
+                files: 2
+            })
+        );
+        assert_eq!(f.commit_check, Some(CommitCheck::NoHold));
+        let mut t = ev(10, "game", EventKind::TestRun);
+        t.diff = Some(crate::event::DiffStat {
+            secs: 4,
+            ..Default::default()
+        });
+        let events = vec![t, ev(20, "game", EventKind::TestRun)];
+        let f = card_facts(&build(&ledger(events), "game", 0, 30, vec![]));
+        assert_eq!((f.test_runs, f.test_runs_with_evidence), (2, 1));
+    }
+
+    #[test]
+    fn no_hold_promises_a_reviewer_will_clear_it() {
+        let src = include_str!("receipt.rs");
+        let banned = ["reviewer clears", "person has looked"];
+        for b in banned {
+            // Only this test's own list may hold the words.
+            assert_eq!(src.matches(b).count(), 1, "{b}");
+        }
     }
 
     #[test]
@@ -1116,7 +1400,7 @@ mod tests {
     }
 
     #[test]
-    fn clocks_running_backwards_are_flagged_except_for_codex() {
+    fn clocks_running_backwards_are_held_except_for_imported_tools() {
         let mut events = vec![
             prompt(1_000, "game", false),
             ev(1_060, "game", EventKind::HumanEdit),
@@ -1136,11 +1420,29 @@ mod tests {
             "{flags:?}"
         );
 
-        // A late Codex import is allowed to be out of order.
-        let last = events.last_mut().unwrap();
-        last.tool = "codex".into();
-        let r = build(&ledger(events), "game", 0, 9_999, vec![]);
-        assert!(review(&r).flags.is_empty(), "{:?}", review(&r).flags);
+        // A late import from a tool read after the fact may be out of order.
+        for tool in [
+            "codex",
+            "pi",
+            "hermes",
+            "freebuff",
+            "cline",
+            "roo-code",
+            "kilo-code",
+        ] {
+            let mut events = events.clone();
+            events.last_mut().unwrap().tool = tool.into();
+            let r = build(&ledger(events), "game", 0, 9_999, vec![]);
+            assert!(
+                review(&r).flags.is_empty(),
+                "{tool}: {:?}",
+                review(&r).flags
+            );
+        }
+        // Every imported tool is a known one.
+        for tool in crate::event::IMPORTED_TOOLS {
+            assert!(crate::event::is_known_tool(tool), "{tool}");
+        }
     }
 
     fn seal(entries: i64, time: i64) -> Seal {
@@ -1181,7 +1483,7 @@ mod tests {
         review(&r).notes
     }
 
-    /// The flags that hold time for a reviewer (see `hold_flags`).
+    /// The holds from `hold_flags`.
     fn holds_for(events: Vec<Event>) -> Vec<String> {
         let last = events.last().map_or(0, |e| e.ts);
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);

@@ -81,6 +81,26 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "cli",
 ];
 
+/// Tools whose events are read from the tool's own logs after the fact, not
+/// logged live by a hook. Their entries can land in the ledger out of time
+/// order, so the "clock went backwards" hold skips them. The cost: a forger can
+/// label events with one of these names to skip that check. Late entries are
+/// still left out of verified time by the server's witness rule.
+pub const IMPORTED_TOOLS: &[&str] = &[
+    "codex",
+    "pi",
+    "hermes",
+    "freebuff",
+    "cline",
+    "roo-code",
+    "kilo-code",
+];
+
+/// Whether `tool` is one of [`IMPORTED_TOOLS`].
+pub fn is_imported_tool(tool: &str) -> bool {
+    IMPORTED_TOOLS.contains(&tool)
+}
+
 /// Whether `tool` is one of [`KNOWN_TOOLS`].
 pub fn is_known_tool(tool: &str) -> bool {
     KNOWN_TOOLS.contains(&tool)

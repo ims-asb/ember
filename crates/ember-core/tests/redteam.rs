@@ -47,12 +47,17 @@ fn fake_commits(from: i64, to: i64) -> Vec<Commit> {
 }
 const H: i64 = 3600;
 
-/// Receipt for the whole log, reviewed. Returns (recomputed secs, flags).
+/// Receipt for the whole log, reviewed. Returns (recomputed secs, holds).
 fn review(events: Vec<Event>, project: &str, from: i64, to: i64) -> (i64, Vec<String>) {
+    let rv = review_full(events, project, from, to);
+    (rv.recomputed_secs, rv.flags)
+}
+
+/// Receipt for the whole log, reviewed: the whole review, holds and notes.
+fn review_full(events: Vec<Event>, project: &str, from: i64, to: i64) -> receipt::Review {
     let ledger = chain(events);
     let r = receipt::build(&ledger, project, from, to, fake_commits(from, to));
-    let rv = receipt::review(&r);
-    (rv.recomputed_secs, rv.flags)
+    receipt::review(&r)
 }
 
 /// RT-01: a cron job logs a fake `human_edit` every 119 s (just under heartbeat_gap).
@@ -74,7 +79,7 @@ fn rt01_fake_edit_every_119s_earns_full_time() {
 
 /// RT-02: fresh prompt every 4m50s. Real attack needs no forging: `claude -p "<new text>"`
 /// in a loop fires the real hooks. One hand edit is added to silence the "no hand edits"
-/// flag (a pure prompt loop IS flagged today: see control_pure_prompt_loop_is_flagged). Each agent stop is followed by a prompt 290 s later,
+/// note (a pure prompt loop is held today: see control_pure_prompt_loop_is_held). Each agent stop is followed by a prompt 290 s later,
 /// inside reply_window (300 s), so every gap is credited as "inferred reading".
 #[test]
 fn rt02_fresh_prompt_every_290s_earns_full_time() {
@@ -128,7 +133,7 @@ fn rt04_repeated_identical_prompt_is_invisible() {
 }
 
 /// RT-05: `git commit --allow-empty` from a post-loop every 119 s. Commits are "human"
-/// events, and they also satisfy the "no commits in an hour" flag.
+/// events, and they also satisfy the "no commits in an hour" note.
 #[test]
 fn rt05_commit_spam_earns_time_and_silences_flags() {
     let wall = 12 * H;
@@ -199,7 +204,7 @@ fn rt07_one_hour_credited_twice_across_projects() {
     );
 }
 
-/// RT-08: the "AI ran alone 4x" and "no hand edits" flags only fire if the log shows them.
+/// RT-08: the "AI ran alone 4x" and "no hand edits" notes only fire if the log shows them.
 /// A forged log with fake edits and no agent events at all trips neither.
 #[test]
 fn rt08_ai_work_laundered_as_hand_edits() {
@@ -219,7 +224,7 @@ fn rt08_ai_work_laundered_as_hand_edits() {
 // ---- controls: defenses that work today ----
 
 #[test]
-fn control_pure_prompt_loop_is_flagged() {
+fn control_pure_prompt_loop_is_held() {
     let mut events = Vec::new();
     let mut t = 0;
     while t < 20 * H {
@@ -227,10 +232,12 @@ fn control_pure_prompt_loop_is_flagged() {
         events.push(ev(t + 1, "p", EventKind::AgentStop));
         t += 291;
     }
-    let (_, flags) = review(events, "p", 0, t);
+    let rv = review_full(events, "p", 0, t);
+    // The prompts are 291 s apart, so the rhythm hold fires.
+    assert!(!rv.flags.is_empty(), "{rv:?}");
     assert!(
-        flags.iter().any(|f| f.contains("No hand edits")),
-        "{flags:?}"
+        rv.notes.iter().any(|f| f.contains("No hand edits")),
+        "{rv:?}"
     );
 }
 
@@ -303,8 +310,8 @@ fn measured_edit(ts: i64, p: &str) -> Event {
 }
 
 /// RT-15: cron logs a fake edit with a made-up diffstat every 119 s. Plausible lines per
-/// hour (about 240), so the lines-vs-time note stays quiet too. Regularity and a 20 h
-/// day are only reviewer *notes*, not flags, so the receipt still verifies.
+/// hour (about 240), so the lines-vs-time note stays quiet too. Closed: regularity
+/// and a 20 h day are holds, so the time is held.
 #[test]
 fn rt15_fake_edits_with_fabricated_diffstat_still_earn_full_time() {
     let wall = 20 * H;
@@ -350,7 +357,7 @@ fn rt16_prompt_loop_with_a_fabricated_edit_resets_the_streak_cap() {
 }
 
 /// RT-17: regularity was detected but only as a note. The server should not count time
-/// a reviewer was told "looks scripted" until someone looks. Closed: it is a flag now.
+/// a reviewer was told "looks scripted". Closed: it is a hold now.
 #[test]
 fn rt17_scripted_and_marathon_signals_do_not_hold_back_verified_time() {
     let wall = 20 * H;
@@ -361,8 +368,8 @@ fn rt17_scripted_and_marathon_signals_do_not_hold_back_verified_time() {
     );
     let r = receipt::build(&ledger, "p", 0, wall, fake_commits(0, wall));
     let rv = receipt::review(&r);
-    // Both signals are flags now, and the server holds flagged time out of
-    // verified time until a reviewer clears it.
+    // Both signals are holds now, and the server keeps held time out of
+    // verified time.
     assert!(
         rv.flags.iter().any(|n| n.contains("scripted")),
         "the regularity flag should fire: {:?}",
@@ -734,10 +741,14 @@ fn rt26_prompts_with_a_simhash_but_no_bag_are_flagged() {
 use ember_core::receipt::CommitStat;
 
 fn review_with_commits(events: Vec<Event>, commits: Vec<Commit>, to: i64) -> (i64, Vec<String>) {
+    let rv = review_with_commits_full(events, commits, to);
+    (rv.recomputed_secs, rv.flags)
+}
+
+fn review_with_commits_full(events: Vec<Event>, commits: Vec<Commit>, to: i64) -> receipt::Review {
     let ledger = chain(events);
     let r = receipt::build(&ledger, "p", 0, to, commits);
-    let rv = receipt::review(&r);
-    (rv.recomputed_secs, rv.flags)
+    receipt::review(&r)
 }
 
 fn commit_with(i: i64, time: i64, added: u32, removed: u32, files: u32) -> Commit {
@@ -779,6 +790,7 @@ fn rt22_claimed_edit_lines_far_beyond_what_the_commits_changed() {
 /// RT-22b: a handful of edit hours with no measured lines at all (a tool that
 /// can't measure) but commits that changed almost nothing.
 #[test]
+#[ignore = "open: RT-22b, many hours over few committed lines is a note, not a hold"]
 fn rt22b_hours_of_editing_over_commits_that_changed_almost_nothing() {
     let wall = 4 * H;
     let mut rng = Rng(220);
@@ -806,6 +818,85 @@ fn rt22b_hours_of_editing_over_commits_that_changed_almost_nothing() {
     );
 }
 
+/// RT-22b's session is noted for the reviewer, first in the notes, and not held.
+#[test]
+fn many_hours_over_few_committed_lines_is_an_obvious_note() {
+    let wall = 4 * H;
+    let mut rng = Rng(220);
+    let mut events = Vec::new();
+    let mut t = 0;
+    while t < wall {
+        let mut e = ev(t, "p", EventKind::HumanEdit);
+        e.diff = Some(DiffStat {
+            added: 1,
+            bytes: rng.range(5, 90),
+            ..Default::default()
+        });
+        events.push(e);
+        t += rng.range(60, 119) as i64;
+    }
+    let commits: Vec<Commit> = (0..=3)
+        .map(|i| commit_with(i, i * H + 60, 2, 1, 1))
+        .collect();
+    let rv = review_with_commits_full(events, commits, wall);
+    assert!(
+        !rv.flags.iter().any(|f| f.contains("commits show")),
+        "{rv:?}"
+    );
+    assert!(
+        rv.notes
+            .first()
+            .is_some_and(|n| n.starts_with(receipt::MANY_HOURS_NOTE)),
+        "{rv:?}"
+    );
+    assert_eq!(
+        rv.notes
+            .iter()
+            .filter(|n| n.contains("changed lines"))
+            .count(),
+        1,
+        "one note about lines, not two: {rv:?}"
+    );
+}
+
+/// When the few-lines note already fires, there is no second many-hours note.
+#[test]
+fn the_few_lines_note_is_not_repeated() {
+    let mut rng = Rng(221);
+    let mut events = Vec::new();
+    // One measured one-line edit, then hours of test runs that changed no lines.
+    let mut e = ev(0, "p", EventKind::HumanEdit);
+    e.diff = Some(DiffStat {
+        added: 1,
+        bytes: 20,
+        ..Default::default()
+    });
+    events.push(e);
+    let mut t = 60;
+    while t < 4 * H {
+        let mut run = ev(t, "p", EventKind::TestRun);
+        run.diff = Some(DiffStat {
+            secs: rng.range(2, 40) as u32,
+            ..Default::default()
+        });
+        events.push(run);
+        t += rng.range(60, 119) as i64;
+    }
+    let commits = vec![commit_with(1, H, 1, 0, 1)];
+    let rv = review_with_commits_full(events, commits, t + 1);
+    let few = rv
+        .notes
+        .iter()
+        .filter(|n| n.contains("min credited for"))
+        .count();
+    let many = rv
+        .notes
+        .iter()
+        .filter(|n| n.starts_with(receipt::MANY_HOURS_NOTE))
+        .count();
+    assert_eq!((few, many), (1, 0), "{rv:?}");
+}
+
 /// Controls: a normal session is not held for this. Few commits, commits
 /// without stats, and a small session with a tiny commit all pass.
 #[test]
@@ -823,10 +914,16 @@ fn control_ordinary_sessions_are_not_held_over_commit_evidence() {
         commit_with(1, H, 180, 40, 6),
         commit_with(2, 2 * H, 150, 60, 5),
     ];
-    let (_, flags) = review_with_commits(events.clone(), two, wall);
+    let rv = review_with_commits_full(events.clone(), two, wall);
     assert!(
-        !flags.iter().any(|f| f.contains("commits show")),
-        "{flags:?}"
+        !rv.flags.iter().any(|f| f.contains("commits show")),
+        "{rv:?}"
+    );
+    assert!(
+        !rv.notes
+            .iter()
+            .any(|n| n.starts_with(receipt::MANY_HOURS_NOTE)),
+        "{rv:?}"
     );
     // Commits that carry no stat say nothing either way.
     let (_, flags) = review_with_commits(events, fake_commits(0, wall), wall);
