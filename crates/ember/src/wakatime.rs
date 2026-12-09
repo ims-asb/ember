@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{setup, store, sync};
 
-const BACKUP: &str = "wakatime-backup.json";
+pub(crate) const BACKUP: &str = "wakatime-backup.json";
 
 /// Where wakatime-cli reads its settings, in its own order: `$WAKATIME_HOME`,
 /// then `~/.wakatime.cfg` if it exists, then the XDG file if it exists. When
@@ -43,7 +43,7 @@ fn cfg_path_for(wakatime_home: Option<OsString>, home: &Path, xdg: Option<OsStri
     }
 }
 
-fn cfg_path() -> Result<PathBuf, String> {
+pub(crate) fn cfg_path() -> Result<PathBuf, String> {
     Ok(cfg_path_for(
         std::env::var_os("WAKATIME_HOME"),
         &setup::home()?,
@@ -74,7 +74,7 @@ enum Target {
 }
 
 /// The host part of a URL, with control characters removed.
-fn host_of(url: &str) -> String {
+pub(crate) fn host_of(url: &str) -> String {
     let t = url.trim();
     let t = t.split_once("://").map_or(t, |(_, r)| r);
     let h = t.split('/').next().unwrap_or("");
@@ -98,7 +98,7 @@ fn current_target(text: &str, server_url: &str, env_key: bool) -> Target {
 }
 
 /// The value of `key` in the `[settings]` section, if set.
-fn get(text: &str, key: &str) -> Option<String> {
+pub(crate) fn get(text: &str, key: &str) -> Option<String> {
     let mut in_settings = false;
     for line in text.lines() {
         let t = line.trim();
@@ -172,7 +172,7 @@ fn set(text: &str, key: &str, value: Option<&str>) -> String {
     s
 }
 
-fn api_url(server: &str) -> String {
+pub(crate) fn api_url(server: &str) -> String {
     format!("{}/api/hackatime/v1", server.trim_end_matches('/'))
 }
 
@@ -194,6 +194,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                 "{}",
                 status_at(&cfg_path()?, &store::data_dir()?, cfg.as_ref())
             );
+            if let Some(lines) = crate::hackatime::status_lines(cfg.as_ref()) {
+                println!("{lines}");
+            }
             Ok(())
         }
         _ => Err("usage: ember wakatime [on [--yes]|off|status]".into()),

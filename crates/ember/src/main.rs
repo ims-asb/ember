@@ -60,6 +60,7 @@ mod diffstat;
 mod doctor;
 mod freebuff;
 mod goals;
+mod hackatime;
 mod headless;
 mod hermes;
 mod hooks;

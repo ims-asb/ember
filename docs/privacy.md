@@ -51,6 +51,8 @@ Ember also edits the hook files of the tools you ask it to set up (for example
 
 Nothing leaves until you run `ember login`. After that:
 
+**Hackatime status.** `ember wakatime status` sends the Hackatime key found in your WakaTime config to Hackatime, and only there, to read today's total. Nothing goes to the Ember server. The number is shown as Hackatime counts it and is never added to an Ember total.
+
 **Sync.** Hooks start a background sync at most every 5 minutes. Set
 `EMBER_AUTO_SYNC=0` to turn that off and run `ember sync` yourself. A sync sends
 what `ember export` prints, one row per project per UTC day, plus the log's entry
