@@ -15,6 +15,7 @@ Not legal advice.
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
+| Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
 | Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
@@ -32,6 +33,8 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | prompt count, generic prompt count | numbers |
 | log entry count, latest log hash | number, hash |
 | device id | random 32 hex characters, the same every time from this computer |
+
+Only if you ran `ember auto on hackatime` (off until you say yes): each sync also sends your Hackatime daily totals for the last two days, to a separate route (`/api/external/hackatime`): date, project name, seconds, and your Hackatime user number. Never the Hackatime key.
 
 The server rejects days from before the account existed or over a month back.
 Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).

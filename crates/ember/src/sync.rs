@@ -318,6 +318,23 @@ fn request(
     }
 }
 
+/// Send Hackatime totals this computer read. Only day, project and seconds
+/// (and Hackatime's user number) go; the Hackatime key never does.
+pub(crate) fn put_external(cfg: &Config, payload: &serde_json::Value) -> Result<(), String> {
+    request(cfg, "PUT", "/api/external/hackatime", payload).map(|_| ())
+}
+
+/// Ask the server to forget every Hackatime total it holds for this account.
+pub(crate) fn delete_external(cfg: &Config) -> Result<(), String> {
+    request(
+        cfg,
+        "DELETE",
+        "/api/external/hackatime",
+        &serde_json::Value::Null,
+    )
+    .map(|_| ())
+}
+
 /// Seconds between automatic syncs started by hooks.
 pub const AUTO_SYNC_EVERY: i64 = 300;
 
@@ -485,7 +502,9 @@ pub(crate) mod tests {
     }
 
     /// A fake server that records each request (head and body) and answers 200.
-    fn recording_server(reply: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    pub(crate) fn recording_server(
+        reply: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

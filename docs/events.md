@@ -810,3 +810,17 @@ check them, because the Hackatime key never leaves that computer. They show on
 the profile under `external.hackatime` (`reported_by`, `checked: false`), are
 never added to credited, verified or editor time, and no leaderboard, program
 total, share card, status bar or Hackatime-shaped route reads them.
+
+### Reading Hackatime at each sync
+
+`ember auto on hackatime` asks first (`Turn on? [y/N]`, or `--yes`). It needs a
+Hackatime key in your WakaTime config (or in Ember's backup when `ember
+wakatime on` is active), a successful `users/current` call, and Hackatime public
+stats on. After that, each background sync (at most every 10 minutes) asks
+Hackatime for yesterday and today, UTC days, and sends them with
+`PUT /api/external/hackatime`. Once a day it checks public stats with no key; if
+they are off it deletes the totals and sends nothing until they are on again.
+A Hackatime failure never fails the sync: it is written to `hackatime.json` for
+`ember auto` and `ember status` to show. `ember auto off hackatime` deletes the
+totals from the server; if the server is down it keeps a mark and every sync
+retries.
