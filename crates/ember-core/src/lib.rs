@@ -16,7 +16,7 @@ pub mod link;
 pub mod receipt;
 
 pub use blocks::{blocks, Block, BlockKind};
-pub use credit::{credit, credit_with_tools, ProjectTotals, Rules};
+pub use credit::{credit, credit_with_tools, explain, ProjectTotals, Reason, Rules, Why};
 pub use day::{credit_by_day, credit_by_day_at, parse_rfc3339, utc_date, utc_minute, utc_rfc3339};
 pub use event::{is_known_tool, DiffStat, Event, EventKind, PromptStats, KNOWN_TOOLS};
 pub use ledger::{verify, verify_segment, Entry, SegmentEntry, Verifier, VerifyError};

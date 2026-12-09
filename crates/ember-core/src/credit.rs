@@ -151,7 +151,68 @@ pub fn credit_with_tools(
     events: &[Event],
     rules: Rules,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
-    credit_spans(events, rules, &mut Vec::new())
+    credit_spans(events, rules, &mut Vec::new(), None)
+}
+
+/// Which rule decided what one action earned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Nothing before it in this project to count from.
+    First,
+    /// Rule 2: you were working, the whole short gap counts.
+    Working,
+    /// Rule 3: you came back after the AI finished; the gap is reading time.
+    Reading,
+    /// The gap before it was too long to count (a break), in seconds.
+    Break(i64),
+    /// Rule 3: a prompt right after the AI stopped, capped by its length.
+    ReadCap,
+    /// Rule 5: a generic prompt like "continue".
+    Generic,
+    /// Rule 6: a prompt sent while the AI was still busy.
+    Busy,
+    /// Rule 8: one prompt after another with no hand work between.
+    Streak,
+    /// Rule 9: an edit that changed nothing. It is ignored.
+    EmptyEdit,
+    /// Rule 10: a long run of edits nobody measured.
+    Blind,
+    /// Rule 7: another commit too soon after the last one.
+    CommitTooSoon,
+}
+
+/// What one human action earned and why, for `explain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Why {
+    pub ts: i64,
+    pub project: String,
+    pub tool: String,
+    /// "prompt", "edit", "test" or "commit".
+    pub action: &'static str,
+    /// Seconds it earned.
+    pub earned: i64,
+    /// Seconds it would have earned with no cap (rules 3, 5 to 8, 10).
+    pub uncapped: i64,
+    pub reason: Reason,
+}
+
+/// Every human action in `events` with what it earned and the rule that
+/// decided it, in time order. The earned seconds add up to [`credit`]'s
+/// totals. Nothing here leaves the computer: it is for `ember explain`.
+pub fn explain(events: &[Event], rules: Rules) -> Vec<Why> {
+    let mut whys = Vec::new();
+    credit_spans(events, rules, &mut Vec::new(), Some(&mut whys));
+    whys
+}
+
+fn action_name(kind: &EventKind) -> &'static str {
+    match kind {
+        EventKind::Prompt(_) => "prompt",
+        EventKind::HumanEdit => "edit",
+        EventKind::TestRun => "test",
+        EventKind::Commit => "commit",
+        EventKind::AgentStop | EventKind::AgentTool => "agent",
+    }
 }
 
 /// [`credit_with_tools`] that also pushes every stretch of time it counted
@@ -160,6 +221,7 @@ pub(crate) fn credit_spans(
     events: &[Event],
     rules: Rules,
     spans: &mut Vec<crate::blocks::Span>,
+    mut whys: Option<&mut Vec<Why>>,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
     use crate::blocks::{BlockKind, Span};
     let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
@@ -202,12 +264,24 @@ pub(crate) fn credit_spans(
 
         // Rule 9: an edit that changed nothing is not an event at all.
         if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() == 0) {
+            if let Some(w) = whys.as_deref_mut() {
+                w.push(Why {
+                    ts: e.ts,
+                    project: e.project.clone(),
+                    tool: e.tool.clone(),
+                    action: "edit",
+                    earned: 0,
+                    uncapped: 0,
+                    reason: Reason::EmptyEdit,
+                });
+            }
             continue;
         }
 
         // Human event from here on.
         let mut earned = 0;
         let mut inferred = false;
+        let mut reason = Reason::First;
 
         let stopped_since_last_action = match (state.last_stop, state.last_human) {
             (Some(stop), Some(human)) => stop >= human,
@@ -220,14 +294,22 @@ pub(crate) fn credit_spans(
             let stop = state.last_stop.unwrap_or(e.ts);
             let from = clamp_from(stop, last_human_anywhere);
             let gap = e.ts.saturating_sub(from);
-            if (0..=rules.reply_window).contains(&gap) && state.last_human.is_some() {
+            if state.last_human.is_none() {
+                // Nothing of yours before it in this project.
+            } else if (0..=rules.reply_window).contains(&gap) {
                 earned = gap;
                 inferred = true;
+                reason = Reason::Reading;
                 if let EventKind::Prompt(stats) = &e.kind {
                     let cap = rules.prompt_read_base
                         + rules.prompt_secs_per_word * i64::from(stats.words);
-                    earned = earned.min(cap);
+                    if cap < earned {
+                        earned = cap;
+                        reason = Reason::ReadCap;
+                    }
                 }
+            } else {
+                reason = Reason::Break(gap);
             }
         } else if let Some(prev) = state.last_human {
             // Rule 2: ordinary working gap.
@@ -235,23 +317,43 @@ pub(crate) fn credit_spans(
             let gap = e.ts.saturating_sub(from);
             if (0..=rules.heartbeat_gap).contains(&gap) {
                 earned = gap;
+                reason = Reason::Working;
+            } else {
+                reason = Reason::Break(gap);
             }
             // Rule 4: the part of the gap while the agent was running is agent time,
             // but you acted during it, so the short gap above already proves presence.
         }
 
+        // What the gap alone would earn, before any cap below.
+        let uncapped = if reason == Reason::ReadCap {
+            e.ts.saturating_sub(clamp_from(
+                state.last_stop.unwrap_or(e.ts),
+                last_human_anywhere,
+            ))
+        } else {
+            earned
+        };
+        // Lower `earned` to `cap` and remember which rule did it.
+        let mut cap_at = |earned: &mut i64, cap: i64, why: Reason| {
+            if cap < *earned {
+                *earned = cap;
+                reason = why;
+            }
+        };
+
         if let EventKind::Prompt(stats) = &e.kind {
             total.prompts += 1;
             if state.agent_started.is_some() && state.last_was_prompt {
-                earned = earned.min(rules.busy_prompt_cap); // Rule 6
+                cap_at(&mut earned, rules.busy_prompt_cap, Reason::Busy); // Rule 6
             }
             if state.prompt_streak >= rules.prompt_streak_len {
-                earned = earned.min(rules.prompt_streak_cap); // Rule 8
+                cap_at(&mut earned, rules.prompt_streak_cap, Reason::Streak); // Rule 8
             }
             state.prompt_streak = state.prompt_streak.saturating_add(1);
             if stats.generic {
                 total.generic_prompts += 1;
-                earned = earned.min(rules.generic_cap); // Rule 5
+                cap_at(&mut earned, rules.generic_cap, Reason::Generic); // Rule 5
             }
             // A new prompt while the agent still "runs" means its stop was never seen
             // (for example you interrupted it). We don't know how long it really ran,
@@ -283,7 +385,7 @@ pub(crate) fn credit_spans(
         // Rule 10: a long run of edits nobody measured.
         if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_none() {
             if state.blind_edits > rules.blind_edit_limit {
-                earned = earned.min(rules.blind_edit_cap);
+                cap_at(&mut earned, rules.blind_edit_cap, Reason::Blind);
             }
             state.blind_edits = state.blind_edits.saturating_add(1);
         } else {
@@ -295,7 +397,7 @@ pub(crate) fn credit_spans(
                 .last_credited_commit
                 .is_some_and(|t| e.ts.saturating_sub(t) < rules.commit_gap);
             if recent {
-                earned = 0; // Rule 7
+                cap_at(&mut earned, 0, Reason::CommitTooSoon); // Rule 7
                 inferred = false;
             } else {
                 state.last_credited_commit = Some(e.ts);
@@ -320,6 +422,17 @@ pub(crate) fn credit_spans(
         }
         if inferred {
             total.inferred = total.inferred.saturating_add(earned);
+        }
+        if let Some(w) = whys.as_deref_mut() {
+            w.push(Why {
+                ts: e.ts,
+                project: e.project.clone(),
+                tool: e.tool.clone(),
+                action: action_name(&e.kind),
+                earned,
+                uncapped,
+                reason,
+            });
         }
         state.last_human = Some(e.ts);
         state.last_was_prompt = matches!(e.kind, EventKind::Prompt(_));
@@ -346,7 +459,7 @@ pub struct Detail {
 /// These are the credited (not agent-alone) spans that `blocks` also uses.
 pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
     let mut spans = Vec::new();
-    let (totals, by_tool) = credit_spans(events, rules, &mut spans);
+    let (totals, by_tool) = credit_spans(events, rules, &mut spans, None);
     let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
     for sp in spans {
         if !matches!(sp.kind, crate::blocks::BlockKind::Agent) {
@@ -904,5 +1017,63 @@ mod tests {
         let t = credit(&[edit(0, "a"), edit(60, "a"), edit(120, "a")], strict);
         // The 2nd edit follows one unmeasured edit (1 > 0), so it is capped too.
         assert_eq!(t["a"].credited, 10);
+    }
+
+    #[test]
+    fn explain_adds_up_to_the_credit_and_names_each_rule() {
+        let events = vec![
+            edit(0, "a"),       // first: nothing before it
+            edit(60, "a"),      // working gap
+            edit(1_000, "a"),   // a break
+            prompt(1_010, "a"), // working gap
+            stop(1_100, "a"),   // agent ran
+            prompt(1_400, "a"), // 300 s after the stop: read cap 60 + 3 * 8
+            stop(1_402, "a"),
+            generic(1_480, "a"),         // reading, then the generic cap
+            commit(1_550, "a"),          // working
+            commit(1_600, "a"),          // too soon after the last commit
+            edit_with(1_610, "a", 0, 0), // changed nothing: ignored
+        ];
+        let whys = explain(&events, Rules::default());
+        let sum: i64 = whys.iter().map(|w| w.earned).sum();
+        assert_eq!(sum, credit(&events, Rules::default())["a"].credited);
+        let reasons: Vec<Reason> = whys.iter().map(|w| w.reason).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                Reason::First,
+                Reason::Working,
+                Reason::Break(940),
+                Reason::Working,
+                Reason::ReadCap,
+                Reason::Generic,
+                Reason::Working,
+                Reason::CommitTooSoon,
+                Reason::EmptyEdit,
+            ]
+        );
+        assert_eq!((whys[4].earned, whys[4].uncapped), (84, 300));
+        assert_eq!((whys[5].earned, whys[5].uncapped), (60, 78));
+        assert_eq!((whys[7].earned, whys[7].uncapped), (0, 50));
+        assert_eq!(whys[8].action, "edit");
+    }
+
+    #[test]
+    fn explain_shows_the_cap_that_bit() {
+        // Four prompts in a row with no hand work: the fourth hits the streak cap.
+        let events = vec![
+            edit(0, "a"),
+            prompt(60, "a"),
+            stop(70, "a"),
+            prompt(130, "a"),
+            stop(140, "a"),
+            prompt(200, "a"),
+            stop(210, "a"),
+            prompt(270, "a"),
+        ];
+        let whys = explain(&events, Rules::default());
+        let last = whys.last().unwrap();
+        assert_eq!(last.reason, Reason::Streak);
+        assert_eq!((last.earned, last.uncapped), (15, 60));
     }
 }
