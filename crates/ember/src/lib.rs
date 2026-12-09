@@ -11,6 +11,7 @@ pub mod control;
 pub mod device;
 pub mod diffstat;
 pub mod doctor;
+pub mod explain;
 pub mod freebuff;
 pub mod goals;
 pub mod hackatime;
