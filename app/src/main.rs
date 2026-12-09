@@ -1,24 +1,86 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! Ember's desktop app. The screens are in `ui/`; every number comes from the
-//! `ember` library, the same code the command line runs.
+//! Ember's desktop app. The screens are in `ui/`; every number and every
+//! action comes from the `ember` library, the same code the command line runs.
+//!
+//! The AI tools' hooks point at whatever binary ran `setup`, so this binary
+//! also *is* the command line: started with arguments (`ember-app hook
+//! claude-code`) it runs `ember`'s commands and exits, without opening a window.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+
+fn json<T: serde::Serialize>(v: T) -> Result<serde_json::Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// Run slow work (network, waiting for the browser) off the window's thread.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 fn snapshot() -> Result<serde_json::Value, String> {
-    let snap = ember::live::snapshot()?;
-    serde_json::to_value(snap).map_err(|e| e.to_string())
+    json(ember::live::snapshot()?)
 }
 
 #[tauri::command]
 fn set_paused(paused: bool) -> Result<bool, String> {
     ember::control::set_paused(&ember::store::data_dir()?, paused)
+}
+
+#[tauri::command]
+async fn settings() -> Result<serde_json::Value, String> {
+    json(blocking(ember::appctl::settings).await?)
+}
+
+#[tauri::command]
+async fn setup_all() -> Result<Vec<String>, String> {
+    blocking(ember::appctl::setup_all).await
+}
+
+#[tauri::command]
+async fn sign_in(server: String) -> Result<String, String> {
+    blocking(move || ember::appctl::sign_in(&server)).await
+}
+
+#[tauri::command]
+async fn sign_out() -> Result<bool, String> {
+    blocking(ember::appctl::sign_out).await
+}
+
+#[tauri::command]
+async fn open_profile() -> Result<(), String> {
+    let url = blocking(ember::appctl::profile_url).await?;
+    ember::appctl::open_url(&url);
+    Ok(())
+}
+
+/// Pick a folder in the system dialog and stop recording work in it.
+#[tauri::command]
+async fn exclude_folder(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    let Some(picked) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let path: PathBuf = picked.into_path().map_err(|e| e.to_string())?;
+    let x = blocking(move || ember::appctl::exclude_folder(&path)).await?;
+    Ok(Some(json(x)?))
+}
+
+#[tauri::command]
+fn include_folder(path: String) -> Result<bool, String> {
+    Ok(ember::appctl::include_folder(&PathBuf::from(path))?.is_some())
 }
 
 fn show(app: &tauri::AppHandle) {
@@ -28,9 +90,24 @@ fn show(app: &tauri::AppHandle) {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    // Hooks and scripts call this binary like `ember`: no window, no startup cost.
+    if std::env::args_os().len() > 1 {
+        return ember::cli::run();
+    }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![snapshot, set_paused])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            set_paused,
+            settings,
+            setup_all,
+            sign_in,
+            sign_out,
+            open_profile,
+            exclude_folder,
+            include_folder
+        ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -57,4 +134,5 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("the Ember app failed to start");
+    std::process::ExitCode::SUCCESS
 }

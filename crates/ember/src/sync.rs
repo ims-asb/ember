@@ -444,7 +444,7 @@ pub fn browser_login(server: &str) -> Result<String, String> {
 }
 
 /// Best effort: the URL is printed too, so a failure here is fine.
-fn open_in_browser(url: &str) {
+pub fn open_in_browser(url: &str) {
     use std::process::{Command, Stdio};
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = Command::new("open");

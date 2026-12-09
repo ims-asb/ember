@@ -12,7 +12,19 @@
     <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></section>
   <section><h2>week</h2><div id="week" class="week"></div></section>
   <section><h2>time by tool</h2><div id="tools" class="rows"></div></section>
-  <footer><button id="pause" class="btn"></button></footer>
+  <footer><button id="pause" class="btn"></button><button id="exclude" class="btn">exclude folder</button><button id="open-setup" class="btn r">setup</button></footer>
+</main>
+<main id="setup" hidden>
+  <header><span class="logo"><i></i><i></i><i></i></span><span class="name">setup</span><button id="back" class="btn small r">back</button></header>
+  <section><h2>tools</h2><div id="tool-rows" class="rows"></div>
+    <div class="actions"><button id="setup-all" class="btn on">set up all</button><span id="setup-msg" class="msg"></span></div></section>
+  <section><h2>account</h2>
+    <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
+      <div class="actions"><button id="profile" class="btn on">profile</button><button id="sign-out" class="btn">sign out</button></div></div>
+    <div id="signed-out" hidden><input id="server" type="url" placeholder="https://server address" autocomplete="off" spellcheck="false">
+      <div class="actions"><button id="sign-in" class="btn on">sign in with hack club</button></div></div>
+    <p id="account-msg" class="msg"></p></section>
+  <section><h2>excluded folders</h2><div id="excluded" class="rows"></div></section>
 </main>
 <p id="err" hidden></p>
 <script src="app.js"></script>
