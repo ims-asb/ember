@@ -206,6 +206,23 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              date     TEXT NOT NULL,
              secs     INTEGER NOT NULL,
              PRIMARY KEY (user_id, project, date)
+         );
+         -- Totals another tracker reports about itself (Hackatime). Kept apart
+         -- from every Ember total: nothing here is checked by the server.
+         CREATE TABLE IF NOT EXISTS external_days (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             source   TEXT    NOT NULL,
+             date     TEXT    NOT NULL,
+             project  TEXT    NOT NULL,
+             secs     INTEGER NOT NULL,
+             received INTEGER NOT NULL,
+             PRIMARY KEY (user_id, source, date, project)
+         );
+         CREATE TABLE IF NOT EXISTS external_accounts (
+             user_id  INTEGER NOT NULL REFERENCES users(id),
+             source   TEXT    NOT NULL,
+             account  TEXT    NOT NULL,
+             PRIMARY KEY (user_id, source)
          );",
     )?;
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
@@ -1242,6 +1259,32 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             }))
         },
     )?;
+    let external_days = rows(
+        conn,
+        "SELECT source, date, project, secs, received FROM external_days
+         WHERE user_id = ?1 ORDER BY source, date, project",
+        user,
+        |r| {
+            Ok(json!({
+                "source": r.get::<_, String>(0)?,
+                "date": r.get::<_, String>(1)?,
+                "project": r.get::<_, String>(2)?,
+                "secs": r.get::<_, i64>(3)?,
+                "received": r.get::<_, i64>(4)?,
+            }))
+        },
+    )?;
+    let external_accounts = rows(
+        conn,
+        "SELECT source, account FROM external_accounts WHERE user_id = ?1 ORDER BY source",
+        user,
+        |r| {
+            Ok(json!({
+                "source": r.get::<_, String>(0)?,
+                "account": r.get::<_, String>(1)?,
+            }))
+        },
+    )?;
     let mut out = json!({
         "account": account,
         "days": days,
@@ -1249,6 +1292,8 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         "submissions": submissions,
         "heartbeats": heartbeats,
         "editor_days": editor_days,
+        "external_days": external_days,
+        "external_accounts": external_accounts,
         "private_projects": private_projects,
         "project_repos": project_repos,
         // The server stores no seals; it signs them on the fly and keeps nothing.
@@ -1745,6 +1790,116 @@ pub fn editor_projects(
     rows.collect()
 }
 
+/// Why `put_external` said no.
+#[derive(Debug, PartialEq)]
+pub enum ExternalError {
+    /// This account already reads a different outside account.
+    OtherAccount,
+    Db(String),
+}
+
+impl From<rusqlite::Error> for ExternalError {
+    fn from(e: rusqlite::Error) -> Self {
+        ExternalError::Db(e.to_string())
+    }
+}
+
+/// Replace one user's totals from `source` for the days `from..=to` with
+/// `rows` (date, project, secs). One transaction, so a project renamed or
+/// deleted at the source leaves no old rows behind.
+pub fn put_external(
+    conn: &mut Connection,
+    user: i64,
+    source: &str,
+    account: &str,
+    (from, to): (&str, &str),
+    rows: &[(String, String, i64)],
+    received: i64,
+) -> Result<(), ExternalError> {
+    let tx = conn.transaction()?;
+    let known: Option<String> = tx
+        .query_row(
+            "SELECT account FROM external_accounts WHERE user_id = ?1 AND source = ?2",
+            params![user, source],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match known {
+        Some(a) if a != account => return Err(ExternalError::OtherAccount),
+        Some(_) => {}
+        None => {
+            tx.execute(
+                "INSERT INTO external_accounts (user_id, source, account) VALUES (?1, ?2, ?3)",
+                params![user, source, account],
+            )?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM external_days WHERE user_id = ?1 AND source = ?2 AND date >= ?3 AND date <= ?4",
+        params![user, source, from, to],
+    )?;
+    for (date, project, secs) in rows {
+        tx.execute(
+            "INSERT INTO external_days (user_id, source, date, project, secs, received)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user, source, date, project, secs, received],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Remove everything from `source` for a user. Returns the rows removed.
+pub fn delete_external(conn: &mut Connection, user: i64, source: &str) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let n = tx.execute(
+        "DELETE FROM external_days WHERE user_id = ?1 AND source = ?2",
+        params![user, source],
+    )?;
+    tx.execute(
+        "DELETE FROM external_accounts WHERE user_id = ?1 AND source = ?2",
+        params![user, source],
+    )?;
+    tx.commit()?;
+    Ok(n)
+}
+
+/// Projects with their reported seconds, and when the server last received any.
+pub type ExternalTotals = (Vec<(String, i64)>, Option<i64>);
+
+/// Reported seconds per project since a `YYYY-MM-DD` date, most time first,
+/// and when the server last received any.
+pub fn external_projects(
+    conn: &Connection,
+    user: i64,
+    source: &str,
+    since: &str,
+) -> rusqlite::Result<ExternalTotals> {
+    let mut stmt = conn.prepare(
+        "SELECT project, SUM(secs), MAX(received) FROM external_days
+         WHERE user_id = ?1 AND source = ?2 AND date >= ?3
+         GROUP BY project ORDER BY SUM(secs) DESC, project",
+    )?;
+    let mut last: Option<i64> = None;
+    let rows = stmt
+        .query_map(params![user, source, since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let out = rows
+        .into_iter()
+        .map(|(p, s, rec)| {
+            last = Some(last.map_or(rec, |l| l.max(rec)));
+            (p, s)
+        })
+        .collect();
+    Ok((out, last))
+}
+
 /// Editor seconds between two times (unix milliseconds), worked out from the
 /// heartbeats themselves, so a day can start at the user's midnight. Only as
 /// far back as heartbeats are kept.
@@ -2056,6 +2211,8 @@ mod prune_tests {
                  INSERT INTO project_repos VALUES ({id}, 'p', 'https://github.com/x/y');
                  INSERT INTO heartbeats VALUES ({id}, 1000, 'p', 'coding', 1);
                  INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
+                 INSERT INTO external_days VALUES ({id}, 'hackatime', '2026-12-01', 'p', 45, 500);
+                 INSERT INTO external_accounts VALUES ({id}, 'hackatime', '77{id}');
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
@@ -2082,6 +2239,8 @@ mod prune_tests {
         assert_eq!(v["submissions"][0]["receipt"]["a"], 1);
         assert_eq!(v["heartbeats"][0]["time_ms"], 1000);
         assert_eq!(v["editor_days"][0]["secs"], 30);
+        assert_eq!(v["external_days"][0]["secs"], 45);
+        assert_eq!(v["external_accounts"][0]["account"], "771");
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
         // Tables without their own section still come out, minus user_id.
@@ -2100,7 +2259,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 14);
+        assert_eq!(gone, 16);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
