@@ -350,6 +350,68 @@ pub fn auto_sync_due(last: Option<i64>, now: i64, setting: Option<&str>) -> bool
     }
 }
 
+/// The fewest days an automatic sync sends, as before: today, yesterday and
+/// the day before, which can still change.
+pub const AUTO_SYNC_MIN_DAYS: i64 = 2;
+
+/// The most days an automatic sync sends. The server takes nothing from over
+/// a month back (31 days), so asking for more would only get the sync refused.
+pub const AUTO_SYNC_MAX_DAYS: i64 = 31;
+
+/// How many days an automatic sync sends, given when a sync last worked and
+/// the UTC offset days are cut at. It reaches back to the local day of that
+/// sync, so days logged while you were offline are sent too, not only the last
+/// two. That day can't be older than the account (a sync worked then), so the
+/// server's "nothing from before the account" rule never refuses it.
+pub fn auto_sync_days(last_sync: Option<i64>, now: i64, offset_secs: i64) -> i64 {
+    let Some(last) = last_sync else {
+        return AUTO_SYNC_MIN_DAYS;
+    };
+    let day = |t: i64| (t + offset_secs).div_euclid(86_400);
+    (day(now) - day(last)).clamp(AUTO_SYNC_MIN_DAYS, AUTO_SYNC_MAX_DAYS)
+}
+
+/// When the last sync that worked happened, if one has.
+fn last_sync_time(dir: &Path) -> Option<i64> {
+    std::fs::read_to_string(dir.join("last_sync"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The arguments for a background sync started from `dir` at `now`.
+fn auto_sync_args(dir: &Path, now: i64, offset_secs: i64) -> Vec<String> {
+    let days = auto_sync_days(last_sync_time(dir), now, offset_secs);
+    vec![
+        "sync".into(),
+        "--days".into(),
+        days.to_string(),
+        "--quiet".into(),
+    ]
+}
+
+/// Send what `payload(days)` builds. If this is an automatic sync wider than
+/// the usual two days and the server refuses it (400: a day it won't take, or
+/// too many rows), send the usual two days instead, so a wide window can't
+/// keep every later sync failing. Returns the payload that went and the seal.
+pub fn send_days(
+    cfg: &Config,
+    days: i64,
+    quiet: bool,
+    payload: impl Fn(i64) -> Result<serde_json::Value, String>,
+) -> Result<(serde_json::Value, Option<Seal>), String> {
+    let first = payload(days)?;
+    match send(cfg, &first) {
+        Err(e) if quiet && days > AUTO_SYNC_MIN_DAYS && e.starts_with("server said 400") => {
+            let narrow = payload(AUTO_SYNC_MIN_DAYS)?;
+            let seal = send(cfg, &narrow)?;
+            Ok((narrow, seal))
+        }
+        other => other.map(|seal| (first, seal)),
+    }
+}
+
 /// After logging an event, start a background `ember sync` if you're logged in
 /// and the last one was over 5 minutes ago. This keeps your public dashboard
 /// live without slowing the AI tool down: the hook returns right away and the
@@ -374,8 +436,9 @@ pub fn maybe_auto_sync() {
     if std::fs::write(&stamp, now.to_string()).is_err() {
         return;
     }
+    let offset = i64::from(crate::tz::utc_offset_minutes()) * 60;
     let mut cmd = std::process::Command::new(crate::store::self_path());
-    cmd.args(["sync", "--days", "2", "--quiet"])
+    cmd.args(auto_sync_args(&dir, now, offset))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -698,6 +761,90 @@ pub(crate) mod tests {
         // Port 1 on localhost refuses connections.
         let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
         assert!(err.contains("could not reach"), "{err}");
+    }
+
+    #[test]
+    fn auto_sync_sends_every_day_since_the_last_sync() {
+        const DAY: i64 = 86_400;
+        let now = 100 * DAY + 15 * 3600; // 3 PM UTC
+        let dir = std::env::temp_dir().join(format!("ember-autodays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let days = |last: Option<i64>| {
+            match last {
+                Some(t) => std::fs::write(dir.join("last_sync"), t.to_string()).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(dir.join("last_sync"));
+                }
+            }
+            let args = auto_sync_args(&dir, now, 0);
+            assert_eq!(args[0], "sync");
+            assert_eq!(args[3], "--quiet");
+            args[2].parse::<i64>().unwrap()
+        };
+        // Never synced, or synced today or yesterday: the usual two days.
+        assert_eq!(days(None), 2);
+        assert_eq!(days(Some(now - 600)), 2);
+        assert_eq!(days(Some(now - DAY)), 2);
+        // Offline for 5 days: the sync reaches back to the day of the last one.
+        assert_eq!(days(Some(now - 5 * DAY)), 5);
+        assert_eq!(days(Some(now - 12 * DAY)), 12);
+        // Never further back than the server takes.
+        assert_eq!(days(Some(now - 90 * DAY)), AUTO_SYNC_MAX_DAYS);
+        // A stamp from the future doesn't shrink the window.
+        assert_eq!(days(Some(now + 3 * DAY)), 2);
+        // A damaged stamp counts as none.
+        std::fs::write(dir.join("last_sync"), "garbage").unwrap();
+        assert_eq!(auto_sync_args(&dir, now, 0)[2], "2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_days_follow_your_own_midnight() {
+        const DAY: i64 = 86_400;
+        // Last sync at 11 PM on day 10 in New York (UTC-5): 4 AM UTC on day 11.
+        let offset = -5 * 3600;
+        let last = 11 * DAY + 4 * 3600;
+        // Now 9 AM on day 15 in New York: 5 local days later.
+        let now = 15 * DAY + 14 * 3600;
+        assert_eq!(auto_sync_days(Some(last), now, offset), 5);
+        // In UTC the same moments are only 4 days apart.
+        assert_eq!(auto_sync_days(Some(last), now, 0), 4);
+    }
+
+    #[test]
+    fn a_refused_wide_auto_sync_falls_back_to_two_days() {
+        let (url, seen) = fake_server_seq(vec![
+            ("400 Bad Request", "2026-01-01 is too far back"),
+            ("200 OK", r#"{"saved":1}"#),
+        ]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let make = |d: i64| {
+            asked.borrow_mut().push(d);
+            Ok(serde_json::json!({ "days_asked": d }))
+        };
+        let (sent, _) = send_days(&cfg(&url), 9, true, make).unwrap();
+        assert_eq!(sent["days_asked"], 2);
+        assert_eq!(*asked.borrow(), vec![9, 2]);
+        assert_eq!(seen.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn other_failures_and_manual_syncs_are_not_retried() {
+        // A sync you run yourself shows the server's answer as it is.
+        let (url, seen) = fake_server_seq(vec![("400 Bad Request", "too far back")]);
+        let err = send_days(&cfg(&url), 9, false, |d| Ok(serde_json::json!(d))).unwrap_err();
+        assert!(err.starts_with("server said 400"), "{err}");
+        assert_eq!(seen.join().unwrap().len(), 1);
+        // A revoked token isn't a window problem.
+        let (url, seen) = fake_server_seq(vec![("401 Unauthorized", "unknown token")]);
+        let err = send_days(&cfg(&url), 9, true, |d| Ok(serde_json::json!(d))).unwrap_err();
+        assert_eq!(err, REVOKED_HINT);
+        assert_eq!(seen.join().unwrap().len(), 1);
+        // Two days refused is final: there's nothing narrower to try.
+        let (url, seen) = fake_server_seq(vec![("400 Bad Request", "bad")]);
+        assert!(send_days(&cfg(&url), 2, true, |d| Ok(serde_json::json!(d))).is_err());
+        assert_eq!(seen.join().unwrap().len(), 1);
     }
 
     #[test]

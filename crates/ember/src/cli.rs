@@ -1395,10 +1395,9 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
         sync::print_revoked_hint();
     }
     let cfg = sync::load_config()?;
-    let payload = export_payload(days_flag(rest, 7)?)?;
-    let rows = payload["days"].as_array().map(Vec::len).unwrap_or(0);
-    match sync::send(&cfg, &payload) {
-        Ok(seal) => {
+    let days = days_flag(rest, 7)?;
+    let rows = match sync::send_days(&cfg, days, quiet, export_payload) {
+        Ok((payload, seal)) => {
             sync::clear_revoked_marker();
             sync::record_last_sync();
             if let Some(seal) = seal {
@@ -1410,6 +1409,7 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
                     hackatime::source(Some(c))
                 });
             }
+            payload["days"].as_array().map(Vec::len).unwrap_or(0)
         }
         Err(e) => {
             // A quiet background sync can't tell you, so leave a note for next time.
@@ -1418,7 +1418,7 @@ fn run_sync(rest: &[&str]) -> Result<(), String> {
             }
             return Err(e);
         }
-    }
+    };
     if !quiet {
         let unit = if rows == 1 {
             "project-day"
