@@ -377,18 +377,13 @@ fn is_ember_hook_line(line: &str) -> bool {
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
     let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
     match existing {
-        // Already installed: refresh our line in case the binary moved.
-        Some(text) if text.lines().any(is_ember_hook_line) => text
-            .split_inclusive('\n')
-            .map(|l| {
-                if is_ember_hook_line(l) {
-                    let end = if l.ends_with('\n') { "\n" } else { "" };
-                    format!("{line}{end}")
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect(),
+        // Already installed: take ours out and put it back, so the line is
+        // fresh if the binary moved, and an older install that sat after
+        // their `exit` moves up to where it runs.
+        Some(text) if text.lines().any(is_ember_hook_line) => match remove_post_commit(text) {
+            Removal::Rewrite(theirs) => merge_post_commit(Some(&theirs), exe),
+            _ => merge_post_commit(None, exe),
+        },
         // Ours goes right after their `#!` line, not at the end: a hook that
         // ends in `exit` or `exec` (Husky 9's stubs do) would never reach it.
         Some(text) if !text.trim().is_empty() => {
@@ -697,8 +692,10 @@ pub fn git_hooks_dir(dir: &Path) -> Option<PathBuf> {
             .output()
     };
     let path = |out: std::process::Output| {
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (out.status.success() && !text.is_empty()).then_some(text)
+        out.status
+            .success()
+            .then(|| git_path_answer(&String::from_utf8_lossy(&out.stdout)))
+            .flatten()
     };
     // `--path-format` needs git 2.31; older git prints a path relative to `dir`.
     match ask(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]) {
@@ -708,6 +705,43 @@ pub fn git_hooks_dir(dir: &Path) -> Option<PathBuf> {
         // No git to ask: then no commit can run a hook anyway, so fall back
         // to the plain `.git/hooks` guess.
         Err(_) => git_dir(dir).map(|g| g.join("hooks")),
+    }
+}
+
+/// The one path in `git rev-parse --git-path` output. Git older than 2.31
+/// doesn't know `--path-format`, and `rev-parse` echoes a flag it doesn't
+/// know back as its own line (still exiting 0), so anything but a single line
+/// that isn't a flag means "ask again without it".
+fn git_path_answer(stdout: &str) -> Option<String> {
+    let text = stdout.trim();
+    (!text.is_empty() && !text.contains('\n') && !text.starts_with('-')).then(|| text.to_string())
+}
+
+/// Whether Ember's line at `path` could end up in a commit: `core.hooksPath`
+/// points into the working tree (a team's `.githooks/`, Husky 5 to 8's
+/// `.husky/`) and git tracks the hook there or would offer it as a new file.
+/// Ember's line names the `ember` on this computer, so it must stay out of
+/// the history everyone clones. Hooks inside a `.git` folder never are.
+pub fn hook_would_be_committed(repo: &Path, path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == ".git") {
+        return false;
+    }
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .arg(path)
+            .output()
+            .ok()
+            .and_then(|o| o.status.code())
+    };
+    // 0: tracked. 1: not tracked, so it would be new unless ignored.
+    // Anything else: outside this working tree (a global hooks folder).
+    match git(&["ls-files", "--error-unmatch", "--"]) {
+        Some(0) => true,
+        Some(1) => git(&["check-ignore", "-q", "--"]) == Some(1),
+        _ => false,
     }
 }
 
@@ -903,6 +937,74 @@ mod tests {
             "Ember's line must run before their exit"
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_path_answer_ignores_old_git_echoing_the_flag() {
+        assert_eq!(
+            git_path_answer("/r/.git/hooks\n"),
+            Some("/r/.git/hooks".into())
+        );
+        // git before 2.31 prints the flag it doesn't know, then the path.
+        assert_eq!(
+            git_path_answer("--path-format=absolute\n.git/hooks\n"),
+            None
+        );
+        assert_eq!(git_path_answer("--path-format=absolute\n"), None);
+        assert_eq!(git_path_answer("\n"), None);
+    }
+
+    #[test]
+    fn an_old_install_after_their_exit_moves_up() {
+        // What earlier versions wrote: ours appended after their `exit 0`.
+        let old = format!(
+            "#!/bin/sh\necho theirs\nexit 0\n\n# Added by Ember: log this commit as your own work.\n'{EXE}'{COMMIT_TAIL}\n"
+        );
+        let fixed = merge_post_commit(Some(&old), EXE);
+        assert!(fixed.starts_with("#!/bin/sh\n# Added by Ember"));
+        assert!(fixed.ends_with("echo theirs\nexit 0\n"));
+        assert_eq!(merge_post_commit(Some(&fixed), EXE), fixed);
+    }
+
+    #[test]
+    fn a_hooks_folder_the_team_shares_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("ember-setup-shared-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join(".githooks")).unwrap();
+        fs::create_dir_all(repo.join(".husky").join("_")).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join(".githooks").join("pre-commit"), "#!/bin/sh\n").unwrap();
+        fs::write(repo.join(".githooks").join("post-commit"), "#!/bin/sh\n").unwrap();
+        git(
+            &repo,
+            &["add", ".githooks/pre-commit", ".githooks/post-commit"],
+        );
+        fs::write(repo.join(".husky").join("_").join(".gitignore"), "*\n").unwrap();
+        let at = |p: &[&str]| p.iter().fold(repo.clone(), |d, s| d.join(s));
+        // Tracked, or new and not ignored: it would go into a commit.
+        assert!(hook_would_be_committed(
+            &repo,
+            &at(&[".githooks", "post-commit"])
+        ));
+        assert!(hook_would_be_committed(
+            &repo,
+            &at(&["hooks", "post-commit"])
+        ));
+        // Ignored (Husky 9's `_` folder), inside `.git`, or outside the repo: fine.
+        assert!(!hook_would_be_committed(
+            &repo,
+            &at(&[".husky", "_", "post-commit"])
+        ));
+        assert!(!hook_would_be_committed(
+            &repo,
+            &at(&[".git", "hooks", "post-commit"])
+        ));
+        assert!(!hook_would_be_committed(
+            &repo,
+            &root.join("global").join("post-commit")
+        ));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

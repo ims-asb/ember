@@ -585,6 +585,14 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let hooks = setup::git_hooks_dir(&cwd).ok_or("not inside a git repository")?;
             let path = hooks.join("post-commit");
+            if setup::hook_would_be_committed(&cwd, &path) {
+                return Err(format!(
+                    "Ember won't add itself to {}: git shares that hooks folder with everyone \
+                     who clones this repository (core.hooksPath), and Ember's line names the \
+                     ember on this computer.",
+                    path.display()
+                ));
+            }
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_post_commit(old.as_deref(), &exe);
             (
