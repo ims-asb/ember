@@ -400,7 +400,7 @@ pub(crate) fn writer(
 }
 
 /// The JSON that stands in for a suspended account's pages: no numbers.
-fn suspended_json(username: &str) -> serde_json::Value {
+pub(crate) fn suspended_json(username: &str) -> serde_json::Value {
     json!({ "username": username, "suspended": true, "message": SUSPENDED_PAGE })
 }
 
@@ -7479,5 +7479,83 @@ mod tests {
             .unwrap();
         assert_eq!((days, n), (1, 1));
         let _ = token;
+    }
+
+    /// The blocks and stats JSON behind a profile keep a suspended account's
+    /// hours and project names to themselves, whoever asks: a stranger, the
+    /// account's own token or a program key. Unsuspending brings them back.
+    #[tokio::test]
+    async fn suspended_blocks_and_stats_show_no_numbers_or_names() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let token = signup_token(&app, "luke").await;
+        let t = now();
+        let (code, body) = sync_blocks(
+            &app,
+            &token,
+            t - 7_200,
+            vec![block(t - 3_000, t - 2_100, "secretgame")],
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/sync",
+            Some(&token),
+            json!({"ledger_entries": 2, "ledger_head": HEAD,
+                   "days": [day("secretgame", 5_400)]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let key = {
+            let c = db::lock(&conn);
+            crate::keys::run(&c, &["create".into(), "prog".into()], now()).unwrap()
+        };
+        let key = key
+            .split_whitespace()
+            .find(|w| w.starts_with("ember_pk_"))
+            .expect("the create command prints the key")
+            .to_string();
+        let uris = ["/api/users/luke/blocks", "/api/users/luke/stats"];
+
+        // Before: the project name and the hours are there.
+        for uri in uris {
+            let (code, text) = call(&app, "GET", uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {text}");
+            assert!(
+                text.contains("secretgame") || text.contains("5400"),
+                "{uri}: {text}"
+            );
+        }
+
+        admin(&conn, &["suspend", "luke", "--reason", "fake hours"]).unwrap();
+        for uri in uris {
+            for who in [None, Some(token.as_str()), Some(key.as_str())] {
+                let (code, text) = call(&app, "GET", uri, who, json!(null)).await;
+                assert_eq!(code, StatusCode::OK, "{uri}");
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["suspended"], true, "{uri}: {text}");
+                assert_eq!(v["message"], "This account is suspended", "{uri}");
+                for leak in [
+                    "secretgame",
+                    "5400",
+                    "blocks\"",
+                    "today_secs",
+                    "week_secs",
+                    "streak",
+                    "fake hours",
+                ] {
+                    assert!(!text.contains(leak), "{uri} leaks `{leak}`: {text}");
+                }
+            }
+        }
+
+        admin(&conn, &["unsuspend", "luke"]).unwrap();
+        let got = blocks_of(&app, "/api/users/luke/blocks").await;
+        assert_eq!(got["blocks"][0]["project"], "secretgame");
+        let (_, text) = call(&app, "GET", "/api/users/luke/stats", None, json!(null)).await;
+        assert!(text.contains("\"today_secs\":5400"), "{text}");
     }
 }

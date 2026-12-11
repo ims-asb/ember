@@ -249,12 +249,16 @@ pub fn stats(conn: &Connection, user: i64, username: &str, now: i64) -> rusqlite
     }))
 }
 
-/// Stats for a username.
+/// Stats for a username. A suspended account gets the same stand-in as its
+/// profile (`"suspended": true` and a message), with no numbers.
 pub fn stats_for(s: &AppState, username: &str) -> Result<Value, (StatusCode, String)> {
     let conn = s.conn.lock().map_err(api::internal)?;
     let user = db::user_id(&conn, username)
         .map_err(api::internal)?
         .ok_or(api::err(StatusCode::NOT_FOUND, "no such user"))?;
+    if db::is_suspended(&conn, user).map_err(api::internal)? {
+        return Ok(api::suspended_json(username));
+    }
     stats(&conn, user, username, api::now()).map_err(api::internal)
 }
 
@@ -265,7 +269,9 @@ async fn stats_json(State(s): State<AppState>, Path(username): Path<String>) -> 
 }
 
 /// Server-sent events: one `stats` event right away, then another each time
-/// this account syncs or sets a goal.
+/// this account syncs or sets a goal. For a suspended account the event is the
+/// suspended stand-in and the stream ends after it, so an open page stops
+/// getting numbers and holds no slot.
 async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::ApiResult {
     let user = {
         let conn = s.conn.lock().map_err(api::internal)?;
@@ -275,9 +281,9 @@ async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::A
     };
     let watch = s.hub.join(user)?;
     let started = Instant::now();
-    let stream = futures_util::stream::unfold(
-        (s, watch, username, true),
-        move |(s, mut watch, username, first)| async move {
+    let stream =
+        futures_util::stream::unfold(Some((s, watch, username, true)), move |state| async move {
+            let (s, mut watch, username, first) = state?;
             if !first {
                 let left = STREAM_LIFETIME.checked_sub(started.elapsed())?;
                 let wait = REFRESH_EVERY.min(left);
@@ -293,10 +299,17 @@ async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::A
                 }
             }
             let data = stats_for(&s, &username).ok()?;
-            let event = Event::default().event("stats").json_data(data).ok()?;
-            Some((Ok::<_, Infallible>(event), (s, watch, username, false)))
-        },
-    );
+            let suspended = data["suspended"] == true;
+            let mut event = Event::default().event("stats").json_data(data).ok()?;
+            // After a suspended notice the next turn ends the stream. The page
+            // reloads into the suspended stand-in; a browser that reconnects
+            // anyway waits an hour, not the default few seconds.
+            if suspended {
+                event = event.retry(Duration::from_secs(3_600));
+            }
+            let next = (!suspended).then_some((s, watch, username, false));
+            Some((Ok::<_, Infallible>(event), next))
+        });
     let mut res = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
         .into_response();
@@ -487,7 +500,7 @@ function $(i){return document.getElementById(i)}\
 function pct(a,w){return w>0?Math.min(100,a/w*100):0}\
 function goal(id,secs,goal){var g=$('g-'+id);g.hidden=!(goal>0);g.classList.toggle('done',goal>0&&secs>=goal);\
 $('g-'+id+'-t').textContent=hm(secs)+' of '+hm(goal);$('g-'+id+'-b').style.width=pct(secs,goal)+'%'}\
-function show(d){var t=$('today');if(t)t.textContent=hm(d.today_secs);\
+function show(d){if(d.suspended){if(es)es.close();location.reload();return}var t=$('today');if(t)t.textContent=hm(d.today_secs);\
 var sy=$('synced');if(sy)sy.textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 var st=d.streak;$('streak-n').textContent=st.current;\
 $('streak-note').textContent=(st.today_done?'Today counts.':'Log '+hm(st.min_secs)+' today to '+(st.current>0?'keep it.':'start one.'))+' Best: '+st.longest+'.';\
@@ -983,5 +996,119 @@ mod tests {
         assert_eq!(hub.watchers(user), 1);
         drop(body);
         assert_eq!(hub.watchers(user), 0);
+    }
+
+    /// The stream's body ends (no more frames) within a few seconds.
+    async fn assert_stream_ends(body: &mut Body) {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+                .await
+                .expect("the stream ends within 5 seconds");
+            match frame {
+                None => return,
+                Some(f) => {
+                    let f = f.unwrap();
+                    let text = f
+                        .data_ref()
+                        .map(|d| String::from_utf8_lossy(d).into_owned())
+                        .unwrap_or_default();
+                    // Keep-alive comments are fine; numbers are not.
+                    assert!(!text.contains("event: stats"), "another event: {text}");
+                }
+            }
+        }
+    }
+
+    fn suspend(state: &AppState) {
+        let c = db::lock(&state.conn);
+        crate::users::run(&c, &["suspend".into(), "luke".into()], api::now()).unwrap();
+    }
+
+    /// What a suspended account's stats look like: a flag and a message, no numbers.
+    fn assert_suspended(v: &Value) {
+        assert_eq!(v["suspended"], true, "{v}");
+        assert_eq!(v["message"], "This account is suspended", "{v}");
+        let text = v.to_string();
+        for leak in ["today_secs", "week_secs", "week", "streak", "goals", "1200"] {
+            assert!(!text.contains(leak), "leaks `{leak}`: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_suspended_account_has_no_public_stats() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = api::router(state.clone());
+        let token = signup(&app).await;
+        sync(&app, &token, 1, 1_200).await;
+        suspend(&state);
+        for who in [None, Some(token.as_str())] {
+            let (code, text) = call(&app, "GET", "/api/users/luke/stats", who, json!(null)).await;
+            assert_eq!(code, StatusCode::OK, "{text}");
+            assert_suspended(&serde_json::from_str(&text).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_suspended_account_streams_one_notice_and_no_numbers() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let hub = state.hub.clone();
+        let app = api::router(state.clone());
+        let token = signup(&app).await;
+        sync(&app, &token, 1, 1_200).await;
+        suspend(&state);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/users/luke/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let mut body = res.into_body();
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("an event within 5 seconds")
+            .expect("stream still open")
+            .unwrap();
+        let text = String::from_utf8_lossy(frame.data_ref().unwrap()).to_string();
+        // A browser that reconnects anyway waits an hour, not a few seconds.
+        assert!(text.contains("retry: 3600000"), "{text}");
+        let data = text.lines().find(|l| l.starts_with("data:")).unwrap();
+        assert_suspended(&serde_json::from_str(data.trim_start_matches("data:").trim()).unwrap());
+        assert_stream_ends(&mut body).await;
+        drop(body);
+        assert_eq!(hub.watchers(1), 0, "a suspended account holds no slot");
+        // The open page stops listening and reloads into the stand-in page,
+        // which has no live script, instead of drawing "NaNm".
+        assert!(SCRIPT.contains("if(d.suspended){if(es)es.close();location.reload();return}"));
+    }
+
+    #[tokio::test]
+    async fn an_open_stream_stops_showing_numbers_once_the_account_is_suspended() {
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let hub = state.hub.clone();
+        let app = api::router(state.clone());
+        let token = signup(&app).await;
+        sync(&app, &token, 1, 1_200).await;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/users/luke/live")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let first = next_stats(&mut body).await;
+        assert_eq!(first["today_secs"], 1_200);
+        suspend(&state);
+        // Anything that wakes the stream (a refresh, a goal change) now
+        // sends the notice and closes it.
+        hub.notify(1);
+        assert_suspended(&next_stats(&mut body).await);
+        assert_stream_ends(&mut body).await;
     }
 }
