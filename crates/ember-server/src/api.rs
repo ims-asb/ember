@@ -629,6 +629,11 @@ fn valid_date(d: &str) -> bool {
 /// The most project-days one sync may carry (a year or so of one project).
 const MAX_DAY_ROWS: usize = 400;
 
+/// The most prompts one project-day row may claim: one a second, all day. No
+/// real day comes near it; it keeps the stored numbers far from overflowing
+/// when they are summed.
+const MAX_DAY_PROMPTS: i64 = 86_400;
+
 /// How much time a day row can honestly hold. The client's numbers are not
 /// believed: a date can't hold more seconds than have passed since that local
 /// midnight, so today is capped at the time so far and tomorrow holds nothing.
@@ -677,12 +682,17 @@ impl DayLimits {
 /// Reject numbers that can't be real. Day rows are the client's word, so this
 /// holds each date to the time that could have passed (see `DayLimits`);
 /// submitted hours get their own audit.
+///
+/// Each project appears at most once a day: the server stores one row per
+/// project and day, so a second one would overwrite the first after only the
+/// sum of the two had been checked. Every number is bounded on its own before
+/// anything is added up, so no sum here (or later in SQL) can overflow.
 fn check_rows(rows: &[DayRow], limits: &DayLimits) -> Result<(), String> {
     if rows.len() > MAX_DAY_ROWS {
         return Err(format!("too many rows: at most {MAX_DAY_ROWS} per sync"));
     }
     let mut per_date: HashMap<&str, i64> = HashMap::new();
-    let mut per_project: HashMap<(&str, &str), i64> = HashMap::new();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for r in rows {
         if !valid_date(&r.date) {
             return Err(format!("bad date `{}`", r.date));
@@ -716,20 +726,33 @@ fn check_rows(rows: &[DayRow], limits: &DayLimits) -> Result<(), String> {
                 r.project, r.date
             ));
         }
-        let day = per_date.entry(r.date.as_str()).or_default();
-        *day += r.credited_secs;
-        let one = per_project
-            .entry((r.date.as_str(), r.project.as_str()))
-            .or_default();
-        *one += r.credited_secs;
-        if *one > limits.allowed(&r.date)
-            || *day > limits.allowed_total(&r.date)
-            || r.agent_alone_secs > 86_400
-        {
+        if !seen.insert((r.date.as_str(), r.project.as_str())) {
             return Err(format!(
+                "{} appears twice on {}: send one row per project and day",
+                r.project, r.date
+            ));
+        }
+        if r.prompts > MAX_DAY_PROMPTS {
+            return Err(format!(
+                "too many prompts for {} on {}: at most {MAX_DAY_PROMPTS} a day",
+                r.project, r.date
+            ));
+        }
+        // Each row is held to the day on its own first, so the running total
+        // below stays small (at most `MAX_DAY_ROWS` rows of about a day each).
+        let too_much = || {
+            Err(format!(
                 "more time than has passed on {}: a day can't hold more than the time since its midnight",
                 r.date
-            ));
+            ))
+        };
+        if r.credited_secs > limits.allowed(&r.date) || r.agent_alone_secs > 86_400 {
+            return too_much();
+        }
+        let day = per_date.entry(r.date.as_str()).or_default();
+        *day = day.saturating_add(r.credited_secs);
+        if *day > limits.allowed_total(&r.date) {
+            return too_much();
         }
     }
     Ok(())
@@ -907,7 +930,7 @@ async fn sync(
         } else {
             db::credited_on(&conn, user, date, &projects, &device).map_err(internal)?
         };
-        if secs + others > limits.allowed_total(date) {
+        if secs.saturating_add(others) > limits.allowed_total(date) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 format!("more time than has passed on {date}"),
@@ -6416,6 +6439,87 @@ mod tests {
             now: now(),
         };
         assert!(check_rows(&[], &limits).is_ok());
+    }
+
+    async fn sync_rows(
+        app: &Router,
+        token: &str,
+        days: Vec<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days});
+        call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn a_project_twice_in_one_day_cant_overflow_the_totals() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let joined = json!({"joined": true});
+        let (code, body) = call(&app, "PUT", "/api/leaderboard/me", Some(&token), joined).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+
+        // The second row would wrap the day's sum around to a negative number
+        // that passes the cap, then overwrite the first and be stored whole.
+        let rows = vec![day("a", 60), day("a", i64::MAX - 30)];
+        let (code, body) = sync_rows(&app, &token, rows).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("twice"), "{body}");
+        // A plain repeat is refused too: only one of the two could be stored.
+        let (code, body) = sync_rows(&app, &token, vec![day("a", 60), day("a", 60)]).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        // A huge number for another project is refused, not added up.
+        let rows = vec![day("a", 60), day("b", i64::MAX)];
+        let (code, body) = sync_rows(&app, &token, rows).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        // Prompts are held to a day's worth too.
+        let mut loud = day("a", 60);
+        loud["prompts"] = json!(i64::MAX);
+        let (code, body) = sync_rows(&app, &token, vec![loud]).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("too many prompts"), "{body}");
+
+        // Nothing was stored, and an honest sync and every board still work.
+        let (code, body) = sync_rows(&app, &token, vec![day("a", 60), day("b", 120)]).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        for uri in [
+            "/api/leaderboard",
+            "/api/leaderboard?period=day",
+            "/leaderboard",
+            "/api/users/luke",
+        ] {
+            let (code, body) = call(&app, "GET", uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+        }
+        let (_, body) = call(&app, "GET", "/api/leaderboard", None, json!(null)).await;
+        let v = reply(&body);
+        assert_eq!(v["entries"][0]["username"], "luke", "{body}");
+        assert_eq!(v["entries"][0]["credited_secs"], 180, "{body}");
+    }
+
+    #[test]
+    fn day_rows_are_bounded_before_they_are_summed() {
+        let limits = DayLimits {
+            offset_minutes: 0,
+            created: now() - 10 * 86_400,
+            now: now(),
+        };
+        let row = |project: &str, secs: i64| DayRow {
+            date: ember_core::utc_date(now()),
+            project: project.into(),
+            credited_secs: secs,
+            inferred_secs: 0,
+            agent_alone_secs: 0,
+            prompts: 0,
+            generic_prompts: 0,
+        };
+        assert!(check_rows(&[row("a", 60), row("b", 60)], &limits).is_ok());
+        for rows in [
+            vec![row("a", 60), row("a", i64::MAX - 30)],
+            vec![row("a", 60), row("b", i64::MAX)],
+            vec![row("a", i64::MAX), row("b", i64::MAX)],
+        ] {
+            assert!(check_rows(&rows, &limits).is_err());
+        }
     }
 
     #[test]

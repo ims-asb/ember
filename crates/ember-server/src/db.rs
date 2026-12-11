@@ -1475,11 +1475,11 @@ pub fn credited_on(
             r.get::<_, i64>(2)?,
         ))
     })?;
-    let mut total = 0;
+    let mut total: i64 = 0;
     for row in rows {
         let (dev, project, secs) = row?;
         if !(dev == device && except.contains(&project.as_str())) {
-            total += secs;
+            total = total.saturating_add(secs);
         }
     }
     Ok(total)

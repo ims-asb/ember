@@ -105,6 +105,7 @@ Hours have one decimal. The numbers are worked out at most every 10 minutes, and
 `ember export` prints the same shape. The server rejects:
 
 - negative numbers, `inferred_secs` above `credited_secs`, more generic prompts than prompts
+- the same project twice on one date in one sync, or more than 86,400 prompts on a project-day
 - dates in the future, or over a month back, or from before the account existed
 - more than 24 credited hours on one day, counted across all projects and across syncs
 - a sync from an 11th active computer (409; the cap is `EMBER_MAX_DEVICES`, default 10)
