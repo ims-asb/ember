@@ -76,7 +76,7 @@ Without `--write`, each command only prints what it would change.
 ```sh
 ember setup claude-code --write    # edits ~/.claude/settings.json
 ember setup cursor --write         # edits ~/.cursor/hooks.json
-cd my-project && ember setup git --write   # adds .git/hooks/post-commit
+cd my-project && ember setup git --write   # adds a post-commit hook where git runs hooks
 ```
 
 Setup merges into your existing files, keeps a `.ember-backup` copy, and is safe to
