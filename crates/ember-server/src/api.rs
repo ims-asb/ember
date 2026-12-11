@@ -930,7 +930,7 @@ async fn sync(
         } else {
             db::credited_on(&conn, user, date, &projects, &device).map_err(internal)?
         };
-        if secs + others > limits.allowed_total(date) {
+        if secs.saturating_add(others) > limits.allowed_total(date) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 format!("more time than has passed on {date}"),
