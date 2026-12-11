@@ -377,23 +377,33 @@ fn is_ember_hook_line(line: &str) -> bool {
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
     let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
     match existing {
-        // Already installed: refresh our line in case the binary moved.
-        Some(text) if text.lines().any(is_ember_hook_line) => text
-            .split_inclusive('\n')
-            .map(|l| {
-                if is_ember_hook_line(l) {
-                    let end = if l.ends_with('\n') { "\n" } else { "" };
-                    format!("{line}{end}")
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect(),
+        // Already installed: take ours out and put it back, so the line is
+        // fresh if the binary moved, and an older install that sat after
+        // their `exit` moves up to where it runs.
+        Some(text) if text.lines().any(is_ember_hook_line) => match remove_post_commit(text) {
+            Removal::Rewrite(theirs) => merge_post_commit(Some(&theirs), exe),
+            _ => merge_post_commit(None, exe),
+        },
+        // Ours goes right after their `#!` line, not at the end: a hook that
+        // ends in `exit` or `exec` (Husky 9's stubs do) would never reach it.
         Some(text) if !text.trim().is_empty() => {
-            let mut out = text.trim_end().to_string();
-            out.push_str("\n\n# Added by Ember: log this commit as your own work.\n");
+            let (shebang, rest) = match text.split_once('\n') {
+                Some((first, rest)) if first.starts_with("#!") => (first, rest),
+                None if text.starts_with("#!") => (text, ""),
+                _ => ("", text),
+            };
+            let mut out = String::new();
+            if !shebang.is_empty() {
+                out.push_str(shebang);
+                out.push('\n');
+            }
+            out.push_str("# Added by Ember: log this commit as your own work.\n");
             out.push_str(&line);
             out.push('\n');
+            if !rest.trim().is_empty() {
+                out.push_str(rest.trim_end());
+                out.push('\n');
+            }
             out
         }
         _ => format!("#!/bin/sh\n# Added by Ember: log this commit as your own work.\n{line}\n"),
@@ -668,6 +678,73 @@ pub fn git_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The folder git runs hooks from for the repository `dir` is in, asked of
+/// git itself so it is right everywhere: `core.hooksPath` (Husky and friends),
+/// linked worktrees (they share the main repository's hooks) and submodules
+/// (their `.git` is a file pointing into the outer `.git/modules`).
+/// `None` when `dir` is not in a git repository.
+pub fn git_hooks_dir(dir: &Path) -> Option<PathBuf> {
+    let ask = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+    };
+    let path = |out: std::process::Output| {
+        out.status
+            .success()
+            .then(|| git_path_answer(&String::from_utf8_lossy(&out.stdout)))
+            .flatten()
+    };
+    // `--path-format` needs git 2.31; older git prints a path relative to `dir`.
+    match ask(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]) {
+        Ok(out) => path(out).map(PathBuf::from).or_else(|| {
+            path(ask(&["rev-parse", "--git-path", "hooks"]).ok()?).map(|p| dir.join(p))
+        }),
+        // No git to ask: then no commit can run a hook anyway, so fall back
+        // to the plain `.git/hooks` guess.
+        Err(_) => git_dir(dir).map(|g| g.join("hooks")),
+    }
+}
+
+/// The one path in `git rev-parse --git-path` output. Git older than 2.31
+/// doesn't know `--path-format`, and `rev-parse` echoes a flag it doesn't
+/// know back as its own line (still exiting 0), so anything but a single line
+/// that isn't a flag means "ask again without it".
+fn git_path_answer(stdout: &str) -> Option<String> {
+    let text = stdout.trim();
+    (!text.is_empty() && !text.contains('\n') && !text.starts_with('-')).then(|| text.to_string())
+}
+
+/// Whether Ember's line at `path` could end up in a commit: `core.hooksPath`
+/// points into the working tree (a team's `.githooks/`, Husky 5 to 8's
+/// `.husky/`) and git tracks the hook there or would offer it as a new file.
+/// Ember's line names the `ember` on this computer, so it must stay out of
+/// the history everyone clones. Hooks inside a `.git` folder never are.
+pub fn hook_would_be_committed(repo: &Path, path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == ".git") {
+        return false;
+    }
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .arg(path)
+            .output()
+            .ok()
+            .and_then(|o| o.status.code())
+    };
+    // 0: tracked. 1: not tracked, so it would be new unless ignored.
+    // Anything else: outside this working tree (a global hooks folder).
+    match git(&["ls-files", "--error-unmatch", "--"]) {
+        Some(0) => true,
+        Some(1) => git(&["check-ignore", "-q", "--"]) == Some(1),
+        _ => false,
+    }
+}
+
 #[cfg(unix)]
 pub fn make_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -785,6 +862,151 @@ mod tests {
         assert_eq!(merge_cursor_hooks(Some(&out), EXE).unwrap(), out);
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    #[test]
+    fn git_hooks_dir_is_where_git_runs_hooks() {
+        let root = std::env::temp_dir().join(format!("ember-setup-hooks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let deep = repo.join("a").join("b");
+        fs::create_dir_all(&deep).unwrap();
+        git(&repo, &["init", "-q"]);
+        let canon = |p: PathBuf| fs::canonicalize(p).unwrap();
+        let hooks = repo.join(".git").join("hooks");
+        assert_eq!(canon(git_hooks_dir(&deep).unwrap()), canon(hooks));
+        // A relative core.hooksPath is from the top of the repository, even
+        // when you stand in a subfolder.
+        git(&repo, &["config", "core.hooksPath", ".husky/_"]);
+        fs::create_dir_all(repo.join(".husky").join("_")).unwrap();
+        assert_eq!(
+            canon(git_hooks_dir(&deep).unwrap()),
+            canon(repo.join(".husky").join("_"))
+        );
+        // Outside any repository there is nowhere to install.
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        assert_eq!(git_hooks_dir(&outside), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn post_commit_runs_even_when_their_hook_exits_early() {
+        // Husky 9's stub sources a helper that ends in `exit`, and many
+        // hand-written hooks end in `exit 0` or `exec`. A line appended after
+        // that never runs.
+        let dir = std::env::temp_dir().join(format!("ember-setup-exit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("ember");
+        let ran = dir.join("ran");
+        fs::write(
+            &exe,
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()),
+        )
+        .unwrap();
+        make_executable(&exe).unwrap();
+        let theirs = "#!/bin/sh\necho theirs\nexit 0\n";
+        let hook = dir.join("post-commit");
+        fs::write(
+            &hook,
+            merge_post_commit(Some(theirs), exe.to_str().unwrap()),
+        )
+        .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg(&hook)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "theirs\n");
+        assert_eq!(
+            fs::read_to_string(&ran).unwrap_or_default(),
+            "event commit --tool git\n",
+            "Ember's line must run before their exit"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_path_answer_ignores_old_git_echoing_the_flag() {
+        assert_eq!(
+            git_path_answer("/r/.git/hooks\n"),
+            Some("/r/.git/hooks".into())
+        );
+        // git before 2.31 prints the flag it doesn't know, then the path.
+        assert_eq!(
+            git_path_answer("--path-format=absolute\n.git/hooks\n"),
+            None
+        );
+        assert_eq!(git_path_answer("--path-format=absolute\n"), None);
+        assert_eq!(git_path_answer("\n"), None);
+    }
+
+    #[test]
+    fn an_old_install_after_their_exit_moves_up() {
+        // What earlier versions wrote: ours appended after their `exit 0`.
+        let old = format!(
+            "#!/bin/sh\necho theirs\nexit 0\n\n# Added by Ember: log this commit as your own work.\n'{EXE}'{COMMIT_TAIL}\n"
+        );
+        let fixed = merge_post_commit(Some(&old), EXE);
+        assert!(fixed.starts_with("#!/bin/sh\n# Added by Ember"));
+        assert!(fixed.ends_with("echo theirs\nexit 0\n"));
+        assert_eq!(merge_post_commit(Some(&fixed), EXE), fixed);
+    }
+
+    #[test]
+    fn a_hooks_folder_the_team_shares_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("ember-setup-shared-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join(".githooks")).unwrap();
+        fs::create_dir_all(repo.join(".husky").join("_")).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join(".githooks").join("pre-commit"), "#!/bin/sh\n").unwrap();
+        fs::write(repo.join(".githooks").join("post-commit"), "#!/bin/sh\n").unwrap();
+        git(
+            &repo,
+            &["add", ".githooks/pre-commit", ".githooks/post-commit"],
+        );
+        fs::write(repo.join(".husky").join("_").join(".gitignore"), "*\n").unwrap();
+        let at = |p: &[&str]| p.iter().fold(repo.clone(), |d, s| d.join(s));
+        // Tracked, or new and not ignored: it would go into a commit.
+        assert!(hook_would_be_committed(
+            &repo,
+            &at(&[".githooks", "post-commit"])
+        ));
+        assert!(hook_would_be_committed(
+            &repo,
+            &at(&["hooks", "post-commit"])
+        ));
+        // Ignored (Husky 9's `_` folder), inside `.git`, or outside the repo: fine.
+        assert!(!hook_would_be_committed(
+            &repo,
+            &at(&[".husky", "_", "post-commit"])
+        ));
+        assert!(!hook_would_be_committed(
+            &repo,
+            &at(&[".git", "hooks", "post-commit"])
+        ));
+        assert!(!hook_would_be_committed(
+            &repo,
+            &root.join("global").join("post-commit")
+        ));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn post_commit_new_existing_and_repeat() {
         let fresh = merge_post_commit(None, EXE);
@@ -792,9 +1014,18 @@ mod tests {
         assert!(fresh.contains("event commit --tool git"));
         let theirs = "#!/bin/sh\necho committed\n";
         let merged = merge_post_commit(Some(theirs), EXE);
-        assert!(merged.starts_with(theirs.trim_end()));
-        assert!(merged.contains("event commit --tool git"));
+        // Their shebang stays first, ours comes next, their lines follow.
+        assert!(merged.starts_with("#!/bin/sh\n# Added by Ember"));
+        assert!(
+            merged.ends_with("event commit --tool git >/dev/null 2>&1 || true\necho committed\n")
+        );
         assert_eq!(merge_post_commit(Some(&merged), EXE), merged);
+        // Taking Ember out again gives back exactly what they had.
+        assert_eq!(remove_post_commit(&merged), Removal::Rewrite(theirs.into()));
+        // A hook with no `#!` line gets none added.
+        let bare = merge_post_commit(Some("echo hi\n"), EXE);
+        assert!(bare.starts_with("# Added by Ember"));
+        assert!(bare.ends_with("\necho hi\n"));
     }
 
     #[test]

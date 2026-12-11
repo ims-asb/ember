@@ -317,7 +317,7 @@ your AI tool may print a warning):
   ~/.gemini/config/hooks.json   (Antigravity: delete the "ember" entry)
   ~/.factory/settings.json      (Droid)
   ~/.codeium/windsurf/hooks.json   (Windsurf)
-  <your project>/.git/hooks/post-commit   (run `ember setup git --remove --write` there before uninstalling, or delete the lines "Added by Ember")
+  <your project>/.git/hooks/post-commit, or the core.hooksPath folder (Husky)   (run `ember setup git --remove --write` there before uninstalling, or delete the lines "Added by Ember")
 A copy of each file from before Ember changed it is next to it, named *.ember-backup.
 Your local log is kept in ~/.ember. Run again with --purge to delete it.
 ```

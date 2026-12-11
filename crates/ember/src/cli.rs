@@ -412,9 +412,8 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
 fn remove_setup(target: &str, write: bool) -> Result<(), String> {
     let path = if target == "git" {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-        setup::git_dir(&cwd)
+        setup::git_hooks_dir(&cwd)
             .ok_or("not inside a git repository")?
-            .join("hooks")
             .join("post-commit")
     } else if setup::TOOLS.contains(&target) {
         setup::hook_file_under(&setup::home()?, target)
@@ -584,8 +583,16 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-            let git = setup::git_dir(&cwd).ok_or("not inside a git repository")?;
-            let path = git.join("hooks").join("post-commit");
+            let hooks = setup::git_hooks_dir(&cwd).ok_or("not inside a git repository")?;
+            let path = hooks.join("post-commit");
+            if setup::hook_would_be_committed(&cwd, &path) {
+                return Err(format!(
+                    "Ember won't add itself to {}: git shares that hooks folder with everyone \
+                     who clones this repository (core.hooksPath), and Ember's line names the \
+                     ember on this computer.",
+                    path.display()
+                ));
+            }
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_post_commit(old.as_deref(), &exe);
             (

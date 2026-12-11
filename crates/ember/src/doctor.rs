@@ -301,10 +301,12 @@ fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> In
 
 fn git_check(env: &Env) -> Check {
     let label = "Git commit hook";
-    let Some(git) = setup::git_dir(&env.cwd) else {
+    // Look where git actually runs hooks (core.hooksPath, worktrees,
+    // submodules), the same place `ember setup git` writes to.
+    let Some(hooks) = setup::git_hooks_dir(&env.cwd) else {
         return Check::skip(label, "you're not inside a git repository");
     };
-    let path = git.join("hooks").join("post-commit");
+    let path = hooks.join("post-commit");
     hook_check("Git commit", "ember setup git --write", &path, |text| {
         setup::post_commit_state(text, &env.exe)
     })
@@ -697,6 +699,7 @@ mod tests {
     fn git_hook_in_a_repo() {
         let root = temp("githook");
         let mut env = env_in(&root);
+        git_repo(&root.join("repo"));
         let hooks = root.join("repo").join(".git").join("hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         env.cwd = root.join("repo");
@@ -707,6 +710,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(find(&hook_checks(&env), "Git commit hook").mark, Mark::Ok);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    fn git_repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    }
+
+    fn git_mark(env: &Env) -> Mark {
+        find(&hook_checks(env), "Git commit hook").mark
+    }
+
+    #[test]
+    fn git_hook_follows_core_hooks_path() {
+        // Husky and similar tools point core.hooksPath somewhere else; git
+        // never runs .git/hooks then, so a hook there doesn't count.
+        let root = temp("githookspath");
+        let mut env = env_in(&root);
+        let repo = root.join("repo");
+        git_repo(&repo);
+        git(&repo, &["config", "core.hooksPath", ".husky/_"]);
+        env.cwd = repo.clone();
+        let unused = repo.join(".git").join("hooks").join("post-commit");
+        std::fs::write(&unused, setup::merge_post_commit(None, &env.exe)).unwrap();
+        assert_eq!(git_mark(&env), Mark::Skip, "git never runs .git/hooks here");
+        let used = repo.join(".husky").join("_");
+        std::fs::create_dir_all(&used).unwrap();
+        std::fs::write(
+            used.join("post-commit"),
+            setup::merge_post_commit(None, &env.exe),
+        )
+        .unwrap();
+        assert_eq!(git_mark(&env), Mark::Ok);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn git_hook_in_a_worktree_and_a_submodule() {
+        let root = temp("githookwt");
+        let mut env = env_in(&root);
+        let main = root.join("main");
+        git_repo(&main);
+        let hook = setup::merge_post_commit(None, &env.exe);
+        std::fs::write(main.join(".git").join("hooks").join("post-commit"), &hook).unwrap();
+
+        // A linked worktree runs the main repository's hooks.
+        git(&main, &["worktree", "add", "-q", "../wt"]);
+        env.cwd = root.join("wt");
+        assert_eq!(git_mark(&env), Mark::Ok);
+
+        // A submodule runs its own hooks, not the outer repository's.
+        let outer = root.join("outer");
+        git_repo(&outer);
+        std::fs::write(outer.join(".git").join("hooks").join("post-commit"), &hook).unwrap();
+        git(&outer, &["submodule", "add", "-q", "../main", "sub"]);
+        env.cwd = outer.join("sub");
+        assert_eq!(
+            git_mark(&env),
+            Mark::Skip,
+            "the outer repo's hook doesn't run here"
+        );
+        let own = outer.join(".git").join("modules").join("sub").join("hooks");
+        std::fs::write(own.join("post-commit"), &hook).unwrap();
+        assert_eq!(git_mark(&env), Mark::Ok);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
