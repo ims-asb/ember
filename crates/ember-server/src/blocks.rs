@@ -278,6 +278,7 @@ fn range(q: &RangeQuery, now: i64, offset: i32) -> Result<(i64, i64), (StatusCod
 /// Public, like the profile, but blurred: times are rounded to 15 minutes and
 /// `tool` is left out. The account's own token, or a program key, gets exact
 /// times and the tool. Private projects show as "Private project" either way.
+/// A suspended account gets the same stand-in as its profile, with no blocks.
 pub async fn list(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -288,6 +289,10 @@ pub async fn list(
     let user = db::user_id(&conn, &username)
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "no such user"))?;
+    // A suspended account shows no times or project names, to anyone.
+    if db::is_suspended(&conn, user).map_err(internal)? {
+        return Ok(Json(crate::api::suspended_json(&username)).into_response());
+    }
     let offset = db::user_offset(&conn, user).map_err(internal)?;
     let (from, to) = range(&q, now(), offset)?;
     // One extra row tells us whether the answer was cut short.

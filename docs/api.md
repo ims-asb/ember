@@ -174,7 +174,11 @@ ember-server users log [--recent N]      # what operators did (newest first, def
 - Their token gets `403` on every write (sync, heartbeats, receipts, project settings)
   with the message "This account is suspended". A wrong token is still `401`.
 - Their profile, project pages, receipt pages and the JSON behind them say "This
-  account is suspended" and show no numbers, project names or receipts.
+  account is suspended" and show no numbers, project names or receipts. That
+  includes `/api/users/{name}/blocks` and `/api/users/{name}/stats`, whoever asks
+  (their own token and program keys too). `/api/users/{name}/live` sends that one
+  notice as its `stats` event and then ends, and a stream that was already open
+  does the same the next time it wakes.
 - Public Hackatime-style routes (`/api/v1/users/{name}/...`, `/api/summary`) answer
   `404`, as if the account did not exist.
 - Program-key routes still know the account: `GET /api/v1/stats?username=NAME` gives
