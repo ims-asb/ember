@@ -300,8 +300,13 @@ async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::A
             }
             let data = stats_for(&s, &username).ok()?;
             let suspended = data["suspended"] == true;
-            let event = Event::default().event("stats").json_data(data).ok()?;
-            // After a suspended notice the next turn ends the stream.
+            let mut event = Event::default().event("stats").json_data(data).ok()?;
+            // After a suspended notice the next turn ends the stream. The page
+            // reloads into the suspended stand-in; a browser that reconnects
+            // anyway waits an hour, not the default few seconds.
+            if suspended {
+                event = event.retry(Duration::from_secs(3_600));
+            }
             let next = (!suspended).then_some((s, watch, username, false));
             Some((Ok::<_, Infallible>(event), next))
         });
@@ -495,7 +500,7 @@ function $(i){return document.getElementById(i)}\
 function pct(a,w){return w>0?Math.min(100,a/w*100):0}\
 function goal(id,secs,goal){var g=$('g-'+id);g.hidden=!(goal>0);g.classList.toggle('done',goal>0&&secs>=goal);\
 $('g-'+id+'-t').textContent=hm(secs)+' of '+hm(goal);$('g-'+id+'-b').style.width=pct(secs,goal)+'%'}\
-function show(d){var t=$('today');if(t)t.textContent=hm(d.today_secs);\
+function show(d){if(d.suspended){if(es)es.close();location.reload();return}var t=$('today');if(t)t.textContent=hm(d.today_secs);\
 var sy=$('synced');if(sy)sy.textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 var st=d.streak;$('streak-n').textContent=st.current;\
 $('streak-note').textContent=(st.today_done?'Today counts.':'Log '+hm(st.min_secs)+' today to '+(st.current>0?'keep it.':'start one.'))+' Best: '+st.longest+'.';\
@@ -1062,10 +1067,22 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let mut body = res.into_body();
-        assert_suspended(&next_stats(&mut body).await);
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("an event within 5 seconds")
+            .expect("stream still open")
+            .unwrap();
+        let text = String::from_utf8_lossy(frame.data_ref().unwrap()).to_string();
+        // A browser that reconnects anyway waits an hour, not a few seconds.
+        assert!(text.contains("retry: 3600000"), "{text}");
+        let data = text.lines().find(|l| l.starts_with("data:")).unwrap();
+        assert_suspended(&serde_json::from_str(data.trim_start_matches("data:").trim()).unwrap());
         assert_stream_ends(&mut body).await;
         drop(body);
         assert_eq!(hub.watchers(1), 0, "a suspended account holds no slot");
+        // The open page stops listening and reloads into the stand-in page,
+        // which has no live script, instead of drawing "NaNm".
+        assert!(SCRIPT.contains("if(d.suspended){if(es)es.close();location.reload();return}"));
     }
 
     #[tokio::test]
