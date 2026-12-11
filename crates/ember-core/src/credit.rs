@@ -9,9 +9,10 @@
 //! 2. Two human events in the same project less than [`Rules::heartbeat_gap`] apart:
 //!    the whole gap counts (you were working).
 //! 3. After the agent finishes, if you act again within [`Rules::reply_window`], that gap
-//!    counts as reading, testing and deciding. It is marked *inferred*. If that next
-//!    action is only a prompt, the credit is capped at [`Rules::prompt_read_base`] plus
-//!    [`Rules::prompt_secs_per_word`] per word of it.
+//!    counts as reading, testing and deciding. It is marked *inferred*. Only a stop
+//!    that ends a run you started with a prompt counts; a stop with no run before it
+//!    unlocks nothing. If that next action is only a prompt, the credit is capped at
+//!    [`Rules::prompt_read_base`] plus [`Rules::prompt_secs_per_word`] per word of it.
 //! 4. Time between your prompt and the agent finishing is agent time and never counts,
 //!    unless you were also doing something yourself (rule 2 still applies).
 //! 5. A generic prompt like "continue" can claim at most [`Rules::generic_cap`].
@@ -254,8 +255,17 @@ pub(crate) fn credit_spans(
                             kind: BlockKind::Agent,
                         });
                     }
+                    state.last_stop = Some(e.ts);
+                } else if state
+                    .last_stop
+                    .is_some_and(|stop| state.last_human.is_none_or(|h| stop >= h))
+                {
+                    // A second stop for the same run (some tools log a result
+                    // and then a wait for input): the later one counts.
+                    state.last_stop = Some(e.ts);
                 }
-                state.last_stop = Some(e.ts);
+                // Any other stop had no run before it: nothing was started,
+                // so it unlocks no reading credit (rule 3).
                 continue;
             }
             EventKind::AgentTool => continue,
@@ -857,6 +867,53 @@ mod tests {
     fn a_prompt_after_an_edit_keeps_full_credit() {
         let t = run(vec![prompt(0, "a"), edit(60, "a"), prompt(150, "a")]);
         assert_eq!(t["a"].credited, 150);
+    }
+
+    #[test]
+    fn a_stop_with_no_run_before_it_unlocks_no_reading_credit() {
+        // Ten edits 250 s apart: each gap is longer than the heartbeat, so
+        // none of them counts. A fake agent stop logged right after each edit,
+        // with no prompt starting a run, must not turn those gaps into reading
+        // credit.
+        let mut events = Vec::new();
+        for i in 0..10 {
+            let t = i * 250;
+            events.push(edit(t, "a"));
+            events.push(stop(t + 1, "a"));
+        }
+        // A project that earned nothing at all is left out of the totals.
+        let t = run(events).get("a").copied().unwrap_or_default();
+        assert_eq!(t.credited, 0);
+        assert_eq!(t.inferred, 0);
+    }
+
+    #[test]
+    fn a_stray_stop_after_a_real_run_adds_nothing() {
+        // A real run earns its reading time once. A second stop after you
+        // already acted, with no new prompt, starts no new reading window.
+        let t = run(vec![
+            prompt(0, "a"),
+            stop(60, "a"),
+            edit(300, "a"),
+            stop(310, "a"),
+            edit(560, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 240);
+        assert_eq!(t["a"].inferred, 240);
+    }
+
+    #[test]
+    fn a_repeated_stop_for_the_same_run_moves_the_stop_later() {
+        // Some tools log two stops for one run (a result, then a wait for
+        // input). The later one counts, as before.
+        let t = run(vec![
+            prompt(0, "a"),
+            stop(60, "a"),
+            stop(100, "a"),
+            edit(300, "a"),
+        ]);
+        assert_eq!(t["a"].credited, 200);
+        assert_eq!(t["a"].inferred, 200);
     }
 
     #[test]
