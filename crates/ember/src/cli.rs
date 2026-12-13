@@ -593,7 +593,34 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                     path.display()
                 ));
             }
+            // A linked hook is often one script shared by every hook name
+            // (Overcommit) or a team script tracked in the repository. Writing
+            // through the link would change that script for every hook, or
+            // change a tracked file, so leave it to the user.
+            let by_hand = || {
+                format!(
+                    "To have Ember log your commits, make that hook run this \
+                     command after each commit:\n\n    {}",
+                    setup::post_commit_line(&exe)
+                )
+            };
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "Ember won't add itself to {}: it is a link to another file, which \
+                     other hooks or other people may share. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let old = std::fs::read_to_string(&path).ok();
+            if old.as_deref().is_some_and(|t| !setup::is_shell_hook(t)) {
+                return Err(format!(
+                    "Ember won't add itself to {}: that hook isn't a shell script, and \
+                     Ember's line is a shell command. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let new = setup::merge_post_commit(old.as_deref(), &exe);
             (
                 path,
@@ -866,8 +893,9 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     let events: Vec<Event> = store::load()?
         .into_iter()
         .map(|e| e.event)
-        .filter(|e| e.ts >= since && e.project == project)
+        .filter(|e| e.ts >= since)
         .collect();
+    // Credit the whole window, then pick the project (rule 11).
     let totals = credit(&events, Rules::default())
         .remove(&project)
         .ok_or(format!(

@@ -3905,6 +3905,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn program_totals_count_a_resubmitted_receipts_new_time() {
+        // Two `ember receipt --submit` runs on one day: the second 24-hour
+        // window overlaps the first. The account's verified time is the whole
+        // 30 minutes; the program's verified column should be too.
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        crate::programs::run(&db::lock(&conn), &args(&["create", "glow", "Glow"]), 1).unwrap();
+        let out = crate::programs::run(&db::lock(&conn), &args(&["key", "glow"]), 2).unwrap();
+        let key = out
+            .lines()
+            .find(|l| l.starts_with("ember_pk_"))
+            .unwrap()
+            .to_string();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=30).map(|m| ("p", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        submit_ok(&app, &token, receipt_for(&ledger, "p", base, base + 1_200)).await;
+        let after_first = verified_of(&app, "/api/users/luke/projects/p").await;
+        submit_ok(&app, &token, receipt_for(&ledger, "p", base, base + 1_800)).await;
+        let after_second = verified_of(&app, "/api/users/luke/projects/p").await;
+        assert!(
+            after_first > 1_000 && after_second > after_first + 500,
+            "{after_first} {after_second}"
+        );
+
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/programs/glow/crews",
+            Some(&key),
+            json!({"name": "Owls", "team": "Sun"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let crew = reply(&body)["id"].as_i64().unwrap();
+        let (code, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/programs/glow/crews/{crew}/members/luke"),
+            Some(&key),
+            json!({"project": "p"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let week = ember_core::utc_date(base + 1_800);
+        // The two receipts end ten minutes apart. If a week starts between
+        // them they fall in different weeks and this check means nothing.
+        let monday = |t: i64| (t.div_euclid(86_400) + 3).div_euclid(7);
+        if monday(base + 1_200) != monday(base + 1_800) {
+            return;
+        }
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/programs/glow/totals?week={week}"),
+            Some(&key),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let t = reply(&body);
+        assert_eq!(
+            t["crews"][0]["members"][0]["verified_secs"], after_second,
+            "{t}"
+        );
+    }
+
+    #[tokio::test]
     async fn partly_overlapping_receipts_get_only_the_remainder() {
         // a covers minutes 0-20, b covers 10-30: b keeps its last ten minutes.
         let app = app();
