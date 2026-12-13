@@ -5,7 +5,7 @@
 body{background:var(--cream);color:var(--ink);font-family:Figtree,system-ui,sans-serif}
 main{padding:0 0 70px}
 header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:2px solid var(--ink)}
-.logo{display:flex;flex-direction:column;gap:2px;width:16px}.logo i{display:block;height:4px;background:var(--orange);border-radius:1px}.logo i:nth-child(2){background:var(--red)}
+.logo{display:flex;flex-direction:column;gap:2px;width:16px}.logo i{display:block;height:4px;background:var(--orange);border-radius:2px}.logo i:nth-child(2){background:var(--red)}
 .name{font-weight:800;font-size:20px;letter-spacing:-.5px}
 section{padding:14px 18px}
 .big{padding-top:18px}.num{font-size:56px;font-weight:800;letter-spacing:-2px;line-height:1}.num small{font-size:20px;font-weight:700;letter-spacing:0}
