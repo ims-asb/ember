@@ -14,11 +14,11 @@ use crate::api::AppState;
 /// The header on every page: the logo and the lowercase name, linking home.
 pub const HEADER: &str = "<header class=site><a href='/' aria-label='ember, home'>\
     <svg viewBox='0 0 100 100' aria-hidden=true>\
-    <rect x=10 y=12 width=20 height=76 fill='#ff8c37'/>\
-    <rect x=10 y=12 width=56 height=20 fill='#ff8c37'/>\
-    <rect x=72 y=12 width=18 height=20 fill='#ff8c37'/>\
-    <rect x=10 y=40 width=62 height=20 fill='#ec3750'/>\
-    <rect x=10 y=68 width=80 height=20 fill='#ff8c37'/></svg>ember</a></header>";
+    <rect x=10 y=12 width=20 height=76 rx=5 fill='#ff8c37'/>\
+    <rect x=10 y=12 width=56 height=20 rx=5 fill='#ff8c37'/>\
+    <rect x=72 y=12 width=18 height=20 rx=5 fill='#ff8c37'/>\
+    <rect x=10 y=40 width=62 height=20 rx=5 fill='#ec3750'/>\
+    <rect x=10 y=68 width=80 height=20 rx=5 fill='#ff8c37'/></svg>ember</a></header>";
 
 /// The style every page starts from. The tokens are `site/index.html`'s.
 pub const CSS: &str = "\
