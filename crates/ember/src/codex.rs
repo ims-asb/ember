@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use ember_core::{parse_rfc3339, Event, EventKind};
@@ -143,9 +143,11 @@ fn read_new_at(
         None => return Ok(Vec::new()),
     };
     let mut events = Vec::new();
-    for line in BufReader::new(&buf[..complete]).lines() {
-        let line = line?;
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+    // A line that is not UTF-8 (say, cut off mid-character by a crash) is
+    // skipped like any other line that isn't JSON, so the rest of the file
+    // is still read and the place moves on past it.
+    for line in buf[..complete].split(|b| *b == b'\n') {
+        if let Ok(v) = serde_json::from_slice::<Value>(line) {
             if let Some(e) = parse_line(&v, fp, project_of) {
                 if plausible(e.ts, now, mtime) {
                     events.push(e);
@@ -288,6 +290,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("2026/11/19")).unwrap();
         d
+    }
+
+    #[test]
+    fn review_one_bad_utf8_byte_does_not_stall_the_file() {
+        let dir = tmp("badutf8");
+        let file = dir.join("2026/11/19/rollout-bad.jsonl");
+        write(&file, &[META, ASK]);
+        // A line cut off mid-character by a crash, then more of the session.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(b"{\"timestamp\":\"x\",\"m\":\"\xe2\x82\n")
+            .unwrap();
+        write(&file, &[DONE]);
+        let mut fp = FileProgress::default();
+        let first = read_new_at(NOW, &file, &mut fp, &name);
+        eprintln!(
+            "after 1st read: offset={} result_is_err={}",
+            fp.offset,
+            first.is_err()
+        );
+        write(&file, &[ASK, DONE]);
+        let second = read_new_at(NOW, &file, &mut fp, &name);
+        eprintln!(
+            "after 2nd read (more lines appended): offset={} result={:?}",
+            fp.offset,
+            second.as_ref().map(|v| v.len())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        // The good prompt and the finished turn are read, the junk line skipped.
+        let events = first.expect("the file is read past the junk line");
+        assert_eq!(events.len(), 2, "{events:?}");
+        // The place moved past the junk: only the new turn is read next time.
+        assert_eq!(second.unwrap().len(), 2);
     }
 
     #[test]

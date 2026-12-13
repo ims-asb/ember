@@ -13,6 +13,10 @@
 //! inside that folder, or the event's project has the same name as the
 //! folder's project. (Events carry a project name, not a path, so the name is
 //! the only thing a hook that runs elsewhere can be matched on.)
+//!
+//! Events imported from another tool's logs (Codex, Cline, Pi, Hermes,
+//! Freebuff) are matched on their project name only: where `ember` happens to
+//! run says nothing about the folder those sessions ran in.
 
 use std::path::{Path, PathBuf};
 
@@ -128,14 +132,22 @@ impl Control {
 
 /// The events that may be recorded. Fails (so nothing is written) if the
 /// control file is damaged: when in doubt, don't record.
-pub fn filter(dir: &Path, events: Vec<Event>) -> Result<Vec<Event>, String> {
+///
+/// `here` says whether the events happened where this program runs (a hook,
+/// `ember event`), so the working folder counts too. Imported events pass
+/// false and are matched on their own project only.
+pub fn filter(dir: &Path, events: Vec<Event>, here: bool) -> Result<Vec<Event>, String> {
     let c = load(dir)?;
     if !c.paused && c.excluded.is_empty() {
         return Ok(events);
     }
-    let cwd = std::env::current_dir()
-        .ok()
-        .and_then(|d| d.canonicalize().ok());
+    let cwd = if here {
+        std::env::current_dir()
+            .ok()
+            .and_then(|d| d.canonicalize().ok())
+    } else {
+        None
+    };
     Ok(events
         .into_iter()
         .filter(|e| !c.blocks(e, cwd.as_deref()))
@@ -157,6 +169,10 @@ mod tests {
         }
     }
 
+    fn filter_here(dir: &Path, events: Vec<Event>) -> Result<Vec<Event>, String> {
+        filter(dir, events, true)
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ember-control-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -168,7 +184,7 @@ mod tests {
     fn nothing_is_blocked_by_default() {
         let dir = tmp("default");
         assert_eq!(load(&dir).unwrap(), Control::default());
-        assert_eq!(filter(&dir, vec![ev("a")]).unwrap().len(), 1);
+        assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
     }
 
     #[test]
@@ -176,9 +192,11 @@ mod tests {
         let dir = tmp("pause");
         assert!(set_paused(&dir, true).unwrap());
         assert!(!set_paused(&dir, true).unwrap());
-        assert!(filter(&dir, vec![ev("a"), ev("b")]).unwrap().is_empty());
+        assert!(filter_here(&dir, vec![ev("a"), ev("b")])
+            .unwrap()
+            .is_empty());
         assert!(set_paused(&dir, false).unwrap());
-        assert_eq!(filter(&dir, vec![ev("a")]).unwrap().len(), 1);
+        assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
     }
 
     #[test]
@@ -190,7 +208,7 @@ mod tests {
         assert!(added);
         assert_eq!(entry.project, "secret-game");
         assert!(!exclude(&dir, &proj).unwrap().0);
-        let kept = filter(&dir, vec![ev("secret-game"), ev("other")]).unwrap();
+        let kept = filter_here(&dir, vec![ev("secret-game"), ev("other")]).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].project, "other");
     }
@@ -218,13 +236,26 @@ mod tests {
         exclude(&dir, &proj).unwrap();
         assert!(include(&dir, &proj).unwrap().is_some());
         assert!(include(&dir, &proj).unwrap().is_none());
-        assert_eq!(filter(&dir, vec![ev("p")]).unwrap().len(), 1);
+        assert_eq!(filter_here(&dir, vec![ev("p")]).unwrap().len(), 1);
     }
 
     #[test]
     fn a_damaged_file_stops_recording() {
         let dir = tmp("damaged");
         std::fs::write(path(&dir), "{nope").unwrap();
-        assert!(filter(&dir, vec![ev("a")]).is_err());
+        assert!(filter_here(&dir, vec![ev("a")]).is_err());
+    }
+
+    #[test]
+    fn imported_events_ignore_where_ember_runs() {
+        let dir = tmp("imported");
+        // Exclude the folder this test runs in, as if `ember status` or a
+        // hook's auto-sync ran inside an excluded folder.
+        let here = std::env::current_dir().unwrap();
+        let (_, entry) = exclude(&dir, &here).unwrap();
+        let imported = filter(&dir, vec![ev("game"), ev(&entry.project)], false).unwrap();
+        assert_eq!(imported.len(), 1, "{imported:?}");
+        assert_eq!(imported[0].project, "game");
+        assert!(filter(&dir, vec![ev("game")], true).unwrap().is_empty());
     }
 }
