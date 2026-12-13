@@ -476,7 +476,7 @@ fn verified_in_week(
     week: &Week,
 ) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
-        "SELECT win_from, win_to, verified_secs FROM submissions
+        "SELECT win_from, win_to, verified_secs, verified_intervals FROM submissions
          WHERE user_id = ?1 AND project = ?2 AND verified_secs > 0
            AND win_to >= ?3 AND win_to <= ?4 ORDER BY created_at, id",
     )?;
@@ -487,19 +487,29 @@ fn verified_in_week(
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         },
     )?;
+    // New receipts store only the stretches no earlier receipt has, so they
+    // are added as they are; only old ones (no stretches) are skipped on overlap.
+    let mut stretches: Vec<(i64, i64)> = Vec::new();
     let mut counted: Vec<(i64, i64)> = Vec::new();
     let mut total = 0;
     for row in rows {
-        let (from, to, secs) = row?;
-        if !counted.iter().any(|(f, t)| from <= *t && *f <= to) {
-            total += secs;
-            counted.push((from, to));
+        let (from, to, secs, text) = row?;
+        match text.and_then(|t| serde_json::from_str::<Vec<(i64, i64)>>(&t).ok()) {
+            Some(v) => stretches.extend(v),
+            None => {
+                if !counted.iter().any(|(f, t)| from <= *t && *f <= to) {
+                    total += secs;
+                    counted.push((from, to));
+                }
+            }
         }
     }
-    Ok(total)
+    let union = ember_core::intervals::merge(stretches);
+    Ok(total + ember_core::intervals::total(&union))
 }
 
 /// Approved seconds for a person and week: the latest decision on each

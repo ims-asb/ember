@@ -524,7 +524,11 @@ pub fn reset_from(
     if user_offset(conn, user)? == z.offset_minutes {
         return Ok(None);
     }
-    Ok(z.window_from.map(ember_core::utc_date))
+    // `window_from` is the client's local midnight as a UTC instant; the day
+    // it starts is that instant moved into the client's offset. Taking its
+    // UTC date instead lands one day early east of UTC.
+    Ok(z.window_from
+        .map(|w| ember_core::utc_date(w + i64::from(z.offset_minutes) * 60)))
 }
 
 // One transaction saves everything a sync carries, so it takes it all.
@@ -1753,7 +1757,17 @@ pub fn save_heartbeats(
         )?;
         days.extend(before.map(|t| t.div_euclid(DAY_MS)));
     }
+    // A day that starts before the last prune's cutoff may have lost rows
+    // already, so its stored total is final: rebuilding it from what's left
+    // would shrink it. Only the beat before a new one can be that old, since
+    // new beats are at most about a month old (see `take_heartbeats`).
+    let cut = setting(&tx, "heartbeats_pruned_at")?
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|t| (t - HEARTBEAT_KEEP_SECS) * 1000);
     for day in days {
+        if cut.is_some_and(|cut| day * DAY_MS < cut) {
+            continue;
+        }
         rollup_editor_day(&tx, user, day)?;
     }
     tx.commit()?;
@@ -2596,4 +2610,63 @@ pub fn sync_claim_order(conn: &Connection, user: i64, head: &str) -> rusqlite::R
         params![user, head],
         |r| r.get(0),
     )
+}
+
+#[cfg(test)]
+mod heartbeat_prune_tests {
+    use super::*;
+
+    fn editor_secs(conn: &Connection, date: &str) -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE date = ?1",
+            params![date],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn coming_back_after_45_days_keeps_a_half_pruned_day() {
+        let mut conn = open(":memory:").unwrap();
+        create_user(&conn, "luke", "tok", 0).unwrap();
+        let day = 1000 * 86_400; // a UTC midnight
+                                 // Ten hours of editor work, a heartbeat every minute.
+        let beats: Vec<Beat> = (0..=600)
+            .map(|m| Beat {
+                time_ms: (day + m * 60) * 1000,
+                project: "game".into(),
+                category: "coding".into(),
+                is_write: false,
+            })
+            .collect();
+        save_heartbeats(&mut conn, 1, &beats).unwrap();
+        let date = ember_core::utc_date(day);
+        let before = editor_secs(&conn, &date);
+        assert_eq!(before, 600 * 60);
+
+        // 45 days and 5 hours later the hourly prune runs (any request does it)
+        // and the first five hours of that day are deleted.
+        let now = day + 45 * 86_400 + 5 * 3_600;
+        prune_heartbeats(&mut conn, now).unwrap();
+        // The editor total for that day is kept, as designed...
+        assert_eq!(editor_secs(&conn, &date), before);
+
+        // ...until the next heartbeat arrives.
+        save_heartbeats(
+            &mut conn,
+            1,
+            &[Beat {
+                time_ms: now * 1000,
+                project: "game".into(),
+                category: "coding".into(),
+                is_write: false,
+            }],
+        )
+        .unwrap();
+        let after = editor_secs(&conn, &date);
+        assert!(
+            after >= before,
+            "that day's editor time dropped from {before} s to {after} s"
+        );
+    }
 }
