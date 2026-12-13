@@ -137,12 +137,23 @@ pub fn append(event: Event) -> Result<(), String> {
 /// end of the log), or from reading only the end of the log if that is missing
 /// or out of date.
 pub fn append_all(events: Vec<Event>) -> Result<(), String> {
+    append_checked(events, true)
+}
+
+/// Append events read from another tool's logs. Like `append_all`, but an
+/// excluded folder is matched on each event's own project, never on the
+/// folder `ember` was started in: an import can run from anywhere.
+pub fn append_imported(events: Vec<Event>) -> Result<(), String> {
+    append_checked(events, false)
+}
+
+fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     if events.is_empty() {
         return Ok(());
     }
     let dir = ensure_dir()?;
     // `ember pause` and `ember exclude` are honoured here, for every source.
-    let events = crate::control::filter(&dir, events)?;
+    let events = crate::control::filter(&dir, events, here)?;
     if events.is_empty() {
         return Ok(());
     }

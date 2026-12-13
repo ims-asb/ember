@@ -123,7 +123,7 @@ pub fn import() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        store::append_all(events)?;
+        store::append_imported(events)?;
         logread::save_state("hermes", &progress)?;
         Ok(n)
     })

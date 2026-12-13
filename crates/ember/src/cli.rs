@@ -928,7 +928,7 @@ fn import_codex() -> Result<usize, String> {
         let n = events.len();
         // Log first, then remember the place: a crash in between can only
         // mean reading a little again, never losing events.
-        store::append_all(events)?;
+        store::append_imported(events)?;
         let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
         std::fs::write(&state, json)
             .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
@@ -960,7 +960,7 @@ fn import_taskui() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        store::append_all(events)?;
+        store::append_imported(events)?;
         let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
         std::fs::write(&state, json)
             .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
