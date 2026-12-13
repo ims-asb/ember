@@ -925,11 +925,10 @@ async fn sync(
     let reset = db::reset_from(&conn, user, zone.as_ref()).map_err(internal)?;
     for (date, (secs, projects)) in per_date {
         let replaced = reset.as_deref().is_some_and(|from| date >= from);
-        let others = if replaced {
-            0
-        } else {
-            db::credited_on(&conn, user, date, &projects, &device).map_err(internal)?
-        };
+        // An offset change deletes only this device's rows, so the other
+        // devices' time still counts toward the cap.
+        let others =
+            db::credited_on(&conn, user, date, &projects, &device, replaced).map_err(internal)?;
         if secs.saturating_add(others) > limits.allowed_total(date) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -1083,7 +1082,7 @@ fn check_external(b: &ExternalBody, today: &str) -> Result<(), String> {
             return Err("a project appears twice on one day".into());
         }
         let day = per_day.entry(r.date.as_str()).or_insert(0);
-        *day += r.secs;
+        *day = day.saturating_add(r.secs);
         if *day > 86_400 {
             return Err("a day can't hold more than 86400 seconds".into());
         }
@@ -7635,6 +7634,110 @@ mod tests {
         assert_eq!(got["blocks"][0]["project"], "secretgame");
         let (_, text) = call(&app, "GET", "/api/users/luke/stats", None, json!(null)).await;
         assert!(text.contains("\"today_secs\":5400"), "{text}");
+    }
+
+    // ---- review repros ----
+
+    async fn sync_dev(
+        app: &Router,
+        token: &str,
+        device: &str,
+        offset: i32,
+        rows: serde_json::Value,
+    ) -> (StatusCode, String) {
+        let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "device": device,
+            "utc_offset_minutes": offset, "window_from": now() - 3 * 86_400, "days": rows});
+        call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn repro_offset_change_skips_other_devices_in_the_daily_cap() {
+        let (app, conn) = app_and_conn();
+        let t = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        let yesterday = ember_core::utc_date(now() - 86_400);
+        let row = |p: &str| {
+            json!({"date": yesterday, "project": p, "credited_secs": 86_400, "inferred_secs": 0,
+                   "agent_alone_secs": 0, "prompts": 1, "generic_prompts": 0})
+        };
+        // Computer A fills the doubled cap for yesterday (2 x 24 h).
+        let (c, b) = sync_dev(&app, &t, "aaaa", 0, json!([row("p1"), row("p2")])).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        // A third project from A is refused: the cap is full.
+        let (c, _) = sync_dev(
+            &app,
+            &t,
+            "aaaa",
+            0,
+            json!([row("p1"), row("p2"), row("p3")]),
+        )
+        .await;
+        assert_eq!(c, StatusCode::BAD_REQUEST);
+        // Computer B reports a different offset and is let through anyway.
+        let (c, b) = sync_dev(&app, &t, "bbbb", 60, json!([row("p3"), row("p4")])).await;
+        let total: i64 = db::lock(&conn)
+            .query_row(
+                "SELECT SUM(credited_secs) FROM days WHERE date = ?1",
+                rusqlite::params![yesterday],
+                |r| r.get(0),
+            )
+            .unwrap();
+        eprintln!("B's sync: {c} {b}; stored for {yesterday}: {total} s");
+        assert!(
+            total <= 2 * 86_400,
+            "one date now holds {total} s, past the documented 2 x 86400 cap"
+        );
+    }
+
+    #[test]
+    fn repro_check_external_day_sum_overflows() {
+        let today = ember_core::utc_date(now());
+        let b = ExternalBody {
+            account: "1".into(),
+            from: today.clone(),
+            to: today.clone(),
+            days: vec![
+                ExternalRow {
+                    date: today.clone(),
+                    project: "a".into(),
+                    secs: 1,
+                },
+                ExternalRow {
+                    date: today.clone(),
+                    project: "b".into(),
+                    secs: i64::MAX,
+                },
+            ],
+        };
+        // The rule is "a day can't hold more than 86400 seconds".
+        assert!(
+            check_external(&b, &today).is_err(),
+            "accepted i64::MAX seconds on one day"
+        );
+    }
+
+    #[tokio::test]
+    async fn repro_external_overflow_end_to_end() {
+        let app = app();
+        let t = signup_token(&app, "luke").await;
+        let d1 = ember_core::utc_date(now() - 86_400);
+        let d2 = today();
+        let row = |d: &str, p: &str, secs: i64| json!({"date": d, "project": p, "secs": secs});
+        let body = json!({"account": "1", "from": d1, "to": d2, "days": [
+            row(&d1, "a", 1), row(&d1, "b", i64::MAX),
+            row(&d2, "a", 1), row(&d2, "b", i64::MAX)]});
+        let (code, b) = call(&app, "PUT", "/api/external/hackatime", Some(&t), body).await;
+        eprintln!("upload: {code} {b}");
+        let (code, b) = call(&app, "GET", "/api/users/luke", None, json!(null)).await;
+        eprintln!("public profile: {code} {b}");
+        let (code, _) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        eprintln!("profile page: {code}");
+        assert_eq!(code, StatusCode::OK);
     }
 
     #[tokio::test]
