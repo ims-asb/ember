@@ -185,11 +185,18 @@ fn backwards_entries(r: &Receipt) -> usize {
 /// project; they only stop time being counted twice (rule 9), the same as
 /// when the whole log is at hand.
 fn credit_input(r: &Receipt) -> (Vec<Event>, String) {
-    let mut events = project_events(r);
     // A project name no real one can have, so the stand-ins stay apart.
     let other = format!("{}\0other", r.project);
-    for ts in r.entries.iter().filter_map(SegmentEntry::human_time) {
-        if ts >= r.from && ts <= r.to {
+    let inside = |ts: i64| ts >= r.from && ts <= r.to;
+    // Walk the entries in ledger order, so events in the same second keep the
+    // order the whole log gives them (credit sorts stably by time).
+    let mut events = Vec::new();
+    for entry in &r.entries {
+        if let Some(e) = entry.event() {
+            if e.project == r.project && inside(e.ts) {
+                events.push(e.clone());
+            }
+        } else if let Some(ts) = entry.human_time().filter(|&ts| inside(ts)) {
             events.push(Event {
                 ts,
                 project: other.clone(),
@@ -1758,5 +1765,80 @@ mod tests {
         let last = events.last().unwrap().ts;
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
         assert_eq!(recompute(&r).credited, 0);
+    }
+}
+
+#[cfg(test)]
+mod review_core_repro {
+    use super::*;
+    use crate::credit::credit;
+    use crate::event::DiffStat;
+
+    fn led(events: Vec<Event>) -> Vec<Entry> {
+        let mut out: Vec<Entry> = Vec::new();
+        for e in events {
+            let next = Entry::next(out.last(), e);
+            out.push(next);
+        }
+        out
+    }
+    fn edit(ts: i64, project: &str, added: u32) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+            diff: Some(DiffStat {
+                added,
+                removed: 0,
+                bytes: u64::from(added) * 40,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Rule 9: an edit that changed nothing is "not a sign of presence" and is
+    /// "ignored completely". A receipt for project `a` should credit what the
+    /// whole log credits `a`.
+    #[test]
+    fn zero_line_edit_in_other_project_is_not_presence_in_a_receipt() {
+        let events = vec![
+            edit(1_800_000_000, "a", 3),
+            edit(1_800_000_060, "b", 0), // saved an unchanged file in b
+            edit(1_800_000_100, "a", 3),
+        ];
+        let full = credit(&events, Rules::default())["a"].credited;
+        let r = build(&led(events), "a", 1_800_000_000, 1_800_000_200, vec![]);
+        let receipt = recompute(&r).credited;
+        assert_eq!(full, 100);
+        assert_eq!(
+            receipt, full,
+            "receipt credits {receipt}, full log credits {full}"
+        );
+    }
+
+    /// Same second in two projects: the full log keeps ledger order, the
+    /// receipt puts the stand-ins after the project's own events.
+    #[test]
+    fn same_second_in_two_projects_receipt_matches_full_log() {
+        let events = vec![
+            edit(1_800_000_000, "a", 3),
+            edit(1_800_000_030, "b", 3),
+            edit(1_800_000_060, "b", 3),
+            edit(1_800_000_060, "a", 3),
+        ];
+        let full = credit(&events, Rules::default());
+        let ra = build(
+            &led(events.clone()),
+            "a",
+            1_800_000_000,
+            1_800_000_100,
+            vec![],
+        );
+        let rb = build(&led(events), "b", 1_800_000_000, 1_800_000_100, vec![]);
+        let (ca, cb) = (recompute(&ra).credited, recompute(&rb).credited);
+        let full_a = full.get("a").map_or(0, |t| t.credited);
+        let full_b = full.get("b").map_or(0, |t| t.credited);
+        assert_eq!((ca, cb), (full_a, full_b));
     }
 }

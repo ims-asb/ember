@@ -161,6 +161,14 @@ pub enum SegmentEntry {
     },
 }
 
+/// Whether an event shows a person acting. A hand edit that changed no lines
+/// does not (rule 9 ignores it completely), so a receipt must not say it does.
+fn shows_presence(e: &crate::event::Event) -> bool {
+    e.kind.is_human()
+        && !(matches!(e.kind, crate::event::EventKind::HumanEdit)
+            && e.diff.is_some_and(|d| d.lines() == 0))
+}
+
 impl SegmentEntry {
     fn links(&self) -> (u64, &str, &str) {
         match self {
@@ -178,7 +186,7 @@ impl SegmentEntry {
             prev: entry.prev.clone(),
             hash: entry.hash.clone(),
             ts: Some(entry.event.ts),
-            human: Some(entry.event.kind.is_human()),
+            human: Some(shows_presence(&entry.event)),
         }
     }
 

@@ -241,8 +241,12 @@ pub(crate) fn credit_spans(
         match &e.kind {
             EventKind::AgentStop => {
                 if let Some(start) = state.agent_started.take() {
-                    // Count only the stretch after your last action as agent-alone.
-                    let from = start.max(state.last_human.unwrap_or(start));
+                    // Count only the stretch after your last action as agent-alone,
+                    // and at most the last day of it: a turn left waiting overnight
+                    // must not make a block longer than the server takes.
+                    let from = start
+                        .max(state.last_human.unwrap_or(start))
+                        .max(e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS));
                     total.agent_alone = total
                         .agent_alone
                         .saturating_add(e.ts.saturating_sub(from).max(0));
@@ -1132,5 +1136,127 @@ mod tests {
         let last = whys.last().unwrap();
         assert_eq!(last.reason, Reason::Streak);
         assert_eq!((last.earned, last.uncapped), (15, 60));
+    }
+}
+
+#[cfg(test)]
+mod review_core_pr115 {
+    use super::*;
+    use crate::event::{DiffStat, PromptStats};
+
+    fn ev(ts: i64, kind: EventKind) -> Event {
+        Event {
+            ts,
+            project: "a".into(),
+            tool: "t".into(),
+            kind,
+            diff: None,
+        }
+    }
+    fn p(ts: i64, words: u32) -> Event {
+        ev(
+            ts,
+            EventKind::Prompt(PromptStats {
+                chars: words * 6,
+                words,
+                generic: words <= 1,
+                ..Default::default()
+            }),
+        )
+    }
+    fn s(ts: i64) -> Event {
+        ev(ts, EventKind::AgentStop)
+    }
+    fn e(ts: i64) -> Event {
+        Event {
+            diff: Some(DiffStat {
+                added: 4,
+                removed: 1,
+                bytes: 90 + ts as u64,
+                ..Default::default()
+            }),
+            ..ev(ts, EventKind::HumanEdit)
+        }
+    }
+    fn c(evs: Vec<Event>) -> ProjectTotals {
+        credit(&evs, Rules::default())
+            .get("a")
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn doc_examples_table() {
+        // Prompt, agent runs 20 min, prompt again 2 min after it stops: 2 min inferred (long prompt).
+        let t = c(vec![p(0, 40), s(1200), p(1320, 40)]);
+        assert_eq!((t.credited, t.inferred, t.agent_alone), (120, 120, 1200));
+        // back after 30 min: 0
+        assert_eq!(c(vec![p(0, 8), s(60), p(1860, 8)]).credited, 0);
+        // edits at 1:00 and 2:00, stop at 10:00 -> 2 min, 8 min AI alone
+        let t = c(vec![p(0, 8), e(60), e(120), s(600)]);
+        assert_eq!((t.credited, t.agent_alone), (120, 480));
+        // continue 4 min after stop -> 1 min
+        assert_eq!(c(vec![p(0, 8), s(60), p(300, 1)]).credited, 60);
+        // 10-word prompt 4 min after -> 90 s
+        assert_eq!(c(vec![p(0, 8), s(60), p(300, 10)]).credited, 90);
+        // edit 4 min after -> 240 inferred
+        let t = c(vec![p(0, 8), s(60), e(300)]);
+        assert_eq!((t.credited, t.inferred), (240, 240));
+        // exactly at the boundaries
+        assert_eq!(c(vec![p(0, 8), s(60), e(360)]).credited, 300);
+        assert_eq!(c(vec![p(0, 8), s(60), e(361)]).credited, 0);
+        assert_eq!(c(vec![e(0), e(120)]).credited, 120);
+        assert_eq!(c(vec![e(0), e(121)]).credited, 0);
+    }
+
+    #[test]
+    fn cline_double_stop_then_reply() {
+        // taskui: say completion_result then ask completion_result: two stops.
+        let t = c(vec![p(0, 8), s(500), s(501), e(600)]);
+        assert_eq!((t.credited, t.inferred, t.agent_alone), (99, 99, 500));
+        let t = c(vec![p(0, 8), s(500), s(501), p(560, 8)]);
+        assert_eq!((t.credited, t.inferred), (59, 59));
+    }
+
+    #[test]
+    fn busy_reprompt_then_stop_then_read() {
+        let t = c(vec![p(0, 8), p(30, 8), s(100), e(150)]);
+        // 15 (busy cap) + 50 reading
+        assert_eq!((t.credited, t.inferred), (65, 50));
+    }
+
+    #[test]
+    fn edits_during_run_then_double_stop() {
+        let t = c(vec![p(0, 8), e(60), s(600), s(610), e(700)]);
+        assert_eq!((t.credited, t.inferred, t.agent_alone), (60 + 90, 90, 540));
+    }
+
+    #[test]
+    fn hermes_unfinished_turn_closed_before_next_prompt() {
+        // Turn 1 never got a final reply: reader logs stop at last activity (200),
+        // just before the next prompt at 260.
+        let t = c(vec![p(0, 8), s(200), p(260, 8), s(400), e(450)]);
+        assert_eq!((t.credited, t.agent_alone), (60 + 50, 200 + 140));
+    }
+
+    #[test]
+    fn several_real_runs_each_earn_reading() {
+        let mut evs = Vec::new();
+        let mut t = 0;
+        for _ in 0..5 {
+            evs.push(p(t, 30));
+            evs.push(s(t + 300));
+            evs.push(e(t + 400));
+            t += 1000;
+        }
+        let r = c(evs.clone());
+        assert_eq!((r.credited, r.inferred), (500, 500));
+        assert_eq!(
+            explain(&evs, Rules::default())
+                .iter()
+                .map(|w| w.earned)
+                .sum::<i64>(),
+            500
+        );
     }
 }
