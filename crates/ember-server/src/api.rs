@@ -2206,12 +2206,30 @@ async fn submit(
     // holding the database, so a big receipt can't stall everyone else.
     let r = Arc::new(r);
     let my_heads = heads.clone();
+    let seen_verified = earlier_verified.clone();
     let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
     let checked = tokio::task::spawn_blocking(move || {
         check_receipt(&rr, user, &key, &heads, &earlier, &earlier_verified, at)
     })
     .await
     .map_err(internal)?;
+    let id = random_hex(16)?;
+    let conn = db::lock(&s.conn);
+    // Another receipt from this account may have been saved while this one was
+    // checked without the lock. Its verified time would then be counted twice,
+    // so check again against what is saved now. The lock is held from here to
+    // the save, so nothing else can slip in.
+    let now_verified = db::verified_intervals(&conn, user).map_err(internal)?;
+    let checked = if now_verified == seen_verified {
+        checked
+    } else {
+        let earlier = match span {
+            Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
+            None => Vec::new(),
+        };
+        let key = &s.seal_key;
+        check_receipt(&r, user, key, &my_heads, &earlier, &now_verified, at)
+    };
     let Checked {
         mut review,
         anchored,
@@ -2223,14 +2241,12 @@ async fn submit(
         intervals,
         mut verified_intervals,
     } = checked;
-    let id = random_hex(16)?;
     // One chain, one account. If another account already presented any entry
     // of this chain (in a receipt or as a synced head), one of them is a copy.
     // The account whose sync first covered the log owns it: only the other one
     // is flagged and zeroed. Copying someone's public receipt can't hurt them.
     // With no synced owner (two forgeries), both are flagged.
     let hashes: Vec<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
-    let conn = db::lock(&s.conn);
     let clashes = db::claim_conflicts(&conn, user, &hashes).map_err(internal)?;
     let mine = first_cover(&conn, user, &my_heads, &r.entries);
     let mut others: Vec<i64> = clashes.iter().map(|c| c.0).collect();
@@ -7557,5 +7573,38 @@ mod tests {
         assert_eq!(got["blocks"][0]["project"], "secretgame");
         let (_, text) = call(&app, "GET", "/api/users/luke/stats", None, json!(null)).await;
         assert!(text.contains("\"today_secs\":5400"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn two_receipts_at_once_verify_the_same_half_hour_once() {
+        // Same setup as the_same_half_hour_under_five_project_names_counts_once,
+        // but the two receipts arrive together instead of one after the other.
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let names = ["p1", "p2"];
+        let mut events = Vec::new();
+        for minute in 0..=30 {
+            for n in names {
+                events.push((n, minute * 60));
+            }
+        }
+        let (base, ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        let r1 = receipt_for(&ledger, "p1", base, base + 1_800);
+        let r2 = receipt_for(&ledger, "p2", base, base + 1_800);
+        let (a, b) = tokio::join!(
+            call(&app, "POST", "/api/submissions", Some(&token), r1),
+            call(&app, "POST", "/api/submissions", Some(&token), r2),
+        );
+        assert_eq!(a.0, StatusCode::CREATED, "{}", a.1);
+        assert_eq!(b.0, StatusCode::CREATED, "{}", b.1);
+        let p1 = verified_of(&app, "/api/users/luke/projects/p1").await;
+        let p2 = verified_of(&app, "/api/users/luke/projects/p2").await;
+        let total = verified_of(&app, "/api/users/luke").await;
+        assert!(
+            p1 + p2 <= 1_800,
+            "one half hour of clock is verified under both projects: p1 {p1} + p2 {p2}"
+        );
+        assert_eq!(p1 + p2, total);
     }
 }
