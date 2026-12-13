@@ -112,11 +112,22 @@ pub(crate) const SOURCE_FOOTER: &str = concat!(
     "'>Source code</a> (AGPL-3.0)</p>"
 );
 
+/// The landing site's top-bar button, which the home page swaps for
+/// [`LANDING_ACTIONS`].
+const LANDING_INSTALL_BUTTON: &str = r##"<a class="btn" href="#install">Install</a>"##;
+
+/// The standalone site has no server to sign in to, so the server's copy of it
+/// adds the sign-in button next to Install.
+const LANDING_ACTIONS: &str = r##"<span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end"><a class="btn" href="/auth/login">Sign in with Hack Club</a><a class="btn" href="#install">Install</a></span>"##;
+
+/// The home page is the landing site from `site/index.html`, with a sign-in
+/// button. Its footer links to the source (AGPL-3.0 section 13), and its font
+/// and icon come from this server (see `brand::routes`).
 async fn landing() -> Html<String> {
-    Html(format!(
-        "{head}{HEADER}<h1>Show you did it.</h1>\
-         <p><a class=btn href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}",
-        head = brand::head("ember"),
+    Html(include_str!("../../../site/index.html").replacen(
+        LANDING_INSTALL_BUTTON,
+        LANDING_ACTIONS,
+        1,
     ))
 }
 
@@ -6099,6 +6110,30 @@ mod tests {
         let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
         assert_eq!(code, StatusCode::OK);
         assert!(body.contains("https://github.com/ims-asb/ember"));
+    }
+
+    #[tokio::test]
+    async fn home_page_is_the_landing_site_with_sign_in() {
+        let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        // The site's own hero, install section and sample week.
+        assert!(body.contains("<span>Show you</span><span>did it.</span>"));
+        assert!(body.contains(r#"id="install""#));
+        assert!(body.contains(r#"id="fp""#));
+        // Exactly one sign-in button, in the top bar next to Install.
+        assert_eq!(body.matches(r#"href="/auth/login""#).count(), 1);
+        assert!(body.contains(LANDING_ACTIONS));
+    }
+
+    #[test]
+    fn the_landing_site_still_has_the_button_the_home_page_replaces() {
+        assert_eq!(
+            include_str!("../../../site/index.html")
+                .matches(LANDING_INSTALL_BUTTON)
+                .count(),
+            1,
+            "site/index.html changed its top-bar Install button; update LANDING_INSTALL_BUTTON"
+        );
     }
 
     const ODD: &str = "my game <script>alert(1)</script> & co";
