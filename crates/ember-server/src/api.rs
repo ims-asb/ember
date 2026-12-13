@@ -3788,6 +3788,25 @@ mod tests {
         serde_json::to_value(receipt::build(ledger, project, from, to, vec![])).unwrap()
     }
 
+    /// A receipt that keeps other projects' times to itself (as older clients
+    /// did), so only the server's cross-receipt check stops double counting.
+    fn receipt_without_hints(
+        ledger: &[ember_core::Entry],
+        project: &str,
+        from: i64,
+        to: i64,
+    ) -> serde_json::Value {
+        let mut r = receipt::build(ledger, project, from, to, vec![]);
+        for e in &mut r.entries {
+            if let ember_core::SegmentEntry::Redacted { ts, human, .. } = e {
+                *ts = None;
+                *human = None;
+            }
+        }
+        r.claimed_secs = receipt::recompute(&r).credited;
+        serde_json::to_value(r).unwrap()
+    }
+
     async fn submit_ok(app: &Router, token: &str, r: serde_json::Value) -> serde_json::Value {
         let (code, body) = call(app, "POST", "/api/submissions", Some(token), r).await;
         assert_eq!(code, StatusCode::CREATED, "{body}");
@@ -3822,7 +3841,7 @@ mod tests {
         sync_ledger(&app, &token, &ledger).await;
         let mut replies = Vec::new();
         for n in names {
-            let r = receipt_for(&ledger, n, base, base + 1_800);
+            let r = receipt_without_hints(&ledger, n, base, base + 1_800);
             assert_eq!(r["claimed_secs"], 1_800, "each claims the whole half hour");
             replies.push(submit_ok(&app, &token, r).await);
         }
@@ -3902,8 +3921,9 @@ mod tests {
         }
         let (base, ledger) = edits_ledger(&events);
         sync_ledger(&app, &token, &ledger).await;
-        submit_ok(&app, &token, receipt_for(&ledger, "a", base, base + 1_800)).await;
-        let second = submit_ok(&app, &token, receipt_for(&ledger, "b", base, base + 1_800)).await;
+        let receipt = |p| receipt_without_hints(&ledger, p, base, base + 1_800);
+        submit_ok(&app, &token, receipt("a")).await;
+        let second = submit_ok(&app, &token, receipt("b")).await;
         assert!(second["review"]["notes"]
             .to_string()
             .contains("10 min overlap an earlier receipt"));
@@ -7052,6 +7072,48 @@ mod tests {
             "blocks_from": from, "blocks": blocks,
         });
         call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn review_core_a_long_agent_wait_makes_a_block_the_sync_refuses() {
+        use ember_core::{Event, EventKind, PromptStats};
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(state.clone());
+        let token = signup_token(&app, "luke").await;
+        // An account that has existed for a week.
+        db::lock(&state.conn)
+            .execute("UPDATE users SET created_at = created_at - 7 * 86400", [])
+            .unwrap();
+        let t = now();
+        // Prompt 26 h ago; the agent waits on a permission prompt overnight
+        // and its turn ends (Stop) 10 minutes ago. Nothing else logged.
+        let ev = |ts: i64, kind: EventKind| Event {
+            ts,
+            project: "game".into(),
+            tool: "claude-code".into(),
+            kind,
+            diff: None,
+        };
+        let stats = PromptStats {
+            chars: 60,
+            words: 10,
+            ..Default::default()
+        };
+        let events = vec![
+            ev(t - 26 * 3_600, EventKind::Prompt(stats)),
+            ev(t - 600, EventKind::AgentStop),
+        ];
+        let blocks = ember_core::blocks(&events, ember_core::Rules::default());
+        assert_eq!(blocks.len(), 1);
+        let longest = blocks.iter().map(|b| b.end - b.start).max().unwrap();
+        eprintln!("core made a block of {longest} s");
+        let blocks: Vec<serde_json::Value> = blocks
+            .iter()
+            .map(|b| serde_json::to_value(b).unwrap())
+            .collect();
+        let from = t - 2 * 86_400;
+        let (code, body) = sync_blocks(&app, &token, from, blocks).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
     }
 
     async fn blocks_of(app: &Router, uri: &str) -> serde_json::Value {

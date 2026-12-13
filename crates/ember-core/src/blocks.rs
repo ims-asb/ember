@@ -12,6 +12,9 @@ use crate::event::Event;
 /// Two blocks of the same kind and project this close together become one.
 pub const MERGE_GAP: i64 = 120;
 
+/// The longest block, in seconds. The server refuses anything longer.
+pub const MAX_BLOCK_SECS: i64 = 86_400;
+
 /// What a block of time was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +70,8 @@ pub(crate) type Span = Block;
 /// one project while you worked in another, the agent block is cut short.
 /// Neighbours of the same kind and project, at most [`MERGE_GAP`] seconds
 /// apart, are joined; the joined block keeps the tool of its longest piece.
+/// No block is longer than [`MAX_BLOCK_SECS`]: an agent turn counts at most
+/// its last day, and a join that would pass the limit starts a new block.
 pub fn blocks(events: &[Event], rules: Rules) -> Vec<Block> {
     let mut spans = Vec::new();
     credit_spans(events, rules, &mut spans, None);
@@ -124,6 +129,7 @@ fn merge(blocks: Vec<Span>) -> Vec<Block> {
             if last.kind == b.kind
                 && last.project == b.project
                 && b.start.saturating_sub(last.end) <= MERGE_GAP
+                && b.end.saturating_sub(last.start) <= MAX_BLOCK_SECS
             {
                 last.end = b.end;
                 if len > longest {
@@ -185,6 +191,32 @@ mod tests {
             tool: tool.into(),
             kind,
         }
+    }
+
+    #[test]
+    fn a_turn_left_waiting_overnight_keeps_only_its_last_day() {
+        let evs = [prompt(0, "a"), stop(26 * 3_600, "a")];
+        let b = blocks(&evs, Rules::default());
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].start, b[0].end), (2 * 3_600, 26 * 3_600));
+        let t = crate::credit::credit(&evs, Rules::default());
+        assert_eq!((t["a"].agent_alone, t["a"].credited), (MAX_BLOCK_SECS, 0));
+    }
+
+    #[test]
+    fn joining_never_makes_a_block_longer_than_a_day() {
+        let day = MAX_BLOCK_SECS;
+        let joined = merge(vec![
+            span(0, day - 100, "a", "t", BlockKind::Agent),
+            span(day - 50, day + 500, "a", "t", BlockKind::Agent),
+        ]);
+        assert_eq!(joined.len(), 2);
+        assert!(joined.iter().all(|b| b.end - b.start <= day));
+        let short = merge(vec![
+            span(0, 100, "a", "t", BlockKind::Agent),
+            span(150, 300, "a", "t", BlockKind::Agent),
+        ]);
+        assert_eq!(short.len(), 1);
     }
 
     #[test]
