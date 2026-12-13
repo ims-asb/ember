@@ -7651,6 +7651,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offset_change_keeps_the_day_before_the_window() {
+        let (app, conn) = app_and_conn();
+        let t = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        // What the client sends (cli.rs window_start and credit_by_day_at).
+        let window_start =
+            |days: i64, off: i64| (now() + off - days * 86_400).div_euclid(86_400) * 86_400 - off;
+        let sync_at = |minutes: i32, days: i64| {
+            let off = i64::from(minutes) * 60;
+            let from = window_start(days, off);
+            let rows: Vec<_> = (0..=days)
+                .map(|i| {
+                    json!({"date": ember_core::utc_date(from + off + i * 86_400),
+                           "project": "game", "credited_secs": 60, "inferred_secs": 0,
+                           "agent_alone_secs": 0, "prompts": 1, "generic_prompts": 0})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "device": "aaaa",
+                   "utc_offset_minutes": minutes, "window_from": from, "days": rows})
+        };
+        let stored = |date: &str| -> i64 {
+            db::lock(&conn)
+                .query_row(
+                    "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date = ?1",
+                    rusqlite::params![date],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        // East of UTC (UTC+8): a week of days synced.
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(480, 6)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        // The offset moves an hour (travel, or summer time), and the usual
+        // automatic sync (`--days 2`) runs.
+        let new_off = 540 * 60;
+        let from = window_start(2, new_off);
+        let before_window = ember_core::utc_date(from + new_off - 86_400);
+        assert_eq!(stored(&before_window), 60);
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(540, 2)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        assert_eq!(
+            stored(&before_window),
+            60,
+            "{before_window} is outside the new sync's window but was deleted"
+        );
+    }
+
+    #[tokio::test]
     async fn repro_offset_change_skips_other_devices_in_the_daily_cap() {
         let (app, conn) = app_and_conn();
         let t = signup_token(&app, "luke").await;

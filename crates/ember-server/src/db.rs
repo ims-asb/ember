@@ -524,7 +524,11 @@ pub fn reset_from(
     if user_offset(conn, user)? == z.offset_minutes {
         return Ok(None);
     }
-    Ok(z.window_from.map(ember_core::utc_date))
+    // `window_from` is the client's local midnight as a UTC instant; the day
+    // it starts is that instant moved into the client's offset. Taking its
+    // UTC date instead lands one day early east of UTC.
+    Ok(z.window_from
+        .map(|w| ember_core::utc_date(w + i64::from(z.offset_minutes) * 60)))
 }
 
 // One transaction saves everything a sync carries, so it takes it all.
