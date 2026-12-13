@@ -121,7 +121,8 @@ mod tests {
 
     #[tokio::test]
     async fn every_page_has_the_header_the_icon_and_the_site_font() {
-        for uri in ["/", "/leaderboard", "/auth/login/device?code=ABCD-EFGH"] {
+        // "/" is the landing site, with its own header; see the next test.
+        for uri in ["/leaderboard", "/auth/login/device?code=ABCD-EFGH"] {
             let (_, _, body) = get(uri).await;
             let html = String::from_utf8(body).unwrap();
             if !html.starts_with("<!doctype") {
@@ -134,6 +135,18 @@ mod tests {
                 assert!(!html.contains(old), "{uri}: {old}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_landing_page_uses_the_servers_icon_and_font() {
+        let (_, _, body) = get("/").await;
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains(r#"rel="icon" href="favicon.svg""#));
+        assert!(html.contains("url(fonts/figtree-latin.woff2)"));
+        let (code, _, _) = get("/favicon.svg").await;
+        assert_eq!(code, StatusCode::OK);
+        let (code, _, _) = get("/fonts/figtree-latin.woff2").await;
+        assert_eq!(code, StatusCode::OK);
     }
 
     #[tokio::test]
