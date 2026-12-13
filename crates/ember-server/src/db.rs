@@ -1457,13 +1457,15 @@ pub fn user_created_at(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
 
 /// Credited seconds stored for `date` by every device, leaving out what
 /// `device` itself sent for the `except` projects (the rows its sync is about
-/// to replace).
+/// to replace). With `whole_device`, none of `device`'s rows count: its sync
+/// replaces them all (an offset change), but other devices' rows stay.
 pub fn credited_on(
     conn: &Connection,
     user: i64,
     date: &str,
     except: &[&str],
     device: &str,
+    whole_device: bool,
 ) -> rusqlite::Result<i64> {
     let mut stmt = conn.prepare(
         "SELECT device, project, credited_secs FROM device_days WHERE user_id = ?1 AND date = ?2",
@@ -1478,7 +1480,7 @@ pub fn credited_on(
     let mut total: i64 = 0;
     for row in rows {
         let (dev, project, secs) = row?;
-        if !(dev == device && except.contains(&project.as_str())) {
+        if !(dev == device && (whole_device || except.contains(&project.as_str()))) {
             total = total.saturating_add(secs);
         }
     }

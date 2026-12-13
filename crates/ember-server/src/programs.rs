@@ -736,7 +736,8 @@ fn text(raw: &str, max: usize, what: &str) -> Result<String, (StatusCode, Json<V
 /// Reject a change that would take someone past the program's weekly cap.
 fn check_cap(cap: Option<i64>, already: i64, adding: i64) -> Result<(), (StatusCode, Json<Value>)> {
     let Some(cap) = cap else { return Ok(()) };
-    if already + adding > cap {
+    // A sum that overflows is over any cap.
+    if already.checked_add(adding).is_none_or(|sum| sum > cap) {
         let left = (cap - already).max(0);
         return Err(fail(
             StatusCode::CONFLICT,
@@ -2191,5 +2192,21 @@ mod tests {
             "https://a.b/{}",
             "x".repeat(600)
         )));
+    }
+
+    #[tokio::test]
+    async fn repro_a_huge_approval_wraps_past_the_weekly_cap() {
+        let r = reviewing_rig().await;
+        run(&db::lock(&r.conn), &args(&["cap", "afterglow", "2"]), 0).unwrap();
+        let a1 = "/api/programs/afterglow/submissions/a1/review";
+        let a2 = "/api/programs/afterglow/submissions/a2/review";
+        let (code, _) = r.go("POST", a1, review("approve")).await;
+        assert_eq!(code, StatusCode::CREATED);
+        let mut big = review("approve");
+        big["approved_secs"] = json!(i64::MAX);
+        big["override_reason"] = json!("typo");
+        let (code, v) = r.go("POST", a2, big).await;
+        eprintln!("huge approval: {code} {v}");
+        assert_eq!(code, StatusCode::CONFLICT, "the 2 h cap let {v} through");
     }
 }
