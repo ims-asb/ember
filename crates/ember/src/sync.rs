@@ -669,11 +669,25 @@ pub(crate) mod tests {
             let mut seen = Vec::new();
             for (status, body) in replies {
                 let (mut conn, _) = listener.accept().unwrap();
-                // Read the whole request. Closing with part of it unread makes
-                // Windows reset the connection under the client.
+                // Read the whole request, head and body. Closing with part of
+                // it unread makes Windows reset the connection under the
+                // client, which then sees "connection aborted" instead of the
+                // reply. The body often arrives after the head, so stopping at
+                // the blank line isn't enough.
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                loop {
+                    if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                        let want = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + 4 + want {
+                            break;
+                        }
+                    }
                     let n = conn.read(&mut chunk).unwrap();
                     if n == 0 {
                         break;
@@ -692,6 +706,22 @@ pub(crate) mod tests {
             seen
         });
         (url, handle)
+    }
+
+    #[test]
+    fn the_fake_server_reads_the_whole_request_body() {
+        // A body bigger than one read, so the head and body can't all come in
+        // the first chunk.
+        let big = "x".repeat(20_000);
+        let (url, seen) = fake_server_seq(vec![("401 Unauthorized", "unknown token")]);
+        let err = send_days(&cfg(&url), 9, false, |_| {
+            Ok(serde_json::json!({ "pad": big }))
+        })
+        .unwrap_err();
+        assert_eq!(err, REVOKED_HINT);
+        let req = seen.join().unwrap().remove(0);
+        let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
+        assert!(body.contains(&big) && body.ends_with('}'), "body cut short");
     }
 
     /// One reply. The handle gives back the request it received.
