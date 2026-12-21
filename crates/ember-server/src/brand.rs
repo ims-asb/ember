@@ -12,13 +12,15 @@ use axum::{
 use crate::api::AppState;
 
 /// The header on every page: the logo and the lowercase name, linking home.
+/// It opens `<main>`; every page closes it (the source footer does, or the
+/// page adds `</main>` itself) so screen readers get a main landmark.
 pub const HEADER: &str = "<header class=site><a href='/' aria-label='ember, home'>\
     <svg viewBox='0 0 100 100' aria-hidden=true>\
     <rect x=10 y=12 width=20 height=76 rx=5 fill='#ff8c37'/>\
     <rect x=10 y=12 width=56 height=20 rx=5 fill='#ff8c37'/>\
     <rect x=72 y=12 width=18 height=20 rx=5 fill='#ff8c37'/>\
     <rect x=10 y=40 width=62 height=20 rx=5 fill='#ec3750'/>\
-    <rect x=10 y=68 width=80 height=20 rx=5 fill='#ff8c37'/></svg>ember</a></header>";
+    <rect x=10 y=68 width=80 height=20 rx=5 fill='#ff8c37'/></svg>ember</a></header><main>";
 
 /// The style every page starts from. The tokens are `site/index.html`'s.
 pub const CSS: &str = "\
@@ -152,5 +154,24 @@ mod tests {
         let html = String::from_utf8(body).unwrap();
         assert!(html.contains("Show you did it."));
         assert!(!html.contains("Open source time tracking"));
+    }
+
+    #[tokio::test]
+    async fn pages_have_one_balanced_main_landmark() {
+        for uri in ["/leaderboard", "/u/nobody"] {
+            let (_, _, body) = get(uri).await;
+            let html = String::from_utf8(body).unwrap();
+            assert_eq!(
+                html.matches("<main>").count(),
+                html.matches("</main>").count(),
+                "{uri}"
+            );
+            assert!(html.matches("<main>").count() <= 1, "{uri}");
+        }
+        let (_, _, body) = get("/leaderboard").await;
+        assert_eq!(
+            String::from_utf8(body).unwrap().matches("<main>").count(),
+            1
+        );
     }
 }

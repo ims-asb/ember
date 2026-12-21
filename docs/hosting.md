@@ -141,6 +141,12 @@ systemctl start ember-backup.service   # make one now
 ls -l /var/lib/ember/backups
 ```
 
+To take one by hand (safe while the server runs, refuses to overwrite a file, and checks the copy):
+
+```
+sudo -u ember env EMBER_DB=/var/lib/ember/ember.db ember-server backup /var/lib/ember/backups/ember-manual.db
+```
+
 A backup holds every account, so keep the folder private.
 
 ## Restore a backup
