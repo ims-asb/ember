@@ -229,5 +229,6 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   `~/.ember/kindle/` removes every frame.
 - If a program asks for a timelapse as proof, you share the video yourself. Ember
   does not do it for you.
-- `ember kindle verify` detects a frame that was changed, removed or reordered.
+- `ember kindle verify` detects a frame that was changed, removed from the middle
+  or reordered.
   It cannot tell real frames from made-up ones (see [known limits](known-limits.md)).

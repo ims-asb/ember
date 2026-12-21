@@ -26,6 +26,8 @@ not finished. Each line was checked against `main`.
 - **A made-up Kindle timelapse.** `ember kindle verify` catches a frame that was
   edited, removed or reordered. But the hashes use no secret key and nothing is
   sent to a server, so someone can build a whole new chain from their own pictures.
+  It also cannot tell if the last frames were cut off the end, unless you compare
+  the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
