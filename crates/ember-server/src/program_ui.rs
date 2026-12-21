@@ -50,7 +50,7 @@ pub fn routes() -> Router<AppState> {
 
 fn page(title: &str, status: StatusCode, body: &str) -> Response {
     let html = format!(
-        "{head}<style>{EXTRA_CSS}</style><body>{HEADER}{body}",
+        "{head}<style>{EXTRA_CSS}</style><body>{HEADER}{body}</main>",
         head = brand::head(&escape(title))
     );
     (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
