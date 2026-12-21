@@ -6,7 +6,7 @@
 //! without installing anything. It reads the pictures from the session folder
 //! and sends nothing anywhere.
 
-use ember_core::lapse::{cam_file, Frame, Report};
+use ember_core::lapse::{cam_file, frame_file, Frame, Report};
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -35,7 +35,10 @@ pub fn render(name: &str, frames: &[Frame], r: &Report, every: i64) -> String {
         .map(|f| {
             serde_json::json!({
                 "t": f.t,
-                "f": f.file,
+                // Built from the number, never from the log's own file name,
+                // so a log from someone else can't make this page load a
+                // web address.
+                "f": frame_file(f.i),
                 "c": f.cam_sha.as_ref().map(|_| cam_file(f.i)),
             })
         })
@@ -183,6 +186,17 @@ mod tests {
         assert!(html.contains("frames/000002.png") && html.contains("camera/000001.png"));
         assert!(html.contains(&r.head));
         assert!(!html.contains("my <build>"));
+    }
+
+    #[test]
+    fn the_page_never_uses_file_names_from_the_log() {
+        let sha = sha256_hex(b"x");
+        let f = next_frame(None, 100, "https://tracker.example/pixel.gif", &sha);
+        let r = check(std::slice::from_ref(&f), 10, |_| Some(sha.clone()));
+        let html = render("t", &[f], &r, 10);
+        assert!(!html.contains("tracker.example"));
+        assert!(html.contains("frames/000000.png"));
+        assert!(html.contains("unexpected file name"));
     }
 
     #[test]

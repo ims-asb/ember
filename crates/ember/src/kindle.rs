@@ -431,10 +431,12 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
         .transpose()?;
     let camera = flag(args, "--camera")?;
     private_dirs(&dir.join("frames"))?;
-    if camera.is_some() {
+    if let Some(device) = camera {
+        // Fail now, not on every frame, if this computer can't use that setting.
+        camera_args(device, Path::new("check.png")).map_err(|e| format!("--camera: {e}"))?;
         private_dirs(&dir.join("camera"))?;
         println!(
-            "Camera is on: a camera picture is saved with each screen picture, only in {}. Make sure everyone in view is okay with that.",
+            "Camera is on: Ember takes a camera picture with every screen picture (every {every}s). They are saved only on this computer, in {}, and are never uploaded. Make sure everyone who could be in view is okay with being photographed. Pause anytime with `ember kindle pause`; stop with Ctrl+C.",
             dir.display()
         );
     }
@@ -620,6 +622,7 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
             return Err("ffmpeg could not build the camera video".into());
         }
         println!("Wrote {}", cam_out.display());
+        println!("Camera video holds pictures of people in view; share it only with their okay.");
     }
     Ok(())
 }

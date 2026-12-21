@@ -32,6 +32,11 @@ pub struct Frame {
     pub hash: String,
 }
 
+/// File name of a frame's screen picture, relative to the session folder.
+pub fn frame_file(i: u64) -> String {
+    format!("frames/{i:06}.png")
+}
+
 /// File name of a frame's camera picture, relative to the session folder.
 pub fn cam_file(i: u64) -> String {
     format!("camera/{i:06}.png")
@@ -138,6 +143,11 @@ pub fn check(
             problems.push(format!("frame {k}: chain broken"));
         }
         prev_hash = f.hash.clone();
+        // The name is fixed by the number, so a log can't point at some other
+        // file or address on this computer or the web.
+        if f.file != frame_file(f.i) {
+            problems.push(format!("frame {k}: unexpected file name"));
+        }
         match file_sha(&f.file) {
             None => problems.push(format!("frame {k}: file missing")),
             Some(s) if s != f.frame_sha => problems.push(format!("frame {k}: picture was changed")),
@@ -196,7 +206,7 @@ mod tests {
         let mut frames: Vec<Frame> = Vec::new();
         let mut files = HashMap::new();
         for k in 0..n {
-            let name = format!("{k:06}.png");
+            let name = format!("frames/{k:06}.png");
             let sha = sha256_hex(format!("pic{k}").as_bytes());
             files.insert(name.clone(), sha.clone());
             let f = next_frame(frames.last(), 1000 + k as i64 * step, &name, &sha);
@@ -223,14 +233,14 @@ mod tests {
     #[test]
     fn edited_picture_is_caught() {
         let (f, mut files) = build(6, 10);
-        files.insert("000002.png".into(), "bad".into());
+        files.insert("frames/000002.png".into(), "bad".into());
         assert!(run(&f, &files).problems[0].contains("picture was changed"));
     }
 
     #[test]
     fn missing_file_is_caught() {
         let (f, mut files) = build(6, 10);
-        files.remove("000002.png");
+        files.remove("frames/000002.png");
         assert!(run(&f, &files).problems[0].contains("missing"));
     }
 
@@ -251,10 +261,15 @@ mod tests {
     #[test]
     fn long_gap_is_a_pause_not_work() {
         let (mut f, files) = build(3, 10);
-        let last = next_frame(f.last(), f[2].t + 600, "000003.png", &sha256_hex(b"pic3"));
+        let last = next_frame(
+            f.last(),
+            f[2].t + 600,
+            "frames/000003.png",
+            &sha256_hex(b"pic3"),
+        );
         f.push(last);
         let mut files = files;
-        files.insert("000003.png".into(), sha256_hex(b"pic3"));
+        files.insert("frames/000003.png".into(), sha256_hex(b"pic3"));
         let r = run(&f, &files);
         assert_eq!((r.pauses, r.active_secs), (1, 30));
     }
@@ -284,7 +299,7 @@ mod tests {
         let mut frames: Vec<Frame> = Vec::new();
         let mut files = HashMap::new();
         for k in 0..4u64 {
-            let name = format!("{k:06}.png");
+            let name = format!("frames/{k:06}.png");
             let sha = sha256_hex(format!("pic{k}").as_bytes());
             let cam = sha256_hex(format!("cam{k}").as_bytes());
             files.insert(name.clone(), sha.clone());
@@ -321,11 +336,22 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_points_at_another_file_is_flagged() {
+        let sha = sha256_hex(b"x");
+        let f = next_frame(None, 1000, "https://tracker.example/pixel.gif", &sha);
+        let r = check(&[f], 10, |_| Some(sha.clone()));
+        assert!(r
+            .problems
+            .iter()
+            .any(|p| p.contains("unexpected file name")));
+    }
+
+    #[test]
     fn frozen_screen_is_flagged() {
         let mut frames: Vec<Frame> = Vec::new();
         let mut files = HashMap::new();
         for k in 0..6 {
-            let name = format!("{k:06}.png");
+            let name = format!("frames/{k:06}.png");
             let sha = sha256_hex(b"same");
             files.insert(name.clone(), sha.clone());
             frames.push(next_frame(frames.last(), 1000 + k * 10, &name, &sha));
