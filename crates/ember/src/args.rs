@@ -140,6 +140,18 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "kindle",
+        positional: &["<record|verify|receipt|stitch>"],
+        valued: &[
+            ("--name", "NAME"),
+            ("--every", "SECS"),
+            ("--count", "N"),
+            ("--fps", "N"),
+            ("--out", "FILE"),
+        ],
+        switches: &[],
+    },
+    Command {
         name: "pause",
         positional: &[],
         valued: &[],
@@ -385,6 +397,8 @@ mod tests {
             &["sync"],
             &["export", "--days", "1"],
             &["verify"],
+            &["kindle", "record", "--every", "5", "--count", "3"],
+            &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],
