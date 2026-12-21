@@ -21,6 +21,7 @@ pub mod hermes;
 pub mod hooks;
 pub mod journal;
 pub mod kindle;
+pub mod kindle_review;
 pub mod live;
 pub mod logread;
 pub mod native_host;

@@ -115,9 +115,9 @@ impl AppState {
 
 /// AGPL-3.0 section 13: every user of this server can reach its source.
 pub(crate) const SOURCE_FOOTER: &str = concat!(
-    "<p class=muted><a href='",
+    "</main><footer><p class=muted><a href='",
     crate::source_url!(),
-    "'>Source code</a> (AGPL-3.0)</p>"
+    "'>Source code</a> (AGPL-3.0)</p></footer>"
 );
 
 /// The home page is the marketing page from `site/index.html`, with a sign-in
@@ -420,7 +420,7 @@ const SUSPENDED_PAGE: &str = "This account is suspended";
 fn suspended_html(username: &str) -> Response {
     Html(format!(
         "{head}{HEADER}<h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
-         <p class=muted>Its time, projects and receipts are hidden.</p>",
+         <p class=muted>Its time, projects and receipts are hidden.</p></main>",
         escape(username),
         head = brand::head("Account suspended")
     ))
@@ -1489,8 +1489,14 @@ document.getElementById('synced').textContent=d.last_sync_at?'Last synced '+ago(
 fn live_page(title: &str, json_url: &str, body: &str) -> String {
     format!(
         "{head}<noscript><meta http-equiv=refresh content=60></noscript>\
-         <body data-json='{json_url}'>{HEADER}{body}<script>{LIVE_JS}</script>",
+         <body data-json='{json_url}'>{HEADER}{body}{close}<script>{LIVE_JS}</script>",
         head = brand::head(title),
+        // Pages that end with the source footer have already closed <main>.
+        close = if body.contains("</main>") {
+            ""
+        } else {
+            "</main>"
+        },
     )
 }
 

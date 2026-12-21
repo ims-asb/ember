@@ -23,6 +23,7 @@
 
 mod api;
 mod auth;
+mod backup;
 mod blocks;
 mod blue;
 mod brand;
@@ -72,12 +73,13 @@ const USAGE: &str = "usage:
   ember-server                      run the server (settings come from EMBER_* environment variables)
   ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
   ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
-  ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)";
+  ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
+  ember-server backup <file>        write a consistent copy of the database (safe while the server runs)";
 
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users" | "programs") => Ok(()),
+        None | Some("keys" | "users" | "programs" | "backup") => Ok(()),
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -96,6 +98,16 @@ async fn main() {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
         Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
+        Some("backup") => match backup::run(&path, &args[1..]) {
+            Ok(text) => {
+                println!("{text}");
+                std::process::exit(0)
+            }
+            Err(msg) => {
+                eprintln!("{msg}");
+                std::process::exit(if msg.starts_with("usage") { 2 } else { 1 })
+            }
+        },
         _ => {}
     }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
@@ -175,6 +187,7 @@ mod tests {
         assert!(check_args(&args(&["keys", "list"])).is_ok());
         assert!(check_args(&args(&["users", "log"])).is_ok());
         assert!(check_args(&args(&["programs", "list"])).is_ok());
+        assert!(check_args(&args(&["backup", "x.db"])).is_ok());
         let err = check_args(&args(&["--port", "9000"])).unwrap_err();
         assert!(
             err.contains("unexpected argument `--port`") && err.contains("usage"),
