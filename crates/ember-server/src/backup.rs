@@ -23,15 +23,29 @@ pub fn run(db_path: &str, args: &[String]) -> Result<String, String> {
     if !std::path::Path::new(db_path).is_file() {
         return Err(format!("no database at {db_path}"));
     }
-    if std::path::Path::new(dest).exists() {
-        return Err(format!("{dest} already exists; pick a new name"));
+    // Make the file ourselves, empty and private, before any data goes in:
+    // the copy holds every account's token hash. `create_new` also makes
+    // "never overwrite" atomic. VACUUM INTO accepts an empty file.
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    match open.open(dest) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!("{dest} already exists; pick a new name"));
+        }
+        Err(e) => return Err(format!("backup failed: can't create {dest}: {e}")),
     }
     let sql = |e: rusqlite::Error| format!("backup failed: {e}");
     let src =
         Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(sql)?;
     src.busy_timeout(std::time::Duration::from_secs(30))
         .map_err(sql)?;
-    src.execute("VACUUM INTO ?1", [dest]).map_err(sql)?;
+    if let Err(e) = src.execute("VACUUM INTO ?1", [dest]) {
+        let _ = std::fs::remove_file(dest);
+        return Err(sql(e));
+    }
     drop(src);
     // Check the copy, not the original: this is what a restore would use.
     let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
@@ -48,12 +62,6 @@ pub fn run(db_path: &str, args: &[String]) -> Result<String, String> {
         .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
         .map_err(sql)?;
     let bytes = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    // The copy holds every account's token hash: keep it private (Unix).
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
-    }
     Ok(format!(
         "Backed up {users} accounts ({bytes} bytes) to {dest}"
     ))
@@ -93,6 +101,12 @@ mod tests {
             .query_row("SELECT username FROM users", [], |r| r.get(0))
             .unwrap();
         assert_eq!(name, "luke");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        }
         drop(conn);
     }
 
