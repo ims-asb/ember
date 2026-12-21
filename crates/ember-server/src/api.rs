@@ -115,10 +115,10 @@ pub(crate) const SOURCE_FOOTER: &str = concat!(
 /// The home page is the marketing page from `site/index.html`, with a sign-in
 /// link in its nav (the static copy has no server to sign in to).
 async fn landing() -> Html<String> {
-    Html(
-        include_str!("../../../site/index.html")
-            .replace("<!--signin-->", "<a href=\"/auth/login\">Sign in with Hack Club</a>"),
-    )
+    Html(include_str!("../../../site/index.html").replace(
+        "<!--signin-->",
+        "<a href=\"/auth/login\">Sign in with Hack Club</a>",
+    ))
 }
 
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
@@ -6100,6 +6100,19 @@ mod tests {
         let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
         assert_eq!(code, StatusCode::OK);
         assert!(body.contains("https://github.com/ims-asb/ember"));
+    }
+
+    #[tokio::test]
+    async fn landing_page_has_the_sign_in_link() {
+        let (code, body) = call(&app(), "GET", "/", None, json!(null)).await;
+        assert_eq!(code, StatusCode::OK);
+        // The marker in site/index.html must be swapped for the link, so a
+        // rename of the marker can't silently drop sign-in from the home page.
+        assert!(body.contains("<a href=\"/auth/login\">Sign in with Hack Club</a>"));
+        assert!(!body.contains("<!--signin-->"));
+        // Its relative asset paths resolve to routes this server has.
+        assert!(body.contains("href=\"favicon.svg\""));
+        assert!(body.contains("url(fonts/figtree-latin.woff2)"));
     }
 
     const ODD: &str = "my game <script>alert(1)</script> & co";
