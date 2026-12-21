@@ -293,12 +293,17 @@ fn every_for(args: &[&str], dir: &Path) -> Result<i64, String> {
 
 /// Paused for this session (`ember kindle pause`) or for all of Ember
 /// (`ember pause`).
-fn is_paused(dir: &Path) -> bool {
-    dir.join("paused").exists()
-        || store::data_dir()
-            .and_then(|d| crate::control::load(&d))
-            .map(|c| c.paused)
-            .unwrap_or(false)
+/// A damaged `control.json` is an error, not "not paused": Kindle takes
+/// screenshots, so it must not record when it can't tell if you paused Ember.
+fn is_paused(dir: &Path) -> Result<bool, String> {
+    paused_in(dir, &store::data_dir()?)
+}
+
+fn paused_in(dir: &Path, data: &Path) -> Result<bool, String> {
+    if dir.join("paused").exists() {
+        return Ok(true);
+    }
+    Ok(crate::control::load(data)?.paused)
 }
 
 fn pause_cmd(args: &[&str], on: bool) -> Result<(), String> {
@@ -352,7 +357,7 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     let mut announced = false;
     while count.is_none_or(|c| n < c) {
         lock.touch();
-        if is_paused(&dir) {
+        if is_paused(&dir)? {
             if !announced {
                 println!("Paused. Run `ember kindle resume` (or `ember resume`) to carry on.");
                 announced = true;
@@ -371,7 +376,7 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
             for _ in 0..every {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 lock.touch();
-                if is_paused(&dir) {
+                if is_paused(&dir)? {
                     break;
                 }
             }
@@ -633,8 +638,18 @@ mod tests {
         let d = temp("pause");
         assert!(!d.join("paused").exists());
         fs::write(d.join("paused"), b"").unwrap();
-        assert!(is_paused(&d));
+        assert!(is_paused(&d).unwrap());
         fs::remove_file(d.join("paused")).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_control_file_stops_recording_instead_of_ignoring_a_pause() {
+        let d = temp("ctl");
+        assert_eq!(paused_in(&d, &d), Ok(false));
+        fs::write(d.join("control.json"), r#"{"paused":true}"#).unwrap();
+        assert_eq!(paused_in(&d, &d), Ok(true));
+        fs::write(d.join("control.json"), "{not json").unwrap();
+        assert!(paused_in(&d, &d).is_err());
     }
 
     #[test]
