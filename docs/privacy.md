@@ -15,9 +15,13 @@ into the data; a *receipt* is the file you send to prove your hours.
 ## What Ember never collects
 
 Prompt text, AI replies, code, file contents, file names or paths, window
-titles, screenshots, keystrokes. Hooks read a prompt once to count its
+titles, keystrokes. Hooks read a prompt once to count its
 characters and words, then drop it. A test in the repo checks that text from a
 hook does not end up in the log.
+
+The one exception is `ember kindle`, which you start yourself. It takes
+screenshots, but only on your own computer (see [Kindle](#kindle-opt-in-local-only)).
+Ember never uploads a screenshot.
 
 ## On your computer
 
@@ -207,3 +211,23 @@ active in the last minute, it sends one tick to your local `ember` program
 (through native messaging). The tick holds no URL, page title, page text or
 port, and the extension never contacts a server. Ember logs it as a `test_run`
 event from the tool `browser`, at most once every 25 seconds.
+
+## Kindle (opt-in, local only)
+
+`ember kindle` is a screen timelapse. It does nothing until you run
+`ember kindle record`. Then it takes a screenshot every few seconds with a tool
+your system already has (`screencapture`, PowerShell, `grim`, `scrot` and
+similar) and chains each frame to the one before with a hash. `ember kindle
+stitch` builds a video from the frames with `ffmpeg` on your computer.
+
+- Frames, the chain and the video stay in `~/.ember/kindle/<name>/`. **Nothing
+  from Kindle is sent to the Ember server**, not at sync and not in a receipt.
+  `ember kindle receipt` only prints a summary on your own screen.
+- A screenshot shows everything on your screen, including other windows and
+  private files. Close anything private before you record, and stop recording
+  (or delete the folder) if something private showed up. Deleting
+  `~/.ember/kindle/` removes every frame.
+- If a program asks for a timelapse as proof, you share the video yourself. Ember
+  does not do it for you.
+- `ember kindle verify` detects a frame that was changed, removed or reordered.
+  It cannot tell real frames from made-up ones (see [known limits](known-limits.md)).
