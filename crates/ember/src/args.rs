@@ -141,7 +141,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "kindle",
-        positional: &["<record|verify|receipt|stitch>"],
+        positional: &["<record|pause|resume|verify|receipt|stitch>"],
         valued: &[
             ("--name", "NAME"),
             ("--every", "SECS"),
@@ -149,7 +149,7 @@ const COMMANDS: &[Command] = &[
             ("--fps", "N"),
             ("--out", "FILE"),
         ],
-        switches: &[],
+        switches: &["--low-cpu"],
     },
     Command {
         name: "pause",
@@ -399,6 +399,9 @@ mod tests {
             &["verify"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
+            &["kindle", "record", "--low-cpu"],
+            &["kindle", "pause", "--name", "t"],
+            &["kindle", "resume"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],

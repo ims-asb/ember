@@ -12,6 +12,10 @@ use sha2::{Digest, Sha256};
 /// A pause longer than this many intervals is counted as a pause, not work time.
 pub const PAUSE_FACTOR: i64 = 3;
 
+/// A clock that steps back by up to this many seconds (a time sync, a manual
+/// fix) is noted but does not fail the timelapse. A bigger step still does.
+pub const CLOCK_STEP_SECS: i64 = 300;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pub i: u64,
@@ -62,6 +66,8 @@ pub struct Report {
     pub active_secs: i64,
     pub pauses: usize,
     pub repeated: usize,
+    /// Small steps back in the computer's clock; they add no active time.
+    pub clock_steps: usize,
     pub problems: Vec<String>,
     pub head: String,
 }
@@ -84,7 +90,7 @@ pub fn check(
     file_sha: impl Fn(&str) -> Option<String>,
 ) -> Report {
     let mut problems = Vec::new();
-    let (mut pauses, mut repeated, mut active) = (0, 0, 0);
+    let (mut pauses, mut repeated, mut active, mut clock_steps) = (0, 0, 0, 0);
     let mut prev_hash = START.to_string();
     for (k, f) in frames.iter().enumerate() {
         if f.i != k as u64 {
@@ -104,8 +110,10 @@ pub fn check(
         if k > 0 {
             let p = &frames[k - 1];
             let gap = f.t - p.t;
-            if gap < 0 {
+            if gap < -CLOCK_STEP_SECS {
                 problems.push(format!("frame {k}: time goes backwards"));
+            } else if gap < 0 {
+                clock_steps += 1;
             } else if gap > interval_secs * PAUSE_FACTOR {
                 pauses += 1;
                 active += interval_secs;
@@ -126,6 +134,7 @@ pub fn check(
         active_secs: active,
         pauses,
         repeated,
+        clock_steps,
         problems,
         head: frames.last().map(|f| f.hash.clone()).unwrap_or_default(),
     }
@@ -201,6 +210,26 @@ mod tests {
         files.insert("000003.png".into(), sha256_hex(b"pic3"));
         let r = run(&f, &files);
         assert_eq!((r.pauses, r.active_secs), (1, 30));
+    }
+
+    #[test]
+    fn a_small_clock_step_back_is_noted_a_big_one_fails() {
+        let (mut f, files) = build(4, 10);
+        // Rebuild the chain with frame 2 stepping back 60 s.
+        let mut out: Vec<Frame> = Vec::new();
+        for (k, fr) in f.drain(..).enumerate() {
+            let t = if k == 2 { fr.t - 80 } else { fr.t };
+            out.push(next_frame(out.last(), t, &fr.file, &fr.frame_sha));
+        }
+        let r = run(&out, &files);
+        assert!(r.problems.is_empty(), "{r:?}");
+        assert_eq!(r.clock_steps, 1);
+        let mut big: Vec<Frame> = Vec::new();
+        for (k, fr) in out.iter().enumerate() {
+            let t = if k == 2 { fr.t - 1000 } else { fr.t };
+            big.push(next_frame(big.last(), t, &fr.file, &fr.frame_sha));
+        }
+        assert!(run(&big, &files).problems[0].contains("backwards"));
     }
 
     #[test]
