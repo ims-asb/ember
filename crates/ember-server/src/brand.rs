@@ -121,7 +121,8 @@ mod tests {
 
     #[tokio::test]
     async fn every_page_has_the_header_the_icon_and_the_site_font() {
-        for uri in ["/", "/leaderboard", "/auth/login/device?code=ABCD-EFGH"] {
+        // "/" is the full marketing page (site/index.html), with its own header.
+        for uri in ["/leaderboard", "/auth/login/device?code=ABCD-EFGH"] {
             let (_, _, body) = get(uri).await;
             let html = String::from_utf8(body).unwrap();
             if !html.starts_with("<!doctype") {

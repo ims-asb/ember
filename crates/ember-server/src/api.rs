@@ -112,12 +112,13 @@ pub(crate) const SOURCE_FOOTER: &str = concat!(
     "'>Source code</a> (AGPL-3.0)</p>"
 );
 
+/// The home page is the marketing page from `site/index.html`, with a sign-in
+/// link in its nav (the static copy has no server to sign in to).
 async fn landing() -> Html<String> {
-    Html(format!(
-        "{head}{HEADER}<h1>Show you did it.</h1>\
-         <p><a class=btn href='/auth/login'>Sign in with Hack Club</a></p>{SOURCE_FOOTER}",
-        head = brand::head("ember"),
-    ))
+    Html(
+        include_str!("../../../site/index.html")
+            .replace("<!--signin-->", "<a href=\"/auth/login\">Sign in with Hack Club</a>"),
+    )
 }
 
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,

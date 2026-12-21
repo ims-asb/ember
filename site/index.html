@@ -118,6 +118,7 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
 .drip:not(.up){background:var(--ink)}
 .drip.up{background:var(--paper)}
 .drip.up i{background:var(--c)}
+.navr{display:flex;align-items:center;gap:20px;font-weight:700;font-size:15px}.navr a:not(.btn){text-decoration:none}.navr a:not(.btn):hover{text-decoration:underline}
 </style>
 </head>
 <body>
@@ -139,7 +140,7 @@ code{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(-
 <header class="top pad">
  <div class="bar">
   <a class="brand" href="#" aria-label="ember, home"><svg viewBox="0 0 100 100" aria-hidden="true"><use href="#mk"/></svg>ember</a>
-  <a class="btn" href="#install">Install</a>
+  <span class="navr"><!--signin--><a class="btn" href="#install">Install</a></span>
  </div>
  <h1><span>Show you</span><span>did it.</span></h1>
  <div class="row"><p>Ember logs the hours you build with Claude Code, Cursor, Codex and git.</p></div>
