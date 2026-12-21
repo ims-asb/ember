@@ -24,8 +24,17 @@ pub struct Frame {
     /// Frame file name, relative to the session folder.
     pub file: String,
     pub frame_sha: String,
+    /// Hash of the camera picture taken with this frame (`camera/NNNNNN.png`),
+    /// when the session records a camera too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_sha: Option<String>,
     pub prev: String,
     pub hash: String,
+}
+
+/// File name of a frame's camera picture, relative to the session folder.
+pub fn cam_file(i: u64) -> String {
+    format!("camera/{i:06}.png")
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -38,22 +47,37 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 pub const START: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn link_hash(i: u64, t: i64, file: &str, frame_sha: &str, prev: &str) -> String {
-    sha256_hex(format!("{i}\n{t}\n{file}\n{frame_sha}\n{prev}").as_bytes())
+fn link_hash(i: u64, t: i64, file: &str, frame_sha: &str, cam: Option<&str>, prev: &str) -> String {
+    // Without a camera the text is the same as before cameras existed, so old
+    // sessions still verify.
+    let cam = cam.map(|c| format!("\ncam:{c}")).unwrap_or_default();
+    sha256_hex(format!("{i}\n{t}\n{file}\n{frame_sha}{cam}\n{prev}").as_bytes())
 }
 
 /// The next frame in the chain after `prev` (None for the first frame).
 pub fn next_frame(prev: Option<&Frame>, t: i64, file: &str, frame_sha: &str) -> Frame {
+    next_frame_cam(prev, t, file, frame_sha, None)
+}
+
+/// Like `next_frame`, with the hash of a camera picture chained in as well.
+pub fn next_frame_cam(
+    prev: Option<&Frame>,
+    t: i64,
+    file: &str,
+    frame_sha: &str,
+    cam_sha: Option<&str>,
+) -> Frame {
     let (i, prev_hash) = match prev {
         Some(p) => (p.i + 1, p.hash.clone()),
         None => (0, START.to_string()),
     };
-    let hash = link_hash(i, t, file, frame_sha, &prev_hash);
+    let hash = link_hash(i, t, file, frame_sha, cam_sha, &prev_hash);
     Frame {
         i,
         t,
         file: file.to_string(),
         frame_sha: frame_sha.to_string(),
+        cam_sha: cam_sha.map(String::from),
         prev: prev_hash,
         hash,
     }
@@ -66,6 +90,8 @@ pub struct Report {
     pub active_secs: i64,
     pub pauses: usize,
     pub repeated: usize,
+    /// Frames that have a camera picture chained in.
+    pub camera_frames: usize,
     /// Small steps back in the computer's clock; they add no active time.
     pub clock_steps: usize,
     pub problems: Vec<String>,
@@ -90,7 +116,8 @@ pub fn check(
     file_sha: impl Fn(&str) -> Option<String>,
 ) -> Report {
     let mut problems = Vec::new();
-    let (mut pauses, mut repeated, mut active, mut clock_steps) = (0, 0, 0, 0);
+    let (mut pauses, mut repeated, mut active, mut clock_steps, mut camera_frames) =
+        (0, 0, 0, 0, 0);
     let mut prev_hash = START.to_string();
     for (k, f) in frames.iter().enumerate() {
         if f.i != k as u64 {
@@ -98,7 +125,16 @@ pub fn check(
                 "frame {k}: wrong number (a frame was removed or reordered)"
             ));
         }
-        if f.prev != prev_hash || link_hash(f.i, f.t, &f.file, &f.frame_sha, &f.prev) != f.hash {
+        if f.prev != prev_hash
+            || link_hash(
+                f.i,
+                f.t,
+                &f.file,
+                &f.frame_sha,
+                f.cam_sha.as_deref(),
+                &f.prev,
+            ) != f.hash
+        {
             problems.push(format!("frame {k}: chain broken"));
         }
         prev_hash = f.hash.clone();
@@ -106,6 +142,16 @@ pub fn check(
             None => problems.push(format!("frame {k}: file missing")),
             Some(s) if s != f.frame_sha => problems.push(format!("frame {k}: picture was changed")),
             _ => {}
+        }
+        if let Some(cam) = &f.cam_sha {
+            camera_frames += 1;
+            match file_sha(&cam_file(f.i)) {
+                None => problems.push(format!("frame {k}: camera picture missing")),
+                Some(s) if &s != cam => {
+                    problems.push(format!("frame {k}: camera picture was changed"))
+                }
+                _ => {}
+            }
         }
         if k > 0 {
             let p = &frames[k - 1];
@@ -134,6 +180,7 @@ pub fn check(
         active_secs: active,
         pauses,
         repeated,
+        camera_frames,
         clock_steps,
         problems,
         head: frames.last().map(|f| f.hash.clone()).unwrap_or_default(),
@@ -230,6 +277,47 @@ mod tests {
             big.push(next_frame(big.last(), t, &fr.file, &fr.frame_sha));
         }
         assert!(run(&big, &files).problems[0].contains("backwards"));
+    }
+
+    #[test]
+    fn camera_pictures_are_chained_and_checked() {
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut files = HashMap::new();
+        for k in 0..4u64 {
+            let name = format!("{k:06}.png");
+            let sha = sha256_hex(format!("pic{k}").as_bytes());
+            let cam = sha256_hex(format!("cam{k}").as_bytes());
+            files.insert(name.clone(), sha.clone());
+            files.insert(cam_file(k), cam.clone());
+            frames.push(next_frame_cam(
+                frames.last(),
+                1000 + k as i64 * 10,
+                &name,
+                &sha,
+                Some(&cam),
+            ));
+        }
+        let r = run(&frames, &files);
+        assert!(r.problems.is_empty(), "{r:?}");
+        assert_eq!(r.camera_frames, 4);
+        files.insert(cam_file(2), "other".into());
+        assert!(run(&frames, &files).problems[0].contains("camera picture was changed"));
+        files.remove(&cam_file(2));
+        assert!(run(&frames, &files).problems[0].contains("camera picture missing"));
+        // Dropping the camera hash from the log breaks the chain.
+        files.insert(cam_file(2), sha256_hex(b"cam2"));
+        frames[1].cam_sha = None;
+        assert!(!run(&frames, &files).problems.is_empty());
+    }
+
+    #[test]
+    fn old_sessions_without_a_camera_still_verify() {
+        // The hash text for a frame with no camera is unchanged.
+        let f = next_frame(None, 1000, "frames/000000.png", &sha256_hex(b"x"));
+        let old = sha256_hex(
+            format!("0\n1000\nframes/000000.png\n{}\n{START}", sha256_hex(b"x")).as_bytes(),
+        );
+        assert_eq!(f.hash, old);
     }
 
     #[test]
