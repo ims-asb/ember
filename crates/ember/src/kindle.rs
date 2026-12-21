@@ -17,7 +17,9 @@ use ember_core::lapse::{self, Frame};
 
 use crate::store;
 
-const HELP: &str = "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu]
+const HELP: &str =
+    "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE]
+ember kindle review [--name N]
 ember kindle pause|resume [--name N]
 ember kindle verify [--name N] [--every SECS]
 ember kindle receipt [--name N] [--every SECS]
@@ -63,6 +65,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         Some((&"verify", rest)) => verify_cmd(rest),
         Some((&"receipt", rest)) => receipt_cmd(rest),
         Some((&"stitch", rest)) => stitch_cmd(rest),
+        Some((&"review", rest)) => review_cmd(rest),
         Some((&"pause", rest)) => pause_cmd(rest, true),
         Some((&"resume", rest)) => pause_cmd(rest, false),
         _ => Err(format!("usage:\n{HELP}")),
@@ -175,11 +178,26 @@ impl Drop for Lock {
     }
 }
 
+/// Something that takes a picture and saves it at the given path.
+pub type Grab<'a> = dyn FnMut(&Path) -> Result<(), String> + 'a;
+
 /// Capture one frame with `grab`, then chain it into the log.
 pub fn capture_one(
     dir: &Path,
     now: i64,
     grab: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<Frame, String> {
+    capture_frame(dir, now, grab, None)
+}
+
+/// Like `capture_one`, and also takes a camera picture when `cam` is given. A
+/// camera that fails is reported but doesn't end the run: the screen picture is
+/// still logged, without a camera picture.
+pub fn capture_frame(
+    dir: &Path,
+    now: i64,
+    grab: &mut dyn FnMut(&Path) -> Result<(), String>,
+    cam: Option<&mut Grab>,
 ) -> Result<Frame, String> {
     let frames = read_frames(dir)?;
     let name = format!("{:06}.png", frames.len());
@@ -191,11 +209,24 @@ pub fn capture_one(
     }
     grab(&path)?;
     let bytes = fs::read(&path).map_err(|e| format!("capture made no picture: {e}"))?;
-    let frame = lapse::next_frame(
+    let mut cam_sha = None;
+    if let Some(cam) = cam {
+        let cpath = dir.join(lapse::cam_file(frames.len() as u64));
+        if cpath.exists() {
+            fs::remove_file(&cpath)
+                .map_err(|e| format!("cannot clear {}: {e}", cpath.display()))?;
+        }
+        match cam(&cpath).and_then(|_| fs::read(&cpath).map_err(|e| e.to_string())) {
+            Ok(b) => cam_sha = Some(lapse::sha256_hex(&b)),
+            Err(e) => eprintln!("ember: camera picture skipped: {e}"),
+        }
+    }
+    let frame = lapse::next_frame_cam(
         frames.last(),
         now,
         &format!("frames/{name}"),
         &lapse::sha256_hex(&bytes),
+        cam_sha.as_deref(),
     );
     append_frame(dir, &frame)?;
     Ok(frame)
@@ -204,6 +235,60 @@ pub fn capture_one(
 /// Take a screenshot with whatever the system has.
 pub fn grab_screen(path: &Path) -> Result<(), String> {
     grab_screen_with(path, false)
+}
+
+/// The ffmpeg arguments that take one picture from a camera. `lavfi:EXPR` uses
+/// an ffmpeg test source, for trying things without a camera.
+pub fn camera_args(device: &str, out: &Path) -> Result<Vec<String>, String> {
+    let mut a: Vec<String> = ["-loglevel", "error", "-y"].map(String::from).to_vec();
+    let default = device == "default";
+    if let Some(expr) = device.strip_prefix("lavfi:") {
+        a.extend(["-f", "lavfi", "-i", expr].map(String::from));
+    } else if cfg!(target_os = "macos") {
+        a.extend(["-f", "avfoundation", "-framerate", "30", "-i"].map(String::from));
+        a.push(if default { "0".into() } else { device.into() });
+    } else if cfg!(windows) {
+        if default {
+            return Err("on Windows, give the camera's name: --camera \"Integrated Camera\" (list them with `ffmpeg -list_devices true -f dshow -i dummy`)".into());
+        }
+        a.extend(["-f", "dshow", "-i"].map(String::from));
+        a.push(format!("video={device}"));
+    } else {
+        a.extend(["-f", "v4l2", "-i"].map(String::from));
+        a.push(if default {
+            "/dev/video0".into()
+        } else {
+            device.into()
+        });
+    }
+    // A camera's first pictures are often dark while it adjusts; keep the third.
+    a.extend(["-frames:v", "3", "-update", "1"].map(String::from));
+    a.push(out.to_string_lossy().into_owned());
+    Ok(a)
+}
+
+pub fn grab_camera(path: &Path, device: &str, low_cpu: bool) -> Result<(), String> {
+    let args = camera_args(device, path)?;
+    let (prog, args) = if low_cpu && cfg!(unix) {
+        low_priority("ffmpeg", &args)
+    } else {
+        ("ffmpeg".to_string(), args)
+    };
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .map_err(|_| "ffmpeg is needed for the camera; install it from ffmpeg.org".to_string())?;
+    if out.status.success() && path.exists() {
+        Ok(())
+    } else {
+        Err(format!(
+            "ffmpeg could not use the camera ({})",
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .last()
+                .unwrap_or("no details")
+        ))
+    }
 }
 
 /// Run `cmd` at the lowest priority so it never competes with your work.
@@ -344,7 +429,17 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     let count = flag(args, "--count")?
         .map(|_| number(args, "--count", 1))
         .transpose()?;
+    let camera = flag(args, "--camera")?;
     private_dirs(&dir.join("frames"))?;
+    if let Some(device) = camera {
+        // Fail now, not on every frame, if this computer can't use that setting.
+        camera_args(device, Path::new("check.png")).map_err(|e| format!("--camera: {e}"))?;
+        private_dirs(&dir.join("camera"))?;
+        println!(
+            "Camera is on: Ember takes a camera picture with every screen picture (every {every}s). They are saved only on this computer, in {}, and are never uploaded. Make sure everyone who could be in view is okay with being photographed. Pause anytime with `ember kindle pause`; stop with Ctrl+C.",
+            dir.display()
+        );
+    }
     let lock = Lock::take(&dir, every)?;
     fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
     println!(
@@ -353,6 +448,7 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     );
     let low = args.contains(&"--low-cpu");
     let mut grab = |p: &Path| grab_screen_with(p, low);
+    let mut grab_cam = |p: &Path| grab_camera(p, camera.unwrap_or("default"), low);
     let mut n = 0;
     let mut announced = false;
     while count.is_none_or(|c| n < c) {
@@ -369,7 +465,8 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
             println!("Resumed.");
             announced = false;
         }
-        capture_one(&dir, store::now(), &mut grab)?;
+        let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
+        capture_frame(&dir, store::now(), &mut grab, cam)?;
         n += 1;
         if count.is_none_or(|c| n < c) {
             // Wait in one-second steps so a pause takes effect quickly.
@@ -433,6 +530,7 @@ fn receipt_cmd(args: &[&str]) -> Result<(), String> {
             "active_seconds": r.active_secs,
             "pauses": r.pauses,
             "repeated_frames": r.repeated,
+            "camera_frames": r.camera_frames,
             "clock_steps": r.clock_steps,
             "chain_ok": r.problems.is_empty(),
             "looks_frozen": r.looks_frozen(),
@@ -499,6 +597,105 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
         return Err("ffmpeg could not build the video".into());
     }
     println!("Wrote {}", out.display());
+    if report.camera_frames > 0 {
+        let frames = read_frames(&dir)?;
+        let list = dir.join("camera-list.txt");
+        fs::write(&list, camera_list(&dir, &frames, fps)).map_err(|e| e.to_string())?;
+        let cam_out = out.with_file_name(format!(
+            "{}-camera.mp4",
+            out.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("timelapse")
+        ));
+        let cam_args = camera_stitch_args(&list, low, &cam_out);
+        let (prog, cam_args) = if low && cfg!(unix) {
+            low_priority("ffmpeg", &cam_args)
+        } else {
+            ("ffmpeg".to_string(), cam_args)
+        };
+        let st = Command::new(prog)
+            .args(cam_args)
+            .status()
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&list);
+        if !st.success() {
+            return Err("ffmpeg could not build the camera video".into());
+        }
+        println!("Wrote {}", cam_out.display());
+        println!("Camera video holds pictures of people in view; share it only with their okay.");
+    }
+    Ok(())
+}
+
+/// ffmpeg's concat list for the camera pictures that exist (a camera that
+/// failed on a frame leaves a gap, which a numbered pattern could not skip).
+pub fn camera_list(dir: &Path, frames: &[Frame], fps: i64) -> String {
+    let mut out = String::new();
+    let mut last = None;
+    for f in frames.iter().filter(|f| f.cam_sha.is_some()) {
+        let p = dir
+            .join(lapse::cam_file(f.i))
+            .to_string_lossy()
+            .replace('\'', "'\\''");
+        out.push_str(&format!("file '{p}'\nduration {:.6}\n", 1.0 / fps as f64));
+        last = Some(p);
+    }
+    // The concat demuxer ignores the last duration unless the file is repeated.
+    if let Some(p) = last {
+        out.push_str(&format!("file '{p}'\n"));
+    }
+    out
+}
+
+pub fn camera_stitch_args(list: &Path, low_cpu: bool, out: &Path) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+    ]
+    .map(String::from)
+    .to_vec();
+    v.push(list.to_string_lossy().into_owned());
+    v.extend(
+        [
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-pix_fmt",
+            "yuv420p",
+            "-vsync",
+            "vfr",
+        ]
+        .map(String::from),
+    );
+    if low_cpu {
+        v.extend(["-threads", "1", "-preset", "veryfast"].map(String::from));
+    }
+    v.push(out.to_string_lossy().into_owned());
+    v
+}
+
+fn review_cmd(args: &[&str]) -> Result<(), String> {
+    let dir = session_dir(args)?;
+    let every = every_for(args, &dir)?;
+    let frames = read_frames(&dir)?;
+    let r = report_for(&dir, every)?;
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session");
+    let page = dir.join("review.html");
+    fs::write(
+        &page,
+        crate::kindle_review::render(name, &frames, &r, every),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", page.display()))?;
+    println!("Wrote {}", page.display());
+    println!("Open it in a browser. It reads the pictures from the same folder.");
     Ok(())
 }
 
@@ -663,5 +860,65 @@ mod tests {
         assert_eq!(v.last().unwrap(), "/o.mp4");
         let plain = stitch_args(Path::new("/d"), 12, 7, false, Path::new("/o.mp4"));
         assert!(!plain.contains(&"-threads".to_string()));
+    }
+
+    #[test]
+    fn camera_pictures_are_chained_and_a_failing_camera_does_not_stop_the_run() {
+        let d = temp("cam");
+        fs::create_dir_all(d.join("camera")).unwrap();
+        let mut screen = |p: &Path| fs::write(p, "screen").map_err(|e| e.to_string());
+        let mut cam = |p: &Path| fs::write(p, "face").map_err(|e| e.to_string());
+        let f = capture_frame(&d, 100, &mut screen, Some(&mut cam)).unwrap();
+        assert!(f.cam_sha.is_some());
+        let mut bad = |_: &Path| Err::<(), String>("camera busy".into());
+        let g = capture_frame(&d, 110, &mut screen, Some(&mut bad)).unwrap();
+        assert!(g.cam_sha.is_none());
+        let r = report_for(&d, 10).unwrap();
+        assert_eq!((r.frames, r.camera_frames), (2, 1));
+        assert!(r.problems.is_empty(), "{r:?}");
+        fs::write(d.join("camera/000000.png"), "someone else").unwrap();
+        assert!(!report_for(&d, 10).unwrap().problems.is_empty());
+    }
+
+    #[test]
+    fn camera_arguments_per_device() {
+        let a = camera_args("lavfi:testsrc", Path::new("o.png")).unwrap();
+        assert!(a.windows(2).any(|w| w == ["-f", "lavfi"]));
+        assert_eq!(a.last().unwrap(), "o.png");
+        if cfg!(target_os = "linux") {
+            let a = camera_args("default", Path::new("o.png")).unwrap();
+            assert!(a.contains(&"/dev/video0".to_string()));
+        }
+        if cfg!(windows) {
+            assert!(camera_args("default", Path::new("o.png")).is_err());
+        }
+    }
+
+    #[test]
+    fn the_camera_list_skips_frames_with_no_camera_picture() {
+        let mut v: Vec<Frame> = Vec::new();
+        for k in 0..3u64 {
+            let cam = if k == 1 { None } else { Some("c") };
+            v.push(lapse::next_frame_cam(
+                v.last(),
+                10 * k as i64,
+                "f",
+                "s",
+                cam,
+            ));
+        }
+        let text = camera_list(Path::new("/d"), &v, 4);
+        assert_eq!(text.matches("duration 0.250000").count(), 2);
+        assert!(text.contains("000000.png") && !text.contains("000001.png"));
+        assert!(text.trim_end().ends_with("000002.png'"));
+    }
+
+    #[test]
+    fn review_page_is_written_next_to_the_pictures() {
+        let d = temp("review");
+        fake(3, &d, 10);
+        let r = report_for(&d, 10).unwrap();
+        let page = crate::kindle_review::render("t", &read_frames(&d).unwrap(), &r, 10);
+        assert!(page.contains("frames/000001.png"));
     }
 }
