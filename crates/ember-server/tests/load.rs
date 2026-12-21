@@ -87,6 +87,10 @@ fn seed_users(db: &std::path::Path, users: u64) -> u64 {
 fn seed_syncs(db: &std::path::Path, users: u64, n: u64) {
     let mut conn = Connection::open(db).unwrap();
     conn.execute_batch("PRAGMA synchronous = OFF;").unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let tx = conn.transaction().unwrap();
     {
         let mut s = tx.prepare("INSERT INTO syncs (user_id, at, ledger_entries, ledger_head) VALUES (?1, ?2, ?3, ?4)").unwrap();
@@ -94,7 +98,9 @@ fn seed_syncs(db: &std::path::Path, users: u64, n: u64) {
             let user = (k % users) as i64 + 1;
             s.execute(params![
                 user,
-                1_700_000_000 + k as i64,
+                // Spread over the last 30 days, inside the server's keep window, so the
+                // hourly prune has nothing to delete (as in real use).
+                now - 30 * 86_400 + (k as i64) * (30 * 86_400 / n as i64),
                 (k / users) as i64 + 1,
                 HEAD
             ])

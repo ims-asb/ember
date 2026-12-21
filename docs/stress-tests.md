@@ -52,13 +52,19 @@ each (1.4M day rows). Traffic mix 70% sync (6 day rows), 20% profile JSON, 10% p
 
 | Phase | req/s | p50 | p95 | p99 | CPU per request |
 | --- | --- | --- | --- | --- | --- |
-| Fresh DB, realistic peak | 7 | 4 ms | 7 ms | 8 ms | 0.5 ms |
-| Fresh DB, 10x peak | 70 | 6 ms | 15 ms | 113 ms | 0.5 ms |
-| Fresh DB, flat out | 1,170 | 13 ms | 24 ms | 28 ms | 0.7 ms |
-| **After a month of syncs (1.3M log rows), realistic peak** | 7 | **278 ms** | 492 ms | 528 ms | **60 ms** |
-| **After a month, flat out** | **17** | 963 ms | 1.5 s | 1.7 s | **59 ms** |
-| After a month + index (below), realistic peak | 7 | 4 ms | 7 ms | 8 ms | 0.5 ms |
-| After a month + index, flat out | 1,620 | 10 ms | 17 ms | 21 ms | 0.5 ms |
+| Fresh DB, realistic peak | 7 | 9 ms | 20 ms | 38 ms | 1.3 ms |
+| Fresh DB, 10x peak | 70 | 16 ms | 37 ms | 61 ms | 1.2 ms |
+| Fresh DB, flat out | 662 | 24 ms | 41 ms | 54 ms | 1.1 ms |
+| After a month of syncs (1.3M log rows), realistic peak | 7 | 15 ms | 78 ms | 90 ms | 2.4 ms |
+| After a month, 10x peak | 70 | 20 ms | 49 ms | 104 ms | 1.6 ms |
+| After a month, flat out | 554 | 28 ms | 50 ms | 66 ms | 1.3 ms |
+
+(The server now creates the sync index itself, so "after a month" is the indexed case; adding it
+again changes nothing.) Last run, 4-core container shared with the load client; times are noisy.
+
+The first sync after a long gap (for example an old backup restored) runs the hourly prune of
+old sync-log rows, which can stall the server for a few seconds once. The load test seeds sync
+times inside the 30-day window so it measures normal traffic, not that one-off.
 
 Memory stays tiny: 5 MB at start, 14 MB under full load. 5,000 sign-ups take 2 s.
 
@@ -69,7 +75,7 @@ Every sync inserts a row into `syncs`, and `last_ledger_entries` ran
 scanned the whole log while holding the DB mutex. At 1.3M rows (about one month at the
 bounty's scale) the server topped out at **17 req/s**. `main` now creates
 `syncs_user ON syncs(user_id, ledger_entries)`, and the "After a month + index" rows above are
-what it does. The `bounty_scale` test (ignored, `--release`) is the one that proves it.
+what the table shows. The `bounty_scale` test (ignored, `--release`) is the one that proves it.
 
 Also fix the disk estimate in `hosting.md`: it says ~200 MB per year, but measured size
 is **~105 MB per month for day rows** plus **~100 MB per month for the sync log**
