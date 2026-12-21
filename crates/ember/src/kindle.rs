@@ -8,6 +8,8 @@
 
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,21 +73,103 @@ pub fn read_frames(dir: &Path) -> Result<Vec<Frame>, String> {
     }
     let text =
         fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    text.lines()
+    // A last line with no newline is a write that was cut short (disk full,
+    // power loss). It was never a finished frame, so it is not read.
+    let whole = match text.rfind('\n') {
+        Some(i) => &text[..=i],
+        None => "",
+    };
+    whole
+        .lines()
         .filter(|l| !l.trim().is_empty())
         .enumerate()
         .map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("log line {}: {e}", n + 1)))
         .collect()
 }
 
+/// Cut a half-written last line off the log so the next frame starts clean.
+fn repair_log(dir: &Path) -> Result<(), String> {
+    let path = dir.join("log.jsonl");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if text.is_empty() || text.ends_with('\n') {
+        return Ok(());
+    }
+    let keep = text.rfind('\n').map_or(0, |i| i + 1);
+    fs::write(&path, &text[..keep]).map_err(|e| format!("cannot repair the log: {e}"))
+}
+
 fn append_frame(dir: &Path, frame: &Frame) -> Result<(), String> {
+    repair_log(dir)?;
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("log.jsonl"))
         .map_err(|e| format!("cannot write the log: {e}"))?;
-    let line = serde_json::to_string(frame).map_err(|e| e.to_string())?;
-    writeln!(f, "{line}").map_err(|e| e.to_string())
+    let mut line = serde_json::to_string(frame).map_err(|e| e.to_string())?;
+    line.push('\n');
+    f.write_all(line.as_bytes())
+        .map_err(|e| format!("cannot write the log (is the disk full?): {e}"))
+}
+
+/// Create folders that only you can open (mode 0700 on Unix), like the rest of
+/// the Ember folder, since the pictures show your screen.
+fn private_dirs(path: &Path) -> Result<(), String> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    b.mode(0o700);
+    b.create(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))
+}
+
+/// One recorder per session. The lock file is touched on every frame, so one
+/// left behind by a crash is taken over after a few missed frames.
+struct Lock {
+    path: PathBuf,
+}
+
+impl Lock {
+    fn take(dir: &Path, every: i64) -> Result<Lock, String> {
+        let path = dir.join("record.lock");
+        let stale = std::time::Duration::from_secs((every * 5).max(60) as u64);
+        for _ in 0..2 {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Lock { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let age = fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok());
+                    match age {
+                        Some(a) if a < stale => {
+                            return Err("this session is already being recorded (another `ember kindle record` is running). Stop it first, or use another --name".into())
+                        }
+                        _ => {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                }
+                Err(e) => return Err(format!("cannot lock the session: {e}")),
+            }
+        }
+        Err("cannot lock the session".into())
+    }
+
+    fn touch(&self) {
+        let _ = fs::write(&self.path, b"");
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Capture one frame with `grab`, then chain it into the log.
@@ -154,8 +238,10 @@ pub fn grab_screen(path: &Path) -> Result<(), String> {
     Err(format!(
         "could not take a screenshot ({}). {}",
         tries.iter().map(|t| t.0).collect::<Vec<_>>().join(", "),
-        if cfg!(windows) || cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") {
             "On a Mac, allow Screen Recording for your terminal in System Settings."
+        } else if cfg!(windows) {
+            "On Windows, check that PowerShell can run (a school or work policy may block it)."
         } else {
             "Install one of these, for example `sudo apt install scrot`."
         }
@@ -190,7 +276,8 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     let count = flag(args, "--count")?
         .map(|_| number(args, "--count", 1))
         .transpose()?;
-    fs::create_dir_all(dir.join("frames")).map_err(|e| e.to_string())?;
+    private_dirs(&dir.join("frames"))?;
+    let lock = Lock::take(&dir, every)?;
     fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
     println!(
         "Kindle is recording to {} every {every}s. Press Ctrl+C to stop.",
@@ -198,6 +285,7 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     );
     let mut n = 0;
     while count.is_none_or(|c| n < c) {
+        lock.touch();
         capture_one(&dir, store::now(), &mut grab_screen)?;
         n += 1;
         if count.is_none_or(|c| n < c) {
@@ -224,6 +312,12 @@ fn verify_cmd(args: &[&str]) -> Result<(), String> {
     for p in &r.problems {
         println!("problem: {p}");
     }
+    if r.clock_steps > 0 {
+        println!(
+            "note: the computer's clock stepped back {} time(s); that time was not counted",
+            r.clock_steps
+        );
+    }
     if r.looks_frozen() {
         println!(
             "warning: {} frames look the same as the one before (frozen or looped screen)",
@@ -249,6 +343,7 @@ fn receipt_cmd(args: &[&str]) -> Result<(), String> {
             "active_seconds": r.active_secs,
             "pauses": r.pauses,
             "repeated_frames": r.repeated,
+            "clock_steps": r.clock_steps,
             "chain_ok": r.problems.is_empty(),
             "looks_frozen": r.looks_frozen(),
             "head_hash": r.head,
@@ -258,7 +353,7 @@ fn receipt_cmd(args: &[&str]) -> Result<(), String> {
 }
 
 /// The ffmpeg command line for stitching, kept separate so it can be tested.
-pub fn stitch_args(dir: &Path, fps: i64, out: &Path) -> Vec<String> {
+pub fn stitch_args(dir: &Path, fps: i64, frames: usize, out: &Path) -> Vec<String> {
     vec![
         "-y".into(),
         "-loglevel".into(),
@@ -274,6 +369,9 @@ pub fn stitch_args(dir: &Path, fps: i64, out: &Path) -> Vec<String> {
         "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
         "-pix_fmt".into(),
         "yuv420p".into(),
+        // Only the frames in the log, never a stray file after the last one.
+        "-frames:v".into(),
+        frames.to_string(),
         out.to_string_lossy().into_owned(),
     ]
 }
@@ -284,11 +382,17 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
     let out = flag(args, "--out")?
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("timelapse.mp4"));
-    if read_frames(&dir)?.is_empty() {
-        return Err("no frames yet; run `ember kindle record` first".into());
+    let report = report_for(&dir, every_for(args, &dir)?)?;
+    if !report.problems.is_empty() {
+        for p in &report.problems {
+            println!("problem: {p}");
+        }
+        return Err(
+            "this timelapse did not pass `ember kindle verify`, so no video was made".into(),
+        );
     }
     let st = Command::new("ffmpeg")
-        .args(stitch_args(&dir, fps, &out))
+        .args(stitch_args(&dir, fps, report.frames, &out))
         .status()
         .map_err(|_| {
             "ffmpeg is needed to build the video; install it from ffmpeg.org".to_string()
@@ -379,7 +483,55 @@ mod tests {
 
     #[test]
     fn stitch_reads_numbered_frames() {
-        let a = stitch_args(Path::new("/d"), 12, Path::new("/o.mp4"));
+        let a = stitch_args(Path::new("/d"), 12, 7, Path::new("/o.mp4"));
         assert!(a.contains(&"12".to_string()) && a.iter().any(|s| s.ends_with("%06d.png")));
+        let i = a.iter().position(|s| s == "-frames:v").unwrap();
+        assert_eq!(a[i + 1], "7");
+    }
+
+    #[test]
+    fn a_second_recorder_is_refused_and_a_stale_lock_is_taken_over() {
+        let d = temp("lock");
+        let first = Lock::take(&d, 10).unwrap();
+        assert!(Lock::take(&d, 10)
+            .err()
+            .unwrap()
+            .contains("already being recorded"));
+        drop(first);
+        let held = Lock::take(&d, 10).unwrap();
+        // A lock nobody has touched for ages belongs to a crashed recorder.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(d.join("record.lock"))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        assert!(Lock::take(&d, 10).is_ok());
+        drop(held);
+    }
+
+    #[test]
+    fn a_half_written_last_line_is_ignored_and_repaired() {
+        let d = temp("torn");
+        fake(4, &d, 10);
+        let text = fs::read_to_string(d.join("log.jsonl")).unwrap();
+        fs::write(d.join("log.jsonl"), &text[..text.len() - 20]).unwrap();
+        assert_eq!(read_frames(&d).unwrap().len(), 3);
+        let mut grab = |p: &Path| fs::write(p, "next picture").map_err(|e| e.to_string());
+        capture_one(&d, 9000, &mut grab).unwrap();
+        let r = report_for(&d, 10).unwrap();
+        assert_eq!(r.frames, 4);
+        assert!(r.problems.is_empty(), "{r:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_folders_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("perm").join("a").join("frames");
+        private_dirs(&d).unwrap();
+        for p in [&d, d.parent().unwrap()] {
+            assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o700);
+        }
     }
 }
