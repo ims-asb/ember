@@ -1210,6 +1210,12 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         |r| {
             // Receipts and reviews are stored as JSON text; give them back as JSON.
             let parse = |t: String| serde_json::from_str::<Value>(&t).unwrap_or(Value::String(t));
+            // The reviewer-side analysis is derived data, not something the
+            // person gave us, and showing it would let them tune against it.
+            let mut review = parse(r.get(10)?);
+            if let Some(map) = review.as_object_mut() {
+                map.remove("analysis");
+            }
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "project": r.get::<_, String>(1)?,
@@ -1221,7 +1227,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
                 "first_ts": r.get::<_, i64>(7)?,
                 "last_ts": r.get::<_, i64>(8)?,
                 "receipt": parse(r.get(9)?),
-                "review": parse(r.get(10)?),
+                "review": review,
             }))
         },
     )?;
@@ -2243,7 +2249,7 @@ mod prune_tests {
                  INSERT INTO device_days VALUES ({id}, 'dev{id}', 'p', '2026-12-01', 60, 0, 0, 1, 0);
                  INSERT INTO private_projects VALUES ({id}, 'secret');
                  INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt, review)
-                   VALUES ('sub{id}', {id}, 'p', 300, 60, '{{\"a\":1}}', '{{\"flags\":[]}}');
+                   VALUES ('sub{id}', {id}, 'p', 300, 60, '{{\"a\":1}}', '{{\"flags\":[],\"analysis\":{{\"score\":9}}}}');
                  INSERT INTO project_repos VALUES ({id}, 'p', 'https://github.com/x/y');
                  INSERT INTO heartbeats VALUES ({id}, 1000, 'p', 'coding', 1);
                  INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
@@ -2273,6 +2279,8 @@ mod prune_tests {
         assert_eq!(v["days"].as_array().unwrap().len(), 1);
         assert_eq!(v["syncs"][0]["ledger_head"], "head1");
         assert_eq!(v["submissions"][0]["receipt"]["a"], 1);
+        assert!(v["submissions"][0]["review"].get("analysis").is_none());
+        assert!(v["submissions"][0]["review"]["flags"].is_array());
         assert_eq!(v["heartbeats"][0]["time_ms"], 1000);
         assert_eq!(v["editor_days"][0]["secs"], 30);
         assert_eq!(v["external_days"][0]["secs"], 45);
