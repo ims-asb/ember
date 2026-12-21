@@ -97,6 +97,11 @@ pub fn capture_one(
     let frames = read_frames(dir)?;
     let name = format!("{:06}.png", frames.len());
     let path = dir.join("frames").join(&name);
+    // A file left by an earlier run that stopped before logging it must not
+    // pass for this frame if the screenshot tool fails without writing one.
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("cannot clear {}: {e}", path.display()))?;
+    }
     grab(&path)?;
     let bytes = fs::read(&path).map_err(|e| format!("capture made no picture: {e}"))?;
     let frame = lapse::next_frame(
@@ -157,13 +162,36 @@ pub fn grab_screen(path: &Path) -> Result<(), String> {
     ))
 }
 
+/// The interval a session was recorded at, saved so `verify` and `receipt`
+/// judge pauses by the same interval without being told it again.
+fn saved_every(dir: &Path) -> Option<i64> {
+    fs::read_to_string(dir.join("every"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n: &i64| *n > 0)
+}
+
+fn every_for(args: &[&str], dir: &Path) -> Result<i64, String> {
+    number(args, "--every", saved_every(dir).unwrap_or(10))
+}
+
 fn record_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
     let every = number(args, "--every", 10)?;
+    if let Some(old) = saved_every(&dir) {
+        if old != every && !read_frames(&dir)?.is_empty() {
+            return Err(format!(
+                "this session was recorded every {old}s; use --every {old} or a new --name"
+            ));
+        }
+    }
     let count = flag(args, "--count")?
         .map(|_| number(args, "--count", 1))
         .transpose()?;
     fs::create_dir_all(dir.join("frames")).map_err(|e| e.to_string())?;
+    fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
     println!(
         "Kindle is recording to {} every {every}s. Press Ctrl+C to stop.",
         dir.display()
@@ -192,7 +220,7 @@ fn report_for(dir: &Path, every: i64) -> Result<lapse::Report, String> {
 
 fn verify_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
-    let r = report_for(&dir, number(args, "--every", 10)?)?;
+    let r = report_for(&dir, every_for(args, &dir)?)?;
     for p in &r.problems {
         println!("problem: {p}");
     }
@@ -212,7 +240,7 @@ fn verify_cmd(args: &[&str]) -> Result<(), String> {
 
 fn receipt_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
-    let r = report_for(&dir, number(args, "--every", 10)?)?;
+    let r = report_for(&dir, every_for(args, &dir)?)?;
     println!(
         "{}",
         serde_json::json!({
@@ -329,6 +357,24 @@ mod tests {
         assert!(number(&["--every", "x"], "--every", 10).is_err());
         assert_eq!(number(&[], "--every", 10), Ok(10));
         assert!(session_dir(&["--name", "../x"]).is_err());
+    }
+
+    #[test]
+    fn a_leftover_file_does_not_pass_for_a_failed_capture() {
+        let d = temp("stale");
+        fs::write(d.join("frames/000000.png"), "old picture").unwrap();
+        let mut fail = |_: &Path| Err::<(), String>("no screenshot tool".into());
+        assert!(capture_one(&d, 5000, &mut fail).is_err());
+        assert!(read_frames(&d).unwrap().is_empty());
+    }
+
+    #[test]
+    fn verify_uses_the_interval_it_was_recorded_at() {
+        let d = temp("every");
+        fake(5, &d, 60);
+        fs::write(d.join("every"), "60").unwrap();
+        let r = report_for(&d, every_for(&[], &d).unwrap()).unwrap();
+        assert_eq!((r.pauses, r.active_secs), (0, 240));
     }
 
     #[test]
