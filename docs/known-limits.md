@@ -23,6 +23,10 @@ not finished. Each line was checked against `main`.
   words, prompts all of one length), which hold the time rather than
   cap it. A script that changes both its words and its length each time gets past
   them. `rt03_...` stays ignored on purpose for the 5-word case.
+- **A made-up Kindle timelapse.** `ember kindle verify` catches a frame that was
+  edited, removed or reordered. But the hashes use no secret key and nothing is
+  sent to a server, so someone can build a whole new chain from their own pictures.
+  A Kindle video helps a reviewer look at the work. It is not proof by itself.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
@@ -49,13 +53,20 @@ few committed lines are notes: they never hold time. There is no way to clear a 
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.
 - The server's cost and speed numbers come from a load test whose write-up is in an
-  open pull request (#22), not in `main`. Nothing is deployed, so there is no
-  production number.
+  open pull request (#22), not in `main`. No running server is confirmed yet, so
+  there is no production number.
+- Kindle has only been tested on Linux. The macOS and Windows screenshot paths come
+  from reading the code, not from a run.
 
 ## Not finished
 
-- **No release is published.** The install scripts need a `v*` release, so today you
-  build from source ([install.md](install.md)).
+- **Kindle is not in the v0.1.0 release.** The install scripts download the latest
+  release (v0.1.0, tagged Dec 12), and it has no `ember kindle` command. Until a
+  newer release is published, get Kindle with
+  `cargo install --git https://github.com/ims-asb/ember ember`
+  ([install.md](install.md)).
+- **Kindle stays on your computer.** Nothing from it is uploaded, and a receipt does
+  not include it. If a program wants a timelapse, you share the video by hand.
 - **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
   and Windows). Run the same checks by hand before a pull request:
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
