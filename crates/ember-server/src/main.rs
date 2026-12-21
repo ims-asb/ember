@@ -14,6 +14,8 @@
 //!                      a Hack Club Auth app (auth.hackclub.com/developer/apps)
 //!                      whose redirect URI is `$EMBER_PUBLIC_URL/auth/callback`.
 //!                      With all three set, people sign in at `/auth/login`.
+//!   EMBER_REVIEWER_TOKEN
+//!                      secret that opens `GET /api/audit` for a reviewer. Unset: closed.
 //!   EMBER_TRUSTED_PROXY
 //!                      comma-separated IP addresses or CIDR ranges of reverse
 //!                      proxies. From these, `X-Forwarded-For` gives the visitor's
@@ -23,6 +25,7 @@ mod api;
 mod auth;
 mod backup;
 mod blocks;
+mod blue;
 mod brand;
 mod card;
 mod db;
@@ -150,6 +153,7 @@ async fn main() {
         }
         _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
     }
+    state = state.with_reviewer_token(env("EMBER_REVIEWER_TOKEN"));
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

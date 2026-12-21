@@ -6,6 +6,8 @@
 //! This crate has no I/O so the same rules can run in the local agent and,
 //! later, on the server to re-check submitted hours.
 
+pub mod analyze;
+pub mod audit;
 pub mod blocks;
 pub mod credit;
 pub mod day;
@@ -15,6 +17,7 @@ pub mod lapse;
 pub mod ledger;
 pub mod link;
 pub mod receipt;
+pub mod report;
 
 pub use blocks::{blocks, Block, BlockKind};
 pub use credit::{credit, credit_with_tools, explain, ProjectTotals, Reason, Rules, Why};
