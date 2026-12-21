@@ -59,7 +59,7 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, logread, native_host, preview, setup, store, sync, taskui, tokens, tz, update,
+    journal, kindle, logread, native_host, preview, setup, store, sync, taskui, tokens, tz, update,
     wakatime,
 };
 use std::process::ExitCode;
@@ -94,6 +94,7 @@ const USAGE: &str = "usage:
   ember status
   ember live
   ember doctor
+  ember kindle <record|verify|receipt|stitch> [--name N] [--every SECS]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
@@ -213,6 +214,7 @@ pub fn run() -> ExitCode {
         ["status"] => result(status()),
         ["live"] => result(live_cmd()),
         ["doctor"] => doctor::run_cli(),
+        ["kindle", rest @ ..] => result(kindle::run(rest)),
         ["tokens", rest @ ..] => result(tokens::run(rest)),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
