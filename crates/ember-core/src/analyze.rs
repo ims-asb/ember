@@ -1104,6 +1104,9 @@ mod tests {
 
     #[test]
     fn prompt_loop_is_mostly_inferred() {
+        // A pure prompt loop is capped by the credit rules now (see the red-team
+        // control `control_pure_prompt_loop_is_held`), so this uses a measured edit
+        // every other round to reach the "mostly reading" case.
         // Fresh long prompt every 4m50s, one measured edit every other round so
         // the prompt streak never caps it: nearly all credit is "reading".
         let events: Vec<Event> = (0..14)

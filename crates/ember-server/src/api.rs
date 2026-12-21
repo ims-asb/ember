@@ -2330,10 +2330,8 @@ async fn submit(
         Json(json!({
             "id": id,
             "url": format!("/s/{id}"),
-            "report_url": format!("/s/{id}/report"),
             "username": username,
             "review": review,
-            "analysis": analysis,
             "held": held,
             "anchored_heads": anchored,
             "sealed": sealed,
@@ -7825,7 +7823,6 @@ mod tests {
         let (code, body) = call(&app, "POST", "/api/submissions", Some(&alice), r.clone()).await;
         assert_eq!(code, StatusCode::CREATED, "{body}");
         let first: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert!(first["analysis"]["score"].is_number());
         let id1 = first["id"].as_str().unwrap().to_string();
 
         // Bob submits Alice's receipt as his own: copied entries, high score.
@@ -7833,27 +7830,37 @@ mod tests {
         assert_eq!(code, StatusCode::CREATED, "{body}");
         let second: serde_json::Value = serde_json::from_str(&body).unwrap();
         let id2 = second["id"].as_str().unwrap().to_string();
-        assert_eq!(second["analysis"]["verdict"], "suspicious", "{second}");
-        assert!(second["analysis"]["receipt_findings"]
-            .to_string()
-            .contains("copied_entries"));
+        // The submitter is not told the analysis: it would be an oracle to tune against.
+        assert!(first.get("analysis").is_none() && second.get("analysis").is_none());
+        assert!(second.get("report_url").is_none());
 
-        // The report is readable, explains the copy, and hides other projects.
-        let (code, html) = call(&app, "GET", &format!("/s/{id2}/report"), None, json!(null)).await;
+        // Both read routes need the reviewer token.
+        let report = format!("/s/{id2}/report");
+        let api = format!("/api/submissions/{id2}/analysis");
+        for path in [&report, &api] {
+            for who in [None, Some(alice.as_str()), Some("wrong")] {
+                let (code, _) = call(&app, "GET", path, who, json!(null)).await;
+                assert_eq!(code, StatusCode::UNAUTHORIZED, "{path}");
+            }
+        }
+        let (code, html) = call(&app, "GET", &report, Some("rev-secret"), json!(null)).await;
         assert_eq!(code, StatusCode::OK);
         assert!(html.contains("different account"), "{html}");
         assert!(html.contains(&id1));
         assert!(!html.contains("secret"));
-        let (code, body) = call(
+        let (code, body) = call(&app, "GET", &api, Some("rev-secret"), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let a: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(a["verdict"], "suspicious", "{a}");
+        assert!(a["receipt_findings"].to_string().contains("copied_entries"));
+        let (code, _) = call(
             &app,
             "GET",
-            &format!("/api/submissions/{id2}/analysis"),
-            None,
+            "/s/nope/report",
+            Some("rev-secret"),
             json!(null),
         )
         .await;
-        assert_eq!(code, StatusCode::OK, "{body}");
-        let (code, _) = call(&app, "GET", "/s/nope/report", None, json!(null)).await;
         assert_eq!(code, StatusCode::NOT_FOUND);
 
         // The audit log needs the reviewer token and has a working chain.
@@ -7873,6 +7880,17 @@ mod tests {
     #[tokio::test]
     async fn audit_log_is_off_without_a_reviewer_token() {
         let app = app();
+        let (code, _) = call(&app, "GET", "/s/nope/report", Some("x"), json!(null)).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        let (code, _) = call(
+            &app,
+            "GET",
+            "/api/submissions/nope/analysis",
+            Some("x"),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
         let (code, _) = call(&app, "GET", "/api/audit", Some("anything"), json!(null)).await;
         assert_eq!(code, StatusCode::NOT_FOUND);
     }

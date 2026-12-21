@@ -25,7 +25,10 @@ pub fn routes() -> Router<AppState> {
 }
 
 /// How many earlier submissions a new one is compared with for copies.
-const PRIOR_LIMIT: i64 = 200;
+const PRIOR_LIMIT: i64 = 50;
+/// Receipts bigger than this are not compared with (parsing them costs too much
+/// inside a request).
+const PRIOR_MAX_BYTES: i64 = 64 * 1024;
 
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -48,10 +51,13 @@ type PriorRow = (String, i64, String);
 pub fn recent_receipts(s: &AppState) -> Result<Vec<PriorRow>, (StatusCode, String)> {
     let conn = db::lock(&s.conn);
     let mut stmt = conn
-        .prepare("SELECT id, user_id, receipt FROM submissions ORDER BY created_at DESC LIMIT ?1")
+        .prepare(
+            "SELECT id, user_id, receipt FROM submissions WHERE length(receipt) <= ?2
+             ORDER BY created_at DESC LIMIT ?1",
+        )
         .map_err(internal)?;
     let rows = stmt
-        .query_map(params![PRIOR_LIMIT], |r| {
+        .query_map(params![PRIOR_LIMIT, PRIOR_MAX_BYTES], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(internal)?;
@@ -180,7 +186,12 @@ fn check_visible(s: &AppState, sub: &db::Submission) -> Result<(), (StatusCode, 
     Ok(())
 }
 
-async fn submission_analysis(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn submission_analysis(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    reviewer_only(&s, &headers)?;
     let sub = load_submission(&s, &id)?;
     check_visible(&s, &sub)?;
     match stored_analysis(&sub)? {
@@ -189,7 +200,12 @@ async fn submission_analysis(State(s): State<AppState>, Path(id): Path<String>) 
     }
 }
 
-async fn submission_report(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn submission_report(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    reviewer_only(&s, &headers)?;
     let sub = load_submission(&s, &id)?;
     check_visible(&s, &sub)?;
     let Some(analysis) = stored_analysis(&sub)? else {
@@ -210,18 +226,26 @@ async fn submission_report(State(s): State<AppState>, Path(id): Path<String>) ->
     Ok(Html(page).into_response())
 }
 
-/// Reviewer-only: the whole audit log and whether its chain still holds.
-async fn audit_json(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+/// Only a reviewer may read analyses, reports and the audit log. Unset token:
+/// they are off (404). Analysis is a hint for reviewers, not a public label, and
+/// showing it to submitters would let them tune forged logs against it.
+fn reviewer_only(s: &AppState, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     use sha2::{Digest, Sha256};
     let want = s.reviewer_token.as_deref().ok_or(err(
         StatusCode::NOT_FOUND,
-        "the audit log is not enabled on this server",
+        "reviewer pages are not enabled on this server",
     ))?;
-    let got = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let got = bearer(headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
     // Compare digests so the check doesn't leak how much of the token matched.
     if Sha256::digest(want.as_bytes()) != Sha256::digest(got.as_bytes()) {
         return Err(err(StatusCode::UNAUTHORIZED, "wrong token"));
     }
+    Ok(())
+}
+
+/// Reviewer-only: the whole audit log and whether its chain still holds.
+async fn audit_json(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    reviewer_only(&s, &headers)?;
     let conn = db::lock(&s.conn);
     let entries = audit_all(&conn, None).map_err(internal)?;
     let intact = ember_core::audit::verify(&entries);

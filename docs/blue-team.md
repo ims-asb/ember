@@ -18,6 +18,13 @@ Code: `crates/ember-core/src/{analyze,report,audit}.rs`. Server: `GET /s/{id}/re
 | `backdated_entries`, `future_entries` | clock tricks | RT-14 |
 
 Limits: a forged chain with realistic noise passes every statistical check. Only
-server seals (core thread) stop that. Empty commits cannot be seen until events or
-commits carry a diffstat. Audit log: truncating the tail is not detected by the chain
+server seals (core thread) stop that. Empty commits are only caught when the commit reports a size
+(`Commit.stat`); commits without one pass. Audit log: truncating the tail is not detected by the chain
 alone; the head hash is returned by `/api/audit` so a reviewer can record it elsewhere.
+
+Access: analyses, `/s/{id}/report` and `/api/audit` need `EMBER_REVIEWER_TOKEN`
+(404 when unset). Submitters are not shown the analysis, so it cannot be tuned against.
+
+Cost: copy detection compares a new receipt with the 50 newest stored ones of at most
+64 KB. Larger receipts are not compared with. A stored per-submission fingerprint
+would remove the re-parsing; that is a follow-up.
