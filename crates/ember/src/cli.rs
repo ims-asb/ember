@@ -46,7 +46,7 @@
 //!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
@@ -83,7 +83,7 @@ const USAGE: &str = "usage:
   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
   ember tokens <on|off>
   ember tokens [--days N]
   ember token rotate
@@ -1022,6 +1022,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let hours = hours_flag(rest, 24)?;
     let submit = rest.contains(&"--submit");
     let yes = rest.contains(&"--yes");
+    // Read it first, so a missing or failed timelapse stops before any sync.
+    let timelapse = flag(rest, "--kindle")?.map(kindle::summary).transpose()?;
     if submit {
         // Fail before doing anything if nobody can answer the question.
         check_can_confirm(yes, std::io::stdin().is_terminal())?;
@@ -1046,6 +1048,12 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
     receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     receipt.device = device::current().unwrap_or_default();
+    if let Some(t) = &timelapse {
+        if t.to < receipt.from || t.from > receipt.to {
+            eprintln!("ember: note: that timelapse was recorded outside this receipt's window");
+        }
+    }
+    receipt.timelapse = timelapse;
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"

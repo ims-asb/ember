@@ -118,7 +118,12 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "receipt",
         positional: &[],
-        valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
+        valued: &[
+            ("--project", "NAME"),
+            ("--hours", "N"),
+            ("--out", "FILE"),
+            ("--kindle", "NAME"),
+        ],
         switches: &["--submit", "--yes"],
     },
     Command {

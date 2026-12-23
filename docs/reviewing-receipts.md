@@ -22,6 +22,9 @@ facts, then text to paste.
   evidence and the non-interactive mark. The server checked the rest: the chain,
   the hours under the rules, matches with earlier syncs, seals, and the time it saw
   within 6 hours.
+- A "Kindle timelapse" block appears only when the submitter added one. It is
+  counts, times and a hash from their computer, not checked, with no pictures.
+  It changes no hours. Ask them for the video if you want to watch it.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).

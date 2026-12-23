@@ -233,8 +233,14 @@ similar) and chains each frame to the one before with a hash. `ember kindle
 stitch` builds a video from the frames with `ffmpeg` on your computer.
 
 - Frames, the chain and the video stay in `~/.ember/kindle/<name>/`. **Nothing
-  from Kindle is sent to the Ember server**, not at sync and not in a receipt.
-  `ember kindle receipt` only prints a summary on your own screen.
+  from Kindle is sent to the Ember server unless you ask.** Sync sends nothing
+  from it, and `ember kindle receipt` only prints a summary on your own screen.
+- If you run `ember receipt --kindle NAME`, the receipt also carries a summary of
+  that session: the first and last picture's time, how many pictures (and camera
+  pictures), active time, pauses, repeated pictures, whether it looked frozen,
+  and the last hash of the chain. No pictures, video, session name or app list.
+  With `--submit`, the preview lists it before you say yes, and it is shown on
+  the public receipt page.
 - A screenshot shows everything on your screen, including other windows and
   private files. Close anything private before you record, and stop recording
   (or delete the folder) if something private showed up. Deleting
