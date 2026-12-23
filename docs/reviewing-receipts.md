@@ -23,11 +23,14 @@ facts, then text to paste.
   evidence and the non-interactive mark. The server checked the rest: the chain,
   the hours under the rules, matches with earlier syncs, seals, and the time it saw
   within 6 hours.
+- A "Kindle timelapse" block appears only when the submitter added one. It is
+  counts, times and a hash from their computer, not checked, with no pictures.
+  It changes no hours. Ask them for the video if you want to watch it.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
-- Verified time says "held" when a hold stops it, and "hold released" after a reviewer
-  released it.
+- Verified time says "held" when a hold stops it. On a program's own review page it says
+  "hold released" after a reviewer of that program released it.
 - The text to paste is for the field "Optional - Override Hours Spent
   Justification" in a program's own YSWS Airtable base (it reaches the Unified
   YSWS DB as "Override Hours Spent Justification"). It lists the
@@ -47,8 +50,8 @@ The server did these checks itself, without trusting the client:
    which catches faked clocks.
 4. **Holds and notes.** It listed what holds the time and what is only a note.
 
-Only a receipt whose chain holds and that has **no holds** (or whose holds a reviewer
-released) counts as verified time on the person's profile. Held receipts are still readable.
+Only a receipt whose chain holds and that has **no holds** counts as verified time
+on the person's profile. Held receipts are still readable.
 
 ## Holds and notes
 
@@ -88,7 +91,8 @@ Neither is a verdict.
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
-| No hand edits logged. | 20+ actions and no hand edit in the log. Edits in editors without hooks are not logged, and a person working only through an AI tool in a terminal has none. |
+| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
@@ -103,15 +107,19 @@ Neither is a verdict.
 
 An honest person can trip a hold that is about how the work looks. A reviewer of a
 program the person is in can release it (see [programs.md](programs.md#releasing-a-hold)).
-Then the receipt's time counts as verified, by the same rules as a receipt with no holds:
-only time the server saw within 6 hours, counted once, and never more than was claimed.
+Then the receipt's time counts as verified in that program, by the same rules as a
+receipt with no holds: only time the server saw within 6 hours, counted once, and never
+more than was claimed.
 
-- The receipt is not changed. The page still lists every hold, under "Held, then
-  released by a reviewer" and the date, and so does the text to paste.
+- It counts only in that program. The receipt page, the person's profile, the
+  leaderboard and every other program still show the receipt as held.
+- The receipt is not changed. The program's review page still lists every hold, and its
+  text to paste says they were released and when.
+- A reviewer of that program can undo it.
 - It is all or nothing: every hold on the receipt goes, or none.
 - These can't be released by anyone: a broken chain, entries out of time order,
   a rewritten log, seals that fail, wrong clocks, and a log another account also has.
-- If the log later turns out to be shared with another account, the receipt is held again.
+- If the log later turns out to be shared with another account, the release stops counting.
 
 ## Time moved between projects
 

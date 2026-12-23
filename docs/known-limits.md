@@ -16,6 +16,17 @@ not finished. Each line was checked against `main`.
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
+  leaves out changes made while a known agent works. Small edits by a tool with no
+  Ember hook or log reader look like typing. A script that writes new lines of code
+  every minute does too, the same as in the point above.
+  So does a program that keeps rewriting a text file in the repository (a JSON
+  database, test snapshots) while you are away, for up to 30 minutes after the last
+  AI event. Put such files in `.gitignore`.
+  The watcher never connects to servers you added over SSH, so an agent on a server
+  that edits a folder shared with this computer can look like you too.
+- **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
+  so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
@@ -64,14 +75,17 @@ reason. Holds about the log, the clock or a copied log can't be released.
 
 A program key says which program is asking, not which person: the reviewer types their
 name. Ember refuses the receipt owner's own username, but someone who holds the key could
-type another name. Give the key only to reviewers. Every release is logged.
+type another name. Give the key only to reviewers. A release counts only in the program
+that made it, can be undone, and is logged both times.
 
 ## Not proven yet
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
-- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf, Junie) are
-  tested against fixtures and unit tests, not seen working in each real tool.
+- Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
+  Hermes and the git hook are run for real against a fake model
+  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS
+  Code extensions need a sign-in or a screen, so they are only tested against fixtures.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.
 - The server's cost and speed numbers come from a load test whose write-up is in an
@@ -86,13 +100,13 @@ type another name. Give the key only to reviewers. Every release is logged.
 
 ## Not finished
 
-- **Kindle is not in the v0.1.0 release.** The install scripts download the latest
-  release (v0.1.0, tagged Dec 12), and it has no `ember kindle` command. Until a
-  newer release is published, get Kindle with
-  `cargo install --git https://github.com/ims-asb/ember ember`
-  ([install.md](install.md)).
-- **Kindle stays on your computer.** Nothing from it is uploaded, and a receipt does
-  not include it. If a program wants a timelapse, you share the video by hand.
+- **Kindle needs v0.1.1 or newer.** `ember update` gets the latest release.
+- **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
+  summary (counts, times and a hash) to a receipt, never pictures or video. The
+  server cannot check that summary, and it changes no hours. If a program wants to
+  see the timelapse, you share the video by hand. A server older than this
+  feature drops the summary without saying so, and a receipt still needs tracked
+  AI or editor time, so a timelapse alone cannot make one.
 - **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
   and Windows). Run the same checks by hand before a pull request:
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`

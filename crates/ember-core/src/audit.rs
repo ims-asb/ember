@@ -30,6 +30,8 @@ pub enum Action {
     Held,
     /// A reviewer released a hold. `detail` holds a hash of the written reason.
     Released,
+    /// A reviewer undid a release: the hold is back.
+    ReleaseUndone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

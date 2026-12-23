@@ -65,13 +65,14 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/recap/{username}?date=YYYY-MM-DD` | no | public page for one week (Monday to Sunday, the user's own dates). `date` is any day in the week, today or up to 400 days back. Without it: last week, or this week when last week is empty |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
 | GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
 | GET | `/api/submitted` | token | the windows this account has receipts for: `{"submitted": [{project, from, to, created_at, device}]}`. Never public |
-| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `released_at`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
+| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
 
 ### GET /.well-known/trackertracker.json
@@ -129,8 +130,6 @@ never part of any other number.
 Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
 recomputes the hours, compares with earlier sync heads and returns the review.
 The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
-`released_at` (on `GET /api/submissions/{id}`) is when a reviewer released the holds, or `null`;
-the holds stay in `flags`.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds

@@ -39,6 +39,14 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
             out.push_str(&format!("    {short}  {}\n", c.subject));
         }
     }
+    if let Some(t) = &r.timelapse {
+        out.push_str(&format!(
+            "  Kindle:   {} pictures from {} to {} (counts and a hash only, no pictures)\n",
+            t.frames,
+            utc_minute(t.from),
+            utc_minute(t.to)
+        ));
+    }
     if !named.is_empty() {
         let list: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
         out.push_str(&format!(
@@ -76,6 +84,7 @@ mod tests {
             claimed_secs: 1_740,
             seals: vec![],
             device: String::new(),
+            timelapse: None,
         }
     }
 

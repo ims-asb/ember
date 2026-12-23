@@ -1369,7 +1369,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
     // Without the reviewer's written reason, which can say what they looked at.
     let hold_releases = rows(
         conn,
-        "SELECT program, submission_id, verified_secs, reviewer, at FROM hold_releases
+        "SELECT program, submission_id, verified_secs, reviewer, at, action FROM hold_releases
          WHERE user_id = ?1 ORDER BY id",
         user,
         |r| {
@@ -1379,6 +1379,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
                 "verified_secs": r.get::<_, i64>(2)?,
                 "reviewer": r.get::<_, String>(3)?,
                 "at": r.get::<_, i64>(4)?,
+                "action": r.get::<_, String>(5)?,
             }))
         },
     )?;
@@ -2673,10 +2674,8 @@ pub fn flag_submission(conn: &Connection, id: &str, flag: &str) -> rusqlite::Res
             flags.push(flag.into());
         }
     }
-    if let Some(map) = review.as_object_mut() {
-        map.insert("held".into(), true.into());
-        // A release covered the holds it was given for, not this one.
-        map.remove("released_at");
+    if review.is_object() {
+        review["held"] = true.into();
     }
     conn.execute(
         "UPDATE submissions SET review = ?1, verified_secs = 0 WHERE id = ?2",

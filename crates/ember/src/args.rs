@@ -44,6 +44,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--all"],
     },
     Command {
+        name: "recap",
+        positional: &[],
+        valued: &[("--date", "YYYY-MM-DD")],
+        switches: &[],
+    },
+    Command {
         name: "verify",
         positional: &[],
         valued: &[],
@@ -136,7 +142,12 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "receipt",
         positional: &[],
-        valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
+        valued: &[
+            ("--project", "NAME"),
+            ("--hours", "N"),
+            ("--out", "FILE"),
+            ("--kindle", "NAME"),
+        ],
         switches: &["--submit", "--yes"],
     },
     Command {
@@ -227,6 +238,12 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "live",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "hand-watch",
         positional: &[],
         valued: &[],
         switches: &[],
@@ -438,6 +455,9 @@ mod tests {
             &["auto", "on", "hackatime"],
             &["auto", "on", "hackatime", "--yes"],
             &["auto", "off", "hackatime"],
+            &["auto", "on", "hand-edits"],
+            &["auto", "off", "hand-edits"],
+            &["hand-watch"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

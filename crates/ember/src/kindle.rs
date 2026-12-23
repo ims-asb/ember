@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ember_core::lapse::{self, Frame};
+use ember_core::receipt::Timelapse;
 
 use crate::kindle_app;
 use crate::store;
@@ -554,6 +555,40 @@ fn report_for(dir: &Path, every: i64) -> Result<lapse::Report, String> {
     }))
 }
 
+/// What `ember receipt --kindle NAME` adds: counts and a hash, no pictures. A
+/// session that fails `verify` is not added.
+pub fn summary(name: &str) -> Result<Timelapse, String> {
+    let dir = session_dir(&["--name", name])?;
+    summary_of(&dir, saved_every(&dir).unwrap_or(10))
+}
+
+fn summary_of(dir: &Path, every: i64) -> Result<Timelapse, String> {
+    let frames = read_frames(dir)?;
+    let r = report_for(dir, every)?;
+    if !r.problems.is_empty() {
+        return Err(
+            "this timelapse did not pass `ember kindle verify`, so it was not added".into(),
+        );
+    }
+    let times = frames.iter().map(|f| f.t);
+    let (from, to) = times
+        .clone()
+        .min()
+        .zip(times.max())
+        .ok_or("no frames yet; run `ember kindle record` first")?;
+    Ok(Timelapse {
+        from,
+        to,
+        frames: r.frames as u64,
+        active_secs: r.active_secs.clamp(0, to - from),
+        pauses: r.pauses as u64,
+        repeated: r.repeated as u64,
+        camera_frames: r.camera_frames as u64,
+        looks_frozen: r.looks_frozen(),
+        head: r.head,
+    })
+}
+
 fn verify_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
     let r = report_for(&dir, every_for(args, &dir)?)?;
@@ -996,6 +1031,19 @@ mod tests {
         let r = report_for(&d, 10).unwrap();
         let page = crate::kindle_review::render("t", &read_frames(&d).unwrap(), &r, 10);
         assert!(page.contains("frames/000001.png"));
+    }
+
+    #[test]
+    fn the_receipt_summary_has_counts_only_and_refuses_a_tampered_session() {
+        let d = temp("summary");
+        fake(4, &d, 10);
+        let t = summary_of(&d, 10).unwrap();
+        assert_eq!((t.frames, t.active_secs, t.from, t.to), (4, 30, 5000, 5030));
+        assert!(t.is_plausible(), "{t:?}");
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("png"), "{json}");
+        fs::write(d.join("frames/000001.png"), "changed").unwrap();
+        assert!(summary_of(&d, 10).is_err());
     }
 
     #[test]

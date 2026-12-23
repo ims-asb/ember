@@ -95,6 +95,13 @@ Ember server, the plugin sends file paths, line numbers and branches. The server
 reads them and throws them away. It keeps only time, project, category and
 whether it was a write.
 
+**Hand edits (optional, off until you turn it on).** With `ember auto on
+hand-edits`, a process on your computer reads the text files of git repositories
+you used an AI tool in during the last 30 minutes, to see which lines changed. It
+keeps only hashes of lines, in memory. The log gets the time, the project and how
+many lines and bytes changed, like any other edit. No file name or code is written
+down or sent.
+
 **Hackatime totals (optional, off until you say yes).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. The first time, your past days back to 2020-01-01 are sent too, a window at a time over several syncs. After that, at most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
 
 ## Who can see what
@@ -153,7 +160,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Private-project flags, linked repo URLs | until you delete the account | |
-| Hold releases (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
+| Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 
 Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
@@ -253,8 +260,14 @@ similar) and chains each frame to the one before with a hash. `ember kindle
 stitch` builds a video from the frames with `ffmpeg` on your computer.
 
 - Frames, the chain and the video stay in `~/.ember/kindle/<name>/`. **Nothing
-  from Kindle is sent to the Ember server**, not at sync and not in a receipt.
-  `ember kindle receipt` only prints a summary on your own screen.
+  from Kindle is sent to the Ember server unless you ask.** Sync sends nothing
+  from it, and `ember kindle receipt` only prints a summary on your own screen.
+- If you run `ember receipt --kindle NAME`, the receipt also carries a summary of
+  that session: the first and last picture's time, how many pictures (and camera
+  pictures), active time, pauses, repeated pictures, whether it looked frozen,
+  and the last hash of the chain. No pictures, video, session name or app list.
+  With `--submit`, the preview lists it before you say yes, and it is shown on
+  the public receipt page.
 - A screenshot shows everything on your screen, including other windows and
   private files. Close anything private before you record, and stop recording
   (or delete the folder) if something private showed up. Deleting
