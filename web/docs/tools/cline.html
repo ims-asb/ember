@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cline, Roo Code and Kilo Code setup · Ember help</title>
+<meta name="description" content="Ember setup page for Cline, Roo Code and Kilo Code: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="claude:search" content="Ember setup page for Cline, Roo Code and Kilo Code: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="theme-color" content="#ff8c37">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Cline, Roo Code and Kilo Code setup · Ember help">
+<meta property="og:description" content="Ember setup page for Cline, Roo Code and Kilo Code: the exact command to connect it, how to check it works, and common fixes.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/docs/tools/cline.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/help.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cline, Roo Code and Kilo Code setup · Ember help">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/theme.js"></script>
+<link rel="stylesheet" href="../../docs/assets/docs.css">
+</head>
+<body class="docs">
+<a class="site-skip" href="#content">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../../download.html">Download</a><a href="../../docs/index.html" aria-current=page>Help</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
+  </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
+</header>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../../docs/index.html">Start here</a><a href="../../docs/tools/index.html" aria-current=page>Tools</a><a href="../../docs/time.html">How time counts</a><a href="../../docs/privacy.html">Privacy</a><a href="../../docs/organizers.html">For organizers</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/faq.html">FAQ and fixes</a></div></nav>
+<main id="content" tabindex="-1">
+
+<div class="docs-grid">
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#setup">How it works</a><a href="#check">Check it works</a><a href="#fixes">Common fixes</a><a href="#remove">Remove</a></nav>
+<article>
+<p><a href="index.html">All tools</a></p><h1>Cline, Roo Code and Kilo Code</h1>
+<p class="lead">No setup. Ember reads Cline, Roo Code and Kilo Code's own session files, so there is nothing to install.</p>
+<h2 id="setup" style="margin-top:28px">How it works</h2>
+<p>Ember looks in <code>User/globalStorage/…/tasks</code>. That's inside the settings folder of VS Code, VS Code Insiders, VSCodium, Cursor or Windsurf, for each of the three extensions. Set <code>EMBER_VSCODE_DIR</code> if your editor keeps its settings somewhere else.</p>
+<p>It reads new sessions by itself whenever you run <code>ember report</code>, <code>sync</code>, <code>export</code> or <code>receipt</code>. To read them right now:</p>
+<div class="cmd"><pre><code>ember import</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<h3 id="cline-cli">Cline CLI <span class="tag later">newer than v0.1.0</span></h3><p>Cline's command-line tool needs nothing either. Ember reads its sessions in <code>~/.cline/data/sessions</code>. One-off runs that a script starts are not counted, since nobody was typing. The Kilo Code command-line tool is different: it needs <a href="kilo.html">a plugin</a>.</p>
+<h2 id="check">Check it works</h2>
+<p>Use Cline, Roo Code and Kilo Code for a minute, then:</p>
+<div class="cmd"><pre><code>ember import</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<div class="cmd"><pre><code>ember status</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">"Events logged" should end with <code>via cline</code>, <code>via roo-code</code> or <code>via kilo-code</code>.</p>
+<h2 id="fixes">Common fixes</h2>
+<ul><li><b>Nothing shows up.</b> Run <code>ember import</code>. It says how many new events it read from Cline, Roo Code and Kilo Code, or that it found nothing and where it looked.</li><li><b>It says "No Cline, Roo Code or Kilo Code tasks found."</b> Run one task in the extension first, or point <code>EMBER_VSCODE_DIR</code> at your editor's settings folder.</li></ul>
+<h2 id="remove">Stop tracking it</h2>
+<p>There's no hook to remove. To stop Ember counting one project, run <code>ember exclude</code> inside its folder. To stop everything for a while, <code>ember pause</code>.</p>
+<div class="pager"><a href="codex.html">← Codex</a><a href="pi.html">Pi →</a></div>
+</article>
+</div>
+</main>
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../../index.html">Home</a><a href="../../download.html">Download</a><a href="../../docs/index.html">Help</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/privacy.html">Privacy</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Ember Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../../assets/site.js"></script>
+</body>
+</html>

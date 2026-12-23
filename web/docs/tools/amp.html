@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amp setup · Ember help</title>
+<meta name="description" content="Ember setup page for Amp: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="claude:search" content="Ember setup page for Amp: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="theme-color" content="#ff8c37">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Amp setup · Ember help">
+<meta property="og:description" content="Ember setup page for Amp: the exact command to connect it, how to check it works, and common fixes.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/docs/tools/amp.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/help.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Amp setup · Ember help">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/theme.js"></script>
+<link rel="stylesheet" href="../../docs/assets/docs.css">
+</head>
+<body class="docs">
+<a class="site-skip" href="#content">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../../download.html">Download</a><a href="../../docs/index.html" aria-current=page>Help</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
+  </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
+</header>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../../docs/index.html">Start here</a><a href="../../docs/tools/index.html" aria-current=page>Tools</a><a href="../../docs/time.html">How time counts</a><a href="../../docs/privacy.html">Privacy</a><a href="../../docs/organizers.html">For organizers</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/faq.html">FAQ and fixes</a></div></nav>
+<main id="content" tabindex="-1">
+
+<div class="docs-grid">
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#setup">Set up</a><a href="#check">Check it works</a><a href="#fixes">Common fixes</a><a href="#remove">Remove</a></nav>
+<article>
+<p><a href="index.html">All tools</a></p><h1>Amp</h1>
+<p class="lead">Ember adds a small plugin to Amp. It tells Ember when you send a prompt, when the AI finishes, and when a tool runs.</p>
+<h2 id="setup" style="margin-top:28px">Set it up</h2>
+<p>See what would change (nothing is written yet):</p>
+<div class="cmd"><pre><code>ember setup amp</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Do it:</p>
+<div class="cmd"><pre><code>ember setup amp --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Ember edits <code>~/.config/amp/plugins/ember.js</code>, and keeps your old copy next to it with <code>.ember-backup</code> on the end. It only adds its own entries and leaves your other settings alone.</p>
+<p>Then: <b>Run <code>plugins: reload</code> in Amp, or restart it.</b></p>
+<p class="out">The hooks it adds: a small plugin that listens for agent.start, agent.end and tool.result.</p>
+<h2 id="check">Check it works</h2>
+<div class="cmd"><pre><code>ember doctor</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">Look for <code>✓ Amp hook: installed</code>.</p>
+<p>Now send one prompt in Amp, then:</p>
+<div class="cmd"><pre><code>ember status</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">"Events logged" should end with <code>via amp</code>.</p>
+<h2 id="fixes">Common fixes</h2>
+<ul><li><b><code>ember setup all</code> skipped Amp.</b> That's expected: <code>setup all</code> doesn't look for Amp. Use the command on this page.</li><li><b>Nothing shows up in <code>ember status</code>.</b> Run <code>plugins: reload</code> in Amp, or restart it.</li><li><b>doctor says the hook "points at an old ember location".</b> You moved or reinstalled <code>ember</code>. Run <code>ember setup amp --write</code> again.</li><li><b>You set <code>XDG_CONFIG_HOME</code>.</b> Then the plugin goes in <code>$XDG_CONFIG_HOME/amp/plugins/ember.js</code>.</li></ul>
+<h2 id="remove">Remove it</h2>
+<div class="cmd"><pre><code>ember setup amp --remove --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">Leave out <code>--write</code> to see what would be removed first.</p>
+<div class="pager"><a href="qwen.html">← Qwen Code</a><a href="antigravity.html">Antigravity →</a></div>
+</article>
+</div>
+</main>
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../../index.html">Home</a><a href="../../download.html">Download</a><a href="../../docs/index.html">Help</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/privacy.html">Privacy</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Ember Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../../assets/site.js"></script>
+</body>
+</html>

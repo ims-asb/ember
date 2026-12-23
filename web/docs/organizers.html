@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>For program organizers · Ember help</title>
+<meta name="description" content="Guide for program organizers and reviewers who accept Ember hours: how to ask for receipts, read the reviewer card, and what each hold and note on a receipt means.">
+<meta name="claude:search" content="Guide for program organizers and reviewers who accept Ember hours: how to ask for receipts, read the reviewer card, and what each hold and note on a receipt means.">
+<meta name="theme-color" content="#ff8c37">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="For program organizers · Ember help">
+<meta property="og:description" content="Guide for program organizers and reviewers who accept Ember hours: how to ask for receipts, read the reviewer card, and what each hold and note on a receipt means.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/docs/organizers.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/help.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="For program organizers · Ember help">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/theme.js"></script>
+<link rel="stylesheet" href="../docs/assets/docs.css">
+</head>
+<body class="docs">
+<a class="site-skip" href="#content">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html" aria-current=page>Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
+  </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
+</header>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html">Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/time.html">How time counts</a><a href="../docs/privacy.html">Privacy</a><a href="../docs/organizers.html" aria-current=page>For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
+<main id="content" tabindex="-1">
+
+<div class="docs-grid">
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#accept">Accept Ember</a><a href="#read">Read a receipt</a><a href="#holds">Holds</a><a href="#release">Releasing a hold</a><a href="#notes">Notes</a><a href="#run">Run a program</a></nav>
+<article>
+
+<h1>For program organizers</h1>
+<p class="lead">If you run a program like a Hack Club YSWS, Ember gives you a receipt you can check instead of a number you have to trust.</p>
+
+<h2 id="accept" style="margin-top:28px">Accept Ember in your program</h2>
+<ol class="steps">
+<li><b>Tell people which server to use.</b> They need your Ember server's address to sign in: <code>ember login --server https://YOUR-SERVER --browser</code>.</li>
+<li><b>Ask for a receipt link.</b> Each person runs <code>ember receipt --submit</code> inside their project and sends you the link it prints. It looks like <code>https://YOUR-SERVER/s/…</code>. Anyone can open it. You don't need Ember installed.</li>
+<li><b>Read the reviewer card</b> at the top of the receipt (below).</li>
+<li><b>Paste the justification.</b> A receipt with no holds has ready-made text. It is meant for the "Optional - Override Hours Spent Justification" field in your program's YSWS Airtable base. It lists the project, the window, the hours, prompts, commits, the checks, every note, and the link.</li>
+</ol>
+
+<h2 id="read">Read a receipt</h2>
+<p>A receipt is one project's proof for one stretch of time. The server checks it itself and doesn't trust the person's computer:</p>
+<dl class="terms">
+<dt>Chain</dt><dd>Every log entry carries a fingerprint of the one before. Editing, deleting or reordering an entry breaks the chain.</dd>
+<dt>Recompute</dt><dd>The server runs the <a href="time.html">same counting rules</a> again on the events and compares with the hours claimed.</dd>
+<dt>Anchors</dt><dd>It compares the log with what the person synced earlier. A log rebuilt later won't match.</dd>
+<dt>Holds and notes</dt><dd>It lists anything that should stop the time (a hold) or that you should look at (a note).</dd>
+</dl>
+<p>Rows marked "reported by the submitter", "from the submitter's git" or "from the submitter's computer" are the person's word, not checked by the server. That covers commits, commit sizes, test runs and the non-interactive mark.</p>
+<p><b>Verified time</b> is time from a receipt whose chain is intact and that has no holds. A check that couldn't run says "not checked".</p>
+<h3 id="audit">A quick check, in five steps</h3>
+<ol>
+<li>Is the chain OK? Any holds or notes?</li>
+<li>Are the claimed hours the same as the recomputed hours, or lower?</li>
+<li>Do the commit subjects and times match the project?</li>
+<li>Does the session look human: prompts spread out, with edits, tests and commits between?</li>
+<li>Open the repo. Does its history line up?</li>
+</ol>
+<p>A receipt proves the log wasn't changed later and the hours follow the rules. It can't prove who sat at the keyboard. That's why a person (you) decides.</p>
+
+<h2 id="holds">Holds</h2>
+<p>A hold stops verified time. It is a reason to look, not a verdict. A program reviewer can approve hours with a written reason, and on <code>main</code> a reviewer can also release a hold. <span class="tag later">newer than v0.1.0</span></p>
+<div class="scroll"><table class="stack"><thead><tr><th>Hold</th><th>What it means</th></tr></thead><tbody><tr><td>Log chain broken at entry N</td><td>The log was edited, or has a gap. Serious.</td></tr><tr><td>Events outside the submitted window</td><td>Usually old history that was read in late. Check the dates.</td></tr><tr><td>Entries timestamped earlier than entries before them</td><td>The clock went backwards, or the log was put together out of order. Tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are left out of this check.</td></tr><tr><td>Claims X min but the log supports Y min</td><td>The hours asked for are more than the rules give.</td></tr><tr><td>N of M prompts reuse about half of one prompt's subject words</td><td>The same request, reworded and sent again and again.</td></tr><tr><td>N prompts have a SimHash but no MinHash</td><td>An old Ember, or a fingerprint was stripped out to dodge the check above.</td></tr><tr><td>N prompts are all of similar length</td><td>15 or more prompts of nearly the same length. Hand-written prompts vary far more.</td></tr><tr><td>N of M edits report the same diffstat down to the byte</td><td>Real edits don't repeat exactly.</td></tr><tr><td>N of M prompts are near-duplicates</td><td>Probably one prompt sent in a loop.</td></tr><tr><td>The edits claim over 8 times as many lines as the commits</td><td>Edits add up to 400+ lines, but the commits show far fewer. Check a commit hash against the repo.</td></tr><tr><td>N of M prompts were marked as non-interactive runs</td><td>Most prompts came from runs like <code>claude -p</code> or <code>codex exec</code>, with no person typing.</td></tr><tr><td>Entry N differs from the one this account synced earlier</td><td>The log was rewritten after a sync. Serious.</td></tr><tr><td>Entries timestamped after the server received them, or in the future</td><td>The computer's clock was changed.</td></tr><tr><td>Seals that fail their check</td><td>A sync proof was forged or belongs to another account.</td></tr><tr><td>Activity is unusually regular, or repeats the same pattern every N s</td><td>Events on an even beat, or a short loop. Looks like a script.</td></tr><tr><td>A day claims over 16 hours</td><td>Honest marathons can trip this. Ask.</td></tr><tr><td>Over 6 hours with no break of 20 minutes</td><td>People stop to eat and rest.</td></tr><tr><td>Another account synced this same log first</td><td>One account is a copy. The copy is held; if nobody was first, both are.</td></tr></tbody></table></div>
+
+<h3 id="release">Releasing a hold <span class="tag later">newer than v0.1.0</span></h3>
+<p>An honest person can trip a hold that is about how the work looks. Once you've looked and the work is honest, a reviewer of a program the person is in can release it, with a written reason. Then the receipt's time counts as verified by the usual rules: only time the server saw within 6 hours, counted once, and never more than was claimed.</p>
+<ul>
+<li><b>All or nothing.</b> Every hold on the receipt goes, or none.</li>
+<li><b>Some can't be released by anyone:</b> a broken chain, entries out of time order, a rewritten log, seals that fail, wrong clocks, and a log another account also has.</li>
+<li><b>It counts only in your program:</b> in your list, approvals and totals. The receipt page, the person's profile, the leaderboard and every other program still show it as held.</li>
+<li><b>The receipt isn't changed.</b> Your program's review page still lists every hold, and its text to paste says they were released and when.</li>
+<li><b>You can undo it.</b> The receipt is held in your program again. Hours you already approved stay approved until you decide again.</li>
+<li><b>It's on the record.</b> Your program keeps the reason and your name, and the server's audit log keeps every release and undo with a fingerprint of the reason. A receipt sent before releases existed has to be sent again first.</li>
+</ul>
+<p>In the program pages, a held receipt has a "Release hold" form, or says why it can't be released, and a released one has "Undo release". The API call is <code>POST /api/programs/&lt;program&gt;/submissions/&lt;id&gt;/release</code> with a <code>reason</code> of up to 1,000 characters and a <code>reviewer</code> name; the person who sent the receipt can't be the reviewer. To undo it, send the same body to <code>.../release/undo</code>.</p>
+
+<h2 id="notes">Notes</h2>
+<p>A note never stops time. It points at something worth a look.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Note</th><th>What it means</th></tr></thead><tbody><tr><td>Many hours, few committed lines</td><td>Shown first, in bold. 3+ hours with over 10 minutes per committed line. Images count as 0 lines, and long debugging can end in a tiny fix. Look at the repo.</td></tr><tr><td>Many generic prompts</td><td>6+ prompts, over a third like "continue". Each is already capped at 1 minute.</td></tr><tr><td>Over an hour with no commits</td><td>Could be research or design. Ask what was made.</td></tr><tr><td>The AI ran alone more than 4x as long as the person worked</td><td>Mostly watching an agent. That time never counts anyway.</td></tr><tr><td>No hand edits logged</td><td>20+ actions and no edit by hand. Normal for someone who works only through an AI in a terminal.</td></tr><tr><td>N min credited for X changed lines</td><td>Over 10 minutes per changed line, across an hour or more.</td></tr><tr><td>Entries first seen late, or not synced yet</td><td>Not verified, because the server didn't see them in time.</td></tr><tr><td>Overlaps an earlier submission</td><td>Those minutes are already counted on the other receipt, so they count once.</td></tr><tr><td>Nothing in this receipt was seen by the server before it was submitted</td><td>No sync covered it, so none of it is verified.</td></tr></tbody></table></div>
+<p>Each real minute counts once across all of a person's receipts and projects, so sending the same hours twice, or under a new project name, can't add up to more than the clock had.</p>
+<p>Tool names on a receipt are whatever the person's computer wrote. A name Ember doesn't know is marked "unknown tool, reported by the client". Treat that as a question to ask.</p>
+
+<h2 id="run">Run your own program on a server</h2>
+<p>If you run an Ember server, it can also hold your roster and add up hours. These commands run on the server machine:</p>
+<pre><code>ember-server programs create afterglow "Afterglow"
+ember-server programs key afterglow
+ember-server programs cap afterglow 10
+ember-server programs list</code></pre>
+<p><code>key</code> prints the program key once, so keep it safe. <code>cap</code> sets the most hours one person can get approved in a week (<code>none</code> for no cap). Weeks run Monday 00:00 to Sunday 23:59 <b>UTC</b>.</p>
+<p>Reviewers can then use these pages in a browser, with the program key:</p>
+<ul>
+<li><code>/p/afterglow/login</code>: sign in with the key and your name. Sessions last 8 hours.</li>
+<li><code>/p/afterglow</code>: this week's receipts by crew, each with approve and reject forms, and a form for hardware hours (soldering, CAD) with an evidence link.</li>
+<li><code>/p/afterglow/totals</code>: the week by crew and team. Add <code>?week=2026-12-07</code> for another week.</li>
+<li><code>/p/afterglow/logout</code>: sign out.</li>
+</ul>
+<p>Approving more than the verified time needs a reason. Every decision is kept, with who made it and when. Crews, teams and the full JSON API are in <code>docs/programs.md</code> in the repo.</p>
+<dl class="terms">
+<dt>Credited</dt><dd>What Ember's rules counted.</dd>
+<dt>Verified</dt><dd>Credited time backed by a clean receipt.</dd>
+<dt>Approved</dt><dd>What a reviewer signed off on.</dd>
+<dt>Manual (hardware)</dt><dd>Hours a reviewer typed in for work Ember can't see. Never mixed into the others.</dd>
+</dl>
+<div class="pager"><a href="privacy.html">← Privacy</a><a href="commands.html">Commands →</a></div>
+
+</article>
+</div>
+</main>
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The page may not open any network connection: no fetch, XHR, beacon or socket. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'">
+<!--site:head-->
+<title>Ember Wrapped</title>
+<meta name="description" content="A year in review for Ember: drop in your Ember export and swipe through bold slides about your logged time, projects, AI tools and streaks, then save a summary picture. The file never leaves your browser.">
+<meta name="claude:search" content="A year in review for Ember: drop in your Ember export and swipe through bold slides about your logged time, projects, AI tools and streaks, then save a summary picture. The file never leaves your browser.">
+<meta name="theme-color" content="#ff8c37">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Ember Wrapped">
+<meta property="og:description" content="A year in review for Ember: drop in your Ember export and swipe through bold slides about your logged time, projects, AI tools and streaks, then save a summary picture. The file never leaves your browser.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/wrapped/index.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/wrapped.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ember Wrapped">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/theme.js"></script>
+<!--/site:head-->
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!--site:top-->
+<a class="site-skip" href="#start">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html" aria-current=page>Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
+  </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
+</header>
+<!--/site:top-->
+<main id="start" class="start" tabindex="-1">
+
+  <section class="hero">
+    <div class="pitch">
+      <h1>Your year in Ember, slide by slide.</h1>
+      <p class="lede">Drop in your Ember export to see your logged time, top project, favorite AI tool, longest streak and more, then save a summary picture to share.</p>
+      <noscript><p class="private"><b>Ember Wrapped needs JavaScript.</b> It reads your file inside this tab, so turn JavaScript on for this page to use it.</p></noscript>
+      <p class="private"><b>Your file stays on this computer.</b> This page reads it inside your browser tab. Nothing is uploaded, saved or tracked, and closing the tab forgets it.</p>
+    </div>
+
+    <label id="drop" class="drop" for="file">
+      <span class="stack" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="droptext"><b>Drop your Ember export here</b><span>or tap to choose the file</span></span>
+      <input id="file" type="file" accept=".json,application/json,text/plain">
+    </label>
+
+    <div class="tryrow">
+      <button id="sample" class="ghost" type="button">Try it with sample data</button>
+      <span>Made-up projects and hours, clearly marked as a sample.</span>
+    </div>
+    <div id="err" class="err" role="alert" hidden><b id="errTitle"></b><p id="errText"></p></div>
+  </section>
+
+  <section class="how">
+    <h2>Make your file in one command</h2>
+    <div class="cmd"><code id="cmd">ember export --days 366 &gt; ember-year.json</code><button id="copy" type="button">Copy</button></div>
+    <p>That's the file Ember's own sync sends, for a whole year: daily totals per project and your session blocks. It holds times, project names and tool names, never code or prompt text.</p>
+    <p>Signed in to an Ember server? <code>ember account export --out my-ember-data.json</code> works too. That file has no time zone in it, so hours of the day use this browser's.</p>
+  </section>
+</main>
+
+<div id="story" class="story" hidden>
+  <div id="track" class="track" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Your Ember Wrapped"></div>
+  <p id="sampleTag" class="sampletag" hidden>Sample data</p>
+  <nav class="pager" aria-label="Slides">
+    <button id="prev" class="nav" type="button" aria-label="Previous slide"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <ol id="dots" class="dots"></ol>
+    <span id="count" class="count" aria-live="polite"></span>
+    <button id="next" class="nav" type="button" aria-label="Next slide"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button id="restart" class="restart" type="button">New file</button>
+  </nav>
+</div>
+
+<div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewerTitle">
+  <div class="vbox">
+    <p id="viewerTitle" class="vtitle">Press and hold the picture, or right-click it, to save it.</p>
+    <img id="viewerImg" alt="Your Ember Wrapped summary picture">
+    <button id="viewerClose" type="button">Done</button>
+  </div>
+</div>
+
+<!--site:foot-->
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../assets/site.js"></script>
+<!--/site:foot-->
+<script src="assets/wrapped.js"></script>
+<script src="assets/sample.js"></script>
+<script src="assets/card.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
