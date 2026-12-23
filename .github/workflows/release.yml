@@ -20,7 +20,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A release starts only after these pass: a pull request doesn't run the full
+  # tests or the install on a Mac, and CI on main cancels older runs.
+  mac-tests:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo test --workspace --locked
+
+  installers:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/installers.yml
+
   build:
+    needs: [mac-tests, installers]
+    # Both are skipped when there is no tag, which must not skip this. If one
+    # fails, this is skipped, and `publish` with it.
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

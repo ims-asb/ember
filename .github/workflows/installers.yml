@@ -12,6 +12,8 @@ on:
       - "crates/**"
       - "Cargo.*"
   workflow_dispatch:
+  # release.yml runs this before it publishes a tag.
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,13 +21,12 @@ permissions:
 # A new push to a pull request cancels its older run.
 concurrency:
   group: installers-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # macOS runners are scarce, so a pull request only uses one here when it
-  # changes the install scripts or this file. Runs started by hand always do.
-  # Every pull request still builds and starts the Mac binary in release.yml, and
-  # ci.yml runs all tests on a Mac after each merge.
+  # changes the install scripts or this file. Releases and runs started by hand
+  # always do. Every pull request still builds and starts the Mac binary in release.yml.
   changes:
     runs-on: ubuntu-latest
     outputs:
