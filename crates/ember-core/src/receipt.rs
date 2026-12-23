@@ -163,8 +163,8 @@ fn project_events(r: &Receipt) -> Vec<Event> {
 /// going backwards (small clock jitter is normal).
 const JITTER: i64 = 120;
 
-/// Entries whose time is earlier than an entry before them. Codex events are
-/// skipped: Ember reads Codex's logs after the fact, so they arrive out of order.
+/// Entries whose time is earlier than an entry before them. Events read after
+/// the fact (Codex's logs, a server over SSH) are skipped: they arrive out of order.
 fn backwards_entries(r: &Receipt) -> usize {
     let mut latest = i64::MIN;
     let mut count = 0;
@@ -1436,6 +1436,7 @@ mod tests {
             "cline",
             "roo-code",
             "kilo-code",
+            "claude-code@ssh",
         ] {
             let mut events = events.clone();
             events.last_mut().unwrap().tool = tool.into();

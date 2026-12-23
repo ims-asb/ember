@@ -27,6 +27,7 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Factory Droid | hooks (`ember setup droid`) |
 | Windsurf | hooks (`ember setup windsurf`) |
 | git | post-commit hook (`ember setup git`) |
+| Any of these on a server over SSH | `ember remote add HOST` ([docs/remote-servers.md](docs/remote-servers.md)) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
 More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
@@ -80,6 +81,7 @@ Other commands:
 | `ember auto [on\|off hackatime]` | lists the automatic things and turns each on or off. `ember auto on hackatime` asks first, then reads your daily Hackatime totals on your computer at each sync and sends them (day, project, seconds, your Hackatime user number) to your Ember profile, labelled as reported by your computer and not checked. Never added to an Ember total. `off` deletes them from the server |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
+| `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |

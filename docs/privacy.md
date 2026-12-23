@@ -40,6 +40,10 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
 - `tokens_on`: an empty marker made by `ember tokens on` (see below).
+- `remotes.json`: servers you added with `ember remote add` (the host name and how
+  far each was read), and `remote_pauses.json`: when you paused Ember, so a server's
+  events from then are left out. Never uploaded. On such a server,
+  `remote_reader.json` holds a hash standing for the computer that reads it.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.

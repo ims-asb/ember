@@ -1993,7 +1993,7 @@ fn anchor_flags(
             );
         } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
             a.unwitnessed.insert(e.seq());
-            if ev.tool == "codex" {
+            if ember_core::base_tool(&ev.tool) == "codex" {
                 codex_late += 1;
             } else {
                 late += 1;
