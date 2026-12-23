@@ -59,7 +59,9 @@ impl DiffStat {
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
     "browser",
+    "chatgpt-web",
     "claude-code",
+    "claude-web",
     "cline",
     "codex",
     "copilot",
@@ -74,12 +76,21 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "antigravity",
     "droid",
     "windsurf",
+    "junie",
     "pi",
     "hermes",
     "freebuff",
     "vscode",
     "cli",
 ];
+
+/// AI chat sites the browser extension can count time on.
+pub const CHAT_TOOLS: &[&str] = &["chatgpt-web", "claude-web"];
+
+/// Whether `tool` is one of [`CHAT_TOOLS`].
+pub fn is_chat_tool(tool: &str) -> bool {
+    CHAT_TOOLS.contains(&tool)
+}
 
 /// Tools whose events are read from the tool's own logs after the fact, not
 /// logged live by a hook. Their entries can land in the ledger out of time
@@ -725,7 +736,9 @@ mod tests {
     fn only_tools_ember_writes_are_known() {
         let all = [
             "browser",
+            "chatgpt-web",
             "claude-code",
+            "claude-web",
             "cline",
             "codex",
             "copilot",
@@ -740,6 +753,7 @@ mod tests {
             "antigravity",
             "droid",
             "windsurf",
+            "junie",
             "pi",
             "hermes",
             "freebuff",

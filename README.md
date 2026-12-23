@@ -26,6 +26,7 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Antigravity | hooks (`ember setup antigravity`) |
 | Factory Droid | hooks (`ember setup droid`) |
 | Windsurf | hooks (`ember setup windsurf`) |
+| JetBrains Junie CLI (not the IDE plugin) | hooks (`ember setup junie`) |
 | git | post-commit hook (`ember setup git`) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
@@ -47,7 +48,8 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 
 Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
 Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
-(`ember update --check` just looks).
+(`ember update --check` just looks). `ember report` says when there is a new
+version; `ember update --notices off` hides that.
 
 ## Use
 
@@ -85,7 +87,7 @@ Other commands:
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
-| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them |
+| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them with an estimated cost |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
 | `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |
 | `ember journal` | drafts a devlog from your work, saved locally |

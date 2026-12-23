@@ -28,6 +28,8 @@ pub struct Settings {
     pub server: Option<String>,
     pub username: Option<String>,
     pub excluded: Vec<Excluded>,
+    /// Whether to say when a newer version is out.
+    pub update_notices: bool,
 }
 
 /// Hook state of every tool `ember setup all` knows, under `home`.
@@ -75,6 +77,7 @@ pub fn settings() -> Result<Settings, String> {
         server: cfg.map(|c| c.server),
         username,
         excluded: control::load(&dir)?.excluded,
+        update_notices: crate::update::notices_enabled(),
     })
 }
 

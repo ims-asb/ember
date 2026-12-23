@@ -433,6 +433,8 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
         match e.kind {
             EventKind::Prompt(_) => f.prompts += 1,
             EventKind::HumanEdit => f.hand_edits += 1,
+            // A chat tick is presence, not a test run.
+            EventKind::TestRun if crate::event::is_chat_tool(&e.tool) => {}
             EventKind::TestRun => {
                 f.test_runs += 1;
                 if e.diff.is_some_and(|d| d.secs > 0 || d.files > 0) {
@@ -754,9 +756,31 @@ fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
 /// Notes for a reviewer that are not problems on their own.
 fn notes(r: &Receipt) -> Vec<String> {
     let events = project_events(r);
-    few_lines_note(&events, recompute(r).credited)
+    let credited = recompute(r).credited;
+    few_lines_note(&events, credited)
         .into_iter()
+        .chain(browser_tick_note(r, credited))
         .collect()
+}
+
+/// Extension ticks are noted past this much credit, if they are also over half.
+const TICK_NOTE_SECS: i64 = 30 * 60;
+
+/// A note when most of the credit comes from extension ticks, which say someone
+/// was on a page but nothing about what they made.
+fn browser_tick_note(r: &Receipt, credited: i64) -> Option<String> {
+    let ticks: i64 = tool_secs(r)
+        .into_iter()
+        .filter(|(tool, _)| is_tick_tool(tool))
+        .map(|(_, secs)| secs)
+        .sum();
+    (ticks > TICK_NOTE_SECS && ticks > credited / 2).then(|| {
+        format!(
+            "{} min of {} come from browser ticks, which carry no evidence of work. Reviewers should check.",
+            ticks / 60,
+            credited / 60
+        )
+    })
 }
 
 /// Over this many seconds of credit per changed line is implausible...
@@ -822,12 +846,7 @@ const MAX_CYCLE: usize = 4;
 /// one value there, while a person's spans of a few events still scatter.
 /// Cycles must take at least a minute, so typing bursts don't count.
 fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
-    let mut times: Vec<i64> = events
-        .iter()
-        .filter(|e| e.kind.is_human())
-        .map(|e| e.ts)
-        .collect();
-    times.sort_unstable();
+    let times = rhythm_times(events);
     for cycle in 1..=MAX_CYCLE {
         let spans: Vec<i64> = times.windows(cycle + 1).map(|w| w[cycle] - w[0]).collect();
         let min_secs = if cycle == 1 { 10 } else { 60 };
@@ -840,6 +859,53 @@ fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
         }
     }
     None
+}
+
+/// The browser extension ticks on a 30 second timer, so ticks this close
+/// together are one visit, not separate actions.
+const TICK_RUN_GAP: i64 = 90;
+/// Ticks stop after a minute without the person, so an unbroken run longer
+/// than this is not treated as one visit.
+const MAX_TICK_RUN: i64 = 3_600;
+
+/// Whether `tool` is one the browser extension ticks as.
+fn is_tick_tool(tool: &str) -> bool {
+    tool == "browser" || crate::event::is_chat_tool(tool)
+}
+
+/// The times of the human events, in order, with each unbroken run of browser
+/// extension ticks up to `MAX_TICK_RUN` long counted once (at its start).
+/// Without this a person on a page for 10 minutes looks like a script. Slower
+/// "ticks" and longer runs stay in.
+fn rhythm_times(events: &[Event]) -> Vec<i64> {
+    let mut human: Vec<&Event> = events.iter().filter(|e| e.kind.is_human()).collect();
+    human.sort_by_key(|e| e.ts);
+    let mut times = Vec::with_capacity(human.len());
+    let mut run: Vec<i64> = Vec::new();
+    let flush = |run: &mut Vec<i64>, times: &mut Vec<i64>| {
+        if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
+            if last - first > MAX_TICK_RUN {
+                times.append(run);
+            } else {
+                times.push(first);
+                run.clear();
+            }
+        }
+    };
+    for e in human {
+        let tick =
+            matches!(e.kind, EventKind::TestRun) && e.diff.is_none() && is_tick_tool(&e.tool);
+        if !tick || run.last().is_some_and(|&t| e.ts - t > TICK_RUN_GAP) {
+            flush(&mut run, &mut times);
+        }
+        if tick {
+            run.push(e.ts);
+        } else {
+            times.push(e.ts);
+        }
+    }
+    flush(&mut run, &mut times);
+    times
 }
 
 /// The usual value of `spans` if they are suspiciously even (see
@@ -1765,6 +1831,90 @@ mod tests {
         let last = events.last().unwrap().ts;
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
         assert_eq!(recompute(&r).credited, 0);
+    }
+
+    #[test]
+    fn extension_ticks_are_not_a_script_rhythm() {
+        let tick = |ts, tool: &str| {
+            let mut e = ev(ts, "game", EventKind::TestRun);
+            e.tool = tool.into();
+            e
+        };
+        // 20 minutes of one chat: a tick every 30 s.
+        for tool in ["claude-web", "chatgpt-web", "browser"] {
+            let visit: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, tool)).collect();
+            assert_eq!(regular_rhythm(&visit), None, "{tool}");
+        }
+        // A script that uses the tick's name on a slower timer is still seen,
+        let slow: Vec<Event> = (0..40)
+            .map(|i| tick(1000 + i * 100, "claude-web"))
+            .collect();
+        assert!(regular_rhythm(&slow).is_some());
+        // and so is any other tool at 30 s.
+        let other: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, "cli")).collect();
+        assert!(regular_rhythm(&other).is_some());
+    }
+
+    fn visit(from: i64, secs: i64, tool: &str) -> Vec<Event> {
+        (0..=secs / 30)
+            .map(|i| {
+                let mut e = ev(from + i * 30, "game", EventKind::TestRun);
+                e.tool = tool.into();
+                e
+            })
+            .collect()
+    }
+
+    fn reviewed(events: Vec<Event>) -> Review {
+        let to = events.last().unwrap().ts + 1;
+        review(&build(&ledger(events), "game", 0, to, vec![]))
+    }
+
+    #[test]
+    fn a_tick_run_over_an_hour_is_held() {
+        let held = |r: &Review| {
+            r.flags
+                .iter()
+                .any(|f| f.contains("rhythm") || f.contains("even"))
+        };
+        for mins in [20, 50] {
+            let r = reviewed(visit(1000, mins * 60, "claude-web"));
+            assert!(r.flags.is_empty(), "{mins}: {:?}", r.flags);
+        }
+        for hours in [2, 5] {
+            let r = reviewed(visit(1000, hours * 3600, "claude-web"));
+            assert!(held(&r), "{hours}: {:?}", r.flags);
+        }
+        // Changing the tick's name part way doesn't start a new run.
+        let mut mixed = visit(1000, 2400, "claude-web");
+        mixed.extend(visit(1000 + 2430, 2400, "chatgpt-web"));
+        assert!(held(&reviewed(mixed)));
+    }
+
+    #[test]
+    fn mostly_tick_credit_gets_a_note() {
+        let noted = |r: &Review| r.notes.iter().any(|n| n.contains("browser ticks"));
+        // Runs with breaks between them are not held, but are pointed out.
+        let mut runs = visit(1000, 2400, "claude-web");
+        runs.extend(visit(5000, 2400, "browser"));
+        let r = reviewed(runs);
+        assert!(noted(&r), "{:?}", r.notes);
+        assert!(r.flags.is_empty(), "{:?}", r.flags);
+        // Under half an hour of ticks: nothing to say.
+        assert!(!noted(&reviewed(visit(1000, 1500, "claude-web"))));
+        // Under half of the credit: nothing to say.
+        let mut mostly_work = visit(1000, 2400, "claude-web");
+        mostly_work.extend(visit(5000, 3000, "cli"));
+        assert!(!noted(&reviewed(mostly_work)));
+    }
+
+    #[test]
+    fn chat_ticks_are_not_counted_as_test_runs() {
+        let mut chat = ev(10, "game", EventKind::TestRun);
+        chat.tool = "claude-web".into();
+        let events = vec![chat, ev(40, "game", EventKind::TestRun)];
+        let f = card_facts(&build(&ledger(events), "game", 0, 60, vec![]));
+        assert_eq!((f.test_runs, f.human_events), (1, 2));
     }
 }
 

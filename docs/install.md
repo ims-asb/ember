@@ -50,8 +50,18 @@ starts. Afterwards, hooks that already have an Ember command are refreshed with
 `ember setup <tool> --write`. The git hook is per repository, so re-run
 `ember setup git --write` there if you moved the binary.
 
-Ember never updates by itself. Nothing checks for new versions unless you run
-`ember update`. If you installed with `cargo install`, update the same way
+Ember never updates by itself. It does tell you when a newer version is out:
+after `ember report` in a terminal, and at the top of the desktop app. At most
+once a day it asks GitHub for the latest release's version number. The request
+contains nothing about you or your work (GitHub sees your IP address, as with any
+download). The report never waits for it: it shows what the last lookup found and
+starts the next one in the background, so it works the same offline. Scripts and
+pipes never trigger it. Turn it off with `ember update --notices off` (or in the
+app's setup screen, or by setting `EMBER_NO_UPDATE_CHECK=1`).
+
+The desktop app is updated by downloading the new one, not with `ember update`.
+
+If you installed with `cargo install`, update the same way
 (`cargo install --git ... ember`) so cargo's records stay right.
 
 ## Build from source

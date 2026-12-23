@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -28,7 +28,7 @@
 //!                                 retire one (its counted time stays)
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -69,7 +69,7 @@ use std::process::ExitCode;
 use ember_core::{credit, DiffStat, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
@@ -82,7 +82,7 @@ const USAGE: &str = "usage:
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -96,10 +96,11 @@ const USAGE: &str = "usage:
   ember status
   ember live
   ember doctor
-  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE]
+  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
+  ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status]
   ember auto [on|off hackatime] [--yes]
@@ -196,7 +197,13 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
-        ["report", rest @ ..] => result(report(rest)),
+        ["report", rest @ ..] => {
+            let done = report(rest);
+            if done.is_ok() {
+                update::report_notice();
+            }
+            result(done)
+        }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
         ["recap", rest @ ..] => result(recap_cmd(rest)),
         ["verify"] => result(verify()),
@@ -210,6 +217,10 @@ pub fn run() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
+        [update::REFRESH_COMMAND] => {
+            update::refresh();
+            ExitCode::SUCCESS
+        }
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
@@ -304,6 +315,8 @@ fn run_hook(tool: &str) -> Result<(), String> {
         // Droid reads hook stdout like Claude Code does: print nothing.
         "droid" => hooks::from_droid(&input, store::now())?,
         "windsurf" => hooks::from_windsurf(&input, store::now())?,
+        // Junie adds hook stdout to the model's context: print nothing.
+        "junie" => hooks::from_junie(&input, store::now(), &store::data_dir()?)?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -324,6 +337,7 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("qwen", &[".qwen"]),
     ("droid", &[".factory"]),
     ("windsurf", &[".codeium", "windsurf"]),
+    ("junie", &[".junie"]),
 ];
 
 /// `ember setup all`: set up every supported tool found in your home folder.
@@ -585,6 +599,12 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_windsurf_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Windsurf to pick it up.")
+        }
+        "junie" => {
+            let path = setup::junie_home(&setup::home()?).join("config.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_junie_config(old.as_deref(), &exe)?;
+            (path, new, "Restart Junie CLI to pick it up.")
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

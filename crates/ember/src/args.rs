@@ -155,6 +155,7 @@ const COMMANDS: &[Command] = &[
             ("--fps", "N"),
             ("--out", "FILE"),
             ("--camera", "DEVICE"),
+            ("--app", "NAMES"),
         ],
         switches: &["--low-cpu"],
     },
@@ -227,7 +228,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[],
+        valued: &[("--notices", "on|off")],
         switches: &["--check"],
     },
 ];
@@ -404,6 +405,8 @@ mod tests {
             &["sync"],
             &["export", "--days", "1"],
             &["verify"],
+            &["update", "--check"],
+            &["update", "--notices", "off"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["kindle", "record", "--low-cpu"],
@@ -411,6 +414,7 @@ mod tests {
             &["kindle", "resume"],
             &["kindle", "review", "--name", "t"],
             &["kindle", "record", "--camera", "default", "--low-cpu"],
+            &["kindle", "record", "--app", "blender,kicad"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],

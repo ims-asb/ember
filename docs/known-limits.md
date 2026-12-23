@@ -29,6 +29,11 @@ not finished. Each line was checked against `main`.
   It also cannot tell if the last frames were cut off the end, unless you compare
   the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
+- **Browser ticks from a script.** A tick says someone was on a page and nothing
+  about what they made, and a script can write the same event. Runs of up to an
+  hour count once in the rhythm check, so a script that pauses every hour is not
+  held. Over 30 minutes of ticks that are also over half a receipt's credit get a
+  note for the reviewer.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
@@ -50,13 +55,17 @@ few committed lines are notes: they never hold time. There is no way to clear a 
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
-- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf) are
+- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf, Junie) are
   tested against fixtures and unit tests, not seen working in each real tool.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.
 - The server's cost and speed numbers come from a load test whose write-up is in an
   open pull request (#22), not in `main`. No running server is confirmed yet, so
   there is no production number.
+- Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
+  It was tested on a virtual screen with no window manager, not on a real desktop.
+  The app list is not part of the hash chain, so a reviewer cannot tell from the
+  log whether a session was limited to one app.
 - Kindle has only been tested on Linux. The macOS and Windows screenshot paths come
   from reading the code, not from a run.
 
