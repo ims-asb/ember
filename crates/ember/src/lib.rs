@@ -33,6 +33,7 @@ pub mod preview;
 pub mod prices;
 #[cfg(test)]
 pub mod reader_fixtures;
+pub mod recap;
 pub mod remote;
 pub mod setup;
 pub mod store;

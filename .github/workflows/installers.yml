@@ -12,19 +12,49 @@ on:
       - "crates/**"
       - "Cargo.*"
   workflow_dispatch:
+  # release.yml runs this before it publishes a tag.
+  workflow_call:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run.
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # macOS runners are scarce, so a pull request only uses one here when it
+  # changes the install scripts or this file. Releases and runs started by hand
+  # always do. Every pull request still builds and starts the Mac binary in release.yml.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 2
+      - id: pick
+        shell: bash
+        run: |
+          mac=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # HEAD is the merge commit, so HEAD^1 is the base branch.
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            grep -qE '^(scripts/|\.github/workflows/installers\.yml$)' <<<"$files" || mac=false
+          fi
+          jq -nc --argjson mac "$mac" '{include: [
+            {os: "ubuntu-latest", name: "ember-linux-x86_64"},
+            (if $mac then {os: "macos-latest", name: "ember-macos-arm64"} else empty end),
+            {os: "windows-latest", name: "ember-windows-x86_64.exe"}
+          ]}' | sed 's/^/matrix=/' | tee -a "$GITHUB_OUTPUT"
+
   installers:
+    needs: changes
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, name: ember-linux-x86_64 }
-          - { os: macos-latest, name: ember-macos-arm64 }
-          - { os: windows-latest, name: ember-windows-x86_64.exe }
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       EMBER_DOWNLOAD_BASE: http://127.0.0.1:8099

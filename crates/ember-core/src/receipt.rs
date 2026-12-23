@@ -79,6 +79,41 @@ pub struct Receipt {
     /// computer's syncs. Empty (older receipts) means the default device.
     #[serde(default)]
     pub device: String,
+    /// A summary of a Kindle timelapse, only when the submitter asked for one
+    /// (`ember receipt --kindle NAME`). Numbers and a hash, never pictures. It
+    /// comes from the submitter's computer and never changes any hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timelapse: Option<Timelapse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timelapse {
+    /// First and last picture, unix seconds.
+    pub from: i64,
+    pub to: i64,
+    pub frames: u64,
+    pub active_secs: i64,
+    pub pauses: u64,
+    pub repeated: u64,
+    pub camera_frames: u64,
+    pub looks_frozen: bool,
+    /// Hash of the last line of the timelapse's chain (64 hex digits).
+    pub head: String,
+}
+
+impl Timelapse {
+    /// Whether the numbers could have come from a real session.
+    pub fn is_plausible(&self) -> bool {
+        self.frames > 0
+            && self.from >= 0
+            && self.to >= self.from
+            && (0..=self.to - self.from).contains(&self.active_secs)
+            && self.pauses < self.frames
+            && self.repeated < self.frames
+            && self.camera_frames <= self.frames
+            && self.head.len() == 64
+            && self.head.bytes().all(|b| b.is_ascii_hexdigit())
+    }
 }
 
 impl Receipt {
@@ -136,6 +171,7 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         claimed_secs: 0,
         seals: Vec::new(),
         device: String::new(),
+        timelapse: None,
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt

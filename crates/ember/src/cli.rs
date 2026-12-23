@@ -10,6 +10,8 @@
 //!   ember report [--days N]       credited time per project
 //!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
 //!                                 where one day's time went, and the rule behind each action
+//!   ember recap [--date YYYY-MM-DD]
+//!                                 one week, by day and by project
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
@@ -48,7 +50,7 @@
 //!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
@@ -86,7 +88,7 @@ const USAGE: &str = "usage:
   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
   ember tokens <on|off>
   ember tokens [--days N]
   ember token rotate
@@ -206,6 +208,7 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["recap", rest @ ..] => result(recap_cmd(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
@@ -816,6 +819,27 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ember recap`: a week from the local log.
+fn recap_cmd(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let asked = match flag(rest, "--date")? {
+        Some(d) => Some(
+            ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+                .filter(|t| ember_core::utc_date(*t) == d)
+                .ok_or(format!("--date needs YYYY-MM-DD, got `{d}`"))?
+                .div_euclid(86_400),
+        ),
+        None => None,
+    };
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    print!(
+        "{}",
+        crate::recap::render(&events, asked, store::now(), offset)
+    );
+    Ok(())
+}
+
 /// `YYYY-MM-DD` with digits where they belong.
 fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
@@ -1055,6 +1079,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let hours = hours_flag(rest, 24)?;
     let submit = rest.contains(&"--submit");
     let yes = rest.contains(&"--yes");
+    // Read it first, so a missing or failed timelapse stops before any sync.
+    let timelapse = flag(rest, "--kindle")?.map(kindle::summary).transpose()?;
     if submit {
         // Fail before doing anything if nobody can answer the question.
         check_can_confirm(yes, std::io::stdin().is_terminal())?;
@@ -1079,6 +1105,12 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
     receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     receipt.device = device::current().unwrap_or_default();
+    if let Some(t) = &timelapse {
+        if t.to < receipt.from || t.from > receipt.to {
+            eprintln!("ember: note: that timelapse was recorded outside this receipt's window");
+        }
+    }
+    receipt.timelapse = timelapse;
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"

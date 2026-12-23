@@ -44,6 +44,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--all"],
     },
     Command {
+        name: "recap",
+        positional: &[],
+        valued: &[("--date", "YYYY-MM-DD")],
+        switches: &[],
+    },
+    Command {
         name: "verify",
         positional: &[],
         valued: &[],
@@ -124,7 +130,12 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "receipt",
         positional: &[],
-        valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
+        valued: &[
+            ("--project", "NAME"),
+            ("--hours", "N"),
+            ("--out", "FILE"),
+            ("--kindle", "NAME"),
+        ],
         switches: &["--submit", "--yes"],
     },
     Command {
