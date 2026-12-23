@@ -32,6 +32,7 @@ mod db;
 mod device;
 mod graphics;
 mod heartbeats;
+mod heatmap;
 mod keys;
 mod leaderboard;
 mod limit;
