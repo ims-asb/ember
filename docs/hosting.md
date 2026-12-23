@@ -116,6 +116,19 @@ allowance.
 4. `systemctl restart ember`. The start-up line in `journalctl -u ember` now says
    `X-Forwarded-For from trusted proxies`.
 
+## The website (optional)
+
+`web/` can run beside the server, on its own address and port, without touching
+the server. As `root`, with the address you want for it:
+
+```
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/deploy/nest/website.sh | bash -s -- https://ember-site.USERNAME.hackclub.app
+```
+
+Then add that address in the **Domains** tab with port **8788**. Run the command
+again to publish the newest `web/`. To remove it:
+`systemctl disable --now ember-site` and delete the domain.
+
 ## Update
 
 Run the fast path command again. It backs up the database, keeps the old server as
