@@ -22,7 +22,8 @@ server seals (core thread) stop that. Empty commits are only caught when the com
 (`Commit.stat`); commits without one pass. Audit log: truncating the tail is not detected by the chain
 alone; the head hash is returned by `/api/audit` so a reviewer can record it elsewhere.
 
-Releases: when a program reviewer releases a hold, the log gets a `released` entry with the
+Releases: when a program reviewer releases a hold or undoes that, the log gets a `released` or
+`release_undone` entry with the
 reviewer's name, the program and a SHA-256 of the written reason. The reason itself is in
 `hold_releases`, so a changed reason no longer matches. The analysis is not shown to them.
 

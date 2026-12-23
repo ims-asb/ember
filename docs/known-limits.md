@@ -55,7 +55,8 @@ reason. Holds about the log, the clock or a copied log can't be released.
 
 A program key says which program is asking, not which person: the reviewer types their
 name. Ember refuses the receipt owner's own username, but someone who holds the key could
-type another name. Give the key only to reviewers. Every release is logged.
+type another name. Give the key only to reviewers. A release counts only in the program
+that made it, can be undone, and is logged both times.
 
 ## Not proven yet
 

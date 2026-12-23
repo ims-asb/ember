@@ -1,10 +1,12 @@
-//! Releasing a held receipt: a program's reviewer clears its holds, with a
-//! written reason.
+//! Releasing a held receipt: a program's reviewer clears its holds for that
+//! program, with a written reason, and can undo it.
 //!
-//! The receipt itself is never touched. The stored review keeps every hold and
-//! gains the time it was released; the receipt's verified time becomes what it
-//! would have been without the holds. Each release is a row in `hold_releases`
-//! and an entry in the hash-chained audit log.
+//! A release is one program's judgement, so it counts only there: in that
+//! program's review list, approvals and totals. The receipt, its stored review
+//! and its public page stay as they are (held), and so do profiles,
+//! leaderboards and every other program. Each release and each undo is a new row
+//! in `hold_releases` and an entry in the hash-chained audit log; the newest row
+//! for a program and receipt is the one that counts.
 //!
 //! Only holds a person can judge can go (`ember_core::holds`): a broken chain, a
 //! changed clock or a copied log can't be released by anyone.
@@ -19,9 +21,11 @@ use crate::db;
 use ember_core::audit::Action;
 use ember_core::{holds, intervals};
 
+type Stretches = Vec<(i64, i64)>;
+
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
-        "-- Every hold release, never changed. Goes with the account.
+        "-- Every hold release and undo, never changed. Goes with the account.
          CREATE TABLE IF NOT EXISTS hold_releases (
              id            INTEGER PRIMARY KEY,
              program       TEXT NOT NULL,
@@ -35,10 +39,18 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS hold_releases_submission
              ON hold_releases(submission_id);",
     )?;
-    let has_column = conn
-        .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'held_intervals'")?
-        .exists([])?;
-    if !has_column {
+    let has = |table: &str, column: &str| {
+        conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists([table, column])
+    };
+    if !has("hold_releases", "action")? {
+        // `release` or `undo`, and the stretches of the clock a release counts.
+        conn.execute_batch(
+            "ALTER TABLE hold_releases ADD COLUMN action TEXT NOT NULL DEFAULT 'release';
+             ALTER TABLE hold_releases ADD COLUMN intervals TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
+    if !has("submissions", "held_intervals")? {
         // The stretches of the clock a held receipt would count if it were
         // released: only the entries the server saw in time. NULL for a receipt
         // that wasn't held when it arrived, or from before releases existed.
@@ -56,11 +68,9 @@ pub fn remember(conn: &Connection, id: &str, stretches: &[(i64, i64)]) -> rusqli
     Ok(())
 }
 
-/// When a stored review's holds were released, if they were.
-pub fn released_at(stored: &Value) -> Option<i64> {
-    stored["released_at"]
-        .as_i64()
-        .filter(|_| !db::review_held(stored))
+/// When a review's holds were released, if `Releases::apply` marked it so.
+pub fn released_at(review: &Value) -> Option<i64> {
+    review["released_at"].as_i64()
 }
 
 /// Whether a stored review is held only by holds a reviewer may release.
@@ -72,51 +82,211 @@ pub fn can_release(stored: &Value) -> bool {
         && flags.iter().all(|f| holds::releasable(f))
 }
 
-/// This program's latest release of a submission: who, why and when.
+fn parse(text: &str) -> Stretches {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// One release that counts now.
+struct Release {
+    submission: String,
+    project: String,
+    win_to: i64,
+    at: i64,
+    stretches: Stretches,
+}
+
+/// The releases of one person's receipts that count now in one program.
+pub struct Releases(Vec<Release>);
+
+impl Releases {
+    pub fn load(conn: &Connection, slug: &str, user: i64) -> rusqlite::Result<Releases> {
+        let mut stmt = conn.prepare(
+            "SELECT h.submission_id, s.project, s.win_to, h.at, h.intervals, s.review
+             FROM hold_releases h JOIN submissions s ON s.id = h.submission_id
+             WHERE h.program = ?1 AND h.user_id = ?2 AND h.action = 'release'
+               AND h.id = (SELECT MAX(b.id) FROM hold_releases b
+                           WHERE b.program = h.program AND b.submission_id = h.submission_id)
+             ORDER BY h.id",
+        )?;
+        let rows = stmt.query_map(params![slug, user], |r| {
+            let release = Release {
+                submission: r.get(0)?,
+                project: r.get(1)?,
+                win_to: r.get(2)?,
+                at: r.get(3)?,
+                stretches: parse(&r.get::<_, String>(4)?),
+            };
+            Ok((release, r.get::<_, String>(5)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (release, review) = row?;
+            // A log found to be a copy since then has a hold nobody may
+            // release, so the release no longer counts.
+            if can_release(&serde_json::from_str(&review).unwrap_or_default()) {
+                out.push(release);
+            }
+        }
+        Ok(Releases(out))
+    }
+
+    fn of(&self, id: &str) -> Option<&Release> {
+        self.0.iter().find(|r| r.submission == id)
+    }
+
+    fn union<'a>(&'a self, keep: impl Fn(&Release) -> bool + 'a) -> Stretches {
+        let kept = self.0.iter().filter(|r| keep(r));
+        intervals::merge(kept.flat_map(|r| r.stretches.iter().copied()).collect())
+    }
+
+    /// A receipt's verified seconds in this program. A released one has what
+    /// its release counted. Any other has its own, less time a release already
+    /// counted, so two receipts are never approved for the same hour.
+    pub fn verified(&self, conn: &Connection, id: &str) -> rusqlite::Result<i64> {
+        if let Some(r) = self.of(id) {
+            return Ok(intervals::total(&r.stretches));
+        }
+        let (secs, text): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT verified_secs, verified_intervals FROM submissions WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        Ok(match text {
+            Some(t) if secs > 0 && !self.0.is_empty() => {
+                intervals::total(&intervals::subtract(&parse(&t), &self.union(|_| true)))
+            }
+            _ => secs,
+        })
+    }
+
+    /// Seconds releases add to a project's verified time for receipts whose
+    /// window ends in `from..=to`: only time no receipt without holds has.
+    pub fn added(
+        &self,
+        conn: &Connection,
+        user: i64,
+        project: &str,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<i64> {
+        if self.0.is_empty() {
+            return Ok(0);
+        }
+        let mine = self.union(|r| r.project == project && (from..=to).contains(&r.win_to));
+        Ok(intervals::total(&intervals::subtract(
+            &mine,
+            &counted_everywhere(conn, user)?,
+        )))
+    }
+
+    /// Mark a loaded review as released, for this program's eyes only.
+    /// Nothing is saved.
+    pub fn apply(&self, id: &str, stored: &mut Value) {
+        if let Some(r) = self.of(id) {
+            stored["held"] = false.into();
+            stored["released_at"] = r.at.into();
+        }
+    }
+}
+
+/// The time all of a person's receipts without holds have.
+fn counted_everywhere(conn: &Connection, user: i64) -> rusqlite::Result<Stretches> {
+    let all = db::verified_intervals(conn, user)?;
+    Ok(intervals::merge(
+        all.into_iter().flat_map(|(_, v)| v).collect(),
+    ))
+}
+
+/// This program's latest release or undo of a submission: who, why and when.
 pub fn latest(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Option<Value>> {
     conn.query_row(
-        "SELECT reason, reviewer, at FROM hold_releases
+        "SELECT action, reason, reviewer, at FROM hold_releases
          WHERE program = ?1 AND submission_id = ?2 ORDER BY id DESC LIMIT 1",
         params![slug, id],
         |r| {
             Ok(json!({
-                "reason": r.get::<_, String>(0)?,
-                "reviewer": r.get::<_, String>(1)?,
-                "at": r.get::<_, i64>(2)?,
+                "action": r.get::<_, String>(0)?,
+                "reason": r.get::<_, String>(1)?,
+                "reviewer": r.get::<_, String>(2)?,
+                "at": r.get::<_, i64>(3)?,
             }))
         },
     )
     .optional()
 }
 
-/// Release the holds on a submission. The caller has checked the reviewer's
-/// program, the roster and the text fields. Returns the receipt's verified
-/// seconds after it.
-pub fn release(
-    conn: &Connection,
-    slug: &str,
-    id: &str,
-    reason: &str,
-    reviewer: &str,
-    at: i64,
-) -> Result<i64, (StatusCode, String)> {
-    let internal = |e: rusqlite::Error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("server error: {e}"),
-        )
-    };
+fn internal(e: rusqlite::Error) -> (StatusCode, String) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("server error: {e}"),
+    )
+}
+
+/// Who is acting, for which program, and why. The caller has checked the
+/// reviewer's program, the roster and the text fields.
+pub struct Act<'a> {
+    pub slug: &'a str,
+    pub id: &'a str,
+    pub user: i64,
+    pub reason: &'a str,
+    pub reviewer: &'a str,
+    pub at: i64,
+}
+
+impl Act<'_> {
+    /// Save a release (`Some`: the time it counts) or an undo (`None`) and its
+    /// audit entry. All or nothing: neither is kept without the other.
+    fn save(&self, conn: &Connection, counted: Option<&[(i64, i64)]>) -> rusqlite::Result<()> {
+        let (word, action) = match counted {
+            Some(_) => ("release", Action::Released),
+            None => ("undo", Action::ReleaseUndone),
+        };
+        let counted = counted.unwrap_or_default();
+        let secs = intervals::total(counted);
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO hold_releases (program, submission_id, user_id, verified_secs, reason,
+                                        reviewer, at, action, intervals)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                self.slug,
+                self.id,
+                self.user,
+                secs,
+                self.reason,
+                self.reviewer,
+                self.at,
+                word,
+                json!(counted).to_string()
+            ],
+        )?;
+        // The audit log outlives accounts and holds no free text, so it gets the
+        // reason's hash: enough to show the stored reason was not changed.
+        let detail = format!(
+            "program={} verified={secs} reason_sha256={:x}",
+            self.slug,
+            Sha256::digest(self.reason.as_bytes())
+        );
+        crate::blue::audit_append(&tx, self.at, self.reviewer, action, self.id, &detail)?;
+        tx.commit()
+    }
+}
+
+/// Release the holds on a submission for one program. Returns the receipt's
+/// verified seconds there.
+pub fn release(conn: &Connection, act: &Act) -> Result<i64, (StatusCode, String)> {
     let conflict = |msg: &str| Err((StatusCode::CONFLICT, msg.to_string()));
-    let (user, claimed, review, kept): (i64, i64, String, Option<String>) = conn
+    let (claimed, review, kept): (i64, String, Option<String>) = conn
         .query_row(
-            "SELECT user_id, claimed_secs, review, held_intervals FROM submissions WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            "SELECT claimed_secs, review, held_intervals FROM submissions WHERE id = ?1",
+            params![act.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()
-        .map_err(internal)?
-        .ok_or((StatusCode::NOT_FOUND, "no such submission".to_string()))?;
-    let mut stored: Value = serde_json::from_str(&review).unwrap_or_default();
+        .map_err(internal)?;
+    let stored: Value = serde_json::from_str(&review).unwrap_or_default();
     if !db::review_held(&stored) {
         return conflict("that receipt is not held");
     }
@@ -125,50 +295,39 @@ pub fn release(
             "this hold can't be released: the log or a clock failed a check, or another account has the same log",
         );
     }
-    let Some(kept) = kept.and_then(|t| serde_json::from_str::<Vec<(i64, i64)>>(&t).ok()) else {
+    let releases = Releases::load(conn, act.slug, act.user).map_err(internal)?;
+    if releases.of(act.id).is_some() {
+        return conflict("your program already released this hold");
+    }
+    let Some(kept) = kept.and_then(|t| serde_json::from_str::<Stretches>(&t).ok()) else {
         return conflict(
             "this receipt was sent before holds could be released: ask for it to be submitted again",
         );
     };
-    // The same rules as a receipt with no holds: time another receipt has
-    // counted since is not counted twice, and never more than was claimed.
-    let others = db::verified_intervals(conn, user).map_err(internal)?;
-    let others = intervals::merge(others.into_iter().flat_map(|(_, v)| v).collect());
+    // The same rules as a receipt with no holds: time another receipt (or an
+    // earlier release here) has is not counted twice, and never more than was
+    // claimed.
+    let mut others = counted_everywhere(conn, act.user).map_err(internal)?;
+    others.extend(releases.union(|_| true));
     let supported = stored["review"]["recomputed_secs"].as_i64().unwrap_or(0);
     let counted = intervals::trim_to(
-        &intervals::subtract(&intervals::merge(kept), &others),
+        &intervals::subtract(&intervals::merge(kept), &intervals::merge(others)),
         claimed.min(supported),
     );
-    let verified = intervals::total(&counted);
-    let holds = review_list(&stored["review"], "flags").len();
-    stored["held"] = false.into();
-    stored["released_at"] = at.into();
+    act.save(conn, Some(&counted)).map_err(internal)?;
+    Ok(intervals::total(&counted))
+}
 
-    // All or nothing: no release without its log entry.
-    let tx = conn.unchecked_transaction().map_err(internal)?;
-    tx.execute(
-        "UPDATE submissions SET review = ?1, verified_secs = ?2, verified_intervals = ?3
-         WHERE id = ?4",
-        params![stored.to_string(), verified, json!(counted).to_string(), id],
-    )
-    .map_err(internal)?;
-    tx.execute(
-        "INSERT INTO hold_releases (program, submission_id, user_id, verified_secs, reason,
-                                    reviewer, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![slug, id, user, verified, reason, reviewer, at],
-    )
-    .map_err(internal)?;
-    // The audit log outlives accounts and holds no free text, so it gets the
-    // reason's hash: enough to show the stored reason was not changed.
-    let detail = format!(
-        "program={slug} holds={holds} verified={verified} reason_sha256={:x}",
-        Sha256::digest(reason.as_bytes())
-    );
-    crate::blue::audit_append(&tx, at, reviewer, Action::Released, id, &detail)
-        .map_err(internal)?;
-    tx.commit().map_err(internal)?;
-    Ok(verified)
+/// Undo this program's release: the receipt is held there again.
+pub fn undo(conn: &Connection, act: &Act) -> Result<(), (StatusCode, String)> {
+    let releases = Releases::load(conn, act.slug, act.user).map_err(internal)?;
+    if releases.of(act.id).is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            "your program has no release to undo on that receipt".into(),
+        ));
+    }
+    act.save(conn, None).map_err(internal)
 }
 
 #[cfg(test)]
@@ -293,17 +452,57 @@ mod tests {
             .await
         }
 
+        async fn act(&self, slug: &str, key: &str, id: &str, what: &str) -> (StatusCode, Value) {
+            self.call(
+                "POST",
+                &format!("/api/programs/{slug}/submissions/{id}/{what}"),
+                key,
+                json!({"reason": REASON, "reviewer": "Mara"}),
+            )
+            .await
+        }
+
+        /// One receipt's row in a program's review list.
+        async fn row(&self, slug: &str, key: &str, id: &str) -> Value {
+            let uri = format!("/api/programs/{slug}/submissions");
+            let (_, v) = self.call("GET", &uri, key, json!(null)).await;
+            let rows = v["submissions"].as_array().unwrap();
+            rows.iter().find(|s| s["id"] == id).unwrap().clone()
+        }
+
+        /// Ada's verified seconds in a program's totals for this week.
+        async fn week(&self, slug: &str, key: &str) -> i64 {
+            let uri = format!("/api/programs/{slug}/totals");
+            let (_, v) = self.call("GET", &uri, key, json!(null)).await;
+            v["crews"][0]["verified_secs"].as_i64().unwrap()
+        }
+
+        /// A second program with ada on its roster. Returns its key.
+        async fn second_program(&self) -> String {
+            let key = {
+                let c = db::lock(&self.conn);
+                admin(&c, &["create", "second", "Second"]);
+                new_key(&c, "second")
+            };
+            self.enrol("second", &key).await;
+            key
+        }
+
+        async fn enrol(&self, slug: &str, key: &str) {
+            let base = format!("/api/programs/{slug}/crews");
+            let (_, crew) = self
+                .call("POST", &base, key, json!({"name": "Owls", "team": "Moon"}))
+                .await;
+            let uri = format!("{base}/{}/members/ada", crew["id"]);
+            let (code, v) = self
+                .call("PUT", &uri, key, json!({"project": "robot"}))
+                .await;
+            assert_eq!(code, StatusCode::OK, "{v}");
+        }
+
         async fn verified(&self) -> i64 {
             let (_, v) = self.call("GET", "/api/users/ada", "", json!(null)).await;
             v["verified_secs"].as_i64().unwrap()
-        }
-
-        /// The stored receipt, exactly as it was sealed.
-        fn receipt_text(&self, id: &str) -> String {
-            db::submission(&db::lock(&self.conn), id)
-                .unwrap()
-                .unwrap()
-                .receipt
         }
 
         fn releases(&self) -> i64 {
@@ -351,122 +550,186 @@ mod tests {
             ada: String::new(),
         };
         r.ada = r.signup("ada").await;
-        let base = "/api/programs/afterglow/crews";
-        let (_, crew) = r
-            .call(
-                "POST",
-                base,
-                &r.key,
-                json!({"name": "Owls", "team": "Moon"}),
-            )
-            .await;
-        let (code, v) = r
-            .call(
-                "PUT",
-                &format!("{base}/{}/members/ada", crew["id"]),
-                &r.key,
-                json!({"project": "robot"}),
-            )
-            .await;
-        assert_eq!(code, StatusCode::OK, "{v}");
+        r.enrol("afterglow", &r.key).await;
         r
     }
 
     #[tokio::test]
-    async fn a_release_counts_the_time_and_leaves_the_receipt_alone() {
+    async fn a_release_counts_only_in_the_program_that_made_it() {
         let r = rig().await;
+        let second = r.second_program().await;
         let (id, reply) = r.submit(&r.ada, &even_log(now() - 3_600)).await;
         assert_eq!(reply["held"], true, "{reply}");
-        assert_eq!(r.verified().await, 0);
-        let sealed = r.receipt_text(&id);
-        let claimed = reply["review"]["claimed_secs"].as_i64().unwrap();
+        let stored = |r: &Rig| {
+            let s = db::submission(&db::lock(&r.conn), &id).unwrap().unwrap();
+            (s.receipt, s.review, s.verified_secs)
+        };
+        let before = stored(&r);
+        let public = format!("/api/submissions/{id}");
+        let (_, public_before) = r.call("GET", &public, "", json!(null)).await;
+        let page_uri = format!("/s/{id}");
+        let (_, _, page_before) = r.send("GET", &page_uri, &[], String::new()).await;
 
         let (code, v) = r.release(&r.key, &id, "Mara").await;
         assert_eq!(code, StatusCode::CREATED, "{v}");
         let secs = v["verified_secs"].as_i64().unwrap();
-        assert!(secs > 0 && secs <= claimed, "{secs} of {claimed}");
+        assert!(secs > 0);
         assert_eq!(secs, reply["witnessed_secs"], "what a clean receipt gets");
-        assert_eq!(r.verified().await, secs);
-        assert_eq!(r.receipt_text(&id), sealed, "the receipt is untouched");
 
-        // The public JSON and page show the hold, that it was released and
-        // when. Not why, by whom, or in which program.
-        let (_, public) = r
-            .call("GET", &format!("/api/submissions/{id}"), "", json!(null))
-            .await;
-        assert_eq!(public["held"], false);
-        assert!(public["released_at"].is_i64());
-        assert_eq!(public["verified_secs"], secs);
-        assert_eq!(public["review"]["flags"], reply["review"]["flags"]);
-        let (_, _, page) = r.send("GET", &format!("/s/{id}"), &[], String::new()).await;
-        assert!(
-            page.contains("Held, then released by a reviewer on"),
-            "{page}"
+        // Here it counts, and approving defaults to it.
+        let row = r.row("afterglow", &r.key, &id).await;
+        assert_eq!(
+            (&row["held"], &row["verified_secs"]),
+            (&json!(false), &json!(secs))
         );
-        assert!(page.contains("looks scripted"));
-        assert!(page.contains("1 hold, released by a reviewer on"), "{page}");
-        assert!(!page.contains("no holds;"));
-        for text in [&public.to_string(), &page] {
-            for hidden in [REASON, "Mara", "afterglow", "Afterglow", "\"analysis\""] {
-                assert!(!text.contains(hidden), "{hidden}");
-            }
-        }
+        assert_eq!(row["release"]["reason"], REASON);
+        assert_eq!(
+            row["flags"], reply["review"]["flags"],
+            "the hold still shows"
+        );
+        assert_eq!(r.week("afterglow", &r.key).await, secs);
+        let approve = json!({"decision": "approve", "note": "ok", "reviewer": "Mara"});
+        let uri = format!("/api/programs/afterglow/submissions/{id}/review");
+        let (_, v) = r.call("POST", &uri, &r.key, approve.clone()).await;
+        assert_eq!(v["approved_secs"], secs, "{v}");
+
+        // The other program sees a held receipt, and nothing about the release.
+        let row = r.row("second", &second, &id).await;
+        assert_eq!(
+            (&row["held"], &row["verified_secs"]),
+            (&json!(true), &json!(0))
+        );
+        assert_eq!(
+            (&row["release"], &row["released_at"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(r.week("second", &second).await, 0);
+        let uri = format!("/api/programs/second/submissions/{id}/review");
+        let (code, _) = r.call("POST", &uri, &second, approve).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "nothing verified to approve");
+        let (code, _) = r.act("second", &second, &id, "release/undo").await;
+        assert_eq!(code, StatusCode::CONFLICT, "not theirs to undo");
+
+        // Neither do the profile, the public page or the stored receipt.
+        assert_eq!(r.verified().await, 0);
+        assert_eq!(stored(&r), before);
+        let (_, public_after) = r.call("GET", &public, "", json!(null)).await;
+        assert_eq!(public_after, public_before);
+        let (_, _, page_after) = r.send("GET", &page_uri, &[], String::new()).await;
+        assert_eq!(page_after, page_before);
+
         // The owner's export says it happened, without the written reason.
         let (_, export) = r.call("GET", "/api/me/export", &r.ada, json!(null)).await;
-        assert_eq!(export["hold_releases"][0]["reviewer"], "Mara");
+        assert_eq!(export["hold_releases"][0]["action"], "release");
         assert!(!export.to_string().contains(REASON));
-        assert!(!export.to_string().contains("held_intervals"));
 
-        // The program sees who and why, and approving now defaults to the time.
-        let (_, list) = r
-            .call(
-                "GET",
-                "/api/programs/afterglow/submissions",
-                &r.key,
-                json!(null),
-            )
-            .await;
-        let row = &list["submissions"][0];
-        assert_eq!(row["release"]["reason"], REASON);
-        assert_eq!(row["release"]["reviewer"], "Mara");
+        // The other program can make its own release.
+        let (code, v) = r.act("second", &second, &id, "release").await;
+        assert_eq!(code, StatusCode::CREATED, "{v}");
+        assert_eq!(v["verified_secs"], secs);
+        let (code, _) = r.release(&r.key, &id, "Mara").await;
+        assert_eq!(code, StatusCode::CONFLICT, "once per program");
+    }
+
+    #[tokio::test]
+    async fn a_release_can_be_undone_and_both_are_logged() {
+        let r = rig().await;
+        let second = r.second_program().await;
+        let (id, _) = r.submit(&r.ada, &even_log(now() - 3_600)).await;
+        let (code, _) = r.act("afterglow", &r.key, &id, "release/undo").await;
+        assert_eq!(code, StatusCode::CONFLICT, "nothing to undo yet");
+        r.release(&r.key, &id, "Mara").await;
+        r.act("second", &second, &id, "release").await;
+        let secs = r.week("second", &second).await;
+
+        // The same people may undo as may release.
+        let uri = format!("/api/programs/afterglow/submissions/{id}/release/undo");
+        for (who, reviewer, reason, want) in [
+            ("", "Mara", "x", StatusCode::UNAUTHORIZED),
+            (r.ada.as_str(), "Mara", "x", StatusCode::UNAUTHORIZED),
+            (second.as_str(), "Mara", "x", StatusCode::FORBIDDEN),
+            (r.key.as_str(), "ada", "x", StatusCode::FORBIDDEN),
+            (r.key.as_str(), "Mara", " ", StatusCode::BAD_REQUEST),
+        ] {
+            let body = json!({"reason": reason, "reviewer": reviewer});
+            let (code, v) = r.call("POST", &uri, who, body).await;
+            assert_eq!(code, want, "{v}");
+        }
+        assert_eq!(r.releases(), 2);
+
+        let (code, v) = r.act("afterglow", &r.key, &id, "release/undo").await;
+        assert_eq!(code, StatusCode::CREATED, "{v}");
+        assert_eq!(
+            (&v["action"], &v["verified_secs"]),
+            (&json!("undo"), &json!(0))
+        );
+        let row = r.row("afterglow", &r.key, &id).await;
         assert_eq!(
             (&row["held"], &row["can_release"]),
-            (&json!(false), &json!(false))
+            (&json!(true), &json!(true))
         );
+        assert_eq!(row["release"]["action"], "undo");
+        assert_eq!(r.week("afterglow", &r.key).await, 0);
+        assert_eq!(
+            r.week("second", &second).await,
+            secs,
+            "its own release stays"
+        );
+        let (code, _) = r.act("afterglow", &r.key, &id, "release/undo").await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        // It can be released again.
+        let (_, v) = r.release(&r.key, &id, "Mara").await;
+        assert_eq!(v["verified_secs"], secs);
+
+        // Every step has a row and a chained entry with the reason's hash.
+        assert_eq!(r.releases(), 4);
+        let log = crate::blue::audit_all(&db::lock(&r.conn), None).unwrap();
+        assert_eq!(ember_core::audit::verify(&log), Ok(()));
+        let hash = format!("{:x}", Sha256::digest(REASON.as_bytes()));
+        let mine: Vec<Action> = log
+            .iter()
+            .filter(|e| e.detail.starts_with("program=afterglow "))
+            .inspect(|e| {
+                assert_eq!(
+                    (e.actor.as_str(), e.subject.as_str()),
+                    ("Mara", id.as_str())
+                );
+                assert!(e.detail.contains(&hash) && !e.detail.contains(REASON));
+            })
+            .map(|e| e.action)
+            .collect();
+        assert_eq!(
+            mine,
+            [Action::Released, Action::ReleaseUndone, Action::Released]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receipt_sent_after_a_release_does_not_count_its_time_again() {
+        let r = rig().await;
+        let log = even_log(now() - 3_600);
+        let (held, _) = r.submit(&r.ada, &log).await;
+        let (_, v) = r.release(&r.key, &held, "Mara").await;
+        let secs = v["verified_secs"].as_i64().unwrap();
+        // The first 15 minutes alone are too few actions to be held.
+        let part = receipt::build(&log[..16], "robot", now() - 7_200, now(), vec![]);
         let (code, v) = r
-            .call(
-                "POST",
-                &format!("/api/programs/afterglow/submissions/{id}/review"),
-                &r.key,
-                json!({"decision": "approve", "note": "ok", "reviewer": "Mara"}),
-            )
+            .call("POST", "/api/submissions", &r.ada, json!(part))
             .await;
         assert_eq!(code, StatusCode::CREATED, "{v}");
-        assert_eq!(v["approved_secs"], secs);
-
-        // Logged in the chain, with the reason's hash and not its text.
-        {
-            let c = db::lock(&r.conn);
-            let log = crate::blue::audit_all(&c, None).unwrap();
-            assert_eq!(ember_core::audit::verify(&log), Ok(()));
-            let last = log.last().unwrap();
-            assert_eq!(
-                (last.action, last.actor.as_str()),
-                (Action::Released, "Mara")
-            );
-            assert_eq!(last.subject, id);
-            assert!(
-                last.detail.contains("program=afterglow holds=1"),
-                "{}",
-                last.detail
-            );
-            let hash = format!("{:x}", Sha256::digest(REASON.as_bytes()));
-            assert!(last.detail.contains(&hash) && !last.detail.contains(REASON));
-        }
-        // Once is enough.
-        let (code, _) = r.release(&r.key, &id, "Mara").await;
-        assert_eq!(code, StatusCode::CONFLICT);
-        assert_eq!(r.releases(), 1);
+        assert_eq!(v["held"], false, "{v}");
+        let clean = v["id"].as_str().unwrap();
+        let own = r.verified().await;
+        assert!(own > 0, "it counts on the profile");
+        assert_eq!(r.row("afterglow", &r.key, clean).await["verified_secs"], 0);
+        assert_eq!(r.week("afterglow", &r.key).await, secs, "each hour once");
+        // Once the release is undone, the later receipt has its time back.
+        r.act("afterglow", &r.key, &held, "release/undo").await;
+        assert_eq!(
+            r.row("afterglow", &r.key, clean).await["verified_secs"],
+            own
+        );
+        assert_eq!(r.week("afterglow", &r.key).await, own);
     }
 
     #[tokio::test]
@@ -544,7 +807,7 @@ mod tests {
         let (code, v) = r.release(&r.key, &second, "Mara").await;
         assert_eq!(code, StatusCode::CREATED, "{v}");
         assert_eq!(v["verified_secs"], 0, "already counted on the first");
-        assert_eq!(r.verified().await, secs);
+        assert_eq!(r.week("afterglow", &r.key).await, secs);
     }
 
     #[tokio::test]
@@ -569,14 +832,14 @@ mod tests {
         let (own, _) = r.submit(&r.ada, &even_log(now() - 3_000)).await;
         let (code, v) = r.release(&r.key, &own, "Mara").await;
         assert_eq!(code, StatusCode::CREATED, "{v}");
-        assert!(r.verified().await > 0);
+        assert!(r.week("afterglow", &r.key).await > 0);
         db::flag_submission(&db::lock(&r.conn), &own, "this looks copied").unwrap();
-        assert_eq!(r.verified().await, 0);
-        let (_, public) = r
-            .call("GET", &format!("/api/submissions/{own}"), "", json!(null))
-            .await;
-        assert_eq!(public["held"], true);
-        assert_eq!(public["released_at"], Value::Null);
+        assert_eq!(r.week("afterglow", &r.key).await, 0);
+        let row = r.row("afterglow", &r.key, &own).await;
+        assert_eq!(
+            (&row["held"], &row["verified_secs"]),
+            (&json!(true), &json!(0))
+        );
         let (code, _) = r.release(&r.key, &own, "Mara").await;
         assert_eq!(code, StatusCode::CONFLICT);
     }
@@ -628,5 +891,23 @@ mod tests {
         assert!(page.contains("by Mara: &lt;b&gt;long day&lt;/b&gt;"));
         assert!(page.contains("1 released · "));
         assert!(!page.contains("Release hold</button>"));
+        assert!(page.contains("1 hold, released by a reviewer of this program on"));
+
+        // Approved, it can still be undone, and the page says the hours stay.
+        let body = format!("csrf={csrf}&decision=approve&note=ok");
+        let review = format!("/p/afterglow/review/{id}");
+        let (code, _, page) = r.send("POST", &review, &signed_in, body).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert!(page.contains("Undo release</button>"), "{page}");
+        let undo = format!("{uri}/undo");
+        let (code, _, _) = r.send("POST", &undo, &signed_in, "reason=x".into()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "no token");
+        let body = format!("csrf={csrf}&reason=wrong+receipt");
+        let (code, _, page) = r.send("POST", &undo, &signed_in, body).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert!(page.contains("Undid the release for ada."), "{page}");
+        assert!(page.contains("is still approved"));
+        assert!(page.contains("Release undone on") && page.contains("by Mara: wrong receipt"));
+        assert!(page.contains("Release hold</button>") && page.contains("Reject</button>"));
     }
 }
