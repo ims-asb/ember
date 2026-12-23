@@ -409,6 +409,14 @@ pub fn from_windsurf(input: &str, now: i64) -> Result<Option<Event>, String> {
     }))
 }
 
+/// Map one event from Ember's plugin in Kilo Code's command line.
+pub fn from_kilo(input: &str, now: i64) -> Result<Option<Event>, String> {
+    Ok(from_opencode(input, now)?.map(|mut e| {
+        e.tool = "kilo-code".into();
+        e
+    }))
+}
+
 /// How long the project from Junie's last session start or prompt still stands
 /// for events that don't name one.
 const JUNIE_PROJECT_SECS: i64 = 12 * 60 * 60;
