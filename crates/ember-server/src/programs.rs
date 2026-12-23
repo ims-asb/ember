@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::api::{bearer, now, AppState};
 use crate::db;
+use crate::release::{self, Releases};
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
 
@@ -54,6 +55,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/programs/{slug}/submissions/{id}/review",
             post(review_submission),
+        )
+        .route(
+            "/api/programs/{slug}/submissions/{id}/release",
+            post(release_submission),
+        )
+        .route(
+            "/api/programs/{slug}/submissions/{id}/release/undo",
+            post(undo_release),
         )
         .route(
             "/api/programs/{slug}/manual-hours",
@@ -541,7 +550,15 @@ fn member_nums(conn: &Connection, slug: &str, m: &Member, week: &Week) -> rusqli
     let (credited, verified) = match &m.project {
         Some(p) => (
             credited_in_week(conn, m.user, p, week)?,
-            verified_in_week(conn, m.user, p, week)?,
+            // Holds this program released count here and nowhere else.
+            verified_in_week(conn, m.user, p, week)?
+                + Releases::load(conn, slug, m.user)?.added(
+                    conn,
+                    m.user,
+                    p,
+                    week.start_ts(),
+                    week.end_ts(),
+                )?,
         ),
         None => (0, 0),
     };
@@ -569,7 +586,6 @@ struct Sub {
     claimed: i64,
     win_from: i64,
     win_to: i64,
-    verified: i64,
     review: String,
 }
 
@@ -580,7 +596,7 @@ fn submissions_for(
     week: &Week,
 ) -> rusqlite::Result<Vec<Sub>> {
     let mut stmt = conn.prepare(
-        "SELECT id, created_at, claimed_secs, win_from, win_to, verified_secs, review
+        "SELECT id, created_at, claimed_secs, win_from, win_to, review
          FROM submissions WHERE user_id = ?1 AND project = ?2 AND win_to >= ?3 AND win_to <= ?4
          ORDER BY created_at, id",
     )?;
@@ -593,8 +609,7 @@ fn submissions_for(
                 claimed: r.get(2)?,
                 win_from: r.get(3)?,
                 win_to: r.get(4)?,
-                verified: r.get(5)?,
-                review: r.get(6)?,
+                review: r.get(5)?,
             })
         },
     )?;
@@ -659,6 +674,7 @@ pub(crate) fn queue(
         if crew.is_some_and(|c| c != m.crew_id) {
             continue;
         }
+        let releases = Releases::load(conn, slug, m.user).map_err(internal)?;
         for sub in submissions_for(conn, m.user, project, week).map_err(internal)? {
             let dec = decision(conn, slug, &sub.id).map_err(internal)?;
             let state = match dec.as_ref().and_then(|d| d["decision"].as_str()) {
@@ -669,7 +685,9 @@ pub(crate) fn queue(
             if status.is_some_and(|st| st != state) {
                 continue;
             }
-            let review: Value = serde_json::from_str(&sub.review).unwrap_or_default();
+            let mut review: Value = serde_json::from_str(&sub.review).unwrap_or_default();
+            releases.apply(&sub.id, &mut review);
+            let verified = releases.verified(conn, &sub.id).map_err(internal)?;
             out.push(json!({
                 "id": sub.id,
                 "url": format!("/s/{}", sub.id),
@@ -682,7 +700,7 @@ pub(crate) fn queue(
                 "window_to": sub.win_to,
                 "claimed_secs": sub.claimed,
                 "supported_secs": review["review"]["recomputed_secs"].as_i64().unwrap_or(0),
-                "verified_secs": sub.verified,
+                "verified_secs": verified,
                 "flags": review["review"]["flags"],
                 "notes": review["review"]
                     .get("notes")
@@ -690,6 +708,10 @@ pub(crate) fn queue(
                     .cloned()
                     .unwrap_or_else(|| json!([])),
                 "held": crate::db::review_held(&review),
+                "can_release": release::can_release(&review),
+                "released_at": release::released_at(&review),
+                // This program's last release or undo. Another program's never shows.
+                "release": release::latest(conn, slug, &sub.id).map_err(internal)?,
                 "card": crate::card::public_card(
                     &review,
                     crate::db::is_private(conn, m.user, project).map_err(internal)?,
@@ -785,34 +807,8 @@ pub(crate) fn decide(
             ))
         }
     };
-    let sub = conn
-        .query_row(
-            "SELECT user_id, project, win_to, verified_secs FROM submissions WHERE id = ?1",
-            params![id],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
-    let (user, project, win_to, verified) = sub;
-    let member = members(conn, slug)
-        .map_err(internal)?
-        .into_iter()
-        .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
-        .ok_or(fail(
-            StatusCode::NOT_FOUND,
-            "that submission is not for a roster member's linked project",
-        ))?;
-    if member.suspended {
-        return Err(fail(StatusCode::CONFLICT, "that account is suspended"));
-    }
+    let (member, win_to, verified) = roster_submission(conn, slug, id)?;
+    let user = member.user;
     let week = Week::of_ts(win_to);
 
     let (approved_secs, override_reason) = if approve {
@@ -882,6 +878,139 @@ pub(crate) fn decide(
             "note": note,
             "reviewer": reviewer,
             "at": at,
+    }))
+}
+
+/// A submission this program may act on: one from a roster member, for their
+/// linked project, whose account is not suspended. Returns the member, the end
+/// of the receipt's window and its verified seconds in this program.
+fn roster_submission(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> Result<(Member, i64, i64), (StatusCode, Json<Value>)> {
+    let sub = conn
+        .query_row(
+            "SELECT user_id, project, win_to FROM submissions WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
+    let (user, project, win_to) = sub;
+    let member = members(conn, slug)
+        .map_err(internal)?
+        .into_iter()
+        .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
+        .ok_or(fail(
+            StatusCode::NOT_FOUND,
+            "that submission is not for a roster member's linked project",
+        ))?;
+    if member.suspended {
+        return Err(fail(StatusCode::CONFLICT, "that account is suspended"));
+    }
+    let verified = Releases::load(conn, slug, user)
+        .and_then(|r| r.verified(conn, id))
+        .map_err(internal)?;
+    Ok((member, win_to, verified))
+}
+
+/// A receipt's verified seconds in this program, for the review page's form.
+pub(crate) fn verified_here(conn: &Connection, slug: &str, id: &str) -> Option<i64> {
+    roster_submission(conn, slug, id).ok().map(|(_, _, v)| v)
+}
+
+// ---- releasing a hold --------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct ReleaseBody {
+    pub(crate) reason: String,
+    pub(crate) reviewer: String,
+}
+
+async fn release_submission(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Json(body): Json<ReleaseBody>,
+) -> Reply {
+    let conn = db::lock(&s.conn);
+    authorize(&conn, &headers, &slug)?;
+    let v = release_hold(&conn, &slug, &id, &body, false)?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn undo_release(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Json(body): Json<ReleaseBody>,
+) -> Reply {
+    let conn = db::lock(&s.conn);
+    authorize(&conn, &headers, &slug)?;
+    let v = release_hold(&conn, &slug, &id, &body, true)?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// Release a held receipt for this program, or undo that. The JSON API and the
+/// review pages both come through here.
+pub(crate) fn release_hold(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+    body: &ReleaseBody,
+    undo: bool,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let reason = text(&body.reason, 1_000, "reason")?;
+    let reviewer = text(&body.reviewer, 60, "reviewer")?;
+    let (member, _, _) = roster_submission(conn, slug, id)?;
+    // A program key says which program is asking, not who: the name is typed in.
+    // This stops the owner signing as themselves; the log shows the rest.
+    if reviewer
+        .trim_start_matches('@')
+        .trim()
+        .eq_ignore_ascii_case(&member.username)
+    {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "you can't release a hold on your own receipt, or undo it: ask another reviewer",
+        ));
+    }
+    let act = release::Act {
+        slug,
+        id,
+        user: member.user,
+        reason: &reason,
+        reviewer: &reviewer,
+        at: now(),
+    };
+    let done = if undo {
+        release::undo(conn, &act)
+    } else {
+        release::release(conn, &act).map(|_| ())
+    };
+    done.map_err(|(code, msg)| fail(code, msg))?;
+    let (_, _, verified) = roster_submission(conn, slug, id)?;
+    // Undoing a release doesn't change a decision: only a reviewer does that.
+    let approved = decision(conn, slug, id)
+        .map_err(internal)?
+        .map_or(0, |d| d["approved_secs"].as_i64().unwrap_or(0));
+    Ok(json!({
+        "submission": id,
+        "username": member.username,
+        "action": if undo { "undo" } else { "release" },
+        "verified_secs": verified,
+        "approved_secs": approved,
+        "reason": reason,
+        "reviewer": reviewer,
+        "at": act.at,
     }))
 }
 

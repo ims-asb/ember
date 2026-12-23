@@ -5,6 +5,7 @@
 <body>
 <main id="app" hidden>
   <header><span class="logo"><i></i><i></i><i></i></span><span class="name">ember</span></header>
+  <button id="update" class="btn on" hidden></button>
   <section class="big"><div class="num" id="total"></div>
     <div class="split"><span><b class="you"></b><span id="you"></span></span><span><b class="ai"></b><span id="ai"></span></span></div></section>
   <section id="agents-sec"><h2>agents running</h2><div id="agents" class="rows"></div></section>
@@ -26,6 +27,8 @@
     <div id="signed-out" hidden><input id="server" type="url" placeholder="https://server address" autocomplete="off" spellcheck="false">
       <div class="actions"><button id="sign-in" class="btn on">sign in with hack club</button></div></div>
     <p id="account-msg" class="msg"></p></section>
+  <section><h2>updates</h2>
+    <label class="check"><input id="notices" type="checkbox">say when a new version is out (checks GitHub once a day)</label></section>
   <section><h2>excluded folders</h2><div id="excluded" class="rows"></div></section>
 </main>
 <p id="err" hidden></p>

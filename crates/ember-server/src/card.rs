@@ -123,6 +123,18 @@ impl Input<'_> {
         db::review_held(self.stored)
     }
 
+    fn released_at(&self) -> Option<i64> {
+        crate::release::released_at(self.stored)
+    }
+
+    /// Its holds, when a reviewer of the program looking at it released them.
+    fn released_holds(&self) -> Vec<&str> {
+        match self.released_at() {
+            Some(_) => review_list(self.review(), "flags"),
+            None => Vec::new(),
+        }
+    }
+
     fn review(&self) -> &Value {
         &self.stored["review"]
     }
@@ -168,6 +180,8 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut row = |k: &str, v: String| out.push((k.to_string(), v));
     let held = i.held();
+    let released = i.released_at().is_some();
+    let hold_word = if released { "hold released" } else { "held" };
     let recomputed = i.n("recomputed_secs");
     let commits = i.n("commits");
     let card = i.card();
@@ -176,8 +190,8 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
     row("Claimed", both(i.n("claimed_secs")));
     row(
         "Verified",
-        if held {
-            format!("{}, held", both(i.verified_secs))
+        if held || released {
+            format!("{}, {hold_word}", both(i.verified_secs))
         } else {
             both(i.verified_secs)
         },
@@ -197,7 +211,7 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
     if let Some(card) = card {
         let actions = c("human_events") as usize;
         let rhythm = if card["rhythm_found"].as_bool() == Some(true) {
-            "found (held)".to_string()
+            format!("found ({hold_word})")
         } else if card["rhythm_checked"].as_bool() == Some(true) {
             format!("none found ({actions} actions)")
         } else {
@@ -260,7 +274,7 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
         row(
             "Edit vs commit size check",
             match card["commit_check"].as_str() {
-                Some("hold") => "held".into(),
+                Some("hold") => hold_word.into(),
                 Some("note") => "note: many hours, few committed lines".into(),
                 Some(_) => "no hold".into(),
                 None => "not checked (no commit sizes)".into(),
@@ -286,17 +300,34 @@ pub fn paste_text(i: &Input) -> Option<String> {
     }
     let repo = source_url!().trim_start_matches("https://");
     let notes = review_list(i.review(), "notes");
-    let checks = if notes.is_empty() {
-        "no holds; no notes.".to_string()
+    // Each released hold is spelled out, so the reader can judge it too.
+    let mut checks = match (i.released_at(), i.released_holds()) {
+        (Some(at), holds) if !holds.is_empty() => {
+            let word = if holds.len() == 1 { "hold" } else { "holds" };
+            let mut s = format!(
+                "{} {word}, released by a reviewer of this program on {} (UTC):",
+                holds.len(),
+                ember_core::utc_date(at)
+            );
+            for h in holds {
+                s.push_str("\n- ");
+                s.push_str(h);
+            }
+            s.push('\n');
+            s
+        }
+        _ => "no holds; ".to_string(),
+    };
+    if notes.is_empty() {
+        checks.push_str("no notes.");
     } else {
         let word = if notes.len() == 1 { "note" } else { "notes" };
-        let mut s = format!("no holds; {} {word}:", notes.len());
+        checks.push_str(&format!("{} {word}:", notes.len()));
         for n in &notes {
-            s.push_str("\n- ");
-            s.push_str(n);
+            checks.push_str("\n- ");
+            checks.push_str(n);
         }
-        s
-    };
+    }
     let link = if i.public_url.is_empty() {
         format!("Receipt id: {}", i.id)
     } else {

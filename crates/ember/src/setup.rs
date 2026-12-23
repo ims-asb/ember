@@ -17,8 +17,24 @@ fn portable(exe: &str) -> String {
     exe.replace('\\', "/")
 }
 
-fn hook_cmd(exe: &str, tool: &str) -> String {
+fn quoted_cmd(exe: &str, tool: &str) -> String {
     format!("\"{}\" hook {tool}", portable(exe))
+}
+
+/// PowerShell reads a quoted path as a string, not a program, unless `&` says
+/// to run it.
+fn powershell_cmd(exe: &str, tool: &str) -> String {
+    format!("& {}", quoted_cmd(exe, tool))
+}
+
+/// The command written for `tool`. On Windows Gemini CLI and Qwen Code run
+/// hooks with PowerShell; the others take the quoted path as it is.
+fn hook_cmd(exe: &str, tool: &str) -> String {
+    if cfg!(windows) && matches!(tool, "gemini" | "qwen") {
+        powershell_cmd(exe, tool)
+    } else {
+        quoted_cmd(exe, tool)
+    }
 }
 
 /// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
@@ -26,6 +42,8 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
 fn is_ember_command(command: &str, tool: &str) -> bool {
     let suffix = format!("\" hook {tool}");
     command
+        .strip_prefix("& ")
+        .unwrap_or(command)
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix(suffix.as_str()))
         .is_some_and(|path| !path.is_empty() && !path.contains('"'))
@@ -52,6 +70,30 @@ fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
             refresh_commands(item, tool, cmd) | found
         }),
         _ => false,
+    }
+}
+
+/// Set `key` on every Ember hook entry for `tool`.
+fn set_on_ember_entries(v: &mut Value, tool: &str, key: &str, value: &str) {
+    match v {
+        Value::Object(map) => {
+            let ours = map
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_ember_command(c, tool));
+            if ours {
+                map.insert(key.into(), value.into());
+            }
+            for child in map.values_mut() {
+                set_on_ember_entries(child, tool, key, value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                set_on_ember_entries(item, tool, key, value);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -173,7 +215,14 @@ pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, 
             list.push(json!({ "type": "command", "command": cmd, "timeoutSec": 10 }));
         }
     }
-    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+    // Copilot CLI runs `powershell` on Windows, where the quoted path alone
+    // does nothing; VS Code reads the same field.
+    let mut root = Value::Object(root);
+    if cfg!(windows) {
+        let ps = powershell_cmd(exe, "copilot");
+        set_on_ember_entries(&mut root, "copilot", "powershell", &ps);
+    }
+    Ok(serde_json::to_string_pretty(&root).expect("json") + "\n")
 }
 
 /// Merge Ember's hooks into the text of `~/.gemini/settings.json`.
@@ -223,6 +272,43 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
                 "matcher": "*",
                 "hooks": [{ "name": "ember", "type": "command", "command": cmd, "timeout": 10 }]
             }));
+        }
+    }
+    let mut root = Value::Object(root);
+    if cfg!(windows) {
+        set_on_ember_entries(&mut root, "qwen", "shell", "powershell");
+    }
+    Ok(serde_json::to_string_pretty(&root).expect("json") + "\n")
+}
+
+/// Junie's home folder: `$JUNIE_HOME`, else `~/.junie`.
+pub fn junie_home(home: &Path) -> PathBuf {
+    match std::env::var_os("JUNIE_HOME").filter(|v| !v.is_empty()) {
+        Some(j) => PathBuf::from(j),
+        None => home.join(".junie"),
+    }
+}
+
+/// Merge Ember's hooks into the text of Junie CLI's `~/.junie/config.json`.
+/// No `matcher` is set: Junie reads it as a regex, and leaving it out matches
+/// every tool and session source.
+pub fn merge_junie_config(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Junie config.json")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Junie config.json is not an object")?;
+    let cmd = hook_cmd(exe, "junie");
+    for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Junie hooks.{event} is not a list"))?;
+        let found = list
+            .iter_mut()
+            .fold(false, |found, v| refresh_commands(v, "junie", &cmd) | found);
+        if !found {
+            list.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 10 }] }));
         }
     }
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
@@ -326,6 +412,12 @@ pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, Stri
     }
     let exe = serde_json::to_string(&portable(exe)).expect("json");
     Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
+}
+
+/// The text of Ember's Kilo Code plugin. Kilo's command line is built on
+/// opencode and loads the same plugin from its own folder.
+pub fn kilo_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    Ok(opencode_plugin(existing, exe)?.replace(r#"["hook", "opencode"]"#, r#"["hook", "kilo"]"#))
 }
 
 /// The text of Ember's Amp plugin. `existing` is only checked so a plugin file
@@ -491,7 +583,13 @@ pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
+        "junie" => junie_home(home).join("config.json"),
         "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
+        "kilo" => home
+            .join(".config")
+            .join("kilo")
+            .join("plugins")
+            .join("ember.js"),
         "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(x) => PathBuf::from(x),
             None => home.join(".config"),
@@ -514,11 +612,13 @@ pub const TOOLS: &[&str] = &[
     "copilot",
     "gemini",
     "opencode",
+    "kilo",
     "qwen",
     "amp",
     "antigravity",
     "droid",
     "windsurf",
+    "junie",
 ];
 
 /// What `ember setup <tool> --remove` would do to a file.
@@ -1043,6 +1143,11 @@ mod tests {
         assert!(is_ember_command("\"/a b/ember\" hook cursor", "cursor"));
         assert!(!is_ember_command("\"/a/ember\" hook cursor", "claude-code"));
         assert!(!is_ember_command("ember hook cursor", "cursor"));
+        assert!(is_ember_command(
+            "& \"C:/a b/ember.exe\" hook gemini",
+            "gemini"
+        ));
+        assert!(!is_ember_command("& ember hook gemini", "gemini"));
     }
 
     #[test]
@@ -1244,6 +1349,23 @@ mod tests {
     }
 
     #[test]
+    fn junie_config_merge_keeps_settings_and_removes_cleanly() {
+        let existing = r#"{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
+        let out = merge_junie_config(Some(existing), EXE).unwrap();
+        assert!(out.contains("echo mine") && out.contains("\"model\""));
+        assert!(!out.contains("matcher"));
+        assert_eq!(json_hook_state(&out, "junie", EXE), Install::Current);
+        assert_eq!(merge_junie_config(Some(&out), EXE).unwrap(), out);
+        let moved = merge_junie_config(Some(&out), "/new/ember").unwrap();
+        assert!(!moved.contains(EXE));
+        let Removal::Rewrite(left) = remove_json_hooks(&out, "config.json").unwrap() else {
+            panic!("the user's settings stay");
+        };
+        assert!(left.contains("echo mine") && !left.contains("hook junie"));
+        assert!(merge_junie_config(Some("{ nope"), EXE).is_err());
+    }
+
+    #[test]
     fn gemini_settings_merge() {
         let existing = r#"{"theme":"dark","hooks":{"AfterAgent":[{"matcher":"*","hooks":[{"type":"command","command":"./mine.sh"}]}]}}"#;
         let out = merge_gemini_settings(Some(existing), EXE).unwrap();
@@ -1252,7 +1374,7 @@ mod tests {
         assert_eq!(v["hooks"]["AfterAgent"].as_array().unwrap().len(), 2);
         assert_eq!(
             v["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
-            "\"/usr/local/bin/ember\" hook gemini"
+            hook_cmd(EXE, "gemini")
         );
         assert_eq!(v["hooks"]["AfterTool"][0]["matcher"], "*");
         assert_eq!(merge_gemini_settings(Some(&out), EXE).unwrap(), out);

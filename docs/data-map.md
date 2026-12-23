@@ -13,10 +13,13 @@ Not legal advice.
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
 | Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
+| Update notice | `update_check.json`, `update_tried`, `update_notice_off` | The latest version seen, when it was last looked up, and the off switch. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
-| Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
+| Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
+| Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
+| Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 

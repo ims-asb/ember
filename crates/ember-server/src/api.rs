@@ -194,12 +194,14 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
         .merge(crate::program_board::routes())
+        .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -418,7 +420,7 @@ pub(crate) fn suspended_json(username: &str) -> serde_json::Value {
 const SUSPENDED_PAGE: &str = "This account is suspended";
 
 /// The page that stands in for a suspended account's pages: no numbers.
-fn suspended_html(username: &str) -> Response {
+pub(crate) fn suspended_html(username: &str) -> Response {
     Html(format!(
         "{head}{HEADER}<h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
          <p class=muted>Its time, projects and receipts are hidden.</p></main>",
@@ -1596,7 +1598,7 @@ async fn profile_html(
     let external = external_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
-    let (strip, badges) = {
+    let (strip, badges, year) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
             Some(user) => {
@@ -1604,9 +1606,10 @@ async fn profile_html(
                 (
                     crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
                     crate::badges::earned(&conn, user, today).map_err(internal)?,
+                    crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
                 )
             }
-            None => (String::new(), Vec::new()),
+            None => Default::default(),
         }
     };
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
@@ -1617,16 +1620,18 @@ async fn profile_html(
          {live}\
          {chart}{strip}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
-         Time the AI ran alone (grey) is shown but never counted.</p>\
+         Time the AI ran alone (grey) is shown but never counted. \
+         <a href='/recap/{link}'>Weekly recap</a></p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+         {editor}{external}{year}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        link = ember_core::encode(&username),
         strip = strip,
         badges = crate::badges::html(&badges),
         live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
@@ -1647,6 +1652,14 @@ async fn profile_html(
         1,
     );
     Ok(Html(page).into_response())
+}
+
+pub(crate) fn project_json_for(
+    s: &AppState,
+    username: &str,
+    project: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    project_data(s, username, project, 7)
 }
 
 fn project_data(
@@ -2001,7 +2014,7 @@ fn anchor_flags(
             );
         } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
             a.unwitnessed.insert(e.seq());
-            if ev.tool == "codex" {
+            if ember_core::base_tool(&ev.tool) == "codex" {
                 codex_late += 1;
             } else {
                 late += 1;
@@ -2095,6 +2108,9 @@ struct Checked {
     /// The part of them that counts as verified, after leaving out time an
     /// earlier receipt (any project) already has.
     verified_intervals: Vec<(i64, i64)>,
+    /// What a held receipt would count without its holds, before leaving out
+    /// other receipts' time. Empty when it is not held.
+    held_intervals: Vec<(i64, i64)>,
 }
 
 fn check_receipt(
@@ -2155,12 +2171,13 @@ fn check_receipt(
         }
     }
     let witnessed_secs = receipt::recompute(&witnessed).credited;
-    let verified_intervals = if clean {
-        let fresh = intervals::subtract(&receipt::credited_intervals(&witnessed), &before_all);
+    let seen = receipt::credited_intervals(&witnessed);
+    let (verified_intervals, held_intervals) = if clean {
+        let fresh = intervals::subtract(&seen, &before_all);
         let cap = r.claimed_secs.min(review.recomputed_secs);
-        intervals::trim_to(&fresh, cap)
+        (intervals::trim_to(&fresh, cap), Vec::new())
     } else {
-        Vec::new()
+        (Vec::new(), seen)
     };
     Checked {
         review,
@@ -2172,6 +2189,7 @@ fn check_receipt(
         card: receipt::card_facts(r),
         intervals,
         verified_intervals,
+        held_intervals,
     }
 }
 
@@ -2201,6 +2219,12 @@ async fn submit(
     }
     if r.seals.len() > MAX_SEALS {
         return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
+    }
+    if r.timelapse.as_ref().is_some_and(|t| !t.is_plausible()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the receipt's timelapse summary doesn't add up",
+        ));
     }
     let span = r.event_span();
     let (user, username, heads, earlier, earlier_verified) = {
@@ -2267,6 +2291,7 @@ async fn submit(
         card,
         intervals,
         mut verified_intervals,
+        held_intervals,
     } = checked;
     // One chain, one account. If another account already presented any entry
     // of this chain (in a receipt or as a synced head), one of them is a copy.
@@ -2332,6 +2357,9 @@ async fn submit(
         verified_intervals: Some(&verified_intervals),
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
+    if held {
+        crate::release::remember(&conn, &id, &held_intervals).map_err(internal)?;
+    }
     crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, verified_secs);
     Ok((
         StatusCode::CREATED,
@@ -2456,6 +2484,34 @@ fn tools_html(receipt: &Receipt) -> String {
         "<h2>Credited time by tool</h2>\
          <p class=muted>Tool names are reported by the client. The server only knows the ones Ember writes itself.</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
+    )
+}
+
+/// The Kindle summary, when the submitter added one. Every value is a number or
+/// checked hex, and none of it changes the hours.
+fn timelapse_html(receipt: &Receipt) -> String {
+    let Some(t) = receipt.timelapse.as_ref().filter(|t| t.is_plausible()) else {
+        return String::new();
+    };
+    let frozen = if t.looks_frozen {
+        "<p class=flags>Most pictures were the same as the one before: the screen may have been frozen or looped.</p>"
+    } else {
+        ""
+    };
+    format!(
+        "<h2>Kindle timelapse (reported by the submitter, not checked)</h2>\
+         <p class=muted>Only this summary was sent. The pictures stay on the submitter's computer, so ask for the video if you want to see it.</p>\
+         <dl><dt>From</dt><dd>{from}</dd><dt>To</dt><dd>{to}</dd><dt>Pictures</dt><dd>{frames} ({cams} with camera)</dd>\
+         <dt>Active time</dt><dd>{active}</dd><dt>Pauses</dt><dd>{pauses}</dd><dt>Repeated pictures</dt><dd>{repeated}</dd>\
+         <dt>Head hash</dt><dd><code>{head}</code></dd></dl>{frozen}",
+        from = ember_core::utc_minute(t.from),
+        to = ember_core::utc_minute(t.to),
+        frames = t.frames,
+        cams = t.camera_frames,
+        active = hours(t.active_secs),
+        pauses = t.pauses,
+        repeated = t.repeated,
+        head = escape(&t.head),
     )
 }
 
@@ -2597,10 +2653,11 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
          {card}{strip}\
-         {tools}<h2>Commits (reported by the submitter, not checked)</h2>\
+         {tools}{timelapse}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         head = brand::head("Ember receipt"),
         tools = tools_html(&receipt),
+        timelapse = timelapse_html(&receipt),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -6754,6 +6811,32 @@ mod tests {
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(html.contains("Commits (reported by the submitter, not checked)"));
         assert!(html.contains("can't see the repository"));
+    }
+
+    #[tokio::test]
+    async fn a_timelapse_summary_is_shown_as_unchecked_and_bad_ones_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        let good = json!({"from": 100, "to": 700, "frames": 61, "active_secs": 600,
+            "pauses": 0, "repeated": 3, "camera_frames": 0, "looks_frozen": false,
+            "head": "a".repeat(64)});
+        for (key, value) in [("head", json!("<script>")), ("active_secs", json!(9000))] {
+            r["timelapse"] = good.clone();
+            r["timelapse"][key] = value;
+            let (code, body) =
+                call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        }
+        r["timelapse"] = good;
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains("Kindle timelapse (reported by the submitter, not checked)"));
+        assert!(html.contains("61 (0 with camera)"));
     }
 
     #[tokio::test]

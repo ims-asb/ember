@@ -355,6 +355,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     }
     users_ids_never_reused(&conn)?;
     crate::blue::init(&conn)?;
+    crate::release::init(&conn)?;
     Ok(conn)
 }
 
@@ -1301,6 +1302,23 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             }))
         },
     )?;
+    // Without the reviewer's written reason, which can say what they looked at.
+    let hold_releases = rows(
+        conn,
+        "SELECT program, submission_id, verified_secs, reviewer, at, action FROM hold_releases
+         WHERE user_id = ?1 ORDER BY id",
+        user,
+        |r| {
+            Ok(json!({
+                "program": r.get::<_, String>(0)?,
+                "submission_id": r.get::<_, String>(1)?,
+                "verified_secs": r.get::<_, i64>(2)?,
+                "reviewer": r.get::<_, String>(3)?,
+                "at": r.get::<_, i64>(4)?,
+                "action": r.get::<_, String>(5)?,
+            }))
+        },
+    )?;
     let mut out = json!({
         "account": account,
         "days": days,
@@ -1312,6 +1330,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         "external_accounts": external_accounts,
         "private_projects": private_projects,
         "project_repos": project_repos,
+        "hold_releases": hold_releases,
         // The server stores no seals; it signs them on the fly and keeps nothing.
         "seals": [],
     });
@@ -2264,6 +2283,9 @@ mod prune_tests {
                  INSERT INTO approvals (program, submission_id, user_id, week, decision,
                      approved_secs, verified_secs, note, reviewer, at)
                    VALUES ('prog', 'sub{id}', {id}, '2026-W49', 'approved', 60, 60, '', 'rev', 1);
+                 INSERT INTO hold_releases (program, submission_id, user_id, verified_secs,
+                     reason, reviewer, at)
+                   VALUES ('prog', 'sub{id}', {id}, 60, 'why', 'rev', 1);
                  INSERT INTO manual_hours (program, user_id, week, secs, evidence_url, note, reviewer, at)
                    VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);"
             ))
@@ -2305,7 +2327,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 17);
+        assert_eq!(gone, 18);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'

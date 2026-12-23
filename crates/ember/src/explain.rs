@@ -137,10 +137,10 @@ pub fn render(
             short(w.earned)
         };
         out.push_str(&format!(
-            "  {}  {:<16} {:<12} {:<6} {:>10}  {}\n",
+            "  {}  {:<16} {:<15} {:<6} {:>10}  {}\n",
             clock(w.ts + offset_secs),
             trim(&w.project, 16),
-            trim(&w.tool, 12),
+            trim(&w.tool, 15),
             w.action,
             got,
             sentence(w.reason, rules)

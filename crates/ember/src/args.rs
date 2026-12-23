@@ -44,6 +44,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--all"],
     },
     Command {
+        name: "recap",
+        positional: &[],
+        valued: &[("--date", "YYYY-MM-DD")],
+        switches: &[],
+    },
+    Command {
         name: "verify",
         positional: &[],
         valued: &[],
@@ -78,6 +84,12 @@ const COMMANDS: &[Command] = &[
         positional: &["[remove]", "[ID_PREFIX]"],
         valued: &[],
         switches: &[],
+    },
+    Command {
+        name: "remote",
+        positional: &["[list|add|remove|pull|watch|release]", "[HOST]"],
+        valued: &[("--reader", "ID"), ("--after", "N")],
+        switches: &["--setup", "--claim"],
     },
     Command {
         name: "link",
@@ -118,7 +130,12 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "receipt",
         positional: &[],
-        valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],
+        valued: &[
+            ("--project", "NAME"),
+            ("--hours", "N"),
+            ("--out", "FILE"),
+            ("--kindle", "NAME"),
+        ],
         switches: &["--submit", "--yes"],
     },
     Command {
@@ -149,6 +166,7 @@ const COMMANDS: &[Command] = &[
             ("--fps", "N"),
             ("--out", "FILE"),
             ("--camera", "DEVICE"),
+            ("--app", "NAMES"),
         ],
         switches: &["--low-cpu"],
     },
@@ -213,6 +231,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "hand-watch",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "native-host",
         positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
@@ -221,7 +245,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[],
+        valued: &[("--notices", "on|off")],
         switches: &["--check"],
     },
 ];
@@ -362,6 +386,10 @@ mod tests {
             &["leaderboard", "join", "afterglow"],
             &["devices"],
             &["devices", "remove", "abcd1234"],
+            &["remote"],
+            &["remote", "add", "me@devbox", "--setup"],
+            &["remote", "pull"],
+            &["remote", "send", "--reader", "ab", "--after", "3"],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],
@@ -399,6 +427,8 @@ mod tests {
             &["sync"],
             &["export", "--days", "1"],
             &["verify"],
+            &["update", "--check"],
+            &["update", "--notices", "off"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["kindle", "record", "--low-cpu"],
@@ -406,6 +436,7 @@ mod tests {
             &["kindle", "resume"],
             &["kindle", "review", "--name", "t"],
             &["kindle", "record", "--camera", "default", "--low-cpu"],
+            &["kindle", "record", "--app", "blender,kicad"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],
@@ -413,6 +444,9 @@ mod tests {
             &["auto", "on", "hackatime"],
             &["auto", "on", "hackatime", "--yes"],
             &["auto", "off", "hackatime"],
+            &["auto", "on", "hand-edits"],
+            &["auto", "off", "hand-edits"],
+            &["hand-watch"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

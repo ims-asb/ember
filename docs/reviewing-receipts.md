@@ -11,8 +11,9 @@ run of log entries, plus the git commits made in the window. The same data is at
 
 The page has a small table of credited time per tool. Tool names are whatever the
 client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
-`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
+`@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
 
 The page opens with the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
@@ -22,10 +23,14 @@ facts, then text to paste.
   evidence and the non-interactive mark. The server checked the rest: the chain,
   the hours under the rules, matches with earlier syncs, seals, and the time it saw
   within 6 hours.
+- A "Kindle timelapse" block appears only when the submitter added one. It is
+  counts, times and a hash from their computer, not checked, with no pictures.
+  It changes no hours. Ask them for the video if you want to watch it.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
-- Verified time says "held" when a hold stops it.
+- Verified time says "held" when a hold stops it. On a program's own review page it says
+  "hold released" after a reviewer of that program released it.
 - The text to paste is for the field "Optional - Override Hours Spent
   Justification" in a program's own YSWS Airtable base (it reaches the Unified
   YSWS DB as "Override Hours Spent Justification"). It lists the
@@ -59,7 +64,7 @@ Neither is a verdict.
 | --- | --- |
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
-| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are skipped. |
+| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code, and any tool ending in `@ssh`) are skipped. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. |
 | N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. |
@@ -84,13 +89,32 @@ Neither is a verdict.
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
-| No hand edits logged. | 20+ actions and no hand edit in the log. Edits in editors without hooks are not logged, and a person working only through an AI tool in a terminal has none. |
+| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
 | Nothing in this receipt was seen by the server before it was submitted | No sync covered it, so none of it is verified. |
 
-**Holds stop verified time. Notes do not.** A reviewer sees both. There is no way to clear a hold yet. A program reviewer can still approve hours above verified time, with a written reason.
+**Holds stop verified time. Notes do not.** A reviewer sees both. A program reviewer can release some holds, or approve hours above verified time, each with a written reason.
+
+### Releasing a hold
+
+An honest person can trip a hold that is about how the work looks. A reviewer of a
+program the person is in can release it (see [programs.md](programs.md#releasing-a-hold)).
+Then the receipt's time counts as verified in that program, by the same rules as a
+receipt with no holds: only time the server saw within 6 hours, counted once, and never
+more than was claimed.
+
+- It counts only in that program. The receipt page, the person's profile, the
+  leaderboard and every other program still show the receipt as held.
+- The receipt is not changed. The program's review page still lists every hold, and its
+  text to paste says they were released and when.
+- A reviewer of that program can undo it.
+- It is all or nothing: every hold on the receipt goes, or none.
+- These can't be released by anyone: a broken chain, entries out of time order,
+  a rewritten log, seals that fail, wrong clocks, and a log another account also has.
+- If the log later turns out to be shared with another account, the release stops counting.
 
 ## Time claimed twice
 

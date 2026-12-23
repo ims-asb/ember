@@ -3,6 +3,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/deploy/nest/setup.sh | bash -s -- PUBLIC_URL
 #   e.g. ... bash -s -- https://myname.hackclub.app
 # Safe to run again: it updates the code and restarts, and keeps /etc/ember/ember.env.
+# On an update it first backs up the database and keeps the server it replaces.
 # Steps and background: docs/hosting.md.
 set -euo pipefail
 URL="${1:?usage: setup.sh https://YOUR-PUBLIC-ADDRESS}"
@@ -19,7 +20,21 @@ CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo build --release --locked -p embe
 
 id ember >/dev/null 2>&1 || useradd --system --home-dir /var/lib/ember --shell /usr/sbin/nologin ember
 install -d -o ember -g ember -m 750 /var/lib/ember /var/lib/ember/backups
-install -m 755 target/release/ember-server /usr/local/bin/ember-server
+
+# Before anything changes: a copy of the database, and the server we are replacing.
+# Made with SQLite itself because an older ember-server has no `backup` command.
+DB=/var/lib/ember/ember.db
+if [ -f "$DB" ]; then
+  SAVED="/var/lib/ember/backups/ember-predeploy-$(date -u +%Y%m%d-%H%M%S).db"
+  runuser -u ember -- sh -c 'umask 077; exec sqlite3 "$1" ".timeout 10000" ".backup $2"' sh "$DB" "$SAVED" </dev/null
+  [ "$(runuser -u ember -- sqlite3 "$SAVED" 'PRAGMA integrity_check' </dev/null)" = ok ] ||
+    { echo "The backup failed its check, so nothing was changed: $SAVED" >&2; exit 1; }
+  echo "backup: $SAVED"
+fi
+BIN=/usr/local/bin/ember-server
+# Not when the build is the same, so running this twice keeps the older one.
+if [ -x "$BIN" ] && ! cmp -s target/release/ember-server "$BIN"; then cp -p "$BIN" "$BIN.previous"; fi
+install -m 755 target/release/ember-server "$BIN"
 
 install -d -m 755 /etc/ember
 if [ ! -f /etc/ember/ember.env ]; then
@@ -30,6 +45,18 @@ cp deploy/nest/ember.service deploy/nest/ember-backup.service deploy/nest/ember-
 systemctl daemon-reload
 systemctl enable --now ember-backup.timer ember.service
 systemctl restart ember.service
-sleep 2
-echo "healthz: $(curl -s localhost:8787/healthz)"
-echo "Next: set EMBER_HC_CLIENT_ID / EMBER_HC_CLIENT_SECRET in /etc/ember/ember.env, then: systemctl restart ember"
+health=""
+for _ in $(seq 30); do
+  health="$(curl -s localhost:8787/healthz || true)"
+  [ "$health" = ok ] && break
+  sleep 1
+done
+if [ "$health" != ok ]; then
+  echo "The server did not answer. Look at: journalctl -u ember -n 50" >&2
+  [ ! -x "$BIN.previous" ] || echo "Go back: install -m 755 $BIN.previous $BIN && systemctl restart ember" >&2
+  exit 1
+fi
+echo "healthz: ok"
+echo "running: $(git -C "$SRC" log -1 --format='%h %s')"
+grep -q '^EMBER_HC_CLIENT_ID=.' /etc/ember/ember.env ||
+  echo "Next: set EMBER_HC_CLIENT_ID / EMBER_HC_CLIENT_SECRET in /etc/ember/ember.env, then: systemctl restart ember"

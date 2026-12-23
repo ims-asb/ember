@@ -284,6 +284,28 @@ pub fn load_path(path: &std::path::Path) -> Result<Vec<Entry>, String> {
     Ok(verifier.finish())
 }
 
+/// The events in the last `bytes` of the log, oldest first, without checking
+/// the chain. For a quick look at what just happened, never for counting time.
+pub fn recent(bytes: u64) -> Result<Vec<Event>, String> {
+    let path = ledger_path()?;
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(bytes)))
+        .map_err(|e| e.to_string())?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).map_err(|e| e.to_string())?;
+    // The first line is usually cut in half and doesn't parse.
+    Ok(String::from_utf8_lossy(&tail)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .map(|e| e.event)
+        .collect())
+}
+
 /// Read only the end of the file to find the last entry, so appends stay fast
 /// as the log grows.
 fn last_entry(file: &mut fs::File) -> Result<Option<Entry>, String> {
