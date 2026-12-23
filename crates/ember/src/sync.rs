@@ -161,6 +161,78 @@ pub fn submit(
     serde_json::from_str(&text).map_err(|e| format!("odd reply from server: {e}"))
 }
 
+/// The receipts this account has submitted: project, window, computer.
+pub fn submitted(cfg: &Config) -> Result<Vec<crate::moves::Submitted>, String> {
+    let text = request(cfg, "GET", "/api/submitted", &serde_json::Value::Null).map_err(|e| {
+        if e.starts_with("server said 404") {
+            "this server is too old to say: it needs an update".to_string()
+        } else {
+            e
+        }
+    })?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    serde_json::from_value(v["submitted"].clone())
+        .map_err(|e| format!("odd reply from server: {e}"))
+}
+
+const RESEND_FROM: &str = "resend_from";
+
+/// Ask the next sync to reach back to `ts`: a move changed days that may
+/// have been sent already.
+pub fn want_resend(dir: &Path, ts: i64) {
+    let ts = resend_from(&pending_resend(dir)).map_or(ts, |old| old.min(ts));
+    // The clock makes each request different, so a sync that was already
+    // running doesn't clear one it hasn't seen (`clear_resend`).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let _ = std::fs::write(dir.join(RESEND_FROM), format!("{ts} {nanos}"));
+}
+
+/// The pending request, if any. Read it before the log.
+pub fn pending_resend(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(RESEND_FROM)).ok()
+}
+
+fn resend_from(pending: &Option<String>) -> Option<i64> {
+    pending.as_ref()?.split_whitespace().next()?.parse().ok()
+}
+
+/// Wider windows to try before the `days` days a sync would send, widest first.
+/// With a resend pending it first reaches back to those days. The server
+/// refuses a window that starts before the account, so next come the week
+/// before this computer's first sync (what that sync could have sent), that
+/// day itself.
+pub fn windows(
+    dir: &Path,
+    pending: &Option<String>,
+    days: i64,
+    now: i64,
+    offset_secs: i64,
+) -> Vec<i64> {
+    let back = |ts: i64| {
+        let day = |t: i64| (t + offset_secs).div_euclid(86_400);
+        (day(now) - day(ts)).clamp(0, AUTO_SYNC_MAX_DAYS)
+    };
+    let mut out = Vec::new();
+    if let Some(want) = resend_from(pending).map(back).filter(|w| *w > days) {
+        out.push(want);
+        if let Some(first) = load_seals(dir).iter().map(|s| s.time).min() {
+            let tries = [back(first - 7 * 86_400), back(first)];
+            out.extend(tries.into_iter().filter(|d| *d > days && *d < want));
+            out.dedup();
+        }
+    }
+    out
+}
+
+/// A sync that saw `pending` went through. A newer request stays.
+pub fn clear_resend(dir: &Path, pending: &Option<String>) {
+    if pending.is_some() && pending_resend(dir) == *pending {
+        let _ = std::fs::remove_file(dir.join(RESEND_FROM));
+    }
+}
+
 fn post(cfg: &Config, path: &str, payload: &serde_json::Value) -> Result<String, String> {
     request(cfg, "POST", path, payload)
 }
@@ -541,6 +613,44 @@ pub(crate) mod tests {
             time: 1_000 + entries,
             mac: "b".repeat(64),
         }
+    }
+
+    #[test]
+    fn a_move_makes_the_next_sync_reach_back_once() {
+        let dir = std::env::temp_dir().join(format!("ember-resend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let day = 86_400;
+        let now = 1_796_385_600; // noon UTC
+        let ask = |days| windows(&dir, &pending_resend(&dir), days, now, 0);
+        assert!(ask(2).is_empty());
+
+        want_resend(&dir, now - 20 * day);
+        want_resend(&dir, now - 5 * day); // the older one still stands
+        assert_eq!(ask(2), [20]);
+        assert!(ask(30).is_empty(), "already wide enough");
+        // Where a young account's server would refuse 20 days, less is tried.
+        let seal = Seal {
+            user: 1,
+            entries: 1,
+            head: "h".into(),
+            time: now - 4 * day,
+            mac: "m".into(),
+        };
+        append_seal(&dir, &seal).unwrap();
+        assert_eq!(ask(2), [20, 11, 4]);
+
+        // A sync that began before a newer move doesn't cancel it.
+        let seen = pending_resend(&dir);
+        want_resend(&dir, now - 9 * day);
+        clear_resend(&dir, &seen);
+        assert_eq!(ask(2)[0], 20);
+        clear_resend(&dir, &pending_resend(&dir));
+        assert!(ask(2).is_empty());
+        // Never further than the server takes.
+        want_resend(&dir, 0);
+        assert_eq!(ask(2)[0], AUTO_SYNC_MAX_DAYS);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

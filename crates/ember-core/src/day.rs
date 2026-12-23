@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::credit::{credit, ProjectTotals, Rules};
-use crate::event::Event;
+use crate::moves::Filing;
 
 /// `YYYY-MM-DD` (UTC) for a unix time, without pulling in a date library.
 pub fn utc_date(ts: i64) -> String {
@@ -102,20 +102,23 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 ///
 /// Each day is credited on its own, so a stretch running past midnight is split
 /// at the first event after midnight. That loses at most a couple of minutes.
-pub fn credit_by_day(events: &[Event], rules: Rules) -> BTreeMap<(String, String), ProjectTotals> {
+pub fn credit_by_day<E: Filing + Clone>(
+    events: &[E],
+    rules: Rules,
+) -> BTreeMap<(String, String), ProjectTotals> {
     credit_by_day_at(events, rules, 0)
 }
 
 /// Like `credit_by_day`, but days are the person's own days: midnight comes
 /// `offset_secs` ahead of UTC (positive east of Greenwich).
-pub fn credit_by_day_at(
-    events: &[Event],
+pub fn credit_by_day_at<E: Filing + Clone>(
+    events: &[E],
     rules: Rules,
     offset_secs: i64,
 ) -> BTreeMap<(String, String), ProjectTotals> {
-    let mut days: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+    let mut days: BTreeMap<String, Vec<E>> = BTreeMap::new();
     for e in events {
-        days.entry(utc_date(e.ts + offset_secs))
+        days.entry(utc_date(e.event().ts + offset_secs))
             .or_default()
             .push(e.clone());
     }
@@ -131,7 +134,7 @@ pub fn credit_by_day_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::EventKind;
+    use crate::event::{Event, EventKind};
 
     #[test]
     fn utc_rfc3339_round_trips() {

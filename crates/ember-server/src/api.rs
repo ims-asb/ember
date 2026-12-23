@@ -187,6 +187,7 @@ pub fn router(state: AppState) -> Router {
             post(submit).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/api/submissions/{id}", get(submission_json))
+        .route("/api/submitted", get(submitted))
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/login/device", post(login_device))
@@ -263,6 +264,11 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             "external",
             Rate::per_minute(300),
             Some(Rate::per_minute(10)),
+        ),
+        "/api/submitted" => (
+            "submitted",
+            Rate::per_minute(60),
+            Some(Rate::per_minute(20)),
         ),
         "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
@@ -788,6 +794,18 @@ async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
     let list = db::list_devices(&conn, user).map_err(internal)?;
     Ok(Json(json!({ "devices": list })).into_response())
+}
+
+/// `GET /api/submitted`: which windows this account already has receipts for,
+/// so `ember move` can leave that time alone. Only for the owner.
+async fn submitted(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let list = db::submitted_windows(&conn, user).map_err(internal)?;
+    Ok(Json(json!({ "submitted": list })).into_response())
 }
 
 /// `DELETE /api/devices/{prefix}`: retire one computer. Its counted time stays.
@@ -2141,7 +2159,10 @@ fn check_receipt(
     let mut witnessed = r.clone();
     for e in &mut witnessed.entries {
         if let SegmentEntry::Full(full) = e {
-            if anchors.unwitnessed.contains(&full.seq) {
+            // A move carries no time of its own: the entries it moves are
+            // checked one by one. Dropping it would give their time back to
+            // the project it left.
+            if anchors.unwitnessed.contains(&full.seq) && !full.event.kind.is_move() {
                 *e = SegmentEntry::redact_bare(full);
             }
         }
@@ -2296,6 +2317,26 @@ async fn submit(
             }
         }
     }
+    // Time can't be submitted for one project and then again, moved, for
+    // another. `ember move` refuses to; this catches a client that doesn't.
+    let sources: Vec<String> = receipt::moves(&r)
+        .into_iter()
+        .filter_map(|m| m.from)
+        .collect();
+    if !sources.is_empty() {
+        let before =
+            db::submitted_elsewhere(&conn, user, &r.project, &sources).map_err(internal)?;
+        let again = intervals::overlap(&receipt::moved_in_intervals(&r), &before);
+        if again > 0 {
+            review.flags.push(format!(
+                "{} min of the time moved here from another project was already submitted on an earlier receipt.",
+                (again + 59) / 60
+            ));
+            verified_secs = 0;
+            held = true;
+            verified_intervals.clear();
+        }
+    }
     db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
     let review_json = json!({
         "review": review,
@@ -2369,14 +2410,22 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     // A computer's id never goes on a public page or API.
     receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let private = {
+    let (private, private_source) = {
         let conn = db::lock(&s.conn);
-        db::is_private(&conn, sub.user, &sub.project).map_err(internal)?
+        let mut private_source = false;
+        for from in receipt::moves(&receipt).into_iter().filter_map(|m| m.from) {
+            private_source |= db::is_private(&conn, sub.user, &from).map_err(internal)?;
+        }
+        let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
+        (private, private_source)
     };
     // A private project's name, commit subjects and raw events (which carry the
     // name) stay off the public JSON, like the HTML page. The review still shows.
     let (project, receipt_json) = if private {
         (PRIVATE_NAME.to_string(), serde_json::Value::Null)
+    } else if private_source {
+        // Its raw events name a private project that time was moved from.
+        (sub.project.clone(), serde_json::Value::Null)
     } else {
         (sub.project.clone(), json!(receipt))
     };
@@ -3984,6 +4033,139 @@ mod tests {
         }
         let total = verified_of(&app, "/api/users/luke").await;
         assert!(total > 1_000 && total <= 1_800, "{total}");
+    }
+
+    /// Add a move of everything logged under `from` to the end of a log.
+    fn move_all(ledger: &mut Vec<ember_core::Entry>, from: &str, to: &str, at: i64) {
+        let id = ledger.len() as u64;
+        let secs = ember_core::moves::plan(ledger, from, 0, at).secs;
+        for e in ember_core::moves::move_events(id, at, (from, to), (0, at), secs) {
+            let next = ember_core::Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+    }
+
+    #[tokio::test]
+    async fn moved_time_is_verified_once_for_its_new_project() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        events.extend((40..=50).map(|m| ("right", m * 60)));
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        move_all(&mut ledger, "wrong", "right", base + 3_100);
+        sync_ledger(&app, &token, &ledger).await;
+
+        let r = receipt_for(&ledger, "right", base, base + 3_200);
+        let claimed = r["claimed_secs"].as_i64().unwrap();
+        let v = submit_ok(&app, &token, r).await;
+        assert_eq!(v["held"], json!(false), "{v}");
+        assert!(v["review"]["notes"].to_string().contains("moved here"));
+        assert_eq!(verified_of(&app, "/api/users/luke").await, claimed);
+        // The old project has nothing left to claim.
+        let r = receipt_for(&ledger, "wrong", base, base + 3_200);
+        assert_eq!(r["claimed_secs"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_move_the_server_saw_late_still_takes_its_time_away() {
+        // The log was synced as it was written; the move never was. The old
+        // project must not get the moved time back as "witnessed".
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        move_all(&mut ledger, "wrong", "right", base + 1_300);
+        let v = submit_ok(
+            &app,
+            &token,
+            receipt_for(&ledger, "wrong", base, base + 1_400),
+        )
+        .await;
+        assert_eq!(v["witnessed_secs"], 0, "{v}");
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 0);
+    }
+
+    #[tokio::test]
+    async fn submitted_time_can_not_be_moved_and_submitted_again() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        let first = submit_ok(
+            &app,
+            &token,
+            receipt_for(&ledger, "wrong", base, base + 1_300),
+        )
+        .await;
+        assert_eq!(first["held"], json!(false));
+        // The CLI would refuse this move; a changed client might not.
+        move_all(&mut ledger, "wrong", "right", base + 1_400);
+        sync_ledger(&app, &token, &ledger).await;
+        let r = receipt_for(&ledger, "right", base, base + 1_500);
+        let v = submit_ok(&app, &token, r).await;
+        assert_eq!(v["held"], json!(true));
+        let holds = v["review"]["flags"].to_string();
+        assert!(holds.contains("20 min of the time moved here"), "{holds}");
+        assert_eq!(verified_of(&app, "/api/users/luke/projects/right").await, 0);
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 1_200);
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_list_submitted_windows() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=10).map(|m| ("game", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        let mut r = receipt_for(&ledger, "game", base, base + 700);
+        r["device"] = json!("laptop01");
+        submit_ok(&app, &token, r).await;
+        let (code, _) = call(&app, "GET", "/api/submitted", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, body) = call(&app, "GET", "/api/submitted", Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v = reply(&body);
+        let s = &v["submitted"][0];
+        assert_eq!(s["project"], "game");
+        assert_eq!((&s["from"], &s["to"]), (&json!(base), &json!(base + 700)));
+        assert_eq!(s["device"], "laptop01");
+        let other = signup_token(&app, "ann").await;
+        let (_, body) = call(&app, "GET", "/api/submitted", Some(&other), json!(null)).await;
+        assert_eq!(reply(&body)["submitted"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_private_project_time_was_moved_from_is_never_named() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("hushhush", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        move_all(&mut ledger, "hushhush", "right", base + 1_300);
+        let r = receipt_for(&ledger, "right", base, base + 1_400);
+        let id = submit_ok(&app, &token, r).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let json_uri = format!("/api/submissions/{id}");
+        let (_, body) = call(&app, "GET", &json_uri, None, json!(null)).await;
+        assert!(body.contains("hushhush"), "public projects are in the data");
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/projects/hushhush/visibility",
+            Some(&token),
+            json!({ "private": true }),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        for uri in [json_uri, format!("/s/{id}")] {
+            let (code, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK);
+            assert!(!body.contains("hushhush"), "{uri}: {body}");
+            assert!(body.contains("moved here"), "{uri} still shows the move");
+        }
     }
 
     #[tokio::test]

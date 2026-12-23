@@ -18,6 +18,7 @@ use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
 use crate::intervals;
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
+use crate::moves::{claims, Claim, Filed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
@@ -41,9 +42,13 @@ pub struct CommitStat {
 
 /// The receipt format. Version 2 left the event digest out of redacted entries.
 /// Version 3 adds the time and a "person was acting" flag to redacted entries
-/// (so time in other projects is never counted twice). Receipts are made as
-/// version 3; the server still accepts version 2.
-pub const VERSION: u32 = 3;
+/// (so time in other projects is never counted twice). Version 4 can hold
+/// moves (see `moves`): only a receipt that has some is made as version 4, so
+/// an older server refuses it with a clear message instead of holding it.
+pub const VERSION: u32 = 4;
+
+/// The version of a receipt with no moves in it.
+const VERSION_WITHOUT_MOVES: u32 = 3;
 
 /// The oldest receipt version the server still accepts.
 pub const MIN_VERSION: u32 = 2;
@@ -113,13 +118,22 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         (Some(s), Some(e)) if s <= e => &ledger[s..=e],
         _ => &[],
     };
+    // Imported history can sit inside the run with older timestamps; only
+    // events inside the window are shown.
+    let inside: Vec<Option<&Event>> = run
+        .iter()
+        .map(|e| Some(&e.event).filter(|e| e.ts >= from && e.ts <= to))
+        .collect();
+    // This project's events, the ones moved out of it included (the rules
+    // need them, and the reviewer sees they went), and the ones moved in.
+    let mut has_moves = false;
     let entries: Vec<SegmentEntry> = run
         .iter()
-        .map(|e| {
-            // Imported history can sit inside the run with older timestamps;
-            // only this project's events inside the window are shown.
-            let ts = e.event.ts;
-            if e.event.project == project && ts >= from && ts <= to {
+        .zip(inside.iter().zip(claims(&inside)))
+        .map(|(e, (shown, claim))| {
+            let moved_in = claim.and_then(|c| c.to) == Some(project);
+            if shown.is_some() && (e.event.project == project || moved_in) {
+                has_moves |= e.event.kind.is_move();
                 SegmentEntry::Full(e.clone())
             } else {
                 SegmentEntry::redact(e)
@@ -127,7 +141,11 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         })
         .collect();
     let mut receipt = Receipt {
-        version: VERSION,
+        version: if has_moves {
+            VERSION
+        } else {
+            VERSION_WITHOUT_MOVES
+        },
         project: project.to_string(),
         from,
         to,
@@ -141,22 +159,161 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
     receipt
 }
 
-fn all_project_events(r: &Receipt) -> Vec<&Event> {
+/// More moves than this on one receipt are not read (and the receipt is held):
+/// each one is a pass over the log.
+const MAX_MOVES: usize = 500;
+
+/// Which move each entry is under, going by the moves into or out of this
+/// receipt's own project.
+fn claims_on(r: &Receipt) -> Vec<Option<Claim<'_>>> {
+    let too_many = count_moves(r) > MAX_MOVES;
+    let events: Vec<Option<&Event>> = r
+        .entries
+        .iter()
+        .map(|e| {
+            e.event()
+                .filter(|e| e.ts >= r.from && e.ts <= r.to)
+                .filter(|e| !e.kind.is_move() || (e.project == r.project && !too_many))
+        })
+        .collect();
+    claims(&events)
+}
+
+fn count_moves(r: &Receipt) -> usize {
     r.entries
         .iter()
         .filter_map(SegmentEntry::event)
-        .filter(|e| e.project == r.project)
+        .filter(|e| e.kind.is_move())
+        .count()
+}
+
+/// Whether an entry's time is this project's now.
+fn is_own(e: &Event, claim: &Option<Claim<'_>>, project: &str) -> bool {
+    !e.kind.is_move()
+        && match claim {
+            Some(c) => c.to == Some(project),
+            None => e.project == project,
+        }
+}
+
+/// Every event whose time is this project's now, under its name: the ones
+/// logged here and not moved away, and the ones moved in.
+pub(crate) fn own_events(r: &Receipt) -> Vec<Event> {
+    r.entries
+        .iter()
+        .zip(claims_on(r))
+        .filter_map(|(entry, claim)| {
+            let e = entry.event().filter(|e| is_own(e, &claim, &r.project))?;
+            Some(Event {
+                project: r.project.clone(),
+                ..e.clone()
+            })
+        })
         .collect()
 }
 
 /// The project's events inside the submitted window. Anything outside it is
 /// left out of every total, not just flagged.
 fn project_events(r: &Receipt) -> Vec<Event> {
-    all_project_events(r)
+    let mut events = own_events(r);
+    events.retain(|e| e.ts >= r.from && e.ts <= r.to);
+    events
+}
+
+/// One move as a receipt shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownMove {
+    pub id: u64,
+    /// The project the time came from. `None` for time that left this one.
+    pub from: Option<String>,
+    /// When the move was made.
+    pub at: i64,
+    /// First and last moved event on this receipt.
+    pub first: i64,
+    pub last: i64,
+    /// Credited seconds it brings to (or took from) this receipt.
+    pub secs: i64,
+}
+
+/// The moves into and out of this receipt's project that hold something
+/// inside its window, oldest first. Undone ones hold nothing.
+pub fn moves(r: &Receipt) -> Vec<ShownMove> {
+    let held = claims_on(r);
+    if held.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let (events, _) = credit_input(r);
+    // The same credit, but each move's time kept apart.
+    let apart: Vec<Filed> = events
         .into_iter()
-        .filter(|e| e.ts >= r.from && e.ts <= r.to)
-        .cloned()
-        .collect()
+        .map(|f| Filed {
+            project: if f.project == r.project {
+                f.event.project.clone()
+            } else {
+                f.project.clone()
+            },
+            ..f
+        })
+        .collect();
+    let totals = credit(&apart, Rules::default());
+    let mut out: Vec<ShownMove> = Vec::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        let (id, from, label) = match &e.kind {
+            EventKind::MovedIn { id, from, .. } => {
+                (*id, Some(from.clone()), moved_in_label(from, *id))
+            }
+            EventKind::MovedOut { id, .. } => (*id, None, moved_out_label(&r.project, *id)),
+            _ => continue,
+        };
+        let times = || {
+            held.iter()
+                .zip(&r.entries)
+                .filter(|(c, _)| c.is_some_and(|c| c.id == id && c.to.is_some() == from.is_some()))
+                .filter_map(|(_, e)| e.event().map(|e| e.ts))
+        };
+        if e.project != r.project || out.iter().any(|m| m.id == id) {
+            continue;
+        }
+        if let (Some(first), Some(last)) = (times().min(), times().max()) {
+            out.push(ShownMove {
+                id,
+                from,
+                at: e.ts,
+                first,
+                last,
+                secs: totals.get(&label).map_or(0, |t| t.credited),
+            });
+        }
+    }
+    out
+}
+
+/// Names no real project can have: they hold a NUL.
+fn moved_in_label(from: &str, id: u64) -> String {
+    format!("{from}\0move{id}")
+}
+
+fn moved_out_label(project: &str, id: u64) -> String {
+    format!("{project}\0out{id}")
+}
+
+/// The clock time covered by the credit that was moved in, merged. The server
+/// compares it with what was submitted before.
+pub fn moved_in_intervals(r: &Receipt) -> Vec<(i64, i64)> {
+    let (events, _) = credit_input(r);
+    let only: Vec<Filed> = events
+        .into_iter()
+        .map(|f| Filed {
+            project: if f.project == r.project && f.event.project != r.project {
+                "\0in".into()
+            } else {
+                f.project.clone()
+            },
+            ..f
+        })
+        .collect();
+    let mut detail = credit_detail(&only, Rules::default());
+    intervals::merge(detail.intervals.remove("\0in").unwrap_or_default())
 }
 
 /// How far a timestamp may fall behind an earlier entry's before it counts as
@@ -184,30 +341,67 @@ fn backwards_entries(r: &Receipt) -> usize {
 /// a person acted in another project. The stand-ins earn nothing for this
 /// project; they only stop time being counted twice (rule 9), the same as
 /// when the whole log is at hand.
-fn credit_input(r: &Receipt) -> (Vec<Event>, String) {
+fn credit_input(r: &Receipt) -> (Vec<Filed>, String) {
     // A project name no real one can have, so the stand-ins stay apart.
     let other = format!("{}\0other", r.project);
     let inside = |ts: i64| ts >= r.from && ts <= r.to;
+    let secs: BTreeMap<u64, i64> = r
+        .entries
+        .iter()
+        .filter_map(SegmentEntry::event)
+        .filter_map(|e| match e.kind {
+            EventKind::MovedIn { id, secs, .. } if e.project == r.project => Some((id, secs)),
+            _ => None,
+        })
+        .collect();
     // Walk the entries in ledger order, so events in the same second keep the
     // order the whole log gives them (credit sorts stably by time).
     let mut events = Vec::new();
-    for entry in &r.entries {
-        if let Some(e) = entry.event() {
-            if e.project == r.project && inside(e.ts) {
-                events.push(e.clone());
-            }
+    for (entry, claim) in r.entries.iter().zip(claims_on(r)) {
+        if let Some(e) = entry.event().filter(|e| inside(e.ts) && !e.kind.is_move()) {
+            let mut event = e.clone();
+            let (project, budget) = match claim {
+                None if e.project == r.project => (r.project.clone(), None),
+                None => continue,
+                // Moved in: its own stream under the rules, because the rest
+                // of the old project isn't shown. It can't earn more than the
+                // move says it did there.
+                Some(Claim { id, to: Some(_) }) => {
+                    event.project = moved_in_label(&e.project, id);
+                    let budget = secs.get(&id).copied().unwrap_or(0);
+                    (r.project.clone(), Some(budget))
+                }
+                // Moved out: still steers the rules here, counts elsewhere.
+                Some(Claim { id, to: None }) => {
+                    event.tool = OTHER_TOOL.into();
+                    (moved_out_label(&r.project, id), None)
+                }
+            };
+            events.push(Filed {
+                event,
+                project,
+                budget,
+            });
         } else if let Some(ts) = entry.human_time().filter(|&ts| inside(ts)) {
-            events.push(Event {
-                ts,
+            events.push(Filed {
+                event: Event {
+                    ts,
+                    project: other.clone(),
+                    tool: OTHER_TOOL.into(),
+                    kind: EventKind::HumanEdit,
+                    diff: None,
+                },
                 project: other.clone(),
-                tool: "other-project".into(),
-                kind: EventKind::HumanEdit,
-                diff: None,
+                budget: None,
             });
         }
     }
     (events, other)
 }
+
+/// The tool name on events that count for some other project, so their time is
+/// left out of this one's per-tool table.
+const OTHER_TOOL: &str = "other-project";
 
 /// Re-run the credit rules on what the receipt shows.
 pub fn recompute(r: &Receipt) -> ProjectTotals {
@@ -232,7 +426,7 @@ pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
 pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
     let (events, _) = credit_input(r);
     let (_, mut by_tool) = credit_with_tools(&events, Rules::default());
-    by_tool.remove("other-project");
+    by_tool.remove(OTHER_TOOL);
     let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows
@@ -270,13 +464,15 @@ pub fn review(r: &Receipt) -> Review {
             false
         }
     };
-    if all_project_events(r)
-        .iter()
-        .any(|e| e.ts < r.from || e.ts > r.to)
-    {
+    if own_events(r).iter().any(|e| e.ts < r.from || e.ts > r.to) {
         flags.push(
             "Some events fall outside the submitted time window (they are not counted).".into(),
         );
+    }
+    if count_moves(r) > MAX_MOVES {
+        flags.push(format!(
+            "More than {MAX_MOVES} moves between projects on one receipt: none of them were read."
+        ));
     }
     let backwards = backwards_entries(r);
     if backwards > 0 {
@@ -356,6 +552,7 @@ pub fn review(r: &Receipt) -> Review {
         notes.push("No hand edits logged.".into());
     }
     flags.extend(hold_flags(r));
+    notes.extend(move_notes(r));
     Review {
         chain_ok,
         recomputed_secs: t.credited,
@@ -759,6 +956,48 @@ fn notes(r: &Receipt) -> Vec<String> {
         .collect()
 }
 
+/// Moves listed one by one in the notes; the rest are added up.
+const MOVES_LISTED: usize = 5;
+
+/// A note for each move into or out of this project. The other project isn't
+/// named: these notes are shown on public pages.
+fn move_notes(r: &Receipt) -> Vec<String> {
+    let all = moves(r);
+    let mins = |secs: i64| (secs + 30) / 60;
+    let when = crate::day::utc_minute;
+    let mut out: Vec<String> = all
+        .iter()
+        .take(MOVES_LISTED)
+        .map(|m| {
+            let (n, span) = (mins(m.secs), format!("{} to {}", when(m.first), when(m.last)));
+            match m.from {
+                Some(_) => format!(
+                    "{n} min of this time was logged under another project ({span}) and moved here by the submitter on {}. The log entries are unchanged; that they belong here is the submitter's word.",
+                    when(m.at)
+                ),
+                None => format!(
+                    "{n} min logged in this project ({span}) was moved to another project on {}. It is not counted here.",
+                    when(m.at)
+                ),
+            }
+        })
+        .collect();
+    let rest = all.get(MOVES_LISTED..).unwrap_or_default();
+    if !rest.is_empty() {
+        let sum = |came: bool| {
+            let secs = rest.iter().filter(|m| m.from.is_some() == came);
+            mins(secs.map(|m| m.secs).sum())
+        };
+        out.push(format!(
+            "{} more moves between projects: {} min moved here, {} min moved away.",
+            rest.len(),
+            sum(true),
+            sum(false)
+        ));
+    }
+    out
+}
+
 /// Over this many seconds of credit per changed line is implausible...
 const SECS_PER_LINE_LIMIT: i64 = 600;
 /// ...but only once the project has at least this much credit.
@@ -1009,7 +1248,7 @@ mod tests {
         let log = alternating();
         let a = build(&log, "a", 0, 3_600, vec![]);
         let b = build(&log, "b", 0, 3_600, vec![]);
-        assert_eq!(a.version, VERSION);
+        assert_eq!(a.version, VERSION_WITHOUT_MOVES);
         let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
         assert!(
             secs_a + secs_b <= 3_600,
@@ -1465,7 +1704,7 @@ mod tests {
     #[test]
     fn only_seals_inside_the_run_are_attached() {
         let mut r = build(&session(), "game", 0, 600, commit());
-        assert_eq!(r.version, VERSION);
+        assert_eq!(r.version, VERSION_WITHOUT_MOVES);
         // The run is entries 0..=6; a seal for N entries ends at entry N-1.
         r.attach_seals(&[seal(3, 20), seal(7, 10), seal(8, 30), seal(0, 5)]);
         let kept: Vec<i64> = r.seals.iter().map(|s| s.entries).collect();

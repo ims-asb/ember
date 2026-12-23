@@ -415,3 +415,137 @@ fn a_session_goes_from_hooks_to_receipt_and_the_numbers_agree() {
         "an honest, witnessed session verifies: {flags}"
     );
 }
+
+/// Write a log of real edits, one a minute, straight to the client's data
+/// folder: `(project, first minute, last minute)`, counted from `start`.
+fn write_log(client: &Client, start: i64, runs: &[(&str, i64, i64)]) {
+    let mut last: Option<ember_core::Entry> = None;
+    let mut text = String::new();
+    for (project, first, end) in runs {
+        for m in *first..=*end {
+            let entry = ember_core::Entry::next(
+                last.as_ref(),
+                ember_core::Event {
+                    ts: start + m * 60 + (m * m * 7) % 23,
+                    project: project.to_string(),
+                    tool: "vscode".into(),
+                    kind: ember_core::EventKind::HumanEdit,
+                    diff: Some(ember_core::DiffStat {
+                        added: 3 + (m % 7) as u32,
+                        removed: 1,
+                        bytes: 80 + (m % 53) as u64,
+                        ..Default::default()
+                    }),
+                },
+            );
+            text.push_str(&serde_json::to_string(&entry).unwrap());
+            text.push('\n');
+            last = Some(entry);
+        }
+    }
+    std::fs::create_dir_all(&client.data).unwrap();
+    std::fs::write(client.data.join("ledger.jsonl"), text).unwrap();
+}
+
+#[test]
+fn moved_time_follows_to_the_profile_and_the_receipt() {
+    wait_out_midnight();
+    let temp = Temp::new();
+    let (_server, base) = start_server(&temp.0);
+    let res = http()
+        .post(format!("{base}/api/signup"))
+        .send_json(json!({"username": "ada"}))
+        .unwrap();
+    let signup: Value = res.into_body().read_json().unwrap();
+    let project = temp.0.join("right");
+    std::fs::create_dir_all(&project).unwrap();
+    let client = Client {
+        data: temp.0.join("ember-data"),
+        codex: temp.0.join("codex-home"),
+        project: &project,
+    };
+    write_log(
+        &client,
+        now() - 3 * 3_600,
+        &[("wrong", 0, 20), ("right", 40, 50)],
+    );
+    let log = || std::fs::read_to_string(client.data.join("ledger.jsonl")).unwrap();
+    let original = log();
+    let out = client
+        .command(&["login", "--server", &base], &project)
+        .env("EMBER_TOKEN", signup["token"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    client.run(&["sync"]);
+    let fails = |args: &[&str]| -> String {
+        let out = client.command(args, &project).output().unwrap();
+        assert!(!out.status.success(), "{args:?} should be refused");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let profile = || {
+        let p = get_json(&base, "/api/users/ada");
+        let of = |name: &str| {
+            p["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["project"] == name)
+                .map(|x| x["credited_secs"].as_i64().unwrap())
+        };
+        (
+            of("wrong"),
+            of("right"),
+            p["total_credited_secs"].as_i64().unwrap(),
+        )
+    };
+    let before = profile();
+    let total = before.2;
+    assert!(before.0.unwrap() > 1_000 && before.1.unwrap() > 500);
+
+    // Move it: the profile follows, the total doesn't change.
+    let said = client.run(&["move", "--from", "wrong", "--to", "right"]);
+    assert!(said.contains("(move 32)"), "{said}");
+    assert_eq!(profile(), (None, Some(total), total));
+    assert!(log().starts_with(&original), "the log only grew");
+    client.run(&["verify"]);
+    let report = client.run(&["report"]);
+    assert!(
+        !report.contains("wrong") && report.contains("right"),
+        "{report}"
+    );
+
+    // Undo it, and everything is back.
+    client.run(&["move", "undo"]);
+    assert_eq!(profile(), before);
+    assert!(client.run(&["move", "list"]).contains("(undone)"));
+    assert!(fails(&["move", "undo"]).contains("no move to undo"));
+    assert!(fails(&["move", "undo", "32"]).contains("already undone"));
+
+    // Move it again and submit: the receipt shows the move.
+    client.run(&["move", "--from", "wrong", "--to", "right"]);
+    let sent = client.run(&["receipt", "--submit", "--yes"]);
+    assert!(sent.contains("Moved in:") && sent.contains("`wrong`"));
+    assert!(sent.contains("note:") && sent.contains("moved here by the submitter"));
+    assert!(!sent.contains("held:"), "{sent}");
+    let id = sent.split("/s/").nth(1).unwrap()[..32].to_string();
+    let sub = get_json(&base, &format!("/api/submissions/{id}"));
+    assert_eq!(sub["review"]["recomputed_secs"], total);
+
+    // Submitted time stays put, whether this computer or the server says so.
+    let err = fails(&["move", "undo"]);
+    assert!(err.contains("already submitted for `right`"), "{err}");
+    assert!(fails(&["move", "--from", "right", "--to", "x"]).contains("already submitted"));
+    std::fs::remove_file(client.data.join("submitted.jsonl")).unwrap();
+    assert!(fails(&["move", "undo"]).contains("already submitted"));
+    assert!(fails(&["move", "--from", "right", "--to", "x"]).contains("already submitted"));
+
+    // Nonsense changes nothing.
+    let settled = log();
+    assert!(fails(&["move", "--from", "nope", "--to", "x"]).contains("nothing logged"));
+    assert!(fails(&["move", "--from", "a", "--to", "a"]).contains("same project"));
+    assert!(fails(&["move", "--from", "a"]).contains("--to"));
+    assert!(fails(&["move"]).contains("ember move"));
+    assert!(fails(&["move", "undo", "99"]).contains("no move 99"));
+    assert_eq!(log(), settled);
+}

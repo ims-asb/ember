@@ -82,7 +82,9 @@ fn handle(msg: &Value) -> Result<bool, String> {
     let project = match requested_project(msg) {
         Some(p) => p,
         None => store::load()?
-            .last()
+            .iter()
+            .rev()
+            .find(|e| !e.event.kind.is_move())
             .map(|e| e.event.project.clone())
             .ok_or("no project yet: use an AI tool or `ember event` once first")?,
     };

@@ -116,6 +116,18 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "move",
+        positional: &["[list|undo]", "[NUMBER]"],
+        valued: &[
+            ("--from", "OLD"),
+            ("--to", "NEW"),
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+        ],
+        switches: &[],
+    },
+    Command {
         name: "receipt",
         positional: &[],
         valued: &[("--project", "NAME"), ("--hours", "N"), ("--out", "FILE")],

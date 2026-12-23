@@ -607,7 +607,10 @@ pub fn save_sync(
              SELECT user_id, project, date, SUM(credited_secs), SUM(inferred_secs),
                     SUM(agent_alone_secs), SUM(prompts), SUM(generic_prompts)
              FROM device_days WHERE user_id = ?1 AND project = ?2 AND date = ?3
-             GROUP BY user_id, project, date",
+             GROUP BY user_id, project, date
+             -- A row of zeros says the day was emptied (its time was moved to
+             -- another project), so the project isn't listed for it.
+             HAVING SUM(credited_secs) + SUM(agent_alone_secs) + SUM(prompts) > 0",
             params![user, project, date],
         )?;
     }
@@ -873,6 +876,68 @@ pub fn verified_intervals(conn: &Connection, user: i64) -> rusqlite::Result<Vec<
         out.push((project, parse_intervals(text).unwrap_or_default()));
     }
     Ok(out)
+}
+
+/// A submitted receipt, for `ember move`: whose time it holds, and when.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct SubmittedWindow {
+    pub project: String,
+    pub from: i64,
+    pub to: i64,
+    pub created_at: i64,
+    /// The computer whose log it came from.
+    pub device: String,
+}
+
+/// The window of every receipt this account submitted. Only for the owner.
+pub fn submitted_windows(conn: &Connection, user: i64) -> rusqlite::Result<Vec<SubmittedWindow>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, win_from, win_to, created_at,
+                COALESCE(json_extract(receipt, '$.device'), '')
+         FROM submissions WHERE user_id = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok(SubmittedWindow {
+            project: r.get(0)?,
+            from: r.get(1)?,
+            to: r.get(2)?,
+            created_at: r.get(3)?,
+            device: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The clock time credited on this user's earlier receipts for projects other
+/// than `project`, held or not, merged. Receipts from before stretches were
+/// kept give their whole span, if they are for one of `sources`.
+pub fn submitted_elsewhere(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    sources: &[String],
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, intervals, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND project <> ?2",
+    )?;
+    let rows = stmt.query_map(params![user, project], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            (r.get::<_, i64>(2)?, r.get::<_, i64>(3)?),
+        ))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (from, text, span) = row?;
+        match parse_intervals(text) {
+            Some(v) => all.extend(v),
+            None if sources.contains(&from) => all.push(span),
+            None => {}
+        }
+    }
+    Ok(ember_core::intervals::merge(all))
 }
 
 /// Earlier submissions from this user (any project) whose event times overlap

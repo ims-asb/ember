@@ -10,6 +10,11 @@
 //!   ember report [--days N]       credited time per project
 //!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
 //!                                 where one day's time went, and the rule behind each action
+//!   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
+//!                                 put wrongly filed time under the right project
+//!                                 (the log itself is never edited)
+//!   ember move [list | undo [NUMBER]]
+//!                                 see the moves made here, or take one back
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
@@ -59,18 +64,20 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, kindle, logread, native_host, preview, setup, store, sync, taskui, tokens, tz, update,
-    wakatime,
+    journal, kindle, logread, moves, native_host, preview, setup, store, sync, taskui, tokens, tz,
+    update, wakatime,
 };
 use std::process::ExitCode;
 
-use ember_core::{credit, DiffStat, Event, EventKind, Rules};
+use ember_core::{credit, DiffStat, Event, EventKind, Filed, Rules};
 
 const USAGE: &str = "usage:
   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
+  ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
+  ember move [list | undo [NUMBER]]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
@@ -196,6 +203,10 @@ pub fn run() -> ExitCode {
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
         ["report", rest @ ..] => result(report(rest)),
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["move", rest @ ..] => {
+            import_quietly();
+            result(moves::run(rest))
+        }
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
@@ -700,11 +711,9 @@ fn report(rest: &[&str]) -> Result<(), String> {
         ),
         None => None,
     };
-    let entries = store::load()?;
     let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
-    let events: Vec<Event> = entries
+    let events: Vec<Filed> = store::load_filed()?
         .into_iter()
-        .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
     let totals = credit(&events, Rules::default());
@@ -748,9 +757,8 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
         None => ember_core::utc_date(store::now() + offset),
     };
     let project = flag(rest, "--project")?;
-    let events: Vec<Event> = store::load()?
+    let events: Vec<Filed> = store::load_filed()?
         .into_iter()
-        .map(|e| e.event)
         .filter(|e| ember_core::utc_date(e.ts + offset) == date)
         .collect();
     let rules = Rules::default();
@@ -781,7 +789,7 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
 }
 
 /// `YYYY-MM-DD` with digits where they belong.
-fn valid_date(d: &str) -> bool {
+pub(crate) fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
     b.len() == 10
         && b.iter().enumerate().all(|(i, c)| {
@@ -845,7 +853,7 @@ fn show_goals(dir: &std::path::Path) -> Result<(), String> {
         return Ok(());
     }
     import_quietly();
-    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let events = store::load_filed()?;
     let now = store::now();
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     for g in &goals {
@@ -865,9 +873,8 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
 
     let now = store::now();
     let since = now - hours * 3_600;
-    let events: Vec<Event> = store::load()?
+    let events: Vec<Filed> = store::load_filed()?
         .into_iter()
-        .map(|e| e.event)
         .filter(|e| e.ts >= since && e.project == project)
         .collect();
     let totals = credit(&events, Rules::default())
@@ -1059,6 +1066,17 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Submitted {} for `{project}`: {url}",
             duration(receipt.claimed_secs)
         );
+        // `ember move` leaves submitted time alone, signed in or not.
+        moves::record_submitted(
+            &store::data_dir()?,
+            &moves::Submitted {
+                project: project.clone(),
+                from,
+                to,
+                created_at: store::now(),
+                device: receipt.device.clone(),
+            },
+        )?;
         // The server adds its own holds and notes: show its lists.
         if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
             review = server;
@@ -1171,27 +1189,31 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let count = entries.len();
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let since = window_start(store::now(), days, offset);
-    let events: Vec<Event> = entries
+    let events: Vec<Filed> = ember_core::moves::filed(&entries)
         .into_iter()
-        .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
+    let mut totals = ember_core::credit_by_day_at(&events, Rules::default(), offset);
+    // The server only replaces rows it is sent. A move (or its undo) can
+    // leave a project with nothing on a day, so say so with a row of zeros.
+    for (date, project) in emptied_by_moves(&entries, since, offset) {
+        totals.entry((date, project)).or_default();
+    }
     let (blocks_from, blocks) = block_window(&events, since);
-    let rows: Vec<serde_json::Value> =
-        ember_core::credit_by_day_at(&events, Rules::default(), offset)
-            .into_iter()
-            .map(|((date, project), t)| {
-                serde_json::json!({
-                    "date": date,
-                    "project": project,
-                    "credited_secs": t.credited,
-                    "inferred_secs": t.inferred,
-                    "agent_alone_secs": t.agent_alone,
-                    "prompts": t.prompts,
-                    "generic_prompts": t.generic_prompts,
-                })
+    let rows: Vec<serde_json::Value> = totals
+        .into_iter()
+        .map(|((date, project), t)| {
+            serde_json::json!({
+                "date": date,
+                "project": project,
+                "credited_secs": t.credited,
+                "inferred_secs": t.inferred,
+                "agent_alone_secs": t.agent_alone,
+                "prompts": t.prompts,
+                "generic_prompts": t.generic_prompts,
             })
-            .collect();
+        })
+        .collect();
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -1205,13 +1227,37 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// The days and projects any move touched since `since`, undone ones too.
+fn emptied_by_moves(
+    entries: &[ember_core::Entry],
+    since: i64,
+    offset: i64,
+) -> std::collections::BTreeSet<(String, String)> {
+    let moves = ember_core::moves::list(entries);
+    let mut out = std::collections::BTreeSet::new();
+    for m in &moves {
+        for e in entries.iter().map(|e| &e.event) {
+            if e.ts >= since
+                && (m.start..=m.end).contains(&e.ts)
+                && e.project == m.from
+                && !e.kind.is_move()
+            {
+                let date = ember_core::utc_date(e.ts + offset);
+                out.insert((date.clone(), m.from.clone()));
+                out.insert((date, m.to.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// The most blocks one sync carries. The server refuses more.
 const MAX_BLOCKS: usize = 5000;
 
 /// The blocks to send and the time they cover. The server replaces its own
 /// blocks from that time on. Past the cap the oldest blocks are left out and
 /// the window starts later, so what is sent still matches what is replaced.
-fn block_window(events: &[Event], since: i64) -> (i64, Vec<ember_core::Block>) {
+fn block_window<E: ember_core::Filing>(events: &[E], since: i64) -> (i64, Vec<ember_core::Block>) {
     let mut blocks = ember_core::blocks(events, Rules::default());
     let mut from = since;
     if blocks.len() > MAX_BLOCKS {
@@ -1398,15 +1444,32 @@ fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
     ))
 }
 
-fn run_sync(rest: &[&str]) -> Result<(), String> {
+pub(crate) fn run_sync(rest: &[&str]) -> Result<(), String> {
     let quiet = rest.contains(&"--quiet");
     if !quiet {
         sync::print_revoked_hint();
     }
     let cfg = sync::load_config()?;
     let days = days_flag(rest, 7)?;
-    let rows = match sync::send_days(&cfg, days, quiet, export_payload) {
+    let dir = store::data_dir()?;
+    let pending = sync::pending_resend(&dir);
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let windows = sync::windows(&dir, &pending, days, store::now(), offset);
+    let mut sent = None;
+    for wide in windows {
+        match sync::send_days(&cfg, wide, false, export_payload) {
+            // The server doesn't take days that far back: try fewer.
+            Err(e) if e.starts_with("server said 400") => continue,
+            other => {
+                sent = Some(other);
+                break;
+            }
+        }
+    }
+    let sent = sent.unwrap_or_else(|| sync::send_days(&cfg, days, quiet, export_payload));
+    let rows = match sent {
         Ok((payload, seal)) => {
+            sync::clear_resend(&dir, &pending);
             sync::clear_revoked_marker();
             sync::record_last_sync();
             if let Some(seal) = seal {
@@ -1718,7 +1781,7 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     import_quietly();
-    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let events = store::load_filed()?;
     match events.last() {
         None => println!("Events logged: 0"),
         Some(last) => {
@@ -1732,7 +1795,7 @@ fn status() -> Result<(), String> {
             );
             let offset = i64::from(tz::utc_offset_minutes()) * 60;
             let today = window_start(now, 0, offset);
-            let todays: Vec<Event> = events.into_iter().filter(|e| e.ts >= today).collect();
+            let todays: Vec<Filed> = events.into_iter().filter(|e| e.ts >= today).collect();
             let sum: i64 = credit(&todays, Rules::default())
                 .values()
                 .map(|t| t.credited)
@@ -1757,7 +1820,7 @@ fn verify() -> Result<(), String> {
     Ok(())
 }
 
-fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
     match args.iter().position(|a| *a == name) {
         Some(i) => args
             .get(i + 1)
