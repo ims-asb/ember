@@ -40,6 +40,10 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
 - `tokens_on`: an empty marker made by `ember tokens on` (see below).
+- `remotes.json`: servers you added with `ember remote add` (the host name and how
+  far each was read), and `remote_pauses.json`: when you paused Ember, so a server's
+  events from then are left out. Never uploaded. On such a server,
+  `remote_reader.json` holds a hash standing for the computer that reads it.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
@@ -149,6 +153,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Private-project flags, linked repo URLs | until you delete the account | |
+| Hold releases (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 
 Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
@@ -197,6 +202,13 @@ Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
 
+## Update notice (on by default)
+
+At most once a day, `ember report` (only in a terminal) and the desktop app ask
+`api.github.com` for Ember's latest release, to say when a newer version is out.
+Nothing about you or your work is in the request; GitHub sees your IP address.
+Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+
 ## Token stats (opt-in, local only)
 
 Off by default. `ember tokens on` lets `ember tokens` read the token counts that
@@ -204,15 +216,33 @@ Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
 nothing, and never uploads or syncs them. `ember tokens off` turns it off.
 
+The cost beside each model is an estimate, worked out on your computer from API
+list prices built into Ember, with the date they were read. It is what the same
+tokens would cost through the API, not your subscription bill. It leaves out
+extras such as web search fees, regional surcharges and, for Codex, cache write
+surcharges. A model Ember has no price for shows as unknown.
+
 ## Browser extension (opt-in, local only)
 
-The extension in `extension/` counts time on `localhost` pages. It does nothing
-until you run `ember setup browser --write`, load it, and tick the box in its
-popup. Every 30 seconds, if the focused tab is a localhost page and you were
-active in the last minute, it sends one tick to your local `ember` program
-(through native messaging). The tick holds no URL, page title, page text or
-port, and the extension never contacts a server. Ember logs it as a `test_run`
-event from the tool `browser`, at most once every 25 seconds.
+The extension in `extension/` counts time on `localhost` pages and, if you turn
+them on, on `chatgpt.com` and `claude.ai`. It does nothing until you run
+`ember setup browser --write`, load it, and tick a box in its popup. Each chat
+site has its own box, and ticking it is when the browser asks you to let the
+extension see that site. Unticking it gives the permission back.
+
+Every 30 seconds, if the focused tab is a counted page and you were active in the
+last minute, it sends one tick to your local `ember` program (through native
+messaging). Ember logs it as a `test_run` event from the tool `browser`,
+`chatgpt-web` or `claude-web`, at most once every 25 seconds. A chat tick is only
+logged under a project you picked.
+
+The tick holds the site's name (ChatGPT or Claude), your project name, and
+nothing else: no URL, page title, chat text or port. No script runs on any page,
+so the extension cannot read a chat. The extension never contacts a server. The
+popup asks your local `ember` for your recent project names to suggest them.
+
+The tool name is part of the event, so it goes wherever your events go (a
+receipt you submit shows you used that chat site).
 
 ## Kindle (opt-in, local only)
 
@@ -229,6 +259,14 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   private files. Close anything private before you record, and stop recording
   (or delete the folder) if something private showed up. Deleting
   `~/.ember/kindle/` removes every frame.
+- To record less, use `--app blender,kicad`. Kindle then pictures only the window
+  of an app you named, only while it is in front, and matches the app by its
+  window class or program name, never by window title. Depending on your desktop,
+  something on top of that window (a pop-up, a notification) can show in the
+  picture or appear as a black patch. This works on Linux with X11 only. On
+  macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
+  whole screen. A session started with `--app` stays limited to those apps.
+  `--app` limits the screen pictures only: `--camera` still sees the room.
 - If a program asks for a timelapse as proof, you share the video yourself. Ember
   does not do it for you.
 - `ember kindle verify` detects a frame that was changed, removed from the middle

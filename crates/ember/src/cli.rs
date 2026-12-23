@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -29,9 +29,11 @@
 //!   ember devices [remove ID_PREFIX]
 //!                                 list the computers this account syncs from, or
 //!                                 retire one (its counted time stays)
+//!   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
+//!                                 count the AI agents you run on a server over SSH
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -64,15 +66,15 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, kindle, logread, moves, native_host, preview, setup, store, sync, taskui, tokens, tz,
-    update, wakatime,
+    journal, kindle, logread, moves, native_host, preview, remote, setup, store, sync, taskui,
+    tokens, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
 use ember_core::{credit, DiffStat, Event, EventKind, Filed, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
@@ -86,8 +88,9 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
+  ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|git|browser|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -101,10 +104,11 @@ const USAGE: &str = "usage:
   ember status
   ember live
   ember doctor
-  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE]
+  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
+  ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status]
   ember auto [on|off hackatime] [--yes]
@@ -201,7 +205,13 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
-        ["report", rest @ ..] => result(report(rest)),
+        ["report", rest @ ..] => {
+            let done = report(rest);
+            if done.is_ok() {
+                update::report_notice();
+            }
+            result(done)
+        }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
         ["move", rest @ ..] => {
             import_quietly();
@@ -213,11 +223,16 @@ pub fn run() -> ExitCode {
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["devices", rest @ ..] => result(device::run(rest)),
+        ["remote", rest @ ..] => result(remote::run(rest)),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
+        [update::REFRESH_COMMAND] => {
+            update::refresh();
+            ExitCode::SUCCESS
+        }
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
@@ -312,6 +327,8 @@ fn run_hook(tool: &str) -> Result<(), String> {
         // Droid reads hook stdout like Claude Code does: print nothing.
         "droid" => hooks::from_droid(&input, store::now())?,
         "windsurf" => hooks::from_windsurf(&input, store::now())?,
+        // Junie adds hook stdout to the model's context: print nothing.
+        "junie" => hooks::from_junie(&input, store::now(), &store::data_dir()?)?,
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
@@ -332,6 +349,7 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("qwen", &[".qwen"]),
     ("droid", &[".factory"]),
     ("windsurf", &[".codeium", "windsurf"]),
+    ("junie", &[".junie"]),
 ];
 
 /// `ember setup all`: set up every supported tool found in your home folder.
@@ -593,6 +611,12 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_windsurf_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Windsurf to pick it up.")
+        }
+        "junie" => {
+            let path = setup::junie_home(&setup::home()?).join("config.json");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::merge_junie_config(old.as_deref(), &exe)?;
+            (path, new, "Restart Junie CLI to pick it up.")
         }
         "git" => {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -979,6 +1003,12 @@ fn import_taskui() -> Result<usize, String> {
 
 /// Import before reading the log, without letting a reader problem stop the command.
 fn import_quietly() {
+    import_local();
+    remote::pull_quietly();
+}
+
+/// The part of [`import_quietly`] that reads this computer's own files.
+pub(crate) fn import_local() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
     }
@@ -1187,10 +1217,17 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
+    let reader = remote::Reader::load()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let since = window_start(store::now(), days, offset);
+    // `filed` gives every entry but the moves, in log order.
+    let logged = entries.iter().filter(|e| !e.event.kind.is_move());
     let events: Vec<Filed> = ember_core::moves::filed(&entries)
         .into_iter()
+        .zip(logged)
+        // Counted by the computer that read them over SSH.
+        .filter(|(_, e)| !reader.was_sent(e.seq))
+        .map(|(f, _)| f)
         .filter(|e| e.ts >= since)
         .collect();
     let mut totals = ember_core::credit_by_day_at(&events, Rules::default(), offset);
@@ -1300,6 +1337,7 @@ fn ask_for_token() -> Result<String, String> {
 }
 
 fn login(rest: &[&str]) -> Result<(), String> {
+    remote::check_may_sync()?;
     let server = flag(rest, "--server")?.ok_or(
         "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
          (the Ember site shows the address; tracking works without signing in)",
@@ -1445,6 +1483,7 @@ fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
 }
 
 pub(crate) fn run_sync(rest: &[&str]) -> Result<(), String> {
+    remote::check_may_sync()?;
     let quiet = rest.contains(&"--quiet");
     if !quiet {
         sync::print_revoked_hint();
@@ -1781,6 +1820,9 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     import_quietly();
+    for line in remote::status_lines() {
+        println!("Server over SSH: {line}");
+    }
     let events = store::load_filed()?;
     match events.last() {
         None => println!("Events logged: 0"),

@@ -67,6 +67,22 @@ async fn open_profile() -> Result<(), String> {
     Ok(())
 }
 
+/// The newer version's number, if there is one and notices are on.
+#[tauri::command]
+async fn update_notice() -> Result<Option<String>, String> {
+    blocking(|| Ok(ember::update::app_notice())).await
+}
+
+#[tauri::command]
+fn set_update_notices(on: bool) -> Result<(), String> {
+    ember::update::set_notices(on)
+}
+
+#[tauri::command]
+fn open_releases() {
+    ember::appctl::open_url(&ember::update::releases_url());
+}
+
 /// Pick a folder in the system dialog and stop recording work in it.
 #[tauri::command]
 async fn exclude_folder(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
@@ -94,7 +110,15 @@ fn main() -> std::process::ExitCode {
     // Hooks and scripts call this binary like `ember`: no window, no startup cost.
     // Old macOS passes `-psn_...` when Finder opens the app: that is not a command.
     let first = std::env::args_os().nth(1);
-    if first.is_some_and(|a| !a.to_string_lossy().starts_with("-psn_")) {
+    if let Some(command) = first.filter(|a| !a.to_string_lossy().starts_with("-psn_")) {
+        // `update` swaps in the command-line binary, which would replace the app.
+        if command == "update" && !std::env::args().any(|a| a == "--check" || a == "--notices") {
+            eprintln!(
+                "Update the app by downloading it: {}",
+                ember::update::releases_url()
+            );
+            return std::process::ExitCode::FAILURE;
+        }
         return ember::cli::run();
     }
     tauri::Builder::default()
@@ -108,7 +132,10 @@ fn main() -> std::process::ExitCode {
             sign_out,
             open_profile,
             exclude_folder,
-            include_folder
+            include_folder,
+            update_notice,
+            set_update_notices,
+            open_releases
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;

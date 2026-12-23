@@ -21,6 +21,7 @@ pub mod hermes;
 pub mod hooks;
 pub mod journal;
 pub mod kindle;
+pub mod kindle_app;
 pub mod kindle_review;
 pub mod live;
 pub mod logread;
@@ -28,8 +29,10 @@ pub mod moves;
 pub mod native_host;
 pub mod pi;
 pub mod preview;
+pub mod prices;
 #[cfg(test)]
 pub mod reader_fixtures;
+pub mod remote;
 pub mod setup;
 pub mod store;
 pub mod sync;

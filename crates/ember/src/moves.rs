@@ -15,7 +15,7 @@ use ember_core::moves::{self, Move};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{duration, flag, valid_date};
-use crate::{device, store, sync, tz};
+use crate::{device, remote, store, sync, tz};
 
 const DAY: i64 = 86_400;
 
@@ -160,6 +160,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
 }
 
 fn make(rest: &[&str]) -> Result<(), String> {
+    remote::check_may_move()?;
     let from =
         flag(rest, "--from")?.ok_or("say which project the time is under now: --from OLD")?;
     let to = flag(rest, "--to")?.ok_or("say which project it belongs to: --to NEW")?;
@@ -255,6 +256,7 @@ fn line(m: &Move, offset: i64) -> String {
 
 /// Undo move `id`, or the newest one that still stands.
 fn undo(id: Option<u64>) -> Result<(), String> {
+    remote::check_may_move()?;
     let receipts = all_submitted()?;
     let now = store::now();
     let mut done = None;

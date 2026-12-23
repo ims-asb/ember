@@ -14,6 +14,11 @@ Only actions by you start a stretch of credit:
 | hand edit | `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
+| web chat (ChatGPT or Claude, opt-in) | [browser extension](../extension/README.md), one tick every 30 s while you're active |
+
+A web chat tick is logged as a `test_run` with no evidence, so it follows the
+rules below, does not count as hand work for rule 8, and is not counted as a test
+run on the reviewer card.
 
 Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 [events.md](events.md).

@@ -28,6 +28,8 @@ pub enum Action {
     Rejected,
     /// Hours were put on hold pending a human check.
     Held,
+    /// A reviewer released a hold. `detail` holds a hash of the written reason.
+    Released,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
