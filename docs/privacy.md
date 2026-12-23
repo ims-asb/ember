@@ -209,6 +209,12 @@ Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
 nothing, and never uploads or syncs them. `ember tokens off` turns it off.
 
+The cost beside each model is an estimate, worked out on your computer from API
+list prices built into Ember, with the date they were read. It is what the same
+tokens would cost through the API, not your subscription bill. It leaves out
+extras such as web search fees, regional surcharges and, for Codex, cache write
+surcharges. A model Ember has no price for shows as unknown.
+
 ## Browser extension (opt-in, local only)
 
 The extension in `extension/` counts time on `localhost` pages. It does nothing

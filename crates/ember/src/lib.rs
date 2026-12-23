@@ -27,6 +27,7 @@ pub mod logread;
 pub mod native_host;
 pub mod pi;
 pub mod preview;
+pub mod prices;
 #[cfg(test)]
 pub mod reader_fixtures;
 pub mod setup;
