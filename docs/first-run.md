@@ -110,7 +110,7 @@ Next step: use your AI tool as usual, then run `ember report`. Tracking works wi
 to get a profile and receipts, run `ember login --server URL --browser` later.
 
 $ ember setup nonsense
-ember: unknown setup target `nonsense`. Pick one of: all, claude-code, cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf, git, browser
+ember: unknown setup target `nonsense`. Pick one of: all, claude-code, cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf, junie, git, browser
 [exit 1]
 
 $ ember setup claude-code --remove
@@ -317,6 +317,7 @@ your AI tool may print a warning):
   ~/.gemini/config/hooks.json   (Antigravity: delete the "ember" entry)
   ~/.factory/settings.json      (Droid)
   ~/.codeium/windsurf/hooks.json   (Windsurf)
+  ~/.junie/config.json             (Junie, or $JUNIE_HOME)
   <your project>/.git/hooks/post-commit, or the core.hooksPath folder (Husky)   (run `ember setup git --remove --write` there before uninstalling, or delete the lines "Added by Ember")
 A copy of each file from before Ember changed it is next to it, named *.ember-backup.
 Your local log is kept in ~/.ember. Run again with --purge to delete it.
