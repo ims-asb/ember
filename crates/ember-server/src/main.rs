@@ -24,6 +24,7 @@
 mod api;
 mod auth;
 mod backup;
+mod badge;
 mod blocks;
 mod blue;
 mod brand;

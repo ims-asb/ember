@@ -196,6 +196,14 @@ so old profile links stop working.
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
 
+## README badge
+
+`GET /badge/<name>.svg` is a small badge ("ember | 12h 30m verified") for a README.
+`GET /badge/<name>/<project>.svg` is the same for one project (a private project
+answers 404). The number is time backed by receipts the server checked, never the
+claimed total. Markdown: `[![ember](https://SERVER/badge/NAME.svg)](https://SERVER/u/NAME)`.
+A suspended account has no badge.
+
 ## Day strip and fingerprint card
 
 Two pictures made of bars, drawn on the server as SVG. Neither runs script.
