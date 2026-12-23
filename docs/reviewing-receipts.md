@@ -11,8 +11,9 @@ run of log entries, plus the git commits made in the window. The same data is at
 
 The page has a small table of credited time per tool. Tool names are whatever the
 client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
-`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client". `@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
+`@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
 
 The page opens with the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
