@@ -6,6 +6,7 @@
 pub mod appctl;
 pub mod args;
 pub mod cli;
+pub mod cline_cli;
 pub mod codex;
 pub mod commits;
 pub mod control;

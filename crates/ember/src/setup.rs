@@ -328,6 +328,12 @@ pub fn opencode_plugin(existing: Option<&str>, exe: &str) -> Result<String, Stri
     Ok(include_str!("opencode_plugin.js").replace("__EMBER_EXE__", &exe))
 }
 
+/// The text of Ember's Kilo Code plugin. Kilo's command line is built on
+/// opencode and loads the same plugin from its own folder.
+pub fn kilo_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    Ok(opencode_plugin(existing, exe)?.replace(r#"["hook", "opencode"]"#, r#"["hook", "kilo"]"#))
+}
+
 /// The text of Ember's Amp plugin. `existing` is only checked so a plugin file
 /// of the user's own is never overwritten.
 pub fn amp_plugin(existing: Option<&str>, exe: &str) -> Result<String, String> {
@@ -492,6 +498,11 @@ pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
         "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
+        "kilo" => home
+            .join(".config")
+            .join("kilo")
+            .join("plugins")
+            .join("ember.js"),
         "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(x) => PathBuf::from(x),
             None => home.join(".config"),
@@ -514,6 +525,7 @@ pub const TOOLS: &[&str] = &[
     "copilot",
     "gemini",
     "opencode",
+    "kilo",
     "qwen",
     "amp",
     "antigravity",

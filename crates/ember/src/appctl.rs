@@ -42,7 +42,7 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
-                "opencode" => setup::opencode_state(&text, exe),
+                "opencode" | "kilo" => setup::opencode_state(&text, exe),
                 _ => setup::json_hook_state(&text, tool, exe),
             } {
                 Install::Current => "on",

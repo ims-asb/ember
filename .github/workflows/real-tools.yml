@@ -1,0 +1,53 @@
+# Runs real AI tools against a fake model on all three systems and checks that
+# Ember records each one. No accounts and no secrets.
+name: real-tools
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/real-tools/**"
+      - ".github/workflows/real-tools.yml"
+      - "crates/ember/src/**"
+  schedule:
+    # Mondays: the tools update themselves, so check again each week.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: cargo build --locked -p ember
+      - name: Install the tools
+        shell: bash
+        run: |
+          for p in @anthropic-ai/claude-code @openai/codex @google/gemini-cli @qwen-code/qwen-code \
+                   opencode-ai @github/copilot @mariozechner/pi-coding-agent cline @kilocode/cli; do
+            npm install -g --no-audit --no-fund "$p" || echo "::warning::could not install $p"
+          done
+          pip install hermes-agent || echo "::warning::could not install hermes-agent"
+      - name: Run them
+        shell: bash
+        run: python scripts/real-tools/run.py --ember target/debug/ember${{ runner.os == 'Windows' && '.exe' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-tool-logs-${{ matrix.os }}
+          path: real-tool-logs
