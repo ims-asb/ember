@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use ember_core::{credit_by_day_at, Event, Rules};
+use ember_core::{credit_by_day_at, Filing, Rules};
 
 use crate::cli::duration;
 
@@ -24,7 +24,12 @@ fn date(day: i64) -> String {
 
 /// The text to print. `asked` is a day number inside the wanted week; without
 /// it, last week, or this week when last week is empty. `offset` is in seconds.
-pub fn render(events: &[Event], asked: Option<i64>, now: i64, offset: i64) -> String {
+pub fn render<E: Filing + Clone>(
+    events: &[E],
+    asked: Option<i64>,
+    now: i64,
+    offset: i64,
+) -> String {
     let totals = credit_by_day_at(events, Rules::default(), offset);
     let today = (now + offset).div_euclid(DAY);
     let week = |monday: i64| {
@@ -99,7 +104,7 @@ pub fn render(events: &[Event], asked: Option<i64>, now: i64, offset: i64) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_core::EventKind;
+    use ember_core::{Event, EventKind};
 
     /// 2026-12-23, a Wednesday.
     const TODAY: i64 = 20_810;
@@ -134,7 +139,7 @@ mod tests {
 
     #[test]
     fn an_empty_week_says_so() {
-        let out = render(&[], Some(TODAY), TODAY * DAY, 0);
+        let out = render::<Event>(&[], Some(TODAY), TODAY * DAY, 0);
         assert!(out.contains("No tracked time in this week."), "{out}");
     }
 }

@@ -17,6 +17,19 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
         utc_minute(r.to)
     ));
     out.push_str(&format!("  Claimed:  {claimed}\n"));
+    let moves = ember_core::receipt::moves(r);
+    let named = ember_core::receipt::other_projects(r);
+    for m in &moves {
+        let time = crate::cli::duration(m.secs);
+        match &m.from {
+            Some(from) => {
+                out.push_str(&format!("  Moved in: {time} logged under `{from}`\n"));
+            }
+            None => out.push_str(&format!(
+                "  Moved out: {time}, not claimed here (the other project isn't named)\n"
+            )),
+        }
+    }
     if r.commits.is_empty() {
         out.push_str("  Commits:  none in this window\n");
     } else {
@@ -34,9 +47,19 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
             utc_minute(t.to)
         ));
     }
-    out.push_str(
-        "\nYour other projects are hidden. Prompt text, code and window titles are never sent.\n",
-    );
+    if !named.is_empty() {
+        let list: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
+        out.push_str(&format!(
+            "\nThe receipt's data names {}, because time from there was moved here.",
+            list.join(", ")
+        ));
+    }
+    out.push_str(if named.is_empty() {
+        "\nYour other projects are hidden."
+    } else {
+        "\nYour other projects are hidden apart from that."
+    });
+    out.push_str(" Prompt text, code and window titles are never sent.\n");
     out
 }
 
@@ -93,6 +116,31 @@ mod tests {
     #[test]
     fn the_preview_says_when_there_are_no_commits() {
         assert!(text(&receipt(vec![]), "1m").contains("none in this window"));
+    }
+
+    #[test]
+    fn the_preview_names_the_project_time_was_moved_from() {
+        use ember_core::{moves, receipt, Entry, Event, EventKind};
+        let t = 1_796_360_508;
+        let mut log: Vec<Entry> = Vec::new();
+        let edits = (0..5).map(|i| Event {
+            ts: t + i * 60,
+            project: "secret".into(),
+            tool: "vscode".into(),
+            kind: EventKind::HumanEdit,
+            diff: None,
+        });
+        let at = t + 400;
+        for e in edits.chain(moves::move_events(5, at, ("secret", "game"), (0, at), 240)) {
+            let next = Entry::next(log.last(), e);
+            log.push(next);
+        }
+        let to = text(&receipt::build(&log, "game", t, at, vec![]), "4m");
+        assert!(to.contains("Moved in: 4m logged under `secret`"), "{to}");
+        assert!(to.contains("names `secret`"), "{to}");
+        assert!(!to.contains("other projects are hidden."), "{to}");
+        let left = text(&receipt::build(&log, "secret", t, at, vec![]), "0m");
+        assert!(left.contains("Moved out: 4m") && !left.contains("game"));
     }
 
     #[test]

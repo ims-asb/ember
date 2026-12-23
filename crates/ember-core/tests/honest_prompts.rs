@@ -124,26 +124,28 @@ fn session(style: &[&str], salt: &[u8], rng: &mut Rng) -> Vec<String> {
     out
 }
 
-fn flags_for(texts: &[String], salt: &[u8], rng: &mut Rng) -> Vec<String> {
-    let mut events = Vec::new();
+fn ledger_for(texts: &[String], salt: &[u8], rng: &mut Rng) -> Vec<Entry> {
     let mut t = 0;
+    let mut ledger: Vec<Entry> = Vec::new();
     for text in texts {
-        events.push(Event {
+        let event = Event {
             ts: t,
             project: "p".into(),
             tool: "claude-code".into(),
             kind: EventKind::Prompt(PromptStats::from_text_salted(text, salt)),
             diff: None,
-        });
+        };
+        ledger.push(Entry::next(ledger.last(), event));
         t += rng.range(30, 600) as i64;
     }
-    let mut ledger: Vec<Entry> = Vec::new();
-    for e in events {
-        let n = Entry::next(ledger.last(), e);
-        ledger.push(n);
-    }
+    ledger
+}
+
+fn flags_for(texts: &[String], salt: &[u8], rng: &mut Rng) -> Vec<String> {
+    let ledger = ledger_for(texts, salt, rng);
+    let end = ledger.last().map_or(0, |e| e.event.ts);
     let commits: Vec<Commit> = Vec::new();
-    receipt::review(&receipt::build(&ledger, "p", 0, t + 1, commits)).flags
+    receipt::review(&receipt::build(&ledger, "p", 0, end, commits)).flags
 }
 
 #[test]
@@ -171,5 +173,43 @@ fn honest_styles_are_not_flagged_as_reworded_under_2000_salts() {
         "{} of 8000 honest sessions flagged as reworded, e.g. {:?}",
         hits.len(),
         &hits[..hits.len().min(5)]
+    );
+}
+
+/// The same sessions sent four prompts at a time: judging each short receipt
+/// with the ones before it must not hold honest work either.
+#[test]
+fn honest_styles_in_short_receipts_are_rarely_held() {
+    let everything = [PARSER_DEBUGGING, POLITE_CONTINUERS, TERSE, FEATURE_WORK].concat();
+    let styles: [&[&str]; 5] = [
+        PARSER_DEBUGGING,
+        POLITE_CONTINUERS,
+        TERSE,
+        FEATURE_WORK,
+        &everything,
+    ];
+    let mut rng = Rng(11);
+    let (mut receipts, mut held) = (0, Vec::new());
+    for style in styles {
+        for s in 0..60u32 {
+            let salt = format!("salt-{s}");
+            let texts = session(style, salt.as_bytes(), &mut rng);
+            let ledger = ledger_for(&texts, salt.as_bytes(), &mut rng);
+            let mut nearby = receipt::Nearby::default();
+            for part in ledger.chunks(4) {
+                let (from, to) = (part[0].event.ts, part[part.len() - 1].event.ts);
+                let r = receipt::build(&ledger, "p", from, to, Vec::new());
+                receipts += 1;
+                held.extend(receipt::nearby_holds(&r, &nearby));
+                let sent = receipt::counted_events(&r);
+                nearby.events.extend(sent.into_iter().map(|(_, e)| e));
+            }
+        }
+    }
+    assert!(
+        held.len() * 200 < receipts,
+        "{} of {receipts} held, e.g. {:?}",
+        held.len(),
+        &held[..held.len().min(3)]
     );
 }

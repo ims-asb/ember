@@ -126,7 +126,8 @@ To undo it, `POST $P/submissions/<submission id>/release/undo` with the same bod
 receipt is held in your program again. Hours you already approved stay approved (the reply's
 `approved_secs` shows them) until you decide again. Until you reject that receipt, the time
 its release counted stays reserved in your program: another receipt for the same hours
-doesn't verify it there. The same goes for a released receipt whose log turns out to be a copy.
+doesn't verify it there. The same goes for a released receipt whose log turns out to be a
+copy, and for a held receipt you approved with an `override_reason` and no release.
 
 Your list's `release` has your program's last step (`action`, `reason`, `reviewer`, `at`).
 The person's own data export has the program, your name and the date, but not the reason.
@@ -197,6 +198,15 @@ cap, suspended accounts, and the audit table.
 Every form carries a per-session CSRF token and every POST checks it. The pages
 use plain HTML forms and no JavaScript, so the site's content security policy is
 unchanged. A key for another program doesn't sign in here.
+
+## Weekly board
+
+Each program can have a public board at `/leaderboard/<slug>` to share with
+members. Nobody is on it until they join with `ember leaderboard join <slug>`,
+and the page doesn't exist until the first person has. It shows usernames and
+how many days that week each person worked at least 10 minutes on their linked
+project. It shows no hours, crews, teams or project names, and it is not a
+review: use the totals above for anything you pay out.
 
 ## What is not here yet
 

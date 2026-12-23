@@ -331,10 +331,12 @@ fn check_chain(next: u64, head: &str, entries: &[Entry]) -> bool {
 }
 
 /// A server's event as this computer logs it, or `None` for one that must not
-/// be logged: read from yet another computer, with a time that can't be right,
-/// or from while Ember was paused here.
+/// be logged: read from yet another computer, a move between projects (it names
+/// entries by their place in the server's log, and here it would take this
+/// computer's own time), with a time that can't be right, or from while Ember
+/// was paused here.
 fn adopt(mut e: Event, skew: i64, now: i64, pauses: &Pauses) -> Option<Event> {
-    if e.tool.ends_with(SSH_SUFFIX) {
+    if e.tool.ends_with(SSH_SUFFIX) || e.kind.is_move() {
         return None;
     }
     e.ts = e.ts.saturating_sub(skew);
@@ -748,6 +750,15 @@ pub fn check_may_sync() -> Result<(), String> {
     Err("another computer reads this one's time over SSH and counts it, so this one doesn't sign in or sync (the time would count twice). To change that, run `ember remote release` here.".into())
 }
 
+/// Fails on a server that another computer reads: that computer counts the
+/// time, and doesn't read moves, so a move here would do nothing.
+pub fn check_may_move() -> Result<(), String> {
+    if Reader::load()?.reader.is_none() {
+        return Ok(());
+    }
+    Err("another computer reads this one's time over SSH and counts it, so move it there: run `ember move` on that computer.".into())
+}
+
 fn is_reader_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -934,6 +945,9 @@ mod tests {
         assert!(adopt(ev(now, "codex@ssh"), 0, now, &none).is_none());
         assert!(adopt(ev(now + 9_999, "codex"), 0, now, &none).is_none());
         assert!(adopt(ev(now - MAX_AGE - 1, "codex"), 0, now, &none).is_none());
+        let mut undo = ev(now, "cli");
+        undo.kind = EventKind::MoveUndone { id: 3 };
+        assert!(adopt(undo, 0, now, &none).is_none());
         let mut odd = ev(now, "a\u{1b}[2J b");
         odd.project = format!("\u{1b}{}", "é".repeat(90));
         let odd = adopt(odd, 0, now, &none).unwrap();

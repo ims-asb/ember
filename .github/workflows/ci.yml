@@ -44,7 +44,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   # The desktop app is its own workspace (app/) because it needs system web
-  # libraries. Linux only for now; installers for all three systems come later.
+  # libraries. This only lints it; release.yml builds the installers for all three.
   app:
     runs-on: ubuntu-latest
     steps:

@@ -80,6 +80,7 @@ async function call(cmd, args) {
   // Opened in a plain browser (design preview): read saved sample data.
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
+  if (cmd === "reminders_on") return true;
 }
 
 // ---- setup screen ----
@@ -102,6 +103,9 @@ async function loadSettings() {
   const todo = s.tools.some((t) => t.found && t.state !== "on");
   $("setup-all").disabled = !todo;
   $("setup-all").textContent = todo ? "set up all" : "all set";
+
+  try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
+  catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
 
   $("signed-in").hidden = !s.username;
   $("signed-out").hidden = !!s.username;
@@ -128,6 +132,10 @@ async function busy(btn, msgEl, working, f) {
   btn.disabled = false;
 }
 
+$("remind").onchange = async () => {
+  try { await call("set_reminders", { on: $("remind").checked }); }
+  catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
+};
 $("open-setup").onclick = () => show("setup");
 $("back").onclick = () => { show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up...", async () => {
@@ -142,6 +150,7 @@ $("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signin
 });
 $("sign-out").onclick = async () => { await call("sign_out"); loadSettings(); };
 $("profile").onclick = () => busy($("profile"), $("account-msg"), "", () => call("open_profile").then(() => ""));
+$("why").onclick = async () => { try { await call("open_explain"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
 $("exclude").onclick = async () => { try { await call("exclude_folder"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
 
 async function refresh() {

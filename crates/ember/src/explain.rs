@@ -20,9 +20,10 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
         Reason::Working => "you were working: the gap since your last action counts".into(),
         Reason::Reading => "reading and testing after the AI finished".into(),
         Reason::Break(gap) => format!(
-            "a break ({}): gaps over {} don't count",
+            "a break ({}): gaps over {} don't count ({} after the AI finished)",
             short(gap),
-            short(rules.heartbeat_gap)
+            short(rules.heartbeat_gap),
+            short(rules.reply_window)
         ),
         Reason::ReadCap => {
             "only another prompt after the AI finished: reading time capped by its length".into()
@@ -43,7 +44,7 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
 }
 
 /// The short name of a capping rule, for the summary.
-fn cap_name(reason: Reason) -> Option<&'static str> {
+pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
     match reason {
         Reason::ReadCap => Some("short replies after the AI finished"),
         Reason::Generic => Some("generic prompts"),
@@ -164,13 +165,13 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// `HH:MM` of a local timestamp.
-fn clock(local: i64) -> String {
+pub(crate) fn clock(local: i64) -> String {
     let s = local.rem_euclid(86_400);
     format!("{:02}:{:02}", s / 3_600, (s % 3_600) / 60)
 }
 
 /// `1h 05m`, `12m`, or `0m`.
-fn long(secs: i64) -> String {
+pub(crate) fn long(secs: i64) -> String {
     let m = secs.max(0) / 60;
     if m >= 60 {
         format!("{}h {:02}m", m / 60, m % 60)
@@ -180,7 +181,7 @@ fn long(secs: i64) -> String {
 }
 
 /// `45s`, `4m 10s`, `2h 03m`: seconds matter for single actions.
-fn short(secs: i64) -> String {
+pub(crate) fn short(secs: i64) -> String {
     let s = secs.max(0);
     if s < 60 {
         format!("{s}s")

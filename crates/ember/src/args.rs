@@ -40,8 +40,13 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "explain",
         positional: &[],
-        valued: &[("--date", "YYYY-MM-DD"), ("--project", "NAME")],
-        switches: &["--all"],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--project", "NAME"),
+            ("--days", "N"),
+            ("--out", "FILE"),
+        ],
+        switches: &["--all", "--web"],
     },
     Command {
         name: "recap",
@@ -128,6 +133,18 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "move",
+        positional: &["[list|undo]", "[NUMBER]"],
+        valued: &[
+            ("--from", "OLD"),
+            ("--to", "NEW"),
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+        ],
+        switches: &[],
+    },
+    Command {
         name: "receipt",
         positional: &[],
         valued: &[
@@ -184,7 +201,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "leaderboard",
-        positional: &["[join|leave|status]"],
+        positional: &["[join|leave|status]", "[PROGRAM]"],
         valued: &[],
         switches: &[],
     },
@@ -383,6 +400,7 @@ mod tests {
             &["setup", "cursor"],
             &["setup", "all", "--write"],
             &["leaderboard", "join"],
+            &["leaderboard", "join", "afterglow"],
             &["devices"],
             &["devices", "remove", "abcd1234"],
             &["remote"],
@@ -393,6 +411,7 @@ mod tests {
             &["report", "--days", "7"],
             &["report"],
             &["explain"],
+            &["explain", "--web", "--days", "3", "--out", "why.html"],
             &[
                 "explain",
                 "--date",

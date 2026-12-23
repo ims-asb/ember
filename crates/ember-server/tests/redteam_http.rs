@@ -586,3 +586,184 @@ fn rt18_a_sealed_reworded_prompt_loop_is_held_for_a_reviewer() {
     assert!(body.to_string().contains("reworded"), "{body}");
     assert_eq!(s.verified("mallory"), 0);
 }
+
+// ---- receipts judged together, vouching syncs, deleted accounts ----
+
+/// A hand edit with a size that differs from its neighbours'.
+fn measured(ts: i64, project: &str) -> Event {
+    let mut e = ev(ts, project);
+    let k = ts.rem_euclid(9_973) as u32;
+    e.diff = Some(ember_core::DiffStat {
+        added: 3 + k * 7 % 41,
+        removed: k * 3 % 17,
+        bytes: 100 + u64::from(k * 13 % 1_999),
+        ..Default::default()
+    });
+    e
+}
+/// Hand edits at a person's uneven pace.
+fn honest_log(from: i64, to: i64) -> Vec<Entry> {
+    let mut events = Vec::new();
+    let (mut ts, mut k) = (from, 0i64);
+    while ts < to {
+        events.push(measured(ts, "p"));
+        ts += 15 + (k * k * 7 + 31 * k) % 100;
+        k += 1;
+    }
+    chain(events)
+}
+/// Sync the log as it was at `to`, like the CLI does, then submit `from..=to`.
+fn submit_window(s: &Server, token: &str, log: &[Entry], from: i64, to: i64) -> Value {
+    let end = log.partition_point(|e| e.event.ts <= to);
+    assert_eq!(s.sync_log(token, &log[..end]).0, 200);
+    send_window(s, token, log, from, to)
+}
+fn send_window(s: &Server, token: &str, log: &[Entry], from: i64, to: i64) -> Value {
+    let (code, body) = s.submit(token, &receipt::build(log, "p", from, to, vec![]));
+    assert_eq!(code, 201, "{body}");
+    body
+}
+
+/// A log that is held as one receipt is held as several short ones too.
+#[test]
+fn short_receipts_are_judged_together() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 3 * 3_600;
+    let log = chain((0..180).map(|i| measured(from + i * 60, "p")).collect());
+    for k in 0..8 {
+        let at = from + k * 1_080;
+        let body = submit_window(&s, &t, &log, at, at + 1_079);
+        if k >= 2 {
+            assert_eq!(body["held"], true, "receipt {k}: {body}");
+        }
+    }
+    assert!(s.verified("mallory") < 2 * 1_080);
+}
+
+/// An ordinary afternoon sent as several receipts keeps all its time.
+#[test]
+fn control_an_honest_day_in_short_receipts_is_not_held() {
+    let s = start();
+    let t = s.signup("ada");
+    let from = now() - 3 * 3_600;
+    let log = honest_log(from, now());
+    for k in 0..6 {
+        let at = from + k * 1_500;
+        let body = submit_window(&s, &t, &log, at, at + 1_500);
+        assert_eq!(body["held"], false, "receipt {k}: {body}");
+    }
+    assert!(s.verified("ada") > 8_000, "{}", s.verified("ada"));
+}
+
+/// A sync vouches only for the log it names: an entry count with some other
+/// hash says nothing about this one.
+#[test]
+fn a_sync_of_another_log_vouches_for_nothing() {
+    let s = start();
+    let t = s.signup("mallory");
+    let (code, _) = s.req(
+        "POST",
+        "/api/sync",
+        Some(&t),
+        Some(json!({"ledger_entries": 90_000, "ledger_head": "ab".repeat(32), "days": []})),
+    );
+    assert_eq!(code, 200);
+    let from = now() - 3 * 3_600;
+    let body = send_window(&s, &t, &human_log("p", from, 3 * 3_600), from, now());
+    assert!(body.to_string().contains("unwitnessed"), "{body}");
+    assert_eq!(s.verified("mallory"), 0);
+}
+
+/// Ada works on `p` and `q` by turns for two hours, sends `p`, a program makes
+/// `decisions` on it, and she deletes the account. Returns the log's start and
+/// the log, for a new account to send again.
+fn decided_then_deleted(s: &Server, decisions: &[&str]) -> (i64, Vec<Entry>) {
+    let programs = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ember-server"))
+            .arg("programs")
+            .args(args)
+            .env("EMBER_DB", &s.db)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    programs(&["create", "afterglow", "Afterglow"]);
+    let made = programs(&["key", "afterglow"]);
+    let key = made.lines().find(|l| l.starts_with("ember_pk_")).unwrap();
+    let from = now() - 2 * 3_600;
+    // Ten actions on one project, then ten on the other.
+    let events = honest_log(from, now()).into_iter().enumerate();
+    let log = chain(
+        events
+            .map(|(i, e)| Event {
+                project: if i / 10 % 2 == 0 { "p" } else { "q" }.into(),
+                ..e.event
+            })
+            .collect(),
+    );
+
+    let t = s.signup("ada");
+    let id = submit_window(s, &t, &log, from, now())["id"].clone();
+    assert!(s.verified("ada") > 2_000);
+    let base = "/api/programs/afterglow";
+    let (_, crew) = s.req(
+        "POST",
+        &format!("{base}/crews"),
+        Some(key),
+        Some(json!({"name": "c", "team": "Sun"})),
+    );
+    let member = format!("{}{base}/crews/{}/members/ada", s.base, crew["id"]);
+    let added = s
+        .agent
+        .put(&member)
+        .header("authorization", format!("Bearer {key}"))
+        .send_json(json!({"project": "p"}))
+        .unwrap();
+    assert_eq!(added.status(), 200);
+    for decision in decisions {
+        let (code, body) = s.req(
+            "POST",
+            &format!("{base}/submissions/{}/review", id.as_str().unwrap()),
+            Some(key),
+            Some(json!({"decision": decision, "note": "ok", "reviewer": "Mara"})),
+        );
+        assert_eq!(code, 201, "{body}");
+    }
+    let gone = s
+        .agent
+        .delete(&format!("{}/api/me", s.base))
+        .header("authorization", format!("Bearer {t}"))
+        .force_send_body()
+        .send_json(json!({"confirm": "ada"}))
+        .unwrap();
+    assert_eq!(gone.status(), 200);
+    (from, log)
+}
+
+/// Time a program approved doesn't count again for a new account after the old
+/// one was deleted. Another project's time, worked in between, still does.
+#[test]
+fn approved_time_does_not_come_back_after_signing_up_again() {
+    let s = start();
+    let (from, log) = decided_then_deleted(&s, &["approve"]);
+    let t = s.signup("ada-again");
+    let body = submit_window(&s, &t, &log, from, now());
+    assert_eq!(body["held"], false, "{body}");
+    assert_eq!(s.verified("ada-again"), 0, "approved before");
+    let other = receipt::build(&log, "q", from, now(), vec![]);
+    let (code, body) = s.submit(&t, &other);
+    assert_eq!(code, 201);
+    assert!(other.claimed_secs > 2_000);
+    assert_eq!(s.verified("ada-again"), other.claimed_secs, "{body}");
+}
+
+/// An approval that was taken back leaves the time free to count.
+#[test]
+fn time_approved_then_rejected_counts_for_a_new_account() {
+    let s = start();
+    let (from, log) = decided_then_deleted(&s, &["approve", "reject"]);
+    let t = s.signup("ada-again");
+    submit_window(&s, &t, &log, from, now());
+    assert!(s.verified("ada-again") > 2_000);
+}
