@@ -94,7 +94,7 @@ const USAGE: &str = "usage:
   ember status
   ember live
   ember doctor
-  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE]
+  ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
