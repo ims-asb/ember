@@ -126,7 +126,8 @@ To undo it, `POST $P/submissions/<submission id>/release/undo` with the same bod
 receipt is held in your program again. Hours you already approved stay approved (the reply's
 `approved_secs` shows them) until you decide again. Until you reject that receipt, the time
 its release counted stays reserved in your program: another receipt for the same hours
-doesn't verify it there. The same goes for a released receipt whose log turns out to be a copy.
+doesn't verify it there. The same goes for a released receipt whose log turns out to be a
+copy, and for a held receipt you approved with an `override_reason` and no release.
 
 Your list's `release` has your program's last step (`action`, `reason`, `reviewer`, `at`).
 The person's own data export has the program, your name and the date, but not the reason.
