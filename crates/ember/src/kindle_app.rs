@@ -132,15 +132,27 @@ pub fn grab(apps: &[String], path: &Path, low_cpu: bool) -> Result<(), String> {
         ("import".to_string(), args)
     };
     let done = Command::new(prog).args(args).output();
-    let same = front_window(apps)?.as_deref() == Some(id.as_str());
-    if !same {
-        let _ = std::fs::remove_file(path);
-        return Err(SKIPPED.into());
-    }
-    match done {
-        Ok(o) if o.status.success() && path.exists() => Ok(()),
-        _ => Err("could not take a picture of the window".into()),
-    }
+    let took = matches!(done, Ok(o) if o.status.success()) && path.exists();
+    keep_if_still_front(path, took, &id, front_window(apps))
+}
+
+/// Keep the picture only when it was taken and the same window is confirmed to
+/// still be in front. Every other outcome, including not being able to tell,
+/// deletes it.
+fn keep_if_still_front(
+    path: &Path,
+    took: bool,
+    id: &str,
+    front: Result<Option<String>, String>,
+) -> Result<(), String> {
+    let result = match front {
+        Ok(now) if now.as_deref() != Some(id) => Err(SKIPPED.into()),
+        Ok(_) if took => return Ok(()),
+        Ok(_) => Err("could not take a picture of the window".into()),
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(path);
+    result
 }
 
 #[cfg(test)]
@@ -175,6 +187,27 @@ mod tests {
             &[],
             Some("superlongprogra")
         ));
+    }
+
+    #[test]
+    fn a_picture_is_kept_only_when_the_window_is_confirmed() {
+        let path = std::env::temp_dir().join(format!("ember-kindle-keep-{}", std::process::id()));
+        let same = || Ok(Some("0x1".to_string()));
+        let cases: [(bool, Result<Option<String>, String>); 4] = [
+            (true, Ok(None)),
+            (true, Ok(Some("0x2".to_string()))),
+            (true, Err("xprop failed".to_string())),
+            (false, same()),
+        ];
+        for (took, front) in cases {
+            std::fs::write(&path, "picture").unwrap();
+            assert!(keep_if_still_front(&path, took, "0x1", front).is_err());
+            assert!(!path.exists());
+        }
+        std::fs::write(&path, "picture").unwrap();
+        assert!(keep_if_still_front(&path, true, "0x1", same()).is_ok());
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

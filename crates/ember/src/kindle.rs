@@ -422,16 +422,17 @@ fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-/// Which apps to record. A session with frames keeps what it started with, so
-/// carrying on without `--app` can't widen it to the whole screen.
+/// Which apps to record. A session keeps what it started with, even before its
+/// first picture, so carrying on without `--app` can't widen it to the whole
+/// screen.
 fn apps_for(args: &[&str], dir: &Path) -> Result<Option<Vec<String>>, String> {
     let asked = flag(args, "--app")?
         .map(kindle_app::parse_apps)
         .transpose()?;
-    if read_frames(dir)?.is_empty() {
+    let saved = saved_apps(dir)?;
+    if saved.is_none() && read_frames(dir)?.is_empty() {
         return Ok(asked);
     }
-    let saved = saved_apps(dir)?;
     match asked {
         Some(a) if Some(&a) != saved.as_ref() => Err(match saved {
             Some(s) => format!(
@@ -479,17 +480,12 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     }
     let lock = Lock::take(&dir, every)?;
     fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
-    match &apps {
-        Some(a) => {
-            fs::write(dir.join("apps"), a.join(",")).map_err(|e| e.to_string())?;
-            println!(
-                "Only the window of {} is captured, and only while it is in front. Something on top of it, like a pop-up, may show up in the picture or as a black patch.",
-                a.join(", ")
-            );
-        }
-        None => {
-            let _ = fs::remove_file(dir.join("apps"));
-        }
+    if let Some(a) = &apps {
+        fs::write(dir.join("apps"), a.join(",")).map_err(|e| e.to_string())?;
+        println!(
+            "Only the window of {} is captured, and only while it is in front. Something on top of it, like a pop-up, may show up in the picture or as a black patch.",
+            a.join(", ")
+        );
     }
     println!(
         "Kindle is recording to {} every {every}s. Press Ctrl+C to stop.",
@@ -1000,6 +996,17 @@ mod tests {
         let r = report_for(&d, 10).unwrap();
         let page = crate::kindle_review::render("t", &read_frames(&d).unwrap(), &r, 10);
         assert!(page.contains("frames/000001.png"));
+    }
+
+    #[test]
+    fn an_app_session_stays_limited_before_its_first_picture() {
+        let d = temp("apps-empty");
+        fs::write(d.join("apps"), "blender").unwrap();
+        assert_eq!(apps_for(&[], &d).unwrap().unwrap(), ["blender"]);
+        assert!(apps_for(&["--app", "firefox"], &d).is_err());
+        // A damaged list is an error, never "the whole screen".
+        fs::write(d.join("apps"), "").unwrap();
+        assert!(apps_for(&[], &d).is_err());
     }
 
     #[test]
