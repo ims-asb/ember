@@ -172,6 +172,7 @@ fn body(username: &str, week: &Week, before: i64, monday: i64, today: i64, offse
         "<h1>{name}&#39;s week</h1>\
          <p class=muted>{} to {}{so_far} ({})</p>\
          <p class=today>{}</p><p class=muted>of their own work. {}</p>\
+         <p class=muted>Logged time comes from their own computer. This total is not the verified time.</p>\
          {detail}<nav class=weeks>{nav}<a href='/u/{link}'>Profile</a></nav>",
         date(monday),
         date(monday + 6),
@@ -289,6 +290,17 @@ mod tests {
         );
         assert!(!html.contains("secret"), "{html}");
         assert!(html.contains("Week before") && html.contains("Week after"));
+    }
+
+    #[test]
+    fn says_the_total_is_logged_and_not_verified() {
+        let html = render(&conn(), "luke", None, AT).unwrap().unwrap();
+        assert!(
+            html.contains(
+                "Logged time comes from their own computer. This total is not the verified time."
+            ),
+            "{html}"
+        );
     }
 
     #[test]
