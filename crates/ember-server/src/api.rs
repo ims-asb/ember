@@ -200,6 +200,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
+        .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -418,7 +419,7 @@ pub(crate) fn suspended_json(username: &str) -> serde_json::Value {
 const SUSPENDED_PAGE: &str = "This account is suspended";
 
 /// The page that stands in for a suspended account's pages: no numbers.
-fn suspended_html(username: &str) -> Response {
+pub(crate) fn suspended_html(username: &str) -> Response {
     Html(format!(
         "{head}{HEADER}<h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
          <p class=muted>Its time, projects and receipts are hidden.</p></main>",
@@ -1614,7 +1615,8 @@ async fn profile_html(
          {live}\
          {chart}{strip}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
-         Time the AI ran alone (grey) is shown but never counted.</p>\
+         Time the AI ran alone (grey) is shown but never counted. \
+         <a href='/recap/{link}'>Weekly recap</a></p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
@@ -1624,6 +1626,7 @@ async fn profile_html(
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        link = ember_core::encode(&username),
         strip = strip,
         live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
         script = crate::live::SCRIPT,
