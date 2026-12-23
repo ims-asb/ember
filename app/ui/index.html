@@ -4,28 +4,32 @@
 <link rel="stylesheet" href="style.css"></head>
 <body>
 <main id="app" hidden>
-  <header><span class="logo"><i></i><i></i><i></i></span><span class="name">ember</span></header>
-  <section class="big"><div class="num" id="total"></div>
-    <div class="split"><span><b class="you"></b><span id="you"></span></span><span><b class="ai"></b><span id="ai"></span></span></div></section>
-  <section id="agents-sec"><h2>agents running</h2><div id="agents" class="rows"></div></section>
-  <section><h2>today</h2><div id="strip" class="strip"></div>
-    <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></section>
-  <section><h2>week</h2><div id="week" class="week"></div></section>
-  <section><h2>time by tool</h2><div id="tools" class="rows"></div></section>
-  <footer><button id="pause" class="btn"></button><button id="exclude" class="btn">exclude folder</button><button id="open-setup" class="btn r">setup</button></footer>
+  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">ember</span></header>
+  <section><h2>today</h2>
+    <div class="num" id="total"></div>
+    <div id="strip" class="strip" role="img"></div>
+    <div class="axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
+    <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span></div></section>
+  <section id="agents-sec"><details id="agents-d"><summary id="agents-n"></summary><div id="agents" class="rows"></div></details></section>
+  <section id="week-sec"><h2>last 7 days<em id="week-total"></em></h2><div id="week" class="week"></div></section>
+  <section id="tools-sec"><h2>tools today</h2><div id="tools" class="rows"></div></section>
+  <section id="empty" hidden><p>No time in the last 7 days.</p><div class="actions"><button id="empty-setup" class="btn on">set up your tools</button></div></section>
+  <footer><button id="pause" class="btn"></button><button id="open-setup" class="btn r">setup</button></footer>
 </main>
 <main id="setup" hidden>
-  <header><span class="logo"><i></i><i></i><i></i></span><span class="name">setup</span><button id="back" class="btn small r">back</button></header>
+  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">setup</span><button id="back" class="btn small r">back</button></header>
   <section><h2>tools</h2><div id="tool-rows" class="rows"></div>
-    <div class="actions"><button id="setup-all" class="btn on">set up all</button><span id="setup-msg" class="msg"></span></div></section>
+    <details id="missing-d"><summary id="missing-n"></summary><p id="missing" class="msg"></p></details>
+    <div class="actions"><button id="setup-all" class="btn on">set up all</button><span id="setup-msg" class="msg" role="status"></span></div></section>
   <section><h2>account</h2>
     <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
-      <div class="actions"><button id="profile" class="btn on">profile</button><button id="sign-out" class="btn">sign out</button></div></div>
-    <div id="signed-out" hidden><input id="server" type="url" placeholder="https://server address" autocomplete="off" spellcheck="false">
-      <div class="actions"><button id="sign-in" class="btn on">sign in with hack club</button></div></div>
-    <p id="account-msg" class="msg"></p></section>
-  <section><h2>excluded folders</h2><div id="excluded" class="rows"></div></section>
+      <div class="actions"><button id="profile" class="btn on">open profile</button><button id="sign-out" class="btn">sign out</button></div></div>
+    <div id="signed-out" hidden><label for="server">server</label><input id="server" type="url" placeholder="https://" autocomplete="off" spellcheck="false">
+      <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div></div>
+    <p id="account-msg" class="msg" role="status"></p></section>
+  <section><h2>excluded folders</h2><div id="excluded" class="rows"></div>
+    <div class="actions"><button id="exclude" class="btn">exclude a folder</button><span id="exclude-msg" class="msg" role="status"></span></div></section>
 </main>
-<p id="err" hidden></p>
+<p id="err" role="alert" hidden></p>
 <script src="app.js"></script>
 </body></html>
