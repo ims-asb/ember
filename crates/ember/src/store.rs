@@ -22,10 +22,27 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The path to write into hooks and to run ourselves again.
 pub fn self_path() -> String {
     std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|exe| {
+            let var = |k| std::env::var_os(k).map(PathBuf::from);
+            stable_path(exe, var("APPIMAGE"), var("APPDIR"))
+                .to_string_lossy()
+                .into_owned()
+        })
         .unwrap_or_else(|_| "ember".into())
+}
+
+/// Inside an AppImage the running binary sits in a temporary mount that is gone
+/// once it exits, so use the AppImage file itself. Only when `exe` really is in
+/// that mount: another AppImage (an editor, say) passes these variables on to
+/// the programs started from its terminal.
+fn stable_path(exe: PathBuf, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> PathBuf {
+    match (appimage, appdir) {
+        (Some(image), Some(dir)) if !dir.as_os_str().is_empty() && exe.starts_with(&dir) => image,
+        _ => exe,
+    }
 }
 
 pub fn data_dir() -> Result<PathBuf, String> {
@@ -480,6 +497,25 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hooks_point_at_the_appimage_not_its_temporary_mount() {
+        let image = || Some(PathBuf::from("/home/a/Ember.AppImage"));
+        let mount = || Some(PathBuf::from("/tmp/.mount_EmberX"));
+        let inside = PathBuf::from("/tmp/.mount_EmberX/usr/bin/ember-app");
+        assert_eq!(
+            stable_path(inside.clone(), image(), mount()),
+            image().unwrap()
+        );
+        // Someone else's AppImage variables leave our own path alone.
+        let cli = PathBuf::from("/home/a/.local/bin/ember");
+        assert_eq!(stable_path(cli.clone(), image(), mount()), cli);
+        assert_eq!(stable_path(inside.clone(), image(), None), inside);
+        assert_eq!(
+            stable_path(inside.clone(), image(), Some(PathBuf::new())),
+            inside
+        );
+    }
 
     fn event(i: i64) -> Event {
         Event {

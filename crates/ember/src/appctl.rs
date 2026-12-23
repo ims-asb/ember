@@ -81,14 +81,28 @@ pub fn settings() -> Result<Settings, String> {
 /// Install Ember's hook into every found tool that doesn't have a current one.
 /// Returns the tools it installed. Codex needs nothing; git is per repository.
 pub fn setup_all() -> Result<Vec<String>, String> {
+    let exe = store::self_path();
+    if temporary_mac_location(&exe) {
+        return Err(
+            "move Ember into your Applications folder, open it from there, then set up".into(),
+        );
+    }
     let mut done = Vec::new();
-    for t in tools_at(&setup::home()?, &store::self_path()) {
+    for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
             cli::run_setup(&t.tool, true, false)?;
             done.push(t.tool);
         }
     }
     Ok(done)
+}
+
+/// Whether macOS is running the app from a place that goes away: straight from
+/// the .dmg, or from the read-only copy it makes of a downloaded app. Hooks
+/// pointing there would stop working.
+fn temporary_mac_location(exe: &str) -> bool {
+    cfg!(target_os = "macos")
+        && (exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/"))
 }
 
 /// A server address the app will sign in to: https only (plain http only to

@@ -29,6 +29,39 @@ Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
 Read a script before you pipe it into a shell. Both are short.
 
+## Desktop app
+
+Releases from the next one on also carry the desktop app. `v0.1.0` does not.
+
+| System | File |
+| --- | --- |
+| Windows | `ember-app-windows-x86_64.msi` |
+| macOS, Apple Silicon | `ember-app-macos-arm64.dmg` |
+| macOS, Intel | `ember-app-macos-x86_64.dmg` |
+| Linux x86_64 | `ember-app-linux-x86_64.AppImage` |
+
+Each is listed in the release's `SHA256SUMS`, and
+`gh attestation verify <file> --repo ims-asb/ember` checks it was built by this
+repository.
+
+**The installers are not signed with a paid certificate, so your system warns you.**
+Only continue if you got the file from
+[this repository's releases](https://github.com/ims-asb/ember/releases).
+
+- **Windows:** SmartScreen shows "Windows protected your PC" (unknown publisher).
+  Click **More info**, then **Run anyway**.
+- **macOS:** drag Ember into Applications and open it. macOS says it could not
+  verify that Ember is free of malware. Click **Done**, open **System Settings >
+  Privacy & Security**, and click **Open Anyway** next to Ember. Run it from
+  Applications, not from the disk image, or setup will ask you to move it.
+- **Linux:** no warning. Run `chmod +x ember-app-linux-x86_64.AppImage`, then
+  start it. It needs FUSE 2 (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04 and later).
+
+Keep the app (or AppImage file) where it is after you set up your tools: their
+hooks point at it. If you move it, run setup again. The app does not update
+itself; download the newer installer. An AppImage starts more slowly than the
+command-line binary, so if hooks feel slow, set them up with `ember` instead.
+
 ## Updating
 
 ```sh

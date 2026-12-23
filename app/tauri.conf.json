@@ -11,5 +11,10 @@
       { "label": "main", "title": "ember", "width": 460, "height": 760, "resizable": true, "visible": true }
     ]
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "macOS": { "signingIdentity": "-" }
+  }
 }

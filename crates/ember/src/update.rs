@@ -405,6 +405,11 @@ fn refresh_hooks(exe: &Path) {
 
 // ---- the command ----
 
+/// Whether `exe` is the desktop app's binary (`ember-app`), not `ember`.
+fn is_desktop_app(exe: &Path) -> bool {
+    exe.file_stem().is_some_and(|n| n == "ember-app")
+}
+
 /// Remember the answer so other commands can show "update available" without a network call.
 fn remember(latest: &str) {
     if let Ok(dir) = store::data_dir() {
@@ -421,6 +426,13 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         std::env::consts::ARCH
     ))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The desktop app also runs these commands. Swapping it for the command-line
+    // binary would break it.
+    if !rest.contains(&"--check") && is_desktop_app(&exe) {
+        return Err(format!(
+            "this is the desktop app: download the new installer from https://github.com/{REPO}/releases/latest"
+        ));
+    }
     run_with(
         &UreqHttp,
         rest.contains(&"--check"),
@@ -492,6 +504,13 @@ mod tests {
                 .cloned()
                 .ok_or(format!("no answer for {url}"))
         }
+    }
+
+    #[test]
+    fn the_desktop_app_is_never_swapped_for_the_cli() {
+        assert!(is_desktop_app(Path::new("/x/Contents/MacOS/ember-app")));
+        assert!(is_desktop_app(Path::new("ember-app.exe")));
+        assert!(!is_desktop_app(Path::new("/usr/local/bin/ember")));
     }
 
     const ASSET: &str = "ember-linux-x86_64";

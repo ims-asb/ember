@@ -1,8 +1,8 @@
 name: Release
 
-# Builds the `ember` agent for every platform on each pull request (so a broken
-# build shows up before merge) and publishes the binaries when a `v*` tag is
-# pushed.
+# Builds the `ember` agent and the desktop app installers for every platform on
+# each pull request (so a broken build shows up before merge) and publishes them
+# when a `v*` tag is pushed.
 on:
   pull_request:
   push:
@@ -59,9 +59,113 @@ jobs:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.name }}
 
+  # Desktop app installers. None are signed with a paid certificate (the Mac app
+  # gets an ad-hoc signature, without which Apple Silicon calls it damaged);
+  # docs/install.md says what warning people see.
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest runner, so the AppImage also starts on older distros.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundle: appimage, ext: AppImage, name: ember-app-linux-x86_64.AppImage }
+          - { os: macos-latest, target: aarch64-apple-darwin, bundle: dmg, ext: dmg, name: ember-app-macos-arm64.dmg }
+          - { os: macos-latest, target: x86_64-apple-darwin, bundle: dmg, ext: dmg, name: ember-app-macos-x86_64.dmg }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundle: msi, ext: msi, name: ember-app-windows-x86_64.msi }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 xvfb
+      - name: Build the installer
+        shell: bash
+        working-directory: app
+        run: |
+          # On a tag, the installer carries the tag's version (MSI takes numbers only).
+          config='{}'
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+            config="{\"version\":\"${v%%-*}\"}"
+          fi
+          npx --yes @tauri-apps/cli@2.13.1 build --target ${{ matrix.target }} \
+            --bundles ${{ matrix.bundle }} --config "$config" -- --locked
+      - name: Name the installer
+        shell: bash
+        run: |
+          mkdir dist
+          cp app/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.ext }} "dist/${{ matrix.name }}"
+          ls -l dist
+
+      # Install each one as a person would, run it as the command line, then
+      # open the window and check it is still running a few seconds later.
+      - name: Smoke test (AppImage)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/Test User"; mkdir -p "$HOME/.claude" "$HOME/Apps"
+          app="$HOME/Apps/${{ matrix.name }}"
+          cp "dist/${{ matrix.name }}" "$app" && chmod +x "$app"
+          "$app" event human_edit --project smoke
+          "$app" verify
+          # Hooks must point at the AppImage file, not its temporary mount.
+          "$app" setup claude-code --write
+          grep -F "$app" "$HOME/.claude/settings.json" || { cat "$HOME/.claude/settings.json"; exit 1; }
+          if grep -F '.mount_' "$HOME/.claude/settings.json"; then exit 1; fi
+          echo "One hook call:"; time (echo '{"hook_event_name":"Stop","session_id":"s","cwd":"/tmp"}' | "$app" hook claude-code)
+          rc=0; timeout 15 xvfb-run -a "$app" || rc=$?
+          [ "$rc" = 124 ] || { echo "the app exited by itself ($rc)"; exit 1; }
+      - name: Smoke test (dmg)
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        env:
+          EMBER_DIR: ${{ runner.temp }}/ember-smoke
+        run: |
+          hdiutil attach "dist/${{ matrix.name }}" -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/Ember.app" "$RUNNER_TEMP/Ember.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/Ember.app"
+          bin="$RUNNER_TEMP/Ember.app/Contents/MacOS/ember-app"
+          "$bin" event human_edit --project smoke
+          "$bin" verify
+          "$bin" & pid=$!
+          sleep 10
+          kill -0 "$pid" || { echo "the app exited by itself"; exit 1; }
+          kill "$pid"
+      - name: Smoke test (msi)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EMBER_DIR: ${{ runner.temp }}\ember-smoke
+        run: |
+          $msi = (Resolve-Path "dist\${{ matrix.name }}").Path
+          $p = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "install failed: $($p.ExitCode)" }
+          $exe = "$env:ProgramFiles\Ember\ember-app.exe"
+          foreach ($a in @('event human_edit --project smoke', 'verify')) {
+            $p = Start-Process $exe -ArgumentList $a -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "ember-app $a failed: $($p.ExitCode)" }
+          }
+          if (-not (Test-Path "$env:EMBER_DIR\ledger.jsonl")) { throw 'nothing was recorded' }
+          $gui = Start-Process $exe -PassThru
+          Start-Sleep 10
+          if ($gui.HasExited) { throw "the app exited by itself ($($gui.ExitCode))" }
+          Stop-Process -Id $gui.Id -Force
+          $gui.WaitForExit()
+          $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          if (Test-Path $exe) { throw 'still installed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, app]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release
