@@ -86,11 +86,7 @@ type another name. Give the key only to reviewers. Every release is logged.
 
 ## Not finished
 
-- **Kindle is not in the v0.1.0 release.** The install scripts download the latest
-  release (v0.1.0, tagged Dec 12), and it has no `ember kindle` command. Until a
-  newer release is published, get Kindle with
-  `cargo install --git https://github.com/ims-asb/ember ember`
-  ([install.md](install.md)).
+- **Kindle needs v0.1.1 or newer.** `ember update` gets the latest release.
 - **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
   summary (counts, times and a hash) to a receipt, never pictures or video. The
   server cannot check that summary, and it changes no hours. If a program wants to
