@@ -675,11 +675,10 @@ fn a_sync_of_another_log_vouches_for_nothing() {
     assert_eq!(s.verified("mallory"), 0);
 }
 
-/// Time a program approved doesn't count again for a new account after the old
-/// one was deleted. Work done since does.
-#[test]
-fn approved_time_does_not_come_back_after_signing_up_again() {
-    let s = start();
+/// Ada works on `p` and `q` by turns for two hours, sends `p`, a program makes
+/// `decisions` on it, and she deletes the account. Returns the log's start and
+/// the log, for a new account to send again.
+fn decided_then_deleted(s: &Server, decisions: &[&str]) -> (i64, Vec<Entry>) {
     let programs = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_ember-server"))
             .arg("programs")
@@ -692,13 +691,21 @@ fn approved_time_does_not_come_back_after_signing_up_again() {
     programs(&["create", "afterglow", "Afterglow"]);
     let made = programs(&["key", "afterglow"]);
     let key = made.lines().find(|l| l.starts_with("ember_pk_")).unwrap();
-    let (from, mid) = (now() - 2 * 3_600, now() - 3_600);
-    let log = honest_log(from, now());
+    let from = now() - 2 * 3_600;
+    // Ten actions on one project, then ten on the other.
+    let events = honest_log(from, now()).into_iter().enumerate();
+    let log = chain(
+        events
+            .map(|(i, e)| Event {
+                project: if i / 10 % 2 == 0 { "p" } else { "q" }.into(),
+                ..e.event
+            })
+            .collect(),
+    );
 
     let t = s.signup("ada");
-    let id = submit_window(&s, &t, &log, from, mid)["id"].clone();
-    let first = s.verified("ada");
-    assert!(first > 3_000, "{first}");
+    let id = submit_window(s, &t, &log, from, now())["id"].clone();
+    assert!(s.verified("ada") > 2_000);
     let base = "/api/programs/afterglow";
     let (_, crew) = s.req(
         "POST",
@@ -714,13 +721,15 @@ fn approved_time_does_not_come_back_after_signing_up_again() {
         .send_json(json!({"project": "p"}))
         .unwrap();
     assert_eq!(added.status(), 200);
-    let (code, body) = s.req(
-        "POST",
-        &format!("{base}/submissions/{}/review", id.as_str().unwrap()),
-        Some(key),
-        Some(json!({"decision": "approve", "note": "ok", "reviewer": "Mara"})),
-    );
-    assert_eq!(code, 201, "{body}");
+    for decision in decisions {
+        let (code, body) = s.req(
+            "POST",
+            &format!("{base}/submissions/{}/review", id.as_str().unwrap()),
+            Some(key),
+            Some(json!({"decision": decision, "note": "ok", "reviewer": "Mara"})),
+        );
+        assert_eq!(code, 201, "{body}");
+    }
     let gone = s
         .agent
         .delete(&format!("{}/api/me", s.base))
@@ -729,10 +738,32 @@ fn approved_time_does_not_come_back_after_signing_up_again() {
         .send_json(json!({"confirm": "ada"}))
         .unwrap();
     assert_eq!(gone.status(), 200);
+    (from, log)
+}
 
+/// Time a program approved doesn't count again for a new account after the old
+/// one was deleted. Another project's time, worked in between, still does.
+#[test]
+fn approved_time_does_not_come_back_after_signing_up_again() {
+    let s = start();
+    let (from, log) = decided_then_deleted(&s, &["approve"]);
     let t = s.signup("ada-again");
     let body = submit_window(&s, &t, &log, from, now());
     assert_eq!(body["held"], false, "{body}");
-    let again = s.verified("ada-again");
-    assert!(again > 3_000 && again <= 3_600, "{first} then {again}");
+    assert_eq!(s.verified("ada-again"), 0, "approved before");
+    let other = receipt::build(&log, "q", from, now(), vec![]);
+    let (code, body) = s.submit(&t, &other);
+    assert_eq!(code, 201);
+    assert!(other.claimed_secs > 2_000);
+    assert_eq!(s.verified("ada-again"), other.claimed_secs, "{body}");
+}
+
+/// An approval that was taken back leaves the time free to count.
+#[test]
+fn time_approved_then_rejected_counts_for_a_new_account() {
+    let s = start();
+    let (from, log) = decided_then_deleted(&s, &["approve", "reject"]);
+    let t = s.signup("ada-again");
+    submit_window(&s, &t, &log, from, now());
+    assert!(s.verified("ada-again") > 2_000);
 }

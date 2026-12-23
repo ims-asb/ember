@@ -1424,6 +1424,32 @@ fn scrub_admin_log(conn: &Connection, user: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Note the entries of every receipt that some program's latest decision
+/// approves time for. Only the entries that counted for it: a receipt also
+/// carries the hashes of other projects' entries, which nobody approved.
+fn keep_paid_entries(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    let mut paid = conn.prepare(
+        "SELECT s.receipt FROM submissions s
+         WHERE s.user_id = ?1 AND EXISTS (
+             SELECT 1 FROM approvals a
+             WHERE a.submission_id = s.id AND a.decision = 'approved' AND a.approved_secs > 0
+               AND a.id = (SELECT MAX(b.id) FROM approvals b
+                           WHERE b.program = a.program AND b.submission_id = a.submission_id))",
+    )?;
+    let mut keep = conn.prepare("INSERT OR IGNORE INTO paid_entries (hash) VALUES (?1)")?;
+    let mut rows = paid.query(params![user])?;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        let Ok(receipt) = serde_json::from_str::<ember_core::receipt::Receipt>(&text) else {
+            continue;
+        };
+        for (hash, _) in ember_core::receipt::counted_events(&receipt) {
+            keep.execute(params![hash])?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete an account and every row tied to it, in one transaction. Tables are
 /// found by their `user_id` column, so a table added later is covered too
 /// (except `KEPT_ON_DELETE`). Hashes of approved log entries move to
@@ -1433,13 +1459,7 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
     let tx = conn.transaction()?;
     let tables = user_tables(&tx)?;
     scrub_admin_log(&tx, user)?;
-    tx.execute(
-        "INSERT OR IGNORE INTO paid_entries (hash)
-         SELECT c.hash FROM chain_claims c
-         JOIN approvals a ON a.submission_id = c.source AND a.user_id = c.user_id
-         WHERE c.user_id = ?1 AND a.decision = 'approved'",
-        params![user],
-    )?;
+    keep_paid_entries(&tx, user)?;
     let mut gone = 0;
     for table in tables {
         if KEPT_ON_DELETE.contains(&table.as_str()) {
