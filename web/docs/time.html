@@ -37,11 +37,11 @@
   <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
  </div>
 </header>
-<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html">Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/time.html" aria-current=page>How time counts</a><a href="../docs/privacy.html">Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html">Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/app.html">Desktop app</a><a href="../docs/time.html" aria-current=page>How time counts</a><a href="../docs/privacy.html">Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
 <main id="content" tabindex="-1">
 
 <div class="docs-grid">
-<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#idea">The idea</a><a href="#counts">What counts</a><a href="#doesnt">What doesn&#x27;t</a><a href="#rules">The rules</a><a href="#hand">Coding by hand</a><a href="#examples">Examples</a><a href="#try">Try it</a><a href="#yours">See your own</a></nav>
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#idea">The idea</a><a href="#counts">What counts</a><a href="#doesnt">What doesn&#x27;t</a><a href="#rules">The rules</a><a href="#hand">Coding by hand</a><a href="#move">Wrong project</a><a href="#examples">Examples</a><a href="#try">Try it</a><a href="#yours">See your own</a></nav>
 <article>
 
 <h1>How time counts</h1>
@@ -96,6 +96,18 @@
 </ul>
 <p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. Turn it off with <code>ember auto off hand-edits</code>.</p>
 
+<h2 id="move">Time under the wrong project <span class="tag later">newer than v0.1.0</span></h2>
+<p>Ember names a project after its folder, so work can land under the wrong name. Move it:</p>
+<div class="cmd"><pre><code>ember move --from OLD --to NEW</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Add <code>--date 2026-12-20</code> to move one day, and <code>--start 14:00 --end 16:00</code> for part of it. <code>ember move list</code> shows your moves and <code>ember move undo</code> takes the newest back.</p>
+<ul>
+<li><b>No time is added.</b> It counts under the rules for the project it was logged in, then is filed under the new one.</li>
+<li><b>The log isn't edited.</b> A move is two new entries at the end, and so is an undo.</li>
+<li><b>Submitted time stays.</b> Time on a receipt you already sent can't be moved, or moved back.</li>
+<li><b>Reviewers see it.</b> A receipt for the new project shows the move, and its data includes the old project's name. <a href="privacy.html#receipt-data">More</a>.</li>
+<li>With AI tools on a server, move on your laptop. If you're signed in, the Ember server must be new enough for moves.</li>
+</ul>
+
 <h2 id="examples">Worked examples</h2>
 <p>Each of these was run through Ember's own counting code.</p>
 <div class="scroll"><table class="stack"><thead><tr><th>What happened</th><th>Counted</th><th>Why</th></tr></thead><tbody><tr><td>You send a prompt. The AI works for 20 minutes. 2 minutes after it stops, you send a 12-word prompt.</td><td><b>1 min 36 s, inferred</b></td><td>The 2 minutes after it stopped count as reading, but a prompt can only claim 60 s + 3 s per word (12 words = 96 s). With a 20-word prompt you'd get the full 2 minutes. The 20 minutes are AI alone.</td></tr><tr><td>The AI stops. You come back 30 minutes later.</td><td><b>0</b></td><td>That's more than 5 minutes after it stopped, so it's a break.</td></tr><tr><td>You send a prompt, then edit by hand at 1:00 and 2:00. The AI stops at 10:00.</td><td><b>2 min</b></td><td>Each edit is within 2 minutes of your last action. The other 8 minutes are AI alone.</td></tr><tr><td>You edit in project A, then in project B a minute later, then back in A a minute after that.</td><td><b>1 min, for A</b></td><td>Two minutes passed, but a minute is never counted twice. The first edit in B is B's first action, so it earns nothing; the move back to A earns the minute since B.</td></tr><tr><td>The AI stops. 4 minutes later you type "continue".</td><td><b>1 min</b></td><td>"continue" is a generic prompt, so it can claim 1 minute at most.</td></tr><tr><td>The AI stops. 4 minutes later you send a 10-word prompt.</td><td><b>1 min 30 s</b></td><td>Reading time for a prompt is capped at 60 s + 10 × 3 s.</td></tr><tr><td>The AI stops. 4 minutes later you edit a file.</td><td><b>4 min, inferred</b></td><td>An edit isn't capped like a prompt, so all 4 minutes of reading count.</td></tr></tbody></table></div>
@@ -145,6 +157,7 @@
 </div>
 
 <h2 id="yours">See your own</h2>
+<p><code>ember explain --web</code> draws your last week as a timeline in your browser, with the reason for each stretch. <span class="tag later">newer than v0.1.0</span></p>
 <p>For your real day, <code>ember explain</code> lists every break and every rule that changed an action. <code>ember explain --all</code> lists every action, and <code>--date 2026-12-20</code> picks another day.</p>
 <p>Days split at your local midnight in <code>report</code> and <code>explain</code>. The website stores them by UTC day.</p>
 <div class="pager"><a href="tools/index.html">← Tools</a><a href="privacy.html">Privacy →</a></div>

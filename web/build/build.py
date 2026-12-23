@@ -14,6 +14,7 @@ SITE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 from pages_main import start, privacy, organizers, faq  # noqa: E402
+from pages_app import desktop_app  # noqa: E402
 from pages_tools import tool_pages  # noqa: E402
 from pages_cmds import commands  # noqa: E402
 from pages_time import time_page  # noqa: E402
@@ -159,6 +160,7 @@ def main():
     pages["404.html"] = not_found()
     pages["docs/index.html"] = start()
     pages.update({"docs/" + k: v for k, v in tool_pages().items()})
+    pages["docs/app.html"] = desktop_app()
     pages["docs/time.html"] = time_page()
     pages["docs/privacy.html"] = privacy()
     pages["docs/organizers.html"] = organizers()

@@ -148,6 +148,7 @@ def frame(path, title, desc, content, share="home", css=(), js=(), body_class=""
 SECTIONS = [
     ("docs/index.html", "Start here"),
     ("docs/tools/index.html", "Tools"),
+    ("docs/app.html", "Desktop app"),
     ("docs/time.html", "How time counts"),
     ("docs/privacy.html", "Privacy"),
     ("docs/organizers.html", "For organizers"),

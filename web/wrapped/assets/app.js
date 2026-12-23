@@ -101,7 +101,7 @@
         el("p", "line in d2", "across " + plural(s.days.length, "day", "days") + " and " + plural(s.projects.length, "project", "projects") +
           (s.prompts > 0 ? ", with " + plural(s.prompts, "prompt", "prompts") + " along the way." : ".")),
         el("p", "note in d3", s.inferred > 0
-          ? "Logged time is what Ember counted while you worked. " + F.hoursText(s.inferred) + " of it came from editor activity Ember inferred."
+          ? "Logged time is what Ember counted while you worked. " + F.hoursText(s.inferred) + " of it is inferred: time you spent reading after the AI stopped."
           : "Logged time is what Ember counted while you worked.")
       );
     }

@@ -188,6 +188,28 @@ def file_rows(rel, os_key):
     return "<ul class=\"dl-files\">" + "".join(rows) + "</ul>"
 
 
+APP_FILES = [
+    ("Mac with an Apple chip", "ember-app-macos-arm64.dmg"),
+    ("Mac with an Intel chip", "ember-app-macos-x86_64.dmg"),
+    ("Windows, 64-bit Intel or AMD", "ember-app-windows-x86_64.msi"),
+    ("Linux, 64-bit Intel or AMD", "ember-app-linux-x86_64.AppImage"),
+]
+
+
+def app_files(rel):
+    """The desktop app's installers: links once the release has them."""
+    have = {a["name"]: a for a in rel["assets"]}
+    rows = []
+    for label, name in APP_FILES:
+        a = have.get(name)
+        if a:
+            rows.append(f'<li><a href="{esc(a["url"])}">{esc(label)}</a> <span class="dl-meta">{esc(name)}, {_size(a["size"])}</span></li>')
+        else:
+            rows.append(f'<li class="dl-missing"><span>{esc(label)}</span> <span class="dl-meta">{esc(name)}</span></li>')
+    lead = "" if any(n in have for _, n in APP_FILES) else f"<p>Not in {esc(rel['tag'])}. The next release has these files.</p>"
+    return f'<p>The same Ember in a window, with no terminal needed. <a href="docs/app.html">What it does</a>.</p>{lead}<ul class="dl-files">{"".join(rows)}</ul>'
+
+
 def download():
     rel = release()
     day = rel["published"][:10]
@@ -249,7 +271,12 @@ def download():
 <section aria-labelledby="dl-update">
 <h2 id="dl-update" class="p-h2">Update or remove</h2>
 <p><code>ember update</code> downloads the newest release, checks its fingerprint and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
-<p>The desktop app in the repository has no download yet. The files above are the <code>ember</code> command.</p>
+</section>
+
+<section aria-labelledby="dl-app">
+<h2 id="dl-app" class="p-h2">Desktop app</h2>
+{app_files(rel)}
+<p>It installs without a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>.</p>
 </section>
 </div>
 </main>'''
@@ -263,6 +290,9 @@ def download():
 # ---------- What's new ----------
 
 ON_MAIN = [
+    ("Desktop app", [
+        ("Installers for Mac, Windows and Linux", "Ember in a window, with today's time, agents running now and setup buttons. The next release has a .dmg, .msi and .AppImage. <a href=\"docs/app.html\">More</a>.", [149]),
+    ]),
     ("Count more of your work", [
         ("AI tools on a server", "If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, with <code>ember remote add</code>. <a href=\"docs/tools/ssh.html\">How</a>.", [150]),
         ("ChatGPT and Claude in the browser", "The browser extension can count time you spend in ChatGPT and Claude web chats, once you tick them and pick a project. It never reads what you or the AI wrote. <a href=\"docs/tools/browser.html\">How</a>.", [145]),
@@ -271,6 +301,9 @@ ON_MAIN = [
         ("Cline CLI, Kilo CLI and older Hermes", "Runs from the Cline and Kilo command lines count, and so do older Hermes Agent versions.", [158]),
     ]),
     ("See your time", [
+        ("Why did this count?", "<code>ember explain --web</code> draws your week as a timeline with the rule behind each stretch. It's a private file on your computer. <a href=\"docs/commands.html#explain\">How</a>.", [153]),
+        ("Move time to the right project", "<code>ember move</code> fixes work logged under the wrong project, without editing your log. <a href=\"docs/time.html#move\">How</a>.", [156]),
+        ("Program boards, badges and a streak reminder", "Join your program's weekly board, get badges on your profile for days built and streaks, and let the desktop app remind you before a streak ends. <a href=\"docs/app.html#reminder\">The reminder</a>.", [157]),
         ("Weekly recap", "<code>ember recap</code> shows a week day by day and by project. The same view is on your server at <code>/recap/your-name</code>.", [160]),
         ("A year of days on your profile", "Your public profile shows a square for every day of the past year, darker when you logged more. Verified time per day stays private.", [148]),
         ("A badge for your README", "Your server can draw a badge with your verified hours, for one project or all of them.", [144]),
@@ -282,8 +315,8 @@ ON_MAIN = [
         ("A summary on your receipt", "<code>ember receipt --kindle NAME</code> adds the timelapse's times and counts to a receipt, with no pictures. It changes no hours.", [159]),
     ]),
     ("For reviewers and servers", [
-        ("Releasing a hold", "A program reviewer who has looked at a held receipt can release the hold, with a written reason. The release counts only in that program, and it can be undone. Some holds, like a broken chain, can never be released. <a href=\"docs/organizers.html#release\">How</a>.", [151, 161]),
-        ("Reviewer checks and an audit log", "The server can point a reviewer at odd patterns in a receipt, like prompts on a timer, without changing anyone's hours. It also keeps a hash-chained audit log.", [142]),
+        ("Releasing a hold", "A program reviewer who has looked at a held receipt can release the hold, with a written reason. The release counts only in that program, and it can be undone. Some holds, like a broken chain, can never be released. <a href=\"docs/organizers.html#release\">How</a>.", [151, 161, 166]),
+        ("Reviewer checks and an audit log", "The server can point a reviewer at odd patterns in a receipt, like prompts on a timer, without changing anyone's hours. It also keeps a hash-chained audit log.", [142, 163]),
         ("Getting v0.1.1 ready", "The version number on <code>main</code> is now 0.1.1, and the Nest server setup backs up the database and keeps the old server before it replaces it. v0.1.1 isn't released yet.", [162]),
         ("Backups, accessibility and a deploy checklist", "<code>ember-server backup</code> copies the database safely, server pages work better with screen readers, and there's a checklist for deploying.", [139]),
     ]),

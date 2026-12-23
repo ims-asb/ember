@@ -68,6 +68,18 @@ def time_page():
 </ul>
 <p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. Turn it off with <code>ember auto off hand-edits</code>.</p>
 
+<h2 id="move">Time under the wrong project <span class="tag later">newer than v0.1.0</span></h2>
+<p>Ember names a project after its folder, so work can land under the wrong name. Move it:</p>
+{cmd("ember move --from OLD --to NEW")}
+<p>Add <code>--date 2026-12-20</code> to move one day, and <code>--start 14:00 --end 16:00</code> for part of it. <code>ember move list</code> shows your moves and <code>ember move undo</code> takes the newest back.</p>
+<ul>
+<li><b>No time is added.</b> It counts under the rules for the project it was logged in, then is filed under the new one.</li>
+<li><b>The log isn't edited.</b> A move is two new entries at the end, and so is an undo.</li>
+<li><b>Submitted time stays.</b> Time on a receipt you already sent can't be moved, or moved back.</li>
+<li><b>Reviewers see it.</b> A receipt for the new project shows the move, and its data includes the old project's name. <a href="privacy.html#receipt-data">More</a>.</li>
+<li>With AI tools on a server, move on your laptop. If you're signed in, the Ember server must be new enough for moves.</li>
+</ul>
+
 <h2 id="examples">Worked examples</h2>
 <p>Each of these was run through Ember's own counting code.</p>
 <div class="scroll"><table class="stack"><thead><tr><th>What happened</th><th>Counted</th><th>Why</th></tr></thead><tbody>{ex}</tbody></table></div>
@@ -117,11 +129,12 @@ def time_page():
 </div>
 
 <h2 id="yours">See your own</h2>
+<p><code>ember explain --web</code> draws your last week as a timeline in your browser, with the reason for each stretch. <span class="tag later">newer than v0.1.0</span></p>
 <p>For your real day, <code>ember explain</code> lists every break and every rule that changed an action. <code>ember explain --all</code> lists every action, and <code>--date 2026-12-20</code> picks another day.</p>
 <p>Days split at your local midnight in <code>report</code> and <code>explain</code>. The website stores them by UTC day.</p>
 <div class="pager"><a href="tools/index.html">← Tools</a><a href="privacy.html">Privacy →</a></div>
 '''
-    toc = [("idea", "The idea"), ("counts", "What counts"), ("doesnt", "What doesn't"), ("rules", "The rules"), ("hand", "Coding by hand"),
+    toc = [("idea", "The idea"), ("counts", "What counts"), ("doesnt", "What doesn't"), ("rules", "The rules"), ("hand", "Coding by hand"), ("move", "Wrong project"),
            ("examples", "Examples"), ("try", "Try it"), ("yours", "See your own")]
     return page("time.html", "How time counts",
                 "How Ember decides which minutes count: your prompts, edits, tests and commits earn the gap before them; AI-alone time never counts. Rules, worked examples and a drag-and-drop timeline demo.",

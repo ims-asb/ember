@@ -37,7 +37,7 @@
   <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
  </div>
 </header>
-<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html">Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/time.html">How time counts</a><a href="../docs/privacy.html" aria-current=page>Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html">Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/app.html">Desktop app</a><a href="../docs/time.html">How time counts</a><a href="../docs/privacy.html" aria-current=page>Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
 <main id="content" tabindex="-1">
 
 <div class="docs-grid">
@@ -60,6 +60,10 @@
 <tr><td><code>config.json</code></td><td>Your server address and sign-in token, after <code>ember login</code>.</td></tr>
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
+<tr><td><code>explain.html</code></td><td>The page <code>ember explain --web</code> writes: times, project names, tools and the rule behind each stretch. It loads nothing from the web.</td></tr>
+<tr><td><code>submitted.jsonl</code></td><td>The project, time span and device of each receipt you sent, so <code>ember move</code> leaves that time alone.</td></tr>
+<tr><td><code>reminder.json</code></td><td>Whether the desktop app's streak reminder is off, and the day it last reminded you.</td></tr>
+<tr><td><code>remotes.json</code></td><td>Servers you added with <code>ember remote add</code>.</td></tr>
 <tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
 <tr><td><code>hand-edits/</code></td><td>Only if you ran <code>ember auto on hand-edits</code>: for each git repository you used an AI tool in lately, its folder, project name and when the AI was last active. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
 <tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
@@ -84,7 +88,7 @@
 <ul>
 <li>that project's events in the window (times, kinds, word counts, edit sizes);</li>
 <li>that project's git commits in the window: hash, time and <b>subject line</b> (text you wrote, so read it first), and lines and files changed;</li>
-<li>your other projects' events, shrunk to fingerprints only, so the chain still checks out but nothing about them shows;</li>
+<li>your other projects' events, shrunk to fingerprints only, so the chain still checks out but nothing about them shows. The exception is time you moved here with <code>ember move</code>: those events are sent in full, <b>with the name of the project they were logged under</b>. The preview names it before you say yes. <span class="tag later">newer than v0.1.0</span></li>
 <li>the seals from your earlier syncs.</li>
 </ul>
 <p>Receipts are public to anyone with the link.</p>
@@ -105,6 +109,9 @@
 <ul>
 <li><code>ember private on</code> shows a project as "Private project" on your profile. Its hours still count. A receipt's data still includes the project's name.</li>
 <li>The public boards are off until you run <code>ember leaderboard join</code>. They show your username, rank and time, never project names.</li>
+<li>A program's weekly board is a separate choice: <code>ember leaderboard join PROGRAM</code>. It shows anyone your username and how many days that week you worked on your program project, so <b>it shows that you are in the program</b>. It shows no hours or project names. <code>ember leaderboard leave PROGRAM</code> takes you off. <span class="tag later">newer than v0.1.0</span></li>
+<li>Your profile shows badges for days built, longest streak and verified public projects, never for hours. <span class="tag later">newer than v0.1.0</span></li>
+<li>If you moved time into a receipt's project from a private project, the receipt's public data leaves out the raw events. <span class="tag later">newer than v0.1.0</span></li>
 <li>A reviewer reading your receipt sees the project name, hours, prompt counts, commit subjects, and holds and notes.</li>
 <li>Your profile also draws a year of days, darker on days with more logged time. It uses the same daily totals the profile already shows. Verified time per day isn't public, so it isn't drawn. <span class="tag later">newer than v0.1.0</span></li>
 <li>The weekly recap at <code>/recap/your-name</code> regroups that same logged time by day and project for one week. Private projects are added together with no name. <span class="tag later">newer than v0.1.0</span></li>
@@ -118,7 +125,7 @@
 <h2 id="delete">Delete your data</h2>
 <p><b>On the server:</b></p>
 <div class="cmd"><pre><code>ember account delete</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>It asks you to type your username to be sure. Then the server deletes your account and everything tied to it, receipts too, and Ember forgets your sign-in on this computer. A program's record of hours it already approved for you is kept, with your user number but not your name. Your log on your computer stays, so <code>ember report</code> still works.</p>
+<p>It asks you to type your username to be sure. Then the server deletes your account and everything tied to it, receipts too, and Ember forgets your sign-in on this computer. A program's record of hours it already approved for you is kept, with your user number but not your name. The server also keeps fingerprints (hashes) of the log entries a program approved time for, with no account, name, project or time, so the same hours can't be paid twice. Your log on your computer stays, so <code>ember report</code> still works.</p>
 <p><b>On your computer:</b> delete the <code>~/.ember</code> folder. Or run the uninstaller with <code>--purge</code> (see <a href="index.html#uninstall">Removing Ember</a>).</p>
 <p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
 
