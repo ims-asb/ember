@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Try Ember as a reviewer</title>
+<meta name="claude:search" content="A hands-on demo for people who run Hack Club YSWS programs: review a sample queue of six Ember receipts, approve, ask or reject, and see what Ember flagged and why. It also has a reviewer hours calculator, the steps to accept Ember, its honest limits, and a message to post to participants. Orange and ink, with Ember's bars logo and day strips.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#demo">Skip to the demo</a>
+<header class="site">
+  <div class="wrap bar">
+    <a class="logo" href="#top">
+      <svg viewBox="0 0 100 100" aria-hidden="true"><rect x="10" y="12" width="20" height="76" rx="5" fill="#ff8c37"/><rect x="10" y="12" width="56" height="20" rx="5" fill="#ff8c37"/><rect x="72" y="12" width="18" height="20" rx="5" fill="#ff8c37"/><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/><rect x="10" y="68" width="80" height="20" rx="5" fill="#ff8c37"/></svg>
+      <span>ember</span> <em>reviewer demo</em>
+    </a>
+    <nav aria-label="Sections" class="scroll">
+      <a href="#demo">Demo</a><a href="#calc">Calculator</a><a href="#accept">Accept Ember</a><a href="#limits">Limits</a><a href="#message">Message</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section id="top" class="open">
+  <div class="wrap">
+    <h1>Ember re-counts every claimed hour on the server and tells you which submissions need a closer look.</h1>
+    <p class="lede">Each submission comes with a receipt: the log, the server's own recount, and the holds and notes you should read. Try reviewing a sample week.</p>
+    <p><button type="button" class="btn ink" id="start">Open the review queue</button></p>
+    <p class="small">Sample data: the people, projects and numbers are made up. This page runs only in your browser, with no server, sign-in or tracking.</p>
+  </div>
+</section>
+
+<section id="demo" aria-labelledby="demo-h">
+  <div class="wrap">
+    <div class="demo-head">
+      <h2 id="demo-h">Review queue</h2>
+      <p class="muted">Week 2026-12-14 to 2026-12-20 (Monday to Sunday, UTC). <span id="progress">0 of 6 decided.</span></p>
+    </div>
+    <div class="demo">
+      <ol class="queue" id="queue" aria-label="Submissions waiting for a decision"></ol>
+      <div class="receipt" id="receipt" tabindex="-1" aria-live="polite">
+        <div class="empty">
+          <p><strong>Pick a submission to open its receipt.</strong></p>
+          <p class="muted">Each one shows the person's time next to the time the AI ran alone, the day strip, the reviewer card and three choices: approve, ask a question or reject.</p>
+        </div>
+      </div>
+    </div>
+    <div id="summary" class="summary" hidden tabindex="-1"></div>
+  </div>
+</section>
+
+<section id="calc" aria-labelledby="calc-h" class="band">
+  <div class="wrap">
+    <h2 id="calc-h">Reviewer hours per week</h2>
+    <p class="intro">Put in your own numbers. Nobody has measured how much time Ember saves on a real program yet, so the saving is your guess and starts at zero.</p>
+    <form class="calc" id="calcform" novalidate>
+      <div class="fields">
+        <label for="c-subs">Submissions per week<input id="c-subs" type="number" inputmode="numeric" min="0" max="100000" step="1" value="40"></label>
+        <label for="c-mins">Minutes per review today<input id="c-mins" type="number" inputmode="decimal" min="0" max="600" step="any" value="12"></label>
+        <label for="c-save">Your guess: review time saved (%)<input id="c-save" type="number" inputmode="numeric" min="0" max="100" step="1" value="0"></label>
+      </div>
+      <input id="c-range" type="range" min="0" max="100" step="1" value="0" aria-label="Your guess for review time saved, in percent">
+      <p class="presets" aria-label="Try a guess"><span class="muted">Try a guess:</span>
+        <button type="button" class="chip" data-g="0">0%</button><button type="button" class="chip" data-g="10">10%</button><button type="button" class="chip" data-g="25">25%</button><button type="button" class="chip" data-g="50">50%</button></p>
+    </form>
+    <div class="out" id="calcout" aria-live="polite"></div>
+    <p class="small">What your guess rests on: Ember's server already re-runs the counting rules, checks the log chain and lists holds and notes, and a clean receipt comes with text to paste. What still takes your time: opening the repo, reading notes, and writing a reason for every held receipt you approve.</p>
+  </div>
+</section>
+
+<section id="accept" aria-labelledby="accept-h">
+  <div class="wrap">
+    <h2 id="accept-h">How to accept Ember</h2>
+    <p class="intro">These are the steps from Ember's repo. The first three take one sitting. Reviewing then works from a link, with nothing to install.</p>
+    <ol class="steps">
+      <li>
+        <h3>Pick the Ember server your program uses</h3>
+        <p>People sign in to one server, and their receipts live there. <strong>The repo doesn't name a public server yet</strong>: its docs write <code>https://YOUR-SERVER</code>. Ask Ember's maintainer which server to use, or host one yourself with the guide in <code>docs/hosting.md</code>, which covers Hack Club Nest and Fly.io.</p>
+      </li>
+      <li>
+        <h3>Tell participants how to set up</h3>
+        <p>They install Ember and run four commands. The message at the end of this page has all of it.</p>
+        <pre id="setup-cmds" tabindex="0" aria-label="Setup commands"><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
+ember setup all --write
+ember login --server https://YOUR-SERVER --browser
+cd my-project &amp;&amp; ember setup git --write &amp;&amp; ember link https://github.com/you/my-project</code></pre>
+        <p class="small">Windows uses <code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code>. The install scripts fetch the v0.1.0 release (Dec 12, 2026). Receipts work in it.</p>
+      </li>
+      <li>
+        <h3>Ask for a receipt link with each submission</h3>
+        <p>When they ship, they run <code>ember receipt --submit</code> inside the project. It shows what will be public, asks first, then prints a link like <code>https://YOUR-SERVER/s/…</code>. Add a field for that link to your submission form.</p>
+      </li>
+      <li>
+        <h3>Review from the link</h3>
+        <p>Open the receipt and read the holds and notes at the top, then open their repo. For a receipt with no holds, copy its ready-made text into <strong>Optional - Override Hours Spent Justification</strong> in your program's YSWS Airtable base, and the hours as a decimal into <strong>Optional - Override Hours Spent</strong>. A held receipt has no text to paste, so you write your own reason.</p>
+      </li>
+    </ol>
+    <details class="more">
+      <summary>Optional: let Ember hold your roster, approvals and weekly totals</summary>
+      <p>Whoever runs the Ember server makes a program and gives you its key. These run on the server machine:</p>
+      <pre><code>ember-server programs create myysws "My YSWS"
+ember-server programs key myysws        # prints the key once
+ember-server programs cap myysws 10     # optional: at most 10 h approved per person per week</code></pre>
+      <p>You add people to crews with the JSON API (<code>PUT /api/programs/myysws/crews/&lt;crew id&gt;/members/&lt;username&gt;</code>; there is no web form for the roster). Reviewers then sign in at <code>/p/myysws/login</code> with the key and their name, and approve or reject each receipt. Weeks run Monday to Sunday in UTC. The full guide is <code>docs/programs.md</code>.</p>
+    </details>
+  </div>
+</section>
+
+<section id="limits" aria-labelledby="limits-h" class="band ink">
+  <div class="wrap">
+    <h2 id="limits-h">What Ember can't do</h2>
+    <p class="intro">Ember makes inflating hours harder and leaves a trail. It doesn't make it impossible, and it's new.</p>
+    <div class="cols">
+      <div>
+        <h3>It can't catch</h3>
+        <ul>
+          <li><strong>Made-up work typed live.</strong> The log is chained and sealed at each sync, so nobody can edit it afterwards. But fake activity written as it happens looks like real activity.</li>
+          <li><strong>A careful script.</strong> One that really changes a file each time, with random timing, looks like a person typing. Crude ones trip the rhythm and no-break holds.</li>
+          <li><strong>Who typed.</strong> A receipt proves the log wasn't changed and the hours follow the rules. It can't prove who was at the keyboard or wrote the prompts.</li>
+          <li><strong>Reworded prompts.</strong> A script that changes both its words and its length each time gets past the repeat checks.</li>
+          <li><strong>Commits.</strong> The server can't see the repo, so commits and commit sizes are the submitter's word. You check them.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>It's new</h3>
+        <ul>
+          <li>No program has used it yet, and the counting rules haven't been checked against a large group of real people.</li>
+          <li>The first release, v0.1.0, came out on Dec 12, 2026. Kindle timelapses, the reviewer-only analysis and backups need a newer build than that.</li>
+          <li>Hack Club sign-in hasn't been shown working against the real Hack Club Auth, and no running server is confirmed.</li>
+          <li>Most editor and agent hooks are tested against sample files, not seen working in each real tool. It hasn't been run on a real Windows laptop.</li>
+          <li>An honest long day can trip a hold, and there is no way to clear a hold yet. You can still approve with a written reason.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="message" aria-labelledby="message-h">
+  <div class="wrap">
+    <h2 id="message-h">Tell your participants</h2>
+    <p class="intro">Fill in your program and server, then copy the message.</p>
+    <div class="msgfields">
+      <label for="m-prog">Program name<input id="m-prog" type="text" value="" placeholder="My YSWS" maxlength="80" autocomplete="off"></label>
+      <label for="m-server">Ember server address<input id="m-server" type="url" value="" placeholder="https://YOUR-SERVER" maxlength="200" autocomplete="off"></label>
+    </div>
+    <div class="msgbox">
+      <textarea id="m-text" rows="16" readonly aria-label="Message to post"></textarea>
+      <p><button type="button" class="btn" id="m-copy">Copy message</button> <span id="m-copied" class="muted" aria-live="polite"></span></p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Built from Ember's public repo, <a href="https://github.com/ims-asb/ember">github.com/ims-asb/ember</a>, at commit 4002e16 (Dec 21, 2026). Hold and note texts are copied from its code; the receipt layout here is shortened. Ember is an independent open-source project, and this demo isn't from Hack Club.</p>
+    <p class="muted">All submissions on this page are sample data.</p>
+  </div>
+</footer>
+
+<script src="assets/data.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

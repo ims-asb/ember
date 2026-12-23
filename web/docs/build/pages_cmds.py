@@ -1,0 +1,179 @@
+"""Command reference. Every command and flag in crates/ember/src/args.rs and cli.rs on main."""
+from layout import esc, page
+
+# (id, group, usage lines, what it does (HTML), [(flag, meaning HTML)])
+CMDS = [
+    # Getting going
+    ("setup", "Set up", ["ember setup <tool|git|browser|all> [--write] [--remove]"],
+     "Connects Ember to an AI tool. Without <code>--write</code> it only shows the change. Tools: <code>claude-code</code>, <code>cursor</code>, <code>copilot</code>, <code>gemini</code>, <code>opencode</code>, <code>qwen</code>, <code>amp</code>, <code>antigravity</code>, <code>droid</code>, <code>windsurf</code>, plus <code>git</code> (run inside a project), <code>browser</code> and <code>all</code>. <a href=\"tools/index.html\">Setup pages</a>.",
+     [("--write", "Make the change. A <code>.ember-backup</code> copy of the old file is kept."),
+      ("--remove", "Take Ember out of that tool instead. Add <code>--write</code> to do it.")]),
+    ("doctor", "Set up", ["ember doctor"],
+     "Checks everything: sign-in, every tool's hook, the git hook, Codex, your log, syncing, locks and folder privacy. Each problem comes with a \"Fix:\" line. It exits with an error if something essential is broken.", []),
+    ("import", "Set up", ["ember import"],
+     "Reads new sessions from tools that need no setup: Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent and Freebuff. <code>report</code>, <code>sync</code>, <code>export</code>, <code>receipt</code>, <code>explain</code> and <code>live</code> do this by themselves.", []),
+    ("update", "Set up", ["ember update [--check]"],
+     "Downloads the newest release, checks its fingerprint, and replaces itself.",
+     [("--check", "Only say whether there's a newer version.")]),
+
+    # Seeing your time
+    ("status", "Your time", ["ember status"],
+     "Whether Ember is recording, which folders you excluded, whether you're signed in, Hackatime, the last event it saw (with project and tool), and your time today.", []),
+    ("report", "Your time", ["ember report [--days N]"],
+     "A table per project: time credited to you, how much of it was inferred, time the AI ran alone, and prompts. Then your total.",
+     [("--days N", "Only the last N days. Without it: all time.")]),
+    ("explain", "Your time", ["ember explain [--date YYYY-MM-DD] [--project NAME] [--all]"],
+     "One day, action by action: what each earned and which rule or break decided it. Uses your local time.",
+     [("--date YYYY-MM-DD", "Which day. Default: today."),
+      ("--project NAME", "Only this project."),
+      ("--all", "List every action, not just the ones a rule or break changed.")]),
+    ("goal", "Your time", ["ember goal", "ember goal set HOURS [--daily|--weekly] [--project NAME]", "ember goal clear [--daily|--weekly] [--project NAME]"],
+     "Shows, sets or clears a time goal. A goal is daily unless you say <code>--weekly</code>.",
+     [("set HOURS", "Set a goal, like <code>ember goal set 2</code>."),
+      ("clear", "Remove goals. Narrow it with the flags."),
+      ("--daily / --weekly", "Which kind of goal. Not both."),
+      ("--project NAME", "A goal for one project instead of all.")]),
+    ("journal", "Your time", ["ember journal [--project NAME] [--hours N] [--print]"],
+     "Writes a devlog draft from your time, prompt counts and your own commit messages, and saves it in <code>~/.ember/journal</code> for you to edit. Nothing is uploaded.",
+     [("--project NAME", "Which project. Default: this folder's."),
+      ("--hours N", "How far back to look. Default 24, from 1 to 2160."),
+      ("--print", "Print the draft instead of saving it.")]),
+    ("verify", "Your time", ["ember verify"],
+     "Checks your log's chain from start to end. Says <code>ok: N entries, chain intact</code> if nothing was changed.", []),
+    ("export", "Your time", ["ember export [--days N]"],
+     "Prints, as JSON, exactly what a sync would send: daily totals, work blocks, device id and time zone.",
+     [("--days N", "How many days. Default 30.")]),
+    ("live", "Your time", ["ember live"],
+     "Prints today's time, the day strip, the week, time per tool and agents running now, as JSON. Made for apps that show Ember's numbers.", []),
+    ("tokens", "Your time", ["ember tokens <on|off>", "ember tokens [--days N]"],
+     "Adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Off until you turn it on. Saves and sends nothing.",
+     [("on / off", "Turn token stats on or off."),
+      ("--days N", "How many days to add up.")]),
+
+    # Pausing
+    ("pause", "Pause and skip", ["ember pause", "ember resume"],
+     "<code>pause</code> stops all recording, Kindle included, until you run <code>resume</code>.", []),
+    ("exclude", "Pause and skip", ["ember exclude [FOLDER] [--list]", "ember include [FOLDER]"],
+     "<code>exclude</code> stops Ember recording work in a folder's project. <code>include</code> undoes it. Without a folder, it uses the one you're in. Time from before stays; time while excluded is never written down.",
+     [("--list", "Show your excluded folders.")]),
+
+    # Server
+    ("login", "Sign in and sync", ["ember login --server URL --browser", "ember login --server URL [--token TOKEN]"],
+     "Signs in to an Ember server. You get the server address from your program; Ember has none built in.",
+     [("--server URL", "Your Ember server's address. Required."),
+      ("--browser", "Sign in through your browser. Easiest."),
+      ("--token TOKEN", "Use a token you already have. It ends up in your shell history, so the <code>EMBER_TOKEN</code> variable, or pasting it when asked, is safer.")]),
+    ("sync", "Sign in and sync", ["ember sync [--days N]"],
+     "Sends your daily totals and work blocks to the server now. It also happens by itself while you work, at most every 5 minutes.",
+     [("--days N", "How many days to send. Default 7."),
+      ("--quiet", "Print nothing unless something goes wrong. (Not shown in <code>ember help --all</code>.)")]),
+    ("receipt", "Sign in and sync", ["ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]"],
+     "Builds a receipt for one project. Run it inside the project folder so your commits are included. Without <code>--submit</code> or <code>--out</code>, it shows a preview.",
+     [("--project NAME", "Which project. Default: this folder's."),
+      ("--hours N", "How far back. Default 24, from 1 to 2160."),
+      ("--out FILE", "Save the receipt to a file instead."),
+      ("--submit", "Sync, show what becomes public, ask, then send it and print the link."),
+      ("--yes", "Don't ask before sending. Needed when there's no terminal to ask in.")]),
+    ("link", "Sign in and sync", ["ember link [GITHUB_URL] [--project NAME]"],
+     "Adds a GitHub link to a project on your profile. Without an address it uses the repo's <code>origin</code>.",
+     [("--project NAME", "Which project. Default: this folder's.")]),
+    ("private", "Sign in and sync", ["ember private <on|off> [--project NAME]"],
+     "Shows a project as \"Private project\" on your public profile, or shows its name again. Its hours still count.",
+     [("--project NAME", "Which project. Default: this folder's.")]),
+    ("leaderboard", "Sign in and sync", ["ember leaderboard [join|leave|status]"],
+     "Join or leave the public daily and weekly boards. Off unless you join. Shows only your username and time.", []),
+    ("devices", "Sign in and sync", ["ember devices", "ember devices remove ID_PREFIX"],
+     "Lists computers that synced to your account. <code>remove</code> retires one by the start of its id (4 characters will do). Its time stays.", []),
+    ("token", "Sign in and sync", ["ember token rotate"],
+     "Swaps your sign-in token for a new one. The old one stops working.", []),
+    ("logout", "Sign in and sync", ["ember logout [--revoke [--yes]]"],
+     "Forgets the sign-in on this computer. The token keeps working on the server unless you add <code>--revoke</code>.",
+     [("--revoke", "Also switch the token off on the server."),
+      ("--yes", "Revoke even when it would leave the account with no way to sign in again.")]),
+    ("account", "Sign in and sync", ["ember account export [--out FILE]", "ember account delete [--yes-delete-USERNAME]"],
+     "<code>export</code> saves everything the server holds about you to one file. <code>delete</code> deletes your account and its data on the server, after you type your username. <a href=\"privacy.html#delete\">More</a>.",
+     [("--out FILE", "Where to save the export."),
+      ("--yes-delete-USERNAME", "Delete without the typed question, with your username in the flag, like <code>--yes-delete-maya</code>.")]),
+
+    # Other sources
+    ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime"],
+     "Shows your Hackatime totals next to Ember's, never added in. <a href=\"tools/wakatime.html#hackatime\">More</a>.",
+     [("--yes", "Turn it on without asking.")]),
+    ("wakatime", "Other time sources", ["ember wakatime [status]", "ember wakatime on [--yes]", "ember wakatime off"],
+     "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",
+     [("--yes", "Go ahead even though the plugin sends somewhere else now.")]),
+    ("event", "Other time sources", ["ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]"],
+     "Logs one action by hand or from a script.",
+     [("--project NAME", "Which project. Default: this folder's."),
+      ("--tool NAME", "Which tool to log it as. Default <code>cli</code>."),
+      ("--secs N", "For <code>test_run</code>: how long the run took.")]),
+
+    # Kindle
+    ("kindle", "Kindle timelapse", [
+        "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE]",
+        "ember kindle pause|resume [--name N]",
+        "ember kindle verify [--name N] [--every SECS]",
+        "ember kindle receipt [--name N] [--every SECS]",
+        "ember kindle review [--name N]",
+        "ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]"],
+     "<span class=\"tag later\">newer than v0.1.0</span> A timelapse kept only on your computer. <code>record</code> takes a screenshot every few seconds until you press Ctrl+C. <code>verify</code> checks the pictures' chain. <code>receipt</code> prints a summary as JSON. <code>review</code> writes a page to look through it. <code>stitch</code> makes a video with ffmpeg. Needs a build from <code>main</code>: <code>cargo install --git https://github.com/ims-asb/ember ember</code>.",
+     [("--name N", "Which timelapse. Default <code>default</code>. Saved in <code>~/.ember/kindle/N</code>."),
+      ("--every SECS", "Seconds between pictures. Default 10, or 30 with <code>--low-cpu</code>."),
+      ("--count N", "Stop after N pictures."),
+      ("--low-cpu", "Fewer pictures and lighter video making."),
+      ("--camera DEVICE", "Also take a camera picture each time. Needs ffmpeg."),
+      ("--fps N", "Video speed for <code>stitch</code>. Default 24."),
+      ("--out FILE", "Where <code>stitch</code> saves the video. Default <code>timelapse.mp4</code> in the session folder.")]),
+
+    # Help
+    ("help", "Help", ["ember help [--all]", "ember --version"],
+     "<code>help</code> shows the short list. <code>--all</code> shows every command. <code>--version</code> (or <code>-V</code>, or <code>version</code>) prints the version.",
+     [("--all", "Every command.")]),
+    ("internal", "Used by other programs", ["ember hook <tool>", "ember native-host"],
+     "Your AI tools run <code>hook</code> when something happens, and the browser extension runs <code>native-host</code>. You don't run these yourself.", []),
+]
+
+
+def commands():
+    groups = []
+    for c in CMDS:
+        if c[1] not in groups:
+            groups.append(c[1])
+    parts = ['<h1>Command reference</h1><p class="lead">Every <code>ember</code> command and flag on <code>main</code>.</p>',
+             '<p>Flags are always spelled out (<code>--days</code>, never <code>-d</code>). A wrong flag or an extra word stops the command with an error, so a typo can\'t quietly do the wrong thing. Folder-based commands use the project of the folder you\'re in unless you give <code>--project</code>.</p>']
+    toc = []
+    for g in groups:
+        gid = "g-" + g.lower().replace(" ", "-")
+        toc.append((gid, g))
+        parts.append(f'<h2 id="{gid}">{esc(g)}</h2>')
+        for cid, grp, usage, what, flags in CMDS:
+            if grp != g:
+                continue
+            parts.append(f'<h3 id="{cid}">{esc(" / ".join(sorted({u.split()[1] for u in usage}, key=lambda x: [u.split()[1] for u in usage].index(x))))}</h3>')
+            parts.append('<pre><code>' + '\n'.join(esc(u) for u in usage) + '</code></pre>')
+            parts.append(f'<p>{what}</p>')
+            if flags:
+                rows = ''.join(f'<tr><td><code>{esc(f)}</code></td><td>{m}</td></tr>' for f, m in flags)
+                parts.append(f'<div class="scroll"><table class="stack"><thead><tr><th>Flag</th><th>What it does</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    parts.append('<h2 id="env">Settings you can change with variables</h2>')
+    envs = [
+        ("EMBER_DIR", "Use another folder instead of <code>~/.ember</code>."),
+        ("EMBER_AUTO_SYNC=0", "Turn off the automatic sync."),
+        ("EMBER_TOKEN", "A sign-in token for <code>ember login</code>, so it stays out of your shell history."),
+        ("EMBER_INSTALL_DIR", "Where the Mac and Linux installer puts <code>ember</code>."),
+        ("EMBER_VSCODE_DIR", "Where your editor keeps its settings, for Cline, Roo Code and Kilo Code."),
+        ("CODEX_HOME, PI_CODING_AGENT_DIR, HERMES_HOME, FREEBUFF_CONFIG_DIR", "Where those tools keep their sessions, if not the usual place."),
+        ("COPILOT_HOME", "Copilot's folder, if not <code>~/.copilot</code>."),
+    ]
+    parts.append('<div class="scroll"><table class="stack"><thead><tr><th>Variable</th><th>What it does</th></tr></thead><tbody>' +
+                 ''.join(f'<tr><td><code>{esc(a)}</code></td><td>{b}</td></tr>' for a, b in envs) + '</tbody></table></div>')
+    toc.append(("env", "Variables"))
+    parts.append('<div class="pager"><a href="organizers.html">← For organizers</a><a href="faq.html">FAQ and fixes →</a></div>')
+    return page("commands.html", "Command reference",
+                "Reference for every ember command and flag: setup, doctor, report, explain, receipt, login, sync, export, account, kindle and more, plus environment variables.",
+                ''.join(parts), toc=toc)
+
+
+# Every command line shown on the site, for the checker.
+def all_usage():
+    return [u for c in CMDS for u in c[2]]

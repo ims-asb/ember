@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember help</title>
+<meta name="claude:search" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
+<meta name="theme-color" content="#ff8c37">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top">
+ <div class="bar">
+  <a class="brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg>ember <small>help</small></a>
+  <div class="find" role="search">
+   <label for="q" class="skip">Search the help pages</label>
+   <input id="q" type="search" placeholder="Search help" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="hits" class="hits" role="listbox" aria-label="Search results"></div>
+  </div>
+ </div>
+ <nav class="sections" aria-label="Sections"><div class="row"><a href="index.html" aria-current=page>Start here</a><a href="tools/index.html">Tools</a><a href="time.html">How time counts</a><a href="privacy.html">Privacy</a><a href="organizers.html">For organizers</a><a href="commands.html">Commands</a><a href="faq.html">FAQ and fixes</a></div></nav>
+</header>
+<section class="hero"><div class="in">
+<div><h1>Ember counts the time you spend building with AI.</h1>
+<p>It counts the time <b>you</b> work, not the time the AI runs alone. Everything stays on your computer until you sign in.</p></div>
+<div class="flow" aria-label="The four steps">
+<div><i>1</i><span>Install<small>One line in a terminal</small></span></div>
+<div><i>2</i><span>Connect your AI tool<small><code>ember setup all --write</code></small></span></div>
+<div><i>3</i><span>Build, then look<small><code>ember report</code></small></span></div>
+<div><i>4</i><span>Send a receipt<small><code>ember receipt --submit</code></small></span></div>
+</div></div></section>
+<main id="content" class="" tabindex="-1">
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#install">Install</a><a href="#connect">Connect your AI tool</a><a href="#first">Track a project</a><a href="#signin">Sign in</a><a href="#receipt">Send a receipt</a><a href="#next">What next</a></nav>
+<article>
+
+<h2 id="install" style="margin-top:0">1. Install Ember</h2>
+<p>The installer downloads the newest release for your computer, checks it against the release's <code>SHA256SUMS</code> file, and stops if they don't match. It needs no admin rights.</p>
+<div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="inst-mac" data-os="mac" aria-controls="inst-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="inst-win" data-os="win" aria-controls="inst-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="inst-linux" data-os="linux" aria-controls="inst-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="inst-mac-p" aria-labelledby="inst-mac" tabindex="0"><p>Open <b>Terminal</b> and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it then says to add that folder to your PATH, run the line it shows you, then open a new Terminal window.</p></div><div role="tabpanel" id="inst-win-p" aria-labelledby="inst-win" tabindex="0"><p>Open <b>PowerShell</b> and paste this:</p><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember.exe</code> in <code>%LOCALAPPDATA%\Ember\bin</code> and adds that folder to your PATH. Open a new PowerShell window after it finishes.</p></div><div role="tabpanel" id="inst-linux-p" aria-labelledby="inst-linux" tabindex="0"><p>Open a terminal and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it says to add that folder to your PATH, add the line it shows to <code>~/.bashrc</code> or <code>~/.zshrc</code>, then open a new terminal.</p></div></div>
+<p>Check that it worked:</p>
+<div class="cmd"><pre><code>ember --version</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">You should see <code>ember 0.1.0</code> or newer.</p>
+<p>Release builds exist for Mac (Apple chips and Intel), Windows (64-bit Intel/AMD) and Linux (64-bit Intel/AMD and ARM). On anything else, build it yourself with Rust:</p>
+<div class="cmd"><pre><code>cargo install --git https://github.com/ims-asb/ember ember</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
+
+<h2 id="connect">2. Connect your AI tool</h2>
+<p>Ember learns what you do from small "hooks" that your AI tool runs when you send a prompt or when the AI finishes. This shows what Ember would change, without changing anything:</p>
+<div class="cmd"><pre><code>ember setup all</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>This does it. It keeps a backup of every file it edits (it ends in <code>.ember-backup</code>):</p>
+<div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid and Windsurf. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
+<p>Restart your AI tool afterwards so it loads the new hooks. Then check:</p>
+<div class="cmd"><pre><code>ember doctor</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">Each line starts with ✓ (fine), – (not needed or not done yet) or ✗ (needs a fix). Every ✗ line comes with a "Fix:" line that says what to run.</p>
+
+<h2 id="first">3. Track your first project</h2>
+<p>There is no "start" button. Open your project folder and use your AI tool like you always do. Ember names the project after the folder that holds <code>.git</code>, or the folder you're in if there is no git.</p>
+<p>Want your commits to count as your own work too? Run this once inside the project:</p>
+<div class="cmd"><pre><code>ember setup git --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">It says: "Your commits in this repository now count as your own work."</p>
+<p>After a few prompts, see your time:</p>
+<div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>It shows, per project, the time credited to <b>you</b>, how much of that was <b>inferred</b> (reading what the AI did), the time the <b>AI ran alone</b> (never counted), and how many prompts you sent. Want to see why each minute counted or didn't?</p>
+<div class="cmd"><pre><code>ember explain</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>To check Ember is listening right now:</p>
+<div class="cmd"><pre><code>ember status</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">"Events logged" shows the last thing Ember saw, which project, and which tool sent it.</p>
+
+<h2 id="signin">4. Sign in</h2>
+<p>You only need to sign in to get a public profile, sync your totals and send receipts.</p>
+<div class="note"><p><b>Your server address.</b> Signing in needs the address of an Ember server, like <code>https://YOUR-SERVER</code>. Ember does not have one built in. The program you are building for gives it to you. Tracking works without signing in.</p></div>
+<div class="cmd"><pre><code>ember login --server https://YOUR-SERVER --browser</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the address it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes.</p>
+<p>After you sign in, Ember sends your daily totals by itself, at most every 5 minutes, while you work. To send them now:</p>
+<div class="cmd"><pre><code>ember sync</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Already have a sign-in token from your Ember site? Run <code>ember login --server https://YOUR-SERVER</code> and paste it when it asks. Ember checks it with the server straight away.</p>
+
+<h2 id="receipt">5. Send your first receipt</h2>
+<p>A receipt is proof of your hours that a reviewer can check. It covers one project, for the last 24 hours unless you say otherwise. Run it <b>inside the project folder</b>, so your git commits are included:</p>
+<div class="cmd"><pre><code>ember receipt --submit</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>First it syncs. Then it shows exactly what will become public and asks <code>Submit? [y/N]</code>. Type <code>y</code> and it prints the receipt's link. Send that link to your program.</p>
+<p>Some useful changes:</p>
+<ul>
+<li>Longer window: <code>ember receipt --submit --hours 72</code> (any number from 1 to 2160).</li>
+<li>Another project: <code>ember receipt --submit --project my-game</code> (commits are only added when you run it inside that project's folder).</li>
+<li>Read it first without sending: <code>ember receipt --out receipt.json</code></li>
+</ul>
+<p>If the receipt has holds or notes, they're printed under the link. <a href="organizers.html#holds">What each one means</a>.</p>
+
+<h2 id="next">What next</h2>
+<ul>
+<li><a href="time.html">How time counts</a>, with a timeline you can drag around.</li>
+<li><a href="privacy.html">What leaves your computer</a> (short answer: counts, never your prompts or code).</li>
+<li><a href="faq.html">Something wrong?</a></li>
+</ul>
+<h3 id="uninstall">Removing Ember</h3>
+<p>First, in each project where you added the git hook, run <code>ember setup git --remove --write</code>. The uninstaller doesn't touch git hooks.</p>
+<p>Then, on Mac and Linux:</p>
+<div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/uninstall.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>It takes Ember's hooks out of your tools and deletes the program. Your log in <code>~/.ember</code> stays. To delete that too, add <code>-s -- --purge</code> after <code>sh</code>.</p>
+<p>Windows:</p>
+<div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/uninstall.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Set <code>$env:EMBER_PURGE = '1'</code> first to delete your log too. Your server account is separate: see <a href="privacy.html#delete">deleting</a>.</p>
+<div class="pager"><span></span><a href="tools/index.html">Set up your tool →</a></div>
+
+</article>
+</main>
+<footer><div class="row"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg><span>Ember help, written from the code on <code>main</code> of <a href="https://github.com/ims-asb/ember">ims-asb/ember</a>. Ember is AGPL-3.0.</span></div></footer>
+<script src="assets/search-index.js"></script>
+<script src="assets/site.js"></script>
+
+</body>
+</html>

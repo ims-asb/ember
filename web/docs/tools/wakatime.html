@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WakaTime and Hackatime setup · Ember help</title>
+<meta name="claude:search" content="Ember setup page for WakaTime and Hackatime: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="theme-color" content="#ff8c37">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top">
+ <div class="bar">
+  <a class="brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg>ember <small>help</small></a>
+  <div class="find" role="search">
+   <label for="q" class="skip">Search the help pages</label>
+   <input id="q" type="search" placeholder="Search help" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="hits" class="hits" role="listbox" aria-label="Search results"></div>
+  </div>
+ </div>
+ <nav class="sections" aria-label="Sections"><div class="row"><a href="../index.html">Start here</a><a href="../tools/index.html" aria-current=page>Tools</a><a href="../time.html">How time counts</a><a href="../privacy.html">Privacy</a><a href="../organizers.html">For organizers</a><a href="../commands.html">Commands</a><a href="../faq.html">FAQ and fixes</a></div></nav>
+</header>
+
+<main id="content" class="" tabindex="-1">
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#setup">Editor time</a><a href="#hackatime">Hackatime totals</a><a href="#fixes">Common fixes</a></nav>
+<article>
+<p><a href="index.html">All tools</a></p><h1>WakaTime and Hackatime</h1>
+<p class="lead">If you use a WakaTime editor plugin, Ember can collect your editor time too. It's always shown on its own line and never added to your Ember total.</p>
+<h2 id="setup" style="margin-top:28px">Send editor time to Ember</h2>
+<p>You need to be signed in first (<code>ember login</code>). Then:</p>
+<div class="cmd"><pre><code>ember wakatime on</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>It edits only two lines in <code>~/.wakatime.cfg</code>, <code>api_url</code> and <code>api_key</code>, so the plugin sends to your Ember server. Ember saves the old two lines first.</p>
+<p>If your plugin already sends somewhere (like Hackatime), Ember changes nothing yet. It tells you where your time goes now and where it would go. If that's what you want, run:</p>
+<div class="cmd"><pre><code>ember wakatime on --yes</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<div class="note warn"><p><b>This replaces where your editor time went before.</b> While it's on, Hackatime (or WakaTime) gets no new editor time from that computer.</p></div>
+<p>Your profile then shows "Editor time from WakaTime plugins". It isn't checked by Ember, so it never counts as verified.</p>
+<h3 id="off">Turn it off</h3>
+<div class="cmd"><pre><code>ember wakatime off</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p class="out">Puts your old <code>api_url</code> and <code>api_key</code> back. <code>ember wakatime status</code> shows where the plugin sends now.</p>
+<h2 id="hackatime">Or show your Hackatime totals</h2>
+<p>To keep using Hackatime and just show its numbers next to Ember's:</p>
+<div class="cmd"><pre><code>ember auto on hackatime</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>You need to be signed in to Ember, and have a Hackatime key on this computer. Ember reads your daily Hackatime totals and shows them as "From Hackatime". They're never added to your Ember total. Your Hackatime key only goes to Hackatime. Turn it off with <code>ember auto off hackatime</code>.</p>
+<h2 id="fixes">Common fixes</h2>
+<ul>
+<li><b>It says you need to sign in.</b> Run <code>ember login</code> first. The plugin needs your server.</li>
+<li><b>Editor time isn't in my total.</b> That's on purpose. Editor plugins can't show whether you or an AI did the typing, so Ember keeps their time apart. To log a hand edit in Ember's own count, use <code>ember event human_edit</code>.</li>
+</ul>
+<div class="pager"><a href="browser.html">← Browser (localhost testing)</a><a href="index.html">All tools →</a></div>
+</article>
+</main>
+<footer><div class="row"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg><span>Ember help, written from the code on <code>main</code> of <a href="https://github.com/ims-asb/ember">ims-asb/ember</a>. Ember is AGPL-3.0.</span></div></footer>
+<script src="../assets/search-index.js"></script>
+<script src="../assets/site.js"></script>
+
+</body>
+</html>

@@ -1,0 +1,378 @@
+"""Start here, Privacy, Organizers and FAQ pages."""
+from layout import cmd, os_tabs, page
+
+SERVER_NOTE = ('<div class="note"><p><b>Your server address.</b> Signing in needs the address of an Ember server, '
+               'like <code>https://YOUR-SERVER</code>. Ember does not have one built in. The program you are building for gives it to you. '
+               'Tracking works without signing in.</p></div>')
+
+
+def start():
+    hero = '''<section class="hero"><div class="in">
+<div><h1>Ember counts the time you spend building with AI.</h1>
+<p>It counts the time <b>you</b> work, not the time the AI runs alone. Everything stays on your computer until you sign in.</p></div>
+<div class="flow" aria-label="The four steps">
+<div><i>1</i><span>Install<small>One line in a terminal</small></span></div>
+<div><i>2</i><span>Connect your AI tool<small><code>ember setup all --write</code></small></span></div>
+<div><i>3</i><span>Build, then look<small><code>ember report</code></small></span></div>
+<div><i>4</i><span>Send a receipt<small><code>ember receipt --submit</code></small></span></div>
+</div></div></section>'''
+
+    install = os_tabs(
+        "inst",
+        '<p>Open <b>Terminal</b> and paste this:</p>'
+        + cmd("curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh")
+        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it then says to add that folder to your PATH, run the line it shows you, then open a new Terminal window.</p>',
+        '<p>Open <b>PowerShell</b> and paste this:</p>'
+        + cmd("irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex")
+        + '<p>It puts <code>ember.exe</code> in <code>%LOCALAPPDATA%\\Ember\\bin</code> and adds that folder to your PATH. Open a new PowerShell window after it finishes.</p>',
+        '<p>Open a terminal and paste this:</p>'
+        + cmd("curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh")
+        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it says to add that folder to your PATH, add the line it shows to <code>~/.bashrc</code> or <code>~/.zshrc</code>, then open a new terminal.</p>',
+    )
+
+    body = f'''
+<h2 id="install" style="margin-top:0">1. Install Ember</h2>
+<p>The installer downloads the newest release for your computer, checks it against the release's <code>SHA256SUMS</code> file, and stops if they don't match. It needs no admin rights.</p>
+{install}
+<p>Check that it worked:</p>
+{cmd("ember --version")}
+<p class="out">You should see <code>ember 0.1.0</code> or newer.</p>
+<p>Release builds exist for Mac (Apple chips and Intel), Windows (64-bit Intel/AMD) and Linux (64-bit Intel/AMD and ARM). On anything else, build it yourself with Rust:</p>
+{cmd("cargo install --git https://github.com/ims-asb/ember ember")}
+<div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
+
+<h2 id="connect">2. Connect your AI tool</h2>
+<p>Ember learns what you do from small "hooks" that your AI tool runs when you send a prompt or when the AI finishes. This shows what Ember would change, without changing anything:</p>
+{cmd("ember setup all")}
+<p>This does it. It keeps a backup of every file it edits (it ends in <code>.ember-backup</code>):</p>
+{cmd("ember setup all --write")}
+<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid and Windsurf. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
+<p>Restart your AI tool afterwards so it loads the new hooks. Then check:</p>
+{cmd("ember doctor")}
+<p class="out">Each line starts with ✓ (fine), – (not needed or not done yet) or ✗ (needs a fix). Every ✗ line comes with a "Fix:" line that says what to run.</p>
+
+<h2 id="first">3. Track your first project</h2>
+<p>There is no "start" button. Open your project folder and use your AI tool like you always do. Ember names the project after the folder that holds <code>.git</code>, or the folder you're in if there is no git.</p>
+<p>Want your commits to count as your own work too? Run this once inside the project:</p>
+{cmd("ember setup git --write")}
+<p class="out">It says: "Your commits in this repository now count as your own work."</p>
+<p>After a few prompts, see your time:</p>
+{cmd("ember report")}
+<p>It shows, per project, the time credited to <b>you</b>, how much of that was <b>inferred</b> (reading what the AI did), the time the <b>AI ran alone</b> (never counted), and how many prompts you sent. Want to see why each minute counted or didn't?</p>
+{cmd("ember explain")}
+<p>To check Ember is listening right now:</p>
+{cmd("ember status")}
+<p class="out">"Events logged" shows the last thing Ember saw, which project, and which tool sent it.</p>
+
+<h2 id="signin">4. Sign in</h2>
+<p>You only need to sign in to get a public profile, sync your totals and send receipts.</p>
+{SERVER_NOTE}
+{cmd("ember login --server https://YOUR-SERVER --browser")}
+<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the address it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes.</p>
+<p>After you sign in, Ember sends your daily totals by itself, at most every 5 minutes, while you work. To send them now:</p>
+{cmd("ember sync")}
+<p>Already have a sign-in token from your Ember site? Run <code>ember login --server https://YOUR-SERVER</code> and paste it when it asks. Ember checks it with the server straight away.</p>
+
+<h2 id="receipt">5. Send your first receipt</h2>
+<p>A receipt is proof of your hours that a reviewer can check. It covers one project, for the last 24 hours unless you say otherwise. Run it <b>inside the project folder</b>, so your git commits are included:</p>
+{cmd("ember receipt --submit")}
+<p>First it syncs. Then it shows exactly what will become public and asks <code>Submit? [y/N]</code>. Type <code>y</code> and it prints the receipt's link. Send that link to your program.</p>
+<p>Some useful changes:</p>
+<ul>
+<li>Longer window: <code>ember receipt --submit --hours 72</code> (any number from 1 to 2160).</li>
+<li>Another project: <code>ember receipt --submit --project my-game</code> (commits are only added when you run it inside that project's folder).</li>
+<li>Read it first without sending: <code>ember receipt --out receipt.json</code></li>
+</ul>
+<p>If the receipt has holds or notes, they're printed under the link. <a href="organizers.html#holds">What each one means</a>.</p>
+
+<h2 id="next">What next</h2>
+<ul>
+<li><a href="time.html">How time counts</a>, with a timeline you can drag around.</li>
+<li><a href="privacy.html">What leaves your computer</a> (short answer: counts, never your prompts or code).</li>
+<li><a href="faq.html">Something wrong?</a></li>
+</ul>
+<h3 id="uninstall">Removing Ember</h3>
+<p>First, in each project where you added the git hook, run <code>ember setup git --remove --write</code>. The uninstaller doesn't touch git hooks.</p>
+<p>Then, on Mac and Linux:</p>
+{cmd("curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/uninstall.sh | sh")}
+<p>It takes Ember's hooks out of your tools and deletes the program. Your log in <code>~/.ember</code> stays. To delete that too, add <code>-s -- --purge</code> after <code>sh</code>.</p>
+<p>Windows:</p>
+{cmd("irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/uninstall.ps1 | iex")}
+<p>Set <code>$env:EMBER_PURGE = '1'</code> first to delete your log too. Your server account is separate: see <a href="privacy.html#delete">deleting</a>.</p>
+<div class="pager"><span></span><a href="tools/index.html">Set up your tool →</a></div>
+'''
+    toc = [("install", "Install"), ("connect", "Connect your AI tool"), ("first", "Track a project"),
+           ("signin", "Sign in"), ("receipt", "Send a receipt"), ("next", "What next")]
+    return page("index.html", "Start here",
+                "Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. "
+                "Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.",
+                body, toc=toc, hero=hero)
+
+
+def privacy():
+    body = f'''
+<h1>Privacy</h1>
+<p class="lead">Ember counts how long you build, not what you build. Your prompts, code and file names never leave your computer.</p>
+
+<h2 id="never" style="margin-top:28px">What Ember never collects</h2>
+<p>Prompt text, AI replies, code, file contents, file names, folder paths, window titles and keystrokes. When you send a prompt, the hook reads it once to count its words and letters, then throws it away.</p>
+<p>One exception you start yourself: <code>ember kindle</code> takes screenshots, and keeps them only on your computer. <a href="#kindle">More below</a>.</p>
+
+<h2 id="local">What stays on your computer</h2>
+<p>Everything lives in one folder: <code>~/.ember</code> (on Windows, <code>%USERPROFILE%\\.ember</code>). Set <code>EMBER_DIR</code> to use another folder.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>File</th><th>What's in it</th></tr></thead><tbody>
+<tr><td><code>ledger.jsonl</code></td><td>Your log. One line per event: the time, project name, tool, and what happened. For a prompt: how many letters and words, whether it was "generic", whether it ran with no person at the keyboard, and two fingerprints (hashes) of its words. For an edit or commit: lines added, lines removed, bytes and files changed. Each line includes a fingerprint of the line before, so edits to the log show up.</td></tr>
+<tr><td><code>simhash_salt</code></td><td>A random secret mixed into the prompt fingerprints, so nobody can turn them back into words. It never leaves your computer.</td></tr>
+<tr><td><code>device</code></td><td>A random id for this computer.</td></tr>
+<tr><td><code>config.json</code></td><td>Your server address and sign-in token, after <code>ember login</code>.</td></tr>
+<tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
+<tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
+<tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
+<tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
+</tbody></table></div>
+<p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>
+<div class="note"><p><b>Pick project names you're happy to show.</b> The project name is your folder's name, and it shows on your public profile once you sync. To hide it, run <code>ember private on</code> in that folder.</p></div>
+
+<h2 id="sent">What gets sent, and when</h2>
+<p><b>Nothing</b> is sent until you run <code>ember login</code>. After that:</p>
+<h3 id="sync">Syncs</h3>
+<p>While you work, Ember syncs by itself at most every 5 minutes. <code>ember sync</code> does it now. A sync sends exactly what <code>ember export</code> prints, so run that to see it:</p>
+{cmd("ember export")}
+<ul>
+<li><b>Daily totals</b> per project: credited seconds, inferred seconds, AI-alone seconds, number of prompts and generic prompts.</li>
+<li><b>Work blocks</b>: the start and end time of each stretch that counted, with its project, tool, and whether it was you, inferred, or the AI alone.</li>
+<li>Your computer's random <b>device id</b> and its <b>time zone offset</b> from UTC.</li>
+<li>How many lines your log has and the fingerprint of the newest one, so the server can tell later if the log was changed.</li>
+</ul>
+<p>To stop the automatic syncs, set <code>EMBER_AUTO_SYNC=0</code> and run <code>ember sync</code> yourself.</p>
+<h3 id="receipt-data">Receipts</h3>
+<p>Only when you run <code>ember receipt --submit</code>, and only after you say yes. A receipt holds:</p>
+<ul>
+<li>that project's events in the window (times, kinds, word counts, edit sizes);</li>
+<li>that project's git commits in the window: hash, time and <b>subject line</b> (text you wrote, so read it first), and lines and files changed;</li>
+<li>your other projects' events, shrunk to fingerprints only, so the chain still checks out but nothing about them shows;</li>
+<li>the seals from your earlier syncs.</li>
+</ul>
+<p>Receipts are public to anyone with the link.</p>
+<h3 id="other-sends">Other things you turn on yourself</h3>
+<ul>
+<li><code>ember link</code> sends the GitHub address you give it.</li>
+<li><code>ember wakatime on</code> points your editor's WakaTime plugin at your Ember server. The plugin sends file paths and line numbers; the server throws those away and keeps only the time, project, category and whether you saved.</li>
+<li><code>ember auto on hackatime</code> sends your daily Hackatime totals. Your Hackatime key only ever goes to Hackatime.</li>
+</ul>
+
+<h2 id="who">Who can see what</h2>
+<p><b>Anyone</b> can see your username, hours per project and per day, your verified hours, when you last synced, your receipts, and repo links you added. Profiles are at <code>/u/your-name</code>, receipts at <code>/s/id</code>.</p>
+<ul>
+<li><code>ember private on</code> shows a project as "Private project" on your profile. Its hours still count. A receipt's data still includes the project's name.</li>
+<li>The public boards are off until you run <code>ember leaderboard join</code>. They show your username, rank and time, never project names.</li>
+<li>A reviewer reading your receipt sees the project name, hours, prompt counts, commit subjects, and holds and notes.</li>
+<li>Nobody can read your prompts, code or files. The server never gets them.</li>
+</ul>
+
+<h2 id="export">Get a copy of your server data</h2>
+{cmd("ember account export --out my-ember-data.json")}
+<p>One file with everything the server holds about you: account, daily totals, syncs, receipts, editor time, private projects and repo links. Only you can open the file.</p>
+
+<h2 id="delete">Delete your data</h2>
+<p><b>On the server:</b></p>
+{cmd("ember account delete")}
+<p>It asks you to type your username to be sure. Then the server deletes your account and everything tied to it, receipts too, and Ember forgets your sign-in on this computer. A program's record of hours it already approved for you is kept, with your user number but not your name. Your log on your computer stays, so <code>ember report</code> still works.</p>
+<p><b>On your computer:</b> delete the <code>~/.ember</code> folder. Or run the uninstaller with <code>--purge</code> (see <a href="index.html#uninstall">Removing Ember</a>).</p>
+<p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
+
+<h2 id="kindle">Kindle timelapse <span class="tag later">newer than v0.1.0</span></h2>
+<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. Nothing from Kindle is ever uploaded. Make sure everyone who could be on camera is okay with it.</p>
+
+<h2 id="tokens">Token stats</h2>
+<p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent.</p>
+<div class="pager"><a href="time.html">← How time counts</a><a href="organizers.html">For organizers →</a></div>
+'''
+    toc = [("never", "Never collected"), ("local", "On your computer"), ("sent", "What gets sent"),
+           ("who", "Who can see what"), ("export", "Get a copy"), ("delete", "Delete"), ("kindle", "Kindle"), ("tokens", "Token stats")]
+    return page("privacy.html", "Privacy",
+                "Ember's privacy page: which files stay on your computer, exactly what a sync or receipt sends, who can see your profile, and how to export or delete your data.",
+                body, toc=toc)
+
+
+HOLDS = [
+    ("Log chain broken at entry N", "The log was edited, or has a gap. Serious."),
+    ("Events outside the submitted window", "Usually old history that was read in late. Check the dates."),
+    ("Entries timestamped earlier than entries before them", "The clock went backwards, or the log was put together out of order. Tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are left out of this check."),
+    ("Claims X min but the log supports Y min", "The hours asked for are more than the rules give."),
+    ("N of M prompts reuse about half of one prompt's subject words", "The same request, reworded and sent again and again."),
+    ("N prompts have a SimHash but no MinHash", "An old Ember, or a fingerprint was stripped out to dodge the check above."),
+    ("N prompts are all of similar length", "15 or more prompts of nearly the same length. Hand-written prompts vary far more."),
+    ("N of M edits report the same diffstat down to the byte", "Real edits don't repeat exactly."),
+    ("N of M prompts are near-duplicates", "Probably one prompt sent in a loop."),
+    ("The edits claim over 8 times as many lines as the commits", "Edits add up to 400+ lines, but the commits show far fewer. Check a commit hash against the repo."),
+    ("N of M prompts were marked as non-interactive runs", "Most prompts came from runs like <code>claude -p</code> or <code>codex exec</code>, with no person typing."),
+    ("Entry N differs from the one this account synced earlier", "The log was rewritten after a sync. Serious."),
+    ("Entries timestamped after the server received them, or in the future", "The computer's clock was changed."),
+    ("Seals that fail their check", "A sync proof was forged or belongs to another account."),
+    ("Activity is unusually regular, or repeats the same pattern every N s", "Events on an even beat, or a short loop. Looks like a script."),
+    ("A day claims over 16 hours", "Honest marathons can trip this. Ask."),
+    ("Over 6 hours with no break of 20 minutes", "People stop to eat and rest."),
+    ("Another account synced this same log first", "One account is a copy. The copy is held; if nobody was first, both are."),
+]
+
+NOTES = [
+    ("Many hours, few committed lines", "Shown first, in bold. 3+ hours with over 10 minutes per committed line. Images count as 0 lines, and long debugging can end in a tiny fix. Look at the repo."),
+    ("Many generic prompts", "6+ prompts, over a third like \"continue\". Each is already capped at 1 minute."),
+    ("Over an hour with no commits", "Could be research or design. Ask what was made."),
+    ("The AI ran alone more than 4x as long as the person worked", "Mostly watching an agent. That time never counts anyway."),
+    ("No hand edits logged", "20+ actions and no edit by hand. Normal for someone who works only through an AI in a terminal."),
+    ("N min credited for X changed lines", "Over 10 minutes per changed line, across an hour or more."),
+    ("Entries first seen late, or not synced yet", "Not verified, because the server didn't see them in time."),
+    ("Overlaps an earlier submission", "Those minutes are already counted on the other receipt, so they count once."),
+    ("Nothing in this receipt was seen by the server before it was submitted", "No sync covered it, so none of it is verified."),
+]
+
+
+def organizers():
+    holds = ''.join(f'<tr><td>{a}</td><td>{b}</td></tr>' for a, b in HOLDS)
+    notes = ''.join(f'<tr><td>{a}</td><td>{b}</td></tr>' for a, b in NOTES)
+    body = f'''
+<h1>For program organizers</h1>
+<p class="lead">If you run a program like a Hack Club YSWS, Ember gives you a receipt you can check instead of a number you have to trust.</p>
+
+<h2 id="accept" style="margin-top:28px">Accept Ember in your program</h2>
+<ol class="steps">
+<li><b>Tell people which server to use.</b> They need your Ember server's address to sign in: <code>ember login --server https://YOUR-SERVER --browser</code>.</li>
+<li><b>Ask for a receipt link.</b> Each person runs <code>ember receipt --submit</code> inside their project and sends you the link it prints. It looks like <code>https://YOUR-SERVER/s/…</code>. Anyone can open it. You don't need Ember installed.</li>
+<li><b>Read the reviewer card</b> at the top of the receipt (below).</li>
+<li><b>Paste the justification.</b> A receipt with no holds has ready-made text. It is meant for the "Optional - Override Hours Spent Justification" field in your program's YSWS Airtable base. It lists the project, the window, the hours, prompts, commits, the checks, every note, and the link.</li>
+</ol>
+
+<h2 id="read">Read a receipt</h2>
+<p>A receipt is one project's proof for one stretch of time. The server checks it itself and doesn't trust the person's computer:</p>
+<dl class="terms">
+<dt>Chain</dt><dd>Every log entry carries a fingerprint of the one before. Editing, deleting or reordering an entry breaks the chain.</dd>
+<dt>Recompute</dt><dd>The server runs the <a href="time.html">same counting rules</a> again on the events and compares with the hours claimed.</dd>
+<dt>Anchors</dt><dd>It compares the log with what the person synced earlier. A log rebuilt later won't match.</dd>
+<dt>Holds and notes</dt><dd>It lists anything that should stop the time (a hold) or that you should look at (a note).</dd>
+</dl>
+<p>Rows marked "reported by the submitter", "from the submitter's git" or "from the submitter's computer" are the person's word, not checked by the server. That covers commits, commit sizes, test runs and the non-interactive mark.</p>
+<p><b>Verified time</b> is time from a receipt whose chain is intact and that has no holds. A check that couldn't run says "not checked".</p>
+<h3 id="audit">A quick check, in five steps</h3>
+<ol>
+<li>Is the chain OK? Any holds or notes?</li>
+<li>Are the claimed hours the same as the recomputed hours, or lower?</li>
+<li>Do the commit subjects and times match the project?</li>
+<li>Does the session look human: prompts spread out, with edits, tests and commits between?</li>
+<li>Open the repo. Does its history line up?</li>
+</ol>
+<p>A receipt proves the log wasn't changed later and the hours follow the rules. It can't prove who sat at the keyboard. That's why a person (you) decides.</p>
+
+<h2 id="holds">Holds</h2>
+<p>A hold stops verified time. It is a reason to look, not a verdict. There is no way to clear a hold yet, but a program reviewer can still approve hours with a written reason.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Hold</th><th>What it means</th></tr></thead><tbody>{holds}</tbody></table></div>
+
+<h2 id="notes">Notes</h2>
+<p>A note never stops time. It points at something worth a look.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Note</th><th>What it means</th></tr></thead><tbody>{notes}</tbody></table></div>
+<p>Each real minute counts once across all of a person's receipts and projects, so sending the same hours twice, or under a new project name, can't add up to more than the clock had.</p>
+<p>Tool names on a receipt are whatever the person's computer wrote. A name Ember doesn't know is marked "unknown tool, reported by the client". Treat that as a question to ask.</p>
+
+<h2 id="run">Run your own program on a server</h2>
+<p>If you run an Ember server, it can also hold your roster and add up hours. These commands run on the server machine:</p>
+<pre><code>ember-server programs create afterglow "Afterglow"
+ember-server programs key afterglow
+ember-server programs cap afterglow 10
+ember-server programs list</code></pre>
+<p><code>key</code> prints the program key once, so keep it safe. <code>cap</code> sets the most hours one person can get approved in a week (<code>none</code> for no cap). Weeks run Monday 00:00 to Sunday 23:59 <b>UTC</b>.</p>
+<p>Reviewers can then use these pages in a browser, with the program key:</p>
+<ul>
+<li><code>/p/afterglow/login</code>: sign in with the key and your name. Sessions last 8 hours.</li>
+<li><code>/p/afterglow</code>: this week's receipts by crew, each with approve and reject forms, and a form for hardware hours (soldering, CAD) with an evidence link.</li>
+<li><code>/p/afterglow/totals</code>: the week by crew and team. Add <code>?week=2026-12-07</code> for another week.</li>
+<li><code>/p/afterglow/logout</code>: sign out.</li>
+</ul>
+<p>Approving more than the verified time needs a reason. Every decision is kept, with who made it and when. Crews, teams and the full JSON API are in <code>docs/programs.md</code> in the repo.</p>
+<dl class="terms">
+<dt>Credited</dt><dd>What Ember's rules counted.</dd>
+<dt>Verified</dt><dd>Credited time backed by a clean receipt.</dd>
+<dt>Approved</dt><dd>What a reviewer signed off on.</dd>
+<dt>Manual (hardware)</dt><dd>Hours a reviewer typed in for work Ember can't see. Never mixed into the others.</dd>
+</dl>
+<div class="pager"><a href="privacy.html">← Privacy</a><a href="commands.html">Commands →</a></div>
+'''
+    toc = [("accept", "Accept Ember"), ("read", "Read a receipt"), ("holds", "Holds"), ("notes", "Notes"), ("run", "Run a program")]
+    return page("organizers.html", "For program organizers",
+                "Guide for program organizers and reviewers who accept Ember hours: how to ask for receipts, read the reviewer card, and what each hold and note on a receipt means.",
+                body, toc=toc)
+
+
+FAQ = [
+    ("Basics", [
+        ("Does Ember count the time the AI is working?",
+         "<p>No. Time the AI runs while you do nothing is shown as \"AI alone\" and never counts. Ember counts the short gaps between <b>your</b> actions, and a few minutes of reading after the AI stops. <a href=\"time.html\">How time counts</a>.</p>"),
+        ("Do I have to sign in?",
+         "<p>No. Tracking, <code>ember report</code> and <code>ember explain</code> all work offline. Sign in only when you want a profile or to send a receipt.</p>"),
+        ("Can Ember read my prompts or code?",
+         "<p>No. A hook reads your prompt once to count its words, then drops it. <a href=\"privacy.html\">Privacy</a> lists every file and every send.</p>"),
+        ("Does it run in the background all the time?",
+         "<p>Not as a program that stays open. Your AI tool starts <code>ember</code> for a moment each time a hook fires. After you sign in, those moments can also start a quick sync, at most every 5 minutes. Set <code>EMBER_AUTO_SYNC=0</code> to turn that off.</p>"),
+        ("I use two computers. Is that okay?",
+         "<p>Yes. Sign in on both. <code>ember devices</code> lists them, and <code>ember devices remove ID</code> retires one (its time stays).</p>"),
+        ("How do I stop tracking for a while?",
+         "<p><code>ember pause</code>, then <code>ember resume</code>. To never track one folder: <code>ember exclude</code> inside it (undo with <code>ember include</code>).</p>"),
+        ("The installer says it couldn't download, or has no build for my computer",
+         "<p>Build Ember yourself instead. You need <a href=\"https://rustup.rs\">Rust</a> first, then run <code>cargo install --git https://github.com/ims-asb/ember ember</code>. This also gets you the newest code from <code>main</code>.</p>"),
+        ("How do I update?",
+         "<p><code>ember update</code>. It downloads the newest release and checks its fingerprint before replacing itself. <code>ember update --check</code> only looks.</p>"),
+    ]),
+    ("Nothing is being tracked", [
+        ("ember report says \"No tracked time yet\"",
+         "<ol><li>Run <code>ember doctor</code>. Look for ✗ lines and run their Fix.</li><li>Restart your AI tool after <code>ember setup</code>. Claude Code can also reload with <code>/hooks</code>.</li><li>Send one prompt, then run <code>ember status</code>. \"Events logged\" should name your tool.</li><li>Check you're not paused: <code>ember status</code> says \"Recording: PAUSED\" if you are.</li></ol>"),
+        ("doctor says a hook \"points at an old ember location\"",
+         "<p>Hooks remember where <code>ember</code> was when you set them up. If you moved or reinstalled it, run <code>ember setup TOOL --write</code> again for that tool.</p>"),
+        ("I set up all my tools, but Amp or Antigravity isn't tracked",
+         "<p><code>ember setup all</code> doesn't look for those two. Run <code>ember setup amp --write</code> or <code>ember setup antigravity --write</code>.</p>"),
+        ("Codex time is missing",
+         "<p>Ember reads Codex's own logs when you run <code>report</code>, <code>sync</code>, <code>export</code> or <code>receipt</code>. Run <code>ember import</code> to read them now. Runs started with <code>codex exec</code> are skipped on purpose.</p>"),
+        ("My commits don't count",
+         "<p>Run <code>ember setup git --write</code> inside that project. It's per project. Empty commits, and commits with an AI <code>Co-Authored-By</code> line, count as the AI's, not yours.</p>"),
+        ("ember: command not found",
+         "<p>The install folder isn't on your PATH. On Mac or Linux, add <code>~/.local/bin</code> to it (the installer prints the exact line), then open a new terminal. On Windows, open a new PowerShell window.</p>"),
+    ]),
+    ("My time looks wrong", [
+        ("Why so little time?",
+         "<p>Run <code>ember explain</code>. It lists each break and each rule that capped an action. The usual reasons: you stepped away for more than 2 minutes while working, or more than 5 minutes after the AI stopped, or you sent short prompts like \"continue\" (1 minute max each).</p>"),
+        ("Why does a day look different on the website?",
+         "<p>The website stores time per UTC day. <code>ember report</code> and <code>ember explain</code> use your local time.</p>"),
+        ("Can I add time Ember missed?",
+         "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or point a WakaTime plugin at your server (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
+    ]),
+    ("Signing in and receipts", [
+        ("What is my server address?",
+         "<p>Ember has none built in. Your program gives it to you. Use it as <code>ember login --server https://YOUR-SERVER --browser</code>.</p>"),
+        ("\"Your token was replaced or revoked\"",
+         "<p>Your sign-in was switched off on the server, or swapped for a new one on another computer. Sign in again with <code>ember login</code>.</p>"),
+        ("\"not submitting: there is no terminal to ask you\"",
+         "<p><code>ember receipt --submit</code> always asks before sending. Run it in a terminal, or add <code>--yes</code> if you're sure.</p>"),
+        ("\"no tracked time for … in the last 24 hours\"",
+         "<p>The receipt is for the project of the folder you're in. Move into the right folder, or add <code>--project NAME</code>, or a longer <code>--hours</code>.</p>"),
+        ("My receipt has a hold",
+         "<p>A hold stops that receipt's time from being \"verified\". It isn't an accusation: a reviewer still decides. <a href=\"organizers.html#holds\">What each hold means</a>.</p>"),
+        ("doctor says \"the log was changed or damaged\"",
+         "<p>Run <code>ember verify</code>. Don't edit <code>ledger.jsonl</code> by hand: any change breaks the chain, and receipts that cover it get held.</p>"),
+    ]),
+]
+
+
+def faq():
+    parts = []
+    toc = []
+    for i, (group, items) in enumerate(FAQ):
+        gid = ["basics", "not-tracked", "time-wrong", "signin-receipts"][i]
+        toc.append((gid, group))
+        parts.append(f'<h2 id="{gid}"{" style=\"margin-top:28px\"" if i == 0 else ""}>{group}</h2>')
+        for q, a in items:
+            parts.append(f'<details><summary>{q}</summary>{a}</details>')
+    body = '<h1>FAQ and troubleshooting</h1><p class="lead">Start with <code>ember doctor</code>. It checks your setup and says what to run for anything broken.</p>' \
+        + cmd("ember doctor") + ''.join(parts) + \
+        '<div class="pager"><a href="commands.html">← Commands</a><span></span></div>'
+    return page("faq.html", "FAQ and troubleshooting",
+                "Answers to common Ember questions and fixes for problems like no tracked time, missing hooks, wrong totals, sign-in errors and held receipts.",
+                body, toc=toc)
