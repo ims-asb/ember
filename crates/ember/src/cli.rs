@@ -10,6 +10,8 @@
 //!   ember report [--days N]       credited time per project
 //!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
 //!                                 where one day's time went, and the rule behind each action
+//!   ember recap [--date YYYY-MM-DD]
+//!                                 one week, by day and by project
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
@@ -206,6 +208,7 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["recap", rest @ ..] => result(recap_cmd(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
@@ -808,6 +811,27 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
             rest.contains(&"--all"),
             &rules
         )
+    );
+    Ok(())
+}
+
+/// `ember recap`: a week from the local log.
+fn recap_cmd(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let asked = match flag(rest, "--date")? {
+        Some(d) => Some(
+            ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+                .filter(|t| ember_core::utc_date(*t) == d)
+                .ok_or(format!("--date needs YYYY-MM-DD, got `{d}`"))?
+                .div_euclid(86_400),
+        ),
+        None => None,
+    };
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    print!(
+        "{}",
+        crate::recap::render(&events, asked, store::now(), offset)
     );
     Ok(())
 }
