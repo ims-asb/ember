@@ -162,6 +162,15 @@ Every form carries a per-session CSRF token and every POST checks it. The pages
 use plain HTML forms and no JavaScript, so the site's content security policy is
 unchanged. A key for another program doesn't sign in here.
 
+## Weekly board
+
+Each program can have a public board at `/leaderboard/<slug>` to share with
+members. Nobody is on it until they join with `ember leaderboard join <slug>`,
+and the page doesn't exist until the first person has. It shows usernames and
+how many days that week each person worked at least 10 minutes on their linked
+project. It shows no hours, crews, teams or project names, and it is not a
+review: use the totals above for anything you pay out.
+
 ## What is not here yet
 
 - Crews opting in to a public page.

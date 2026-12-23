@@ -38,6 +38,7 @@ mod leaderboard;
 mod limit;
 mod live;
 mod program;
+mod program_board;
 mod program_ui;
 mod programs;
 mod proxy;

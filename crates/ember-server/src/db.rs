@@ -226,6 +226,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
          );",
     )?;
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
+    conn.execute_batch(crate::program_board::SCHEMA)?;
     // Every sync reads this user's highest entry count; without the index that
     // is a full scan, and a month of syncs at scale slows the server ~100x.
     conn.execute(
