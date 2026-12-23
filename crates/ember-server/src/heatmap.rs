@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! A year of verified days on the profile page: one square per day, on the
-//! user's own clock, darker with more receipt-backed time. Only verified time
-//! is drawn, and only as a total per day: no project, tool or time of day.
+//! A year of days on the profile page: one square per day, on the user's own
+//! dates, darker with more logged time. It draws only the per-day totals the
+//! profile already makes public. Verified time per day is not public, so it
+//! is not drawn.
 
 use std::collections::HashMap;
 
 use rusqlite::Connection;
 
 use crate::api::hours;
-use crate::graphics::{day_start, local_day};
+use crate::graphics::local_day;
 
 /// Columns in the map. The last one is this week, so it shows 52 full weeks
 /// and the days of this week so far.
@@ -25,20 +26,6 @@ const MONTHS: [&str; 12] = [
 ];
 /// Fill strength for a little, 1h, 2h and 4h or more.
 const LEVELS: [(i64, &str); 4] = [(14_400, "1"), (7_200, ".75"), (3_600, ".55"), (1, ".35")];
-
-/// Verified seconds per local day number.
-fn per_day(stretches: &[(i64, i64)], offset: i32) -> HashMap<i64, i64> {
-    let mut days = HashMap::new();
-    for &(mut from, to) in stretches {
-        while from < to {
-            let day = local_day(from, offset);
-            let end = day_start(day + 1, offset).min(to);
-            *days.entry(day).or_insert(0) += end - from;
-            from = end;
-        }
-    }
-    days
-}
 
 fn rect(x: i64, y: i64, secs: i64, title: &str) -> String {
     let fill = match LEVELS.iter().find(|(min, _)| secs >= *min) {
@@ -66,7 +53,7 @@ fn svg(days: &HashMap<i64, i64>, today: i64) -> String {
     }
     let total: i64 = shown.iter().sum();
     let summary = format!(
-        "{} verified {} in the last year, {} in all",
+        "{} active {} in the last year, {} in all",
         shown.len(),
         if shown.len() == 1 { "day" } else { "days" },
         hours(total)
@@ -106,11 +93,7 @@ fn svg(days: &HashMap<i64, i64>, today: i64) -> String {
             }
             let secs = days.get(&day).copied().unwrap_or(0);
             let title = if secs > 0 {
-                format!(
-                    "{}: {} verified",
-                    ember_core::utc_date(day * 86_400),
-                    hours(secs)
-                )
+                format!("{}: {}", ember_core::utc_date(day * 86_400), hours(secs))
             } else {
                 String::new()
             };
@@ -125,23 +108,29 @@ fn svg(days: &HashMap<i64, i64>, today: i64) -> String {
     let (w, h) = (LEFT + WEEKS * STEP, TOP + 7 * STEP);
     // On a narrow screen the map scrolls, and `rtl` starts it at today.
     format!(
-        "<h2>Verified days</h2>\
-         <div style='overflow-x:auto;direction:rtl' tabindex=0 role=region aria-label='Verified days, scrollable'>\
+        "<h2>Last year</h2>\
+         <div style='overflow-x:auto;direction:rtl' tabindex=0 role=region aria-label='Time per day for a year, scrollable'>\
          <svg viewBox='0 0 {w} {h}' style='display:block;width:100%;min-width:600px;max-width:none;height:auto;direction:ltr' \
          role=img aria-label='{summary}'>{body}</svg></div>\
-         <p class=muted>{summary}. A darker square is more time (1h, 2h, 4h). \
+         <p class=muted>{summary}. Logged on their own computer. A darker square is more time (1h, 2h, 4h). \
          <svg viewBox='0 0 {kw} {CELL}' width='{kw}' height='{CELL}' aria-hidden=true>{key}</svg></p>",
         kw = 5 * STEP - (STEP - CELL),
     )
 }
 
-/// The section for a profile page. Empty when the last year has no verified day.
+/// The section for a profile page. Empty when the last year has no logged day.
 pub fn profile_heatmap(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<String> {
     let offset = crate::db::user_offset(conn, user)?;
     let today = local_day(at, offset);
-    let from = day_start(today - WEEKS * 7, offset);
-    let stretches = crate::db::verified_stretches(conn, user, from)?;
-    Ok(svg(&per_day(&stretches, offset), today))
+    let since = ember_core::utc_date((today - WEEKS * 7) * 86_400);
+    let days = crate::db::daily(conn, user, &since)?
+        .into_iter()
+        .filter_map(|d| {
+            let start = ember_core::parse_rfc3339(&format!("{}T00:00:00Z", d.date))?;
+            Some((start.div_euclid(86_400), d.credited_secs))
+        })
+        .collect();
+    Ok(svg(&days, today))
 }
 
 #[cfg(test)]
@@ -153,31 +142,22 @@ mod tests {
     const DAY: i64 = 86_400;
 
     #[test]
-    fn a_stretch_over_local_midnight_is_split() {
-        // UTC+1: local midnight is 23:00 UTC the day before.
-        let midnight = TODAY * DAY - 3_600;
-        let days = per_day(&[(midnight - 600, midnight + 1_200)], 60);
-        assert_eq!(days[&(TODAY - 1)], 600);
-        assert_eq!(days[&TODAY], 1_200);
-    }
-
-    #[test]
-    fn nothing_verified_draws_nothing() {
+    fn nothing_logged_draws_nothing() {
         assert_eq!(svg(&HashMap::new(), TODAY), "");
         // More than a year old.
         assert_eq!(svg(&HashMap::from([(TODAY - 400, 3_600)]), TODAY), "");
     }
 
     #[test]
-    fn the_map_ends_today_and_names_verified_days_only() {
+    fn the_map_ends_today_and_titles_active_days_only() {
         assert_eq!(ember_core::utc_date(TODAY * DAY), "2026-12-23");
         let days = HashMap::from([(TODAY, 5 * 3_600), (TODAY - 1, 60), (TODAY + 1, 60)]);
         let out = svg(&days, TODAY);
         assert!(
-            out.contains("2 verified days in the last year, 5h 01m in all"),
+            out.contains("2 active days in the last year, 5h 01m in all"),
             "{out}"
         );
-        assert!(out.contains("<title>2026-12-23: 5h 00m verified</title>"));
+        assert!(out.contains("<title>2026-12-23: 5h 00m</title>"));
         assert!(!out.contains("2026-12-24"));
         assert_eq!(out.matches("<title>").count(), 2);
         // 52 full weeks, Monday to Wednesday of this one, and 5 key squares.
@@ -185,23 +165,24 @@ mod tests {
     }
 
     #[test]
-    fn reads_receipt_times_from_the_database() {
+    fn draws_logged_time_and_not_receipts() {
         let conn = crate::db::open(":memory:").unwrap();
         crate::db::create_user(&conn, "luke", "t", 1).unwrap();
         let at = TODAY * DAY + 43_200;
-        let sql =
+        conn.execute(
+            "INSERT INTO days VALUES (1, 'game', '2026-12-22', 600, 0, 0, 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
             "INSERT INTO submissions (id, user_id, project, created_at, claimed_secs, receipt,
-                   review, win_from, win_to, verified_secs, verified_intervals)
-                   VALUES (?1, 1, ?1, 1, 600, '{}', '{}', ?2, ?3, 600, ?4)";
-        // Two receipts over the same ten minutes count once.
-        for id in ["a", "b"] {
-            conn.execute(
-                sql,
-                rusqlite::params![id, at - 600, at, format!("[[{},{at}]]", at - 600)],
-            )
-            .unwrap();
-        }
+             review, win_from, win_to, verified_secs, verified_intervals)
+             VALUES ('a', 1, 'game', 1, 600, '{}', '{}', ?1, ?2, 600, ?3)",
+            rusqlite::params![at - 600, at, format!("[[{},{at}]]", at - 600)],
+        )
+        .unwrap();
         let out = profile_heatmap(&conn, 1, at).unwrap();
-        assert!(out.contains("2026-12-23: 10m verified"), "{out}");
+        assert!(out.contains("<title>2026-12-22: 10m</title>"), "{out}");
+        assert!(!out.contains("2026-12-23:"), "{out}");
     }
 }
