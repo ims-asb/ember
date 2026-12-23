@@ -299,12 +299,7 @@ pub fn review(r: &Receipt) -> Review {
             t.generic_prompts, t.prompts
         ));
     }
-    let (similar, with_sim) = near_duplicate_prompts(&events);
-    if with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3 {
-        flags.push(format!(
-            "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
-        ));
-    }
+    flags.extend(repeats_hold(&events));
     let missing = prompts_missing_bag(&events);
     if missing > 0 {
         flags.push(format!(
@@ -319,28 +314,10 @@ pub fn review(r: &Receipt) -> Review {
         }
         _ => {}
     }
-    let (headless, prompts_seen) = headless_prompts(&events);
-    if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
-        flags.push(format!(
-            "{headless} of {prompts_seen} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
-        ));
-    }
-    let (reworded, with_bag) = reworded_prompts(&events);
-    if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
-        flags.push(format!(
-            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
-        ));
-    }
-    if let Some((n, spread)) = uniform_lengths(&events) {
-        flags.push(format!(
-            "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
-        ));
-    }
-    if let Some((n, of)) = repeated_diffstat(&events) {
-        flags.push(format!(
-            "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
-        ));
-    }
+    flags.extend(headless_hold(&events));
+    flags.extend(reworded_hold(&events));
+    flags.extend(lengths_hold(&events));
+    flags.extend(diffstat_hold(&events));
     if t.credited >= 3_600 && r.commits.is_empty() {
         notes.push("Over an hour of time with no commits in the window.".into());
     }
@@ -448,7 +425,7 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     f.days = days.len();
     f.headless_prompts = headless_prompts(&events).0;
     f.rhythm_checked = f.human_events > REGULAR_GAPS;
-    f.rhythm_found = regular_rhythm(&events).is_some();
+    f.rhythm_found = regular_rhythm(&rhythm_times(&events)).is_some();
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -690,6 +667,216 @@ fn repeated_diffstat(events: &[Event]) -> Option<(usize, usize)> {
     (total >= MIN_EDITS_FOR_DIFFSTATS && most * 10 > total * 4).then_some((most, total))
 }
 
+fn repeats_hold(events: &[Event]) -> Option<String> {
+    let (similar, of) = near_duplicate_prompts(events);
+    (of >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > of * 3).then(|| format!(
+        "{similar} of {of} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
+    ))
+}
+
+fn headless_hold(events: &[Event]) -> Option<String> {
+    let (headless, of) = headless_prompts(events);
+    (of >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > of).then(|| format!(
+        "{headless} of {of} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
+    ))
+}
+
+fn reworded_hold(events: &[Event]) -> Option<String> {
+    let (reworded, of) = reworded_prompts(events);
+    (of >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > of * 5).then(|| format!(
+        "{reworded} of {of} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
+    ))
+}
+
+fn lengths_hold(events: &[Event]) -> Option<String> {
+    uniform_lengths(events).map(|(n, spread)| format!(
+        "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
+    ))
+}
+
+fn diffstat_hold(events: &[Event]) -> Option<String> {
+    repeated_diffstat(events).map(|(n, of)| format!(
+        "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
+    ))
+}
+
+fn rhythm_hold(times: &[i64]) -> Option<String> {
+    regular_rhythm(times).map(|r| match r {
+        Rhythm { events, secs, cycle: 1 } => format!(
+            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
+        ),
+        Rhythm { events, secs, cycle } => format!(
+            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time."
+        ),
+    })
+}
+
+fn long_day_hold(date: &str, secs: i64) -> Option<String> {
+    (secs > LONG_DAY_SECS).then(|| {
+        format!(
+            "{date} claims {} hours of credit in one day (over 16). Held out of verified time.",
+            secs / 3_600
+        )
+    })
+}
+
+fn unbroken_hold(secs: i64) -> Option<String> {
+    (secs > UNBROKEN_SECS).then(|| {
+        format!(
+        "{} hours of credited time with no break of 20 minutes or more. Held out of verified time.",
+        secs / 3_600
+    )
+    })
+}
+
+/// How far either side of a receipt the account's other receipts are looked at.
+pub const NEARBY_SECS: i64 = 86_400;
+
+/// The hold for an account that sends more receipts than can be compared.
+pub const TOO_MANY_HOLD: &str = "This account sent too many receipts from around that time to compare them all. Held out of verified time.";
+
+/// What the account's other receipts show around the time of this one.
+#[derive(Debug, Clone, Default)]
+pub struct Nearby {
+    /// Their events, in any project, without the entries this receipt has.
+    pub events: Vec<Event>,
+    /// The time they already have verified, merged and sorted.
+    pub verified: Vec<(i64, i64)>,
+}
+
+/// The events of `r` that count toward it, for another receipt's [`Nearby`].
+pub fn counted_events(r: &Receipt) -> Vec<(String, Event)> {
+    r.entries
+        .iter()
+        .filter_map(|e| e.event().map(|ev| (e.hash(), ev)))
+        .filter(|(_, e)| e.project == r.project && e.ts >= r.from && e.ts <= r.to)
+        .map(|(hash, e)| (hash.to_string(), e.clone()))
+        .collect()
+}
+
+/// The holds this receipt gets only when it is seen next to the account's
+/// other receipts. The checks in [`review`] need a number of actions, or a
+/// whole day, so work sent as several short receipts must be judged as if it
+/// had been sent as one.
+///
+/// Each check that this receipt is too short for runs again on its own events
+/// plus the nearest ones from the other receipts. A receipt long enough to be
+/// checked alone is left to [`review`].
+pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
+    let own = project_events(r);
+    let mut holds = Vec::new();
+    if !nearby.events.is_empty() {
+        type Check = fn(&[Event]) -> Option<String>;
+        type Takes = fn(&Event) -> bool;
+        let checks: [(Takes, usize, Check); 5] = [
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.sim.is_some()),
+                MIN_PROMPTS_FOR_REPEATS,
+                repeats_hold,
+            ),
+            (
+                |e| matches!(e.kind, EventKind::Prompt(_)),
+                MIN_PROMPTS_FOR_HEADLESS,
+                headless_hold,
+            ),
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.bag.is_some()),
+                MIN_PROMPTS_FOR_REWORDS,
+                reworded_hold,
+            ),
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.chars > 0),
+                MIN_PROMPTS_FOR_LENGTHS,
+                lengths_hold,
+            ),
+            (
+                |e| matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() > 0),
+                MIN_EDITS_FOR_DIFFSTATS,
+                diffstat_hold,
+            ),
+        ];
+        for (takes, min, check) in checks {
+            let mine: Vec<Event> = own.iter().filter(|e| takes(e)).cloned().collect();
+            if mine.is_empty() || mine.len() >= min {
+                continue;
+            }
+            let theirs = nearby.events.iter().filter(|e| takes(e)).cloned();
+            holds.extend(check(&with_nearest(mine, theirs.collect(), min * 3, |e| {
+                e.ts
+            })));
+        }
+        // A rhythm needs REGULAR_GAPS spans of up to MAX_CYCLE gaps.
+        let mine = rhythm_times(&own);
+        if !mine.is_empty() && mine.len() < REGULAR_GAPS + MAX_CYCLE {
+            let all: Vec<Event> = own.iter().chain(&nearby.events).cloned().collect();
+            let (first, last) = (mine[0], mine[mine.len() - 1]);
+            let (mine, theirs) = rhythm_times(&all)
+                .into_iter()
+                .partition(|t| (first..=last).contains(t));
+            let mut times = with_nearest(mine, theirs, REGULAR_GAPS * 2, |t| *t);
+            times.sort_unstable();
+            holds.extend(rhythm_hold(&times));
+        }
+    }
+
+    // Long days and missing breaks, over the time the other receipts have
+    // verified plus what this one would add.
+    let credit = credited_intervals(r);
+    let fresh = intervals::subtract(&credit, &nearby.verified);
+    if !fresh.is_empty() && !nearby.verified.is_empty() {
+        let all = intervals::merge(fresh.iter().chain(&nearby.verified).copied().collect());
+        let (new_days, own_days) = (secs_by_date(&fresh), secs_by_date(&credit));
+        for (date, secs) in secs_by_date(&all) {
+            let alone = own_days.get(&date).copied().unwrap_or(0);
+            if new_days.contains_key(&date) && alone <= LONG_DAY_SECS {
+                holds.extend(long_day_hold(&date, secs));
+            }
+        }
+        let alone = longest_unbroken(&credit).unwrap_or(0);
+        if alone <= UNBROKEN_SECS {
+            let longest = unbroken_stretches(&all)
+                .into_iter()
+                .filter(|(s, e)| fresh.iter().any(|(a, b)| a < e && s < b))
+                .map(|(s, e)| e - s)
+                .max();
+            holds.extend(longest.and_then(unbroken_hold));
+        }
+    }
+    holds
+        .into_iter()
+        .map(|h| format!("Counting this account's other receipts from around that time: {h}"))
+        .collect()
+}
+
+/// `mine` plus the items of `theirs` closest to it in time, up to `target`.
+fn with_nearest<T>(
+    mut mine: Vec<T>,
+    mut theirs: Vec<T>,
+    target: usize,
+    ts: impl Fn(&T) -> i64,
+) -> Vec<T> {
+    let first = mine.iter().map(&ts).min().unwrap_or(0);
+    let last = mine.iter().map(&ts).max().unwrap_or(0);
+    theirs.sort_by_key(|x| (first - ts(x)).max(ts(x) - last).max(0));
+    theirs.truncate(target.saturating_sub(mine.len()));
+    mine.append(&mut theirs);
+    mine
+}
+
+/// Seconds of `intervals` (merged) on each UTC date.
+fn secs_by_date(intervals: &[(i64, i64)]) -> BTreeMap<String, i64> {
+    let mut days = BTreeMap::new();
+    for &(start, end) in intervals {
+        let mut at = start;
+        while at < end {
+            let stop = end.min((at.div_euclid(86_400) + 1) * 86_400);
+            *days.entry(crate::day::utc_date(at)).or_default() += stop - at;
+            at = stop;
+        }
+    }
+    days
+}
+
 /// A day claiming more than this much credit is held.
 const LONG_DAY_SECS: i64 = 16 * 3_600;
 
@@ -707,50 +894,37 @@ const BREAK_SECS: i64 = 20 * 60;
 fn hold_flags(r: &Receipt) -> Vec<String> {
     let mut flags = Vec::new();
     let events = project_events(r);
-    match regular_rhythm(&events) {
-        Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
-            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
-        )),
-        Some(Rhythm { events, secs, cycle }) => flags.push(format!(
-            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time."
-        )),
-        None => {}
-    }
+    flags.extend(rhythm_hold(&rhythm_times(&events)));
     let mut per_day: BTreeMap<String, i64> = BTreeMap::new();
     for ((date, _), t) in credit_by_day(&events, Rules::default()) {
         *per_day.entry(date).or_default() += t.credited;
     }
-    for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
-        flags.push(format!(
-            "{date} claims {} hours of credit in one day (over 16). Held out of verified time.",
-            secs / 3_600
-        ));
+    for (date, secs) in per_day {
+        flags.extend(long_day_hold(&date, secs));
     }
-    if let Some(secs) = longest_unbroken(&credited_intervals(r)) {
-        if secs > UNBROKEN_SECS {
-            flags.push(format!(
-                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time.",
-                secs / 3_600
-            ));
-        }
-    }
+    flags.extend(longest_unbroken(&credited_intervals(r)).and_then(unbroken_hold));
     flags
 }
 
-/// The longest stretch of credited time (start of its first interval to end of
-/// its last) where no gap between intervals reaches `BREAK_SECS`.
-fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
-    let mut iter = intervals.iter();
-    let &(mut start, mut end) = iter.next()?;
-    let mut best = end - start;
-    for &(s, e) in iter {
-        if s - end >= BREAK_SECS {
-            start = s;
+/// Credited time joined into stretches: a new one starts after a gap of at
+/// least `BREAK_SECS`. Each is the start of its first interval to the end of its last.
+fn unbroken_stretches(intervals: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &(s, e) in intervals {
+        match out.last_mut() {
+            Some(last) if s - last.1 < BREAK_SECS => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
         }
-        end = end.max(e);
-        best = best.max(end - start);
     }
-    Some(best)
+    out
+}
+
+/// The longest of the unbroken stretches, in seconds.
+fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
+    unbroken_stretches(intervals)
+        .into_iter()
+        .map(|(s, e)| e - s)
+        .max()
 }
 
 /// Notes for a reviewer that are not problems on their own.
@@ -836,7 +1010,7 @@ struct Rhythm {
 /// (say two prompts and an edit) that comes round at the same pace.
 const MAX_CYCLE: usize = 4;
 
-/// If the gaps between human events are suspiciously even, says so. "Even"
+/// If the gaps between `times` (see `rhythm_times`) are suspiciously even, says so. "Even"
 /// means at least 20 gaps in a row where either the standard deviation is
 /// under 3 s, or over 80% of them are within 2 s of one value. Gaps under 10 s
 /// don't count as a rhythm: bursts of fast edits are normal for a person.
@@ -845,8 +1019,7 @@ const MAX_CYCLE: usize = 4;
 /// the same test runs on the time across 2, 3 and 4 gaps: a loop shows up as
 /// one value there, while a person's spans of a few events still scatter.
 /// Cycles must take at least a minute, so typing bursts don't count.
-fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
-    let times = rhythm_times(events);
+fn regular_rhythm(times: &[i64]) -> Option<Rhythm> {
     for cycle in 1..=MAX_CYCLE {
         let spans: Vec<i64> = times.windows(cycle + 1).map(|w| w[cycle] - w[0]).collect();
         let min_secs = if cycle == 1 { 10 } else { 60 };
@@ -1844,16 +2017,16 @@ mod tests {
         // 20 minutes of one chat: a tick every 30 s.
         for tool in ["claude-web", "chatgpt-web", "browser"] {
             let visit: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, tool)).collect();
-            assert_eq!(regular_rhythm(&visit), None, "{tool}");
+            assert_eq!(regular_rhythm(&rhythm_times(&visit)), None, "{tool}");
         }
         // A script that uses the tick's name on a slower timer is still seen,
         let slow: Vec<Event> = (0..40)
             .map(|i| tick(1000 + i * 100, "claude-web"))
             .collect();
-        assert!(regular_rhythm(&slow).is_some());
+        assert!(regular_rhythm(&rhythm_times(&slow)).is_some());
         // and so is any other tool at 30 s.
         let other: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, "cli")).collect();
-        assert!(regular_rhythm(&other).is_some());
+        assert!(regular_rhythm(&rhythm_times(&other)).is_some());
     }
 
     fn visit(from: i64, secs: i64, tool: &str) -> Vec<Event> {

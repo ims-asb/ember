@@ -56,6 +56,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              source   TEXT NOT NULL,
              PRIMARY KEY (hash, user_id, source)
          );
+         -- Log hashes from receipts a program approved, kept when their account
+         -- is deleted so signing up again can't get the same hours approved
+         -- twice. No account id, name, project or time.
+         CREATE TABLE IF NOT EXISTS paid_entries (hash TEXT PRIMARY KEY) WITHOUT ROWID;
          -- Each computer an account syncs from, by the random id its CLI made.
          -- Ids are shown only to the account's owner, never on public pages.
          CREATE TABLE IF NOT EXISTS devices (
@@ -1422,12 +1426,20 @@ fn scrub_admin_log(conn: &Connection, user: i64) -> rusqlite::Result<()> {
 
 /// Delete an account and every row tied to it, in one transaction. Tables are
 /// found by their `user_id` column, so a table added later is covered too
-/// (except `KEPT_ON_DELETE`).
+/// (except `KEPT_ON_DELETE`). Hashes of approved log entries move to
+/// `paid_entries`, which says nothing about whose they were.
 /// Returns how many rows went (the user row included).
 pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
     let tables = user_tables(&tx)?;
     scrub_admin_log(&tx, user)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO paid_entries (hash)
+         SELECT c.hash FROM chain_claims c
+         JOIN approvals a ON a.submission_id = c.source AND a.user_id = c.user_id
+         WHERE c.user_id = ?1 AND a.decision = 'approved'",
+        params![user],
+    )?;
     let mut gone = 0;
     for table in tables {
         if KEPT_ON_DELETE.contains(&table.as_str()) {
@@ -2577,6 +2589,51 @@ pub fn claim_conflicts(
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// Which of these entries (by number) were in a receipt approved under an
+/// account that was deleted since.
+pub fn paid_entries(
+    conn: &Connection,
+    entries: &[ember_core::SegmentEntry],
+) -> rusqlite::Result<std::collections::HashSet<u64>> {
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM paid_entries WHERE hash = ?1")?;
+    let mut found = std::collections::HashSet::new();
+    for e in entries.iter().filter(|e| e.event().is_some()) {
+        if stmt.exists(params![e.hash()])? {
+            found.insert(e.seq());
+        }
+    }
+    Ok(found)
+}
+
+/// This account's stored receipts with activity between `from` and `to`,
+/// newest first, up to `max` of them and `max_bytes` in all. The flag says
+/// whether some were left out.
+pub fn receipts_between(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+    max: usize,
+    max_bytes: usize,
+) -> rusqlite::Result<(Vec<String>, bool)> {
+    let mut stmt = conn.prepare(
+        "SELECT receipt FROM submissions
+         WHERE user_id = ?1 AND last_ts > 0 AND first_ts <= ?3 AND ?2 <= last_ts
+         ORDER BY created_at DESC, id",
+    )?;
+    let mut rows = stmt.query(params![user, from, to])?;
+    let (mut out, mut bytes) = (Vec::new(), 0);
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        bytes += text.len();
+        if out.len() == max || bytes > max_bytes {
+            return Ok((out, true));
+        }
+        out.push(text);
+    }
+    Ok((out, false))
 }
 
 /// Whether a stored review's time is held: its `held` value, or for a review

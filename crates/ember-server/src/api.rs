@@ -1892,8 +1892,7 @@ const EARLIEST_TS: i64 = 1_577_836_800;
 /// More seals than this in one receipt is not a real log.
 const MAX_SEALS: usize = 1_000;
 
-/// When the server first saw each part of a log, from the syncs it recorded
-/// and the seals it signed.
+/// When the server first saw each part of a log, from a set of syncs and seals.
 struct Witnesses {
     /// Entry counts, ascending.
     counts: Vec<i64>,
@@ -1967,7 +1966,9 @@ fn match_points(
 /// - an entry the server had already counted at sync time can't carry a
 ///   timestamp later than that sync, or the clock was faked;
 /// - an entry counts as witnessed only if the first sync that covered it came
-///   within 6 hours of its timestamp. Late ones (and ones no sync covered yet)
+///   within 6 hours of its timestamp. Only a sync whose last entry is in the
+///   receipt, with the same hash, covers anything: an entry count alone doesn't
+///   say which log was synced. Late ones (and ones no sync covered yet)
 ///   are listed as unwitnessed. Codex events get their own softer wording,
 ///   because Ember reads Codex's logs after the fact.
 fn anchor_flags(
@@ -1981,7 +1982,16 @@ fn anchor_flags(
     a.matched = match_points(&by_seq, heads, &mut a.flags);
     match_points(&by_seq, sealed, &mut a.flags);
 
-    let seen = Witnesses::new(&heads.iter().chain(sealed).collect::<Vec<_>>());
+    let points = || heads.iter().chain(sealed);
+    // Every sync tells how long the log was by then; only one that matches
+    // this log vouches for its entries.
+    let counted = Witnesses::new(&points().collect::<Vec<_>>());
+    let matching = |h: &&db::SyncHead| {
+        by_seq
+            .get(&(h.entries - 1))
+            .is_some_and(|e| e.hash() == h.head)
+    };
+    let vouched = Witnesses::new(&points().filter(matching).collect::<Vec<_>>());
     let (mut late, mut codex_late, mut unsynced) = (0, 0, 0);
     for e in entries {
         let Some(ev) = e.event() else { continue };
@@ -1993,17 +2003,21 @@ fn anchor_flags(
             a.flags
                 .push("Some entries are timestamped before 2020.".into());
         }
-        let Some(at) = seen.first_seen(e.seq()) else {
-            unsynced += 1;
-            a.unwitnessed.insert(e.seq());
-            continue;
-        };
-        if ev.ts > at.saturating_add(SLACK) {
+        if counted
+            .first_seen(e.seq())
+            .is_some_and(|at| ev.ts > at.saturating_add(SLACK))
+        {
             a.flags.push(
                 "Some entries are timestamped after the server had already received them: the clock was changed."
                     .into(),
             );
-        } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
+        }
+        let Some(at) = vouched.first_seen(e.seq()) else {
+            unsynced += 1;
+            a.unwitnessed.insert(e.seq());
+            continue;
+        };
+        if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
             a.unwitnessed.insert(e.seq());
             if ember_core::base_tool(&ev.tool) == "codex" {
                 codex_late += 1;
@@ -2024,7 +2038,7 @@ fn anchor_flags(
     }
     if unsynced > 0 {
         a.notes.push(format!(
-            "{unsynced} entries had not been synced to the server when this receipt was submitted: they are unwitnessed and not counted as verified time."
+            "{unsynced} entries had not been synced to the server when this receipt was submitted, or no sync in the receipt covers them: they are unwitnessed and not counted as verified time."
         ));
     }
     a.flags.sort();
@@ -2104,6 +2118,78 @@ struct Checked {
     held_intervals: Vec<(i64, i64)>,
 }
 
+/// The most other receipts (and bytes of them) read to judge a new one. Nobody
+/// honest sends this many in a day or two.
+const MAX_NEARBY: usize = 200;
+const MAX_NEARBY_BYTES: usize = 32 * 1024 * 1024;
+
+/// What else is on file that bears on a new receipt.
+#[derive(Default)]
+struct Around {
+    /// The account's other receipts from around the same time, as stored.
+    receipts: Vec<String>,
+    /// There were more than the server reads.
+    too_many: bool,
+    /// Entries (by number) approved under an account that was deleted.
+    paid: HashSet<u64>,
+}
+
+impl Around {
+    fn load(
+        conn: &rusqlite::Connection,
+        user: i64,
+        r: &Receipt,
+        span: Option<(i64, i64)>,
+    ) -> rusqlite::Result<Around> {
+        let (receipts, too_many) = match span {
+            Some((first, last)) => db::receipts_between(
+                conn,
+                user,
+                first.saturating_sub(receipt::NEARBY_SECS),
+                last.saturating_add(receipt::NEARBY_SECS),
+                MAX_NEARBY,
+                MAX_NEARBY_BYTES,
+            )?,
+            None => (Vec::new(), false),
+        };
+        Ok(Around {
+            receipts,
+            too_many,
+            paid: db::paid_entries(conn, &r.entries)?,
+        })
+    }
+
+    /// The holds `r` gets for what it adds to the account's other receipts.
+    fn holds(&self, r: &Receipt, earlier_verified: &[db::EarlierVerified]) -> Vec<String> {
+        let mut seen: HashSet<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
+        let mut nearby = receipt::Nearby {
+            events: Vec::new(),
+            verified: intervals::merge(
+                earlier_verified
+                    .iter()
+                    .flat_map(|(_, v)| v.iter().copied())
+                    .collect(),
+            ),
+        };
+        for text in &self.receipts {
+            let Ok(other) = serde_json::from_str::<Receipt>(text) else {
+                continue;
+            };
+            for (hash, event) in receipt::counted_events(&other) {
+                if seen.insert(hash) {
+                    nearby.events.push(event);
+                }
+            }
+        }
+        let mut holds = receipt::nearby_holds(r, &nearby);
+        if self.too_many {
+            holds.push(receipt::TOO_MANY_HOLD.into());
+        }
+        holds
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_receipt(
     r: &Receipt,
     user: i64,
@@ -2111,13 +2197,22 @@ fn check_receipt(
     heads: &[db::SyncHead],
     earlier: &[(String, i64, i64)],
     earlier_verified: &[db::EarlierVerified],
+    around: &Around,
     now: i64,
 ) -> Checked {
     let mut review = receipt::review(r);
     let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
-    let anchors = anchor_flags(&r.entries, heads, &valid, now);
+    let mut anchors = anchor_flags(&r.entries, heads, &valid, now);
     let overlap_notes = overlap_notes(&r.project, earlier);
 
+    review.flags.extend(around.holds(r, earlier_verified));
+    let paid = around.paid.len();
+    if paid > 0 {
+        anchors.notes.push(format!(
+            "{paid} entries were in a receipt approved under an account that has since been deleted: they are not counted again."
+        ));
+        anchors.unwitnessed.extend(&around.paid);
+    }
     review.flags.extend(anchors.flags);
     review.flags.append(&mut seal_flags);
     // `review.flags` holds the holds and `review.notes` the notes. For a new
@@ -2212,7 +2307,7 @@ async fn submit(
         return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
     }
     let span = r.event_span();
-    let (user, username, heads, earlier, earlier_verified) = {
+    let (user, username, heads, earlier, earlier_verified, around) = {
         let conn = db::lock(&s.conn);
         let (user, username) = writer(&conn, token)?;
         // Same rule as sync: the server only vouches for time it could have
@@ -2232,7 +2327,8 @@ async fn submit(
             None => Vec::new(),
         };
         let earlier_verified = db::verified_intervals(&conn, user).map_err(internal)?;
-        (user, username, heads, earlier, earlier_verified)
+        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
+        (user, username, heads, earlier, earlier_verified, around)
     };
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
@@ -2245,7 +2341,16 @@ async fn submit(
     let seen_verified = earlier_verified.clone();
     let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
     let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(&rr, user, &key, &heads, &earlier, &earlier_verified, at)
+        check_receipt(
+            &rr,
+            user,
+            &key,
+            &heads,
+            &earlier,
+            &earlier_verified,
+            &around,
+            at,
+        )
     })
     .await
     .map_err(internal)?;
@@ -2263,8 +2368,17 @@ async fn submit(
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
             None => Vec::new(),
         };
-        let key = &s.seal_key;
-        check_receipt(&r, user, key, &my_heads, &earlier, &now_verified, at)
+        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
+        check_receipt(
+            &r,
+            user,
+            &s.seal_key,
+            &my_heads,
+            &earlier,
+            &now_verified,
+            &around,
+            at,
+        )
     };
     let Checked {
         mut review,
@@ -4170,18 +4284,18 @@ mod tests {
         let key = b"test key";
         // Everything seen in time: all of it counts.
         let all = [point(5, r.entries[4].hash(), BASE + 400)];
-        let full = check_receipt(&r, 1, key, &all, &[], &[], BASE + 500);
+        let full = check_receipt(&r, 1, key, &all, &[], &[], &Around::default(), BASE + 500);
         assert_eq!(full.review.flags, Vec::<String>::new());
         assert_eq!(full.verified_secs, r.claimed_secs);
         assert!(full.verified_secs > 0);
         // Only the first three entries were seen: less counts, and nothing is
         // called a problem.
         let some = [point(3, r.entries[2].hash(), BASE + 300)];
-        let part = check_receipt(&r, 1, key, &some, &[], &[], BASE + 500);
+        let part = check_receipt(&r, 1, key, &some, &[], &[], &Around::default(), BASE + 500);
         assert!(part.verified_secs < full.verified_secs);
         assert!(part.review.chain_ok);
         // Nothing seen: a neutral note, and nothing verified.
-        let none = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let none = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(none.verified_secs, 0);
         assert!(none.review.notes.contains(
             &"Nothing in this receipt was seen by the server before it was submitted.".to_string()
@@ -4218,7 +4332,16 @@ mod tests {
         let r = receipt::build(&ledger, "game", BASE, BASE + 3_100, vec![]);
         let head = ledger.last().unwrap().hash.clone();
         let heads = [point(25, &head, BASE + 3_000)];
-        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], BASE + 3_100);
+        let c = check_receipt(
+            &r,
+            1,
+            b"k",
+            &heads,
+            &[],
+            &[],
+            &Around::default(),
+            BASE + 3_100,
+        );
         assert!(
             c.review.flags.iter().any(|f| f.contains("looks scripted")),
             "{:?}",
@@ -4286,7 +4409,7 @@ mod tests {
             ledger.last().unwrap().hash.as_str(),
             t + 60,
         )];
-        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], t + 120);
+        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], &Around::default(), t + 120);
         assert!(c.review.flags.is_empty(), "{:?}", c.review.flags);
         assert!(
             c.review.notes.iter().any(|n| n == "No hand edits logged."),
@@ -4303,7 +4426,7 @@ mod tests {
         let key = b"test key";
         let good = seal::make(key, 1, 5, r.entries[4].hash(), BASE + 400);
         r.seals = vec![good.clone()];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(c.sealed, 1);
         assert_eq!(
             c.review.flags,
@@ -4315,7 +4438,7 @@ mod tests {
         let mut tampered = good.clone();
         tampered.entries = 4;
         r.seals = vec![tampered];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(c.sealed, 0);
         assert!(c
             .review
@@ -4326,7 +4449,7 @@ mod tests {
 
         // A genuine seal for a different log than the receipt shows.
         r.seals = vec![seal::make(key, 1, 5, &"e".repeat(64), BASE + 400)];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert!(c.review.flags.iter().any(|f| f.contains("rewritten")));
     }
 

@@ -1055,3 +1055,73 @@ fn control_interactive_prompts_are_not_flagged_as_headless() {
         "{flags:?}"
     );
 }
+
+// ---- several receipts from one account, judged together ----
+
+fn nearby(events: Vec<Event>, verified: Vec<(i64, i64)>) -> receipt::Nearby {
+    receipt::Nearby { events, verified }
+}
+fn nearby_holds(events: Vec<Event>, near: &receipt::Nearby) -> Vec<String> {
+    let (from, to) = (events[0].ts, events[events.len() - 1].ts);
+    let r = receipt::build(&chain(events), "p", from, to, vec![]);
+    receipt::nearby_holds(&r, near)
+}
+
+#[test]
+fn too_few_prompts_to_judge_alone_are_judged_with_the_nearest_ones() {
+    let same = |from: i64| -> Vec<Event> {
+        (0..5)
+            .map(|i| {
+                salted_prompt(
+                    from + i * 97 + i * i * 11,
+                    "p",
+                    "fix the failing parser tests",
+                )
+            })
+            .collect()
+    };
+    let near = nearby([same(1_000), same(5_000)].concat(), vec![]);
+    let holds = nearby_holds(same(9_000), &near);
+    assert!(
+        holds.iter().any(|h| h.contains("near-duplicates")),
+        "{holds:?}"
+    );
+    assert!(nearby_holds(same(9_000), &nearby(vec![], vec![])).is_empty());
+}
+
+#[test]
+fn a_long_day_and_a_missing_break_are_seen_across_receipts() {
+    let mut rng = Rng(7);
+    let mut hour = |from: i64| -> Vec<Event> {
+        let (mut t, mut out) = (from, Vec::new());
+        while t < from + H {
+            out.push(random_edit(t, "p", &mut rng));
+            t += rng.range(20, 110) as i64;
+        }
+        out
+    };
+    // Six hours straight before it: this hour makes it more than six.
+    let holds = nearby_holds(hour(6 * H), &nearby(vec![], vec![(0, 6 * H)]));
+    assert!(
+        holds.iter().any(|h| h.contains("no break of 20 minutes")),
+        "{holds:?}"
+    );
+    // The same six hours, then a real break.
+    let holds = nearby_holds(hour(7 * H), &nearby(vec![], vec![(0, 6 * H)]));
+    assert!(holds.is_empty(), "{holds:?}");
+    // Sixteen hours in blocks with breaks, then one more hour on that date.
+    let blocks: Vec<(i64, i64)> = (0..4).map(|i| (i * 5 * H, i * 5 * H + 4 * H)).collect();
+    let holds = nearby_holds(hour(20 * H), &nearby(vec![], blocks.clone()));
+    assert!(
+        holds.iter().any(|h| h.contains("in one day (over 16)")),
+        "{holds:?}"
+    );
+    // The next date starts afresh, and time already counted adds nothing.
+    assert!(nearby_holds(hour(25 * H), &nearby(vec![], blocks.clone())).is_empty());
+    assert!(nearby_holds(hour(2 * H), &nearby(vec![], blocks)).is_empty());
+}
+
+#[test]
+fn every_hold_across_receipts_can_be_released() {
+    assert!(ember_core::holds::releasable(receipt::TOO_MANY_HOLD));
+}
