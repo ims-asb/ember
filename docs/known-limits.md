@@ -54,7 +54,7 @@ few committed lines are notes: they never hold time. There is no way to clear a 
 - The credit rules have never been calibrated against a large group of real people.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
   Hermes and the git hook are run for real against a fake model
-  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Freebuff and the VS
+  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS
   Code extensions need a sign-in or a screen, so they are only tested against fixtures.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.

@@ -8,7 +8,8 @@ on:
     paths:
       - "scripts/real-tools/**"
       - ".github/workflows/real-tools.yml"
-      - "crates/ember/src/**"
+      - "crates/ember/src/setup.rs"
+      - "crates/ember/src/hooks.rs"
   schedule:
     # Mondays: the tools update themselves, so check again each week.
     - cron: "0 6 * * 1"

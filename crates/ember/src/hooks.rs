@@ -417,6 +417,82 @@ pub fn from_kilo(input: &str, now: i64) -> Result<Option<Event>, String> {
     }))
 }
 
+/// How long the project from Junie's last session start or prompt still stands
+/// for events that don't name one.
+const JUNIE_PROJECT_SECS: i64 = 12 * 60 * 60;
+
+/// Where the project of Junie's latest session is kept between hook runs.
+const JUNIE_STATE: &str = "junie_project.json";
+
+/// Map one JetBrains Junie CLI hook payload to an event.
+///
+/// Junie uses Claude Code's event names, but only `SessionStart` and
+/// `UserPromptSubmit` say where the work is (`project_path`); `Stop` carries
+/// just `hook_event_name`, `stop_hook_active` and `last_assistant_message`.
+/// So the project name from the latest session start or prompt is kept in
+/// `state_dir` and used for the events that follow. An event with no project
+/// to give it is dropped, except a prompt, which is the person's own work.
+pub fn from_junie(input: &str, now: i64, state_dir: &Path) -> Result<Option<Event>, String> {
+    let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
+    let name = v
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !matches!(
+        name,
+        "SessionStart" | "UserPromptSubmit" | "Stop" | "PostToolUse"
+    ) {
+        return Ok(None);
+    }
+    let state = state_dir.join(JUNIE_STATE);
+    let named = junie_project(&v);
+    match (&named, name) {
+        (Some(project), _) => {
+            let text = serde_json::json!({ "project": project, "ts": now }).to_string();
+            std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+            crate::store::write_private(&state, &text)?;
+        }
+        // A new session or prompt somewhere unnamed: the old project is stale.
+        (None, "SessionStart" | "UserPromptSubmit") => {
+            let _ = std::fs::remove_file(&state);
+        }
+        (None, _) => {}
+    }
+    let project = named.or_else(|| junie_remembered(&state, now));
+    let (kind, project) = match (name, project) {
+        ("UserPromptSubmit", p) => (prompt_kind(&v), p.unwrap_or_else(|| "unknown".into())),
+        ("Stop", Some(p)) => (EventKind::AgentStop, p),
+        ("PostToolUse", Some(p)) => (EventKind::AgentTool, p),
+        _ => return Ok(None),
+    };
+    Ok(Some(Event {
+        ts: now,
+        project,
+        tool: "junie".into(),
+        kind,
+        diff: None,
+    }))
+}
+
+/// The project a Junie payload names: `project_path`. Its `cwd` is not used,
+/// because Junie can run hooks from its own home folder rather than the
+/// project's.
+fn junie_project(v: &Value) -> Option<String> {
+    v.get("project_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(|p| project_name(Path::new(p)))
+}
+
+fn junie_remembered(state: &Path, now: i64) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(state).ok()?).ok()?;
+    let ts = v.get("ts")?.as_i64()?;
+    if now.saturating_sub(ts) > JUNIE_PROJECT_SECS {
+        return None;
+    }
+    Some(v.get("project")?.as_str()?.to_owned())
+}
+
 /// Map one event from Ember's Amp plugin (same shape as the opencode plugin).
 pub fn from_amp(input: &str, now: i64) -> Result<Option<Event>, String> {
     Ok(from_opencode(input, now)?.map(|mut e| {
@@ -439,6 +515,64 @@ fn project_from_cwd(v: &Value) -> String {
 mod tests {
     use super::*;
     use ember_core::PromptStats;
+
+    fn junie_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ember-junie-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn junie_events_take_the_project_from_the_prompt() {
+        let dir = junie_dir("map");
+        let prompt = r#"{"hook_event_name":"UserPromptSubmit","cwd":"/home/me/.junie","project_path":"/a/robot","prompt":"make the jump less floaty"}"#;
+        let e = from_junie(prompt, 10, &dir).unwrap().unwrap();
+        assert_eq!((e.project.as_str(), e.tool.as_str()), ("robot", "junie"));
+        assert!(matches!(e.kind, EventKind::Prompt(_)));
+        assert!(!serde_json::to_string(&e).unwrap().contains("floaty"));
+        let kept = std::fs::read_to_string(dir.join(JUNIE_STATE)).unwrap();
+        assert!(!kept.contains("floaty") && !kept.contains("/a/"), "{kept}");
+
+        let stop = r#"{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"done"}"#;
+        let e = from_junie(stop, 20, &dir).unwrap().unwrap();
+        assert_eq!(
+            (e.project.as_str(), e.kind),
+            ("robot", EventKind::AgentStop)
+        );
+        let tool = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#;
+        let e = from_junie(tool, 30, &dir).unwrap().unwrap();
+        assert_eq!(
+            (e.project.as_str(), e.kind),
+            ("robot", EventKind::AgentTool)
+        );
+        assert!(from_junie(stop, 11 + JUNIE_PROJECT_SECS, &dir)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn junie_session_start_moves_the_project_and_unknown_hooks_are_ignored() {
+        let dir = junie_dir("start");
+        let stop = r#"{"hook_event_name":"Stop"}"#;
+        assert!(from_junie(stop, 1, &dir).unwrap().is_none());
+        let start =
+            r#"{"hook_event_name":"SessionStart","source":"startup","project_path":"/a/rig"}"#;
+        assert!(from_junie(start, 2, &dir).unwrap().is_none());
+        assert_eq!(from_junie(stop, 3, &dir).unwrap().unwrap().project, "rig");
+        // A session with no project doesn't inherit the last one.
+        let bare = r#"{"hook_event_name":"SessionStart","cwd":"/home/me/.junie"}"#;
+        assert!(from_junie(bare, 4, &dir).unwrap().is_none());
+        assert!(from_junie(stop, 5, &dir).unwrap().is_none());
+        let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"hello there"}"#;
+        assert_eq!(
+            from_junie(prompt, 6, &dir).unwrap().unwrap().project,
+            "unknown"
+        );
+        assert!(from_junie(r#"{"hook_event_name":"PreToolUse"}"#, 7, &dir)
+            .unwrap()
+            .is_none());
+        assert!(from_junie("not json", 8, &dir).is_err());
+    }
 
     #[test]
     fn prompt_hook_keeps_counts_not_text() {
