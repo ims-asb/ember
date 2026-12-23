@@ -112,7 +112,7 @@ fn svg(days: &HashMap<i64, i64>, today: i64) -> String {
          <div style='overflow-x:auto;direction:rtl' tabindex=0 role=region aria-label='Time per day for a year, scrollable'>\
          <svg viewBox='0 0 {w} {h}' style='display:block;width:100%;min-width:600px;max-width:none;height:auto;direction:ltr' \
          role=img aria-label='{summary}'>{body}</svg></div>\
-         <p class=muted>{summary}. Logged on their own computer. A darker square is more time (1h, 2h, 4h). \
+         <p class=muted>{summary}. Logged on their own computer. A stronger orange is more time (1h, 2h, 4h). \
          <svg viewBox='0 0 {kw} {CELL}' width='{kw}' height='{CELL}' aria-hidden=true>{key}</svg></p>",
         kw = 5 * STEP - (STEP - CELL),
     )

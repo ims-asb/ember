@@ -207,6 +207,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::blue::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
+        .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -1434,7 +1435,7 @@ fn local_now(data: &serde_json::Value) -> i64 {
 }
 
 /// A bar per day for the last `days` days (the user's own days): your time in colour, the AI's
-/// time alone in grey behind it. Plain SVG, no scripts.
+/// time alone in blue on top. Plain SVG, no scripts.
 fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     let mut by_date: HashMap<&str, (i64, i64)> = HashMap::new();
     for d in data["daily"].as_array().into_iter().flatten() {
@@ -1454,32 +1455,42 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
         .collect();
     let max = dates
         .iter()
-        .map(|d| by_date.get(d.as_str()).map_or(0, |(c, a)| (*c).max(*a)))
+        .map(|d| by_date.get(d.as_str()).map_or(0, |(c, a)| c + a))
         .max()
         .unwrap_or(0)
         .max(3_600);
     let (w, h) = (600.0, 120.0);
     let slot = w / days as f64;
+    // Only a few date labels fit, counted back from today.
+    let step = if dates.len() <= 7 {
+        1
+    } else {
+        dates.len().div_ceil(5)
+    };
     let mut bars = String::new();
     for (i, date) in dates.iter().enumerate() {
         let (credited, alone) = by_date.get(date.as_str()).copied().unwrap_or((0, 0));
         let x = i as f64 * slot + slot * 0.15;
         let bw = slot * 0.7;
-        // Label each day (MM-DD) when there's room for it.
-        if days <= 14 {
+        if (dates.len() - 1 - i).is_multiple_of(step) && (days <= 7 || i > 0) {
+            // Today's thin bar is at the edge: centred, its label would be cut off.
+            let at_edge = days > 7 && i + 1 == dates.len();
             bars.push_str(&format!(
-                "<text class=lbl x='{:.1}' y='{}' text-anchor=middle>{}</text>",
-                x + bw / 2.0,
-                h + 16.0,
-                escape(date.get(5..).unwrap_or(date))
+                "<text class=lbl x='{:.1}' y='{}' text-anchor={}>{}</text>",
+                if at_edge { x + bw } else { x + bw / 2.0 },
+                h + 20.0,
+                if at_edge { "end" } else { "middle" },
+                escape(&brand::short_date(date))
             ));
         }
-        for (secs, class) in [(alone, "alone"), (credited, "bar")] {
+        let mut top = h;
+        for (secs, class) in [(credited, "bar"), (alone, "alone")] {
             let bh = secs as f64 / max as f64 * h;
             if bh > 0.0 {
+                top -= bh;
                 bars.push_str(&format!(
                     "<rect class={class} x='{x:.1}' y='{:.1}' width='{bw:.1}' height='{bh:.1}'><title>{} {}: {}</title></rect>",
-                    h - bh,
+                    top,
                     escape(date),
                     if class == "bar" { "you" } else { "AI alone" },
                     hours(secs)
@@ -1489,9 +1500,13 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
     }
     format!(
         "<svg class=chart viewBox='0 0 {w} {}' role=img aria-label='Time per day, last {days} days'>{bars}</svg>",
-        h + 22.0
+        h + 26.0
     )
 }
+
+/// What the two colours in [`day_chart`] mean.
+const CHART_KEY: &str = "<p class=key><span><i style='background:var(--bar)'></i>Time</span>\
+    <span><i style='background:#338eda'></i>AI alone, not counted</span></p>";
 
 /// Every 30 seconds, ask the JSON route for fresh numbers and update the
 /// "today" total and the "last synced" text. The page's own address for the
@@ -1553,8 +1568,8 @@ fn editor_html(data: &serde_json::Value, days: i64) -> String {
         ));
     }
     format!(
-        "<p><strong>Editor time from WakaTime plugins:</strong> {} in the last {days} days. \
-         Counted on its own: it is not part of the time above.</p>\
+        "<h2>Editor time</h2><p><strong>Editor time from WakaTime plugins:</strong> {} in the last {days} days. \
+         Not part of the time above.</p>\
          <table><tr><th>Project</th><th>Editor time</th></tr>{rows}</table>",
         hours(total)
     )
@@ -1575,7 +1590,7 @@ fn external_html(data: &serde_json::Value, days: i64) -> String {
         ));
     }
     format!(
-        "<p><strong>From Hackatime:</strong> {} in the last {days} days, as Hackatime counts it. \
+        "<h2>Hackatime</h2><p><strong>From Hackatime:</strong> {} in the last {days} days, as Hackatime counts it. \
          Reported by this person's computer. Not checked by Ember. Not in any Ember total.</p>\
          <table><tr><th>Project</th><th>From Hackatime</th></tr>{rows}</table>",
         hours(total)
@@ -1609,13 +1624,33 @@ async fn profile_html(
             "<tr><td>{label}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             hours(p["credited_secs"].as_i64().unwrap_or(0)),
             hours(p["agent_alone_secs"].as_i64().unwrap_or(0)),
-            escape(p["last_active"].as_str().unwrap_or("")),
+            escape(&brand::short_date(p["last_active"].as_str().unwrap_or(""))),
         ));
     }
     let editor = editor_html(&data, days);
     let external = external_html(&data, days);
     let name = escape(&username);
-    let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
+    // The week above already has a bar for each of the last few days.
+    let chart = if days > 7 {
+        day_chart(&data, days.clamp(1, 60), local_now(&data)) + CHART_KEY
+    } else {
+        String::new()
+    };
+    let table = if rows.is_empty() {
+        format!("<p>No time in the last {days} days.</p>")
+    } else {
+        format!(
+            "<table><tr><th>Project</th><th>Time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
+             <p class=muted>AI alone is not counted.</p>"
+        )
+    };
+    let tab = |n: i64| {
+        if n == days {
+            format!("<b>{n} days</b>")
+        } else {
+            format!("<a href='?days={n}#projects'>{n} days</a>")
+        }
+    };
     let (strip, badges, year) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
@@ -1633,21 +1668,28 @@ async fn profile_html(
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
     let body = format!(
         "<h1>{name}</h1>{badges}\
-         <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
-         <span id=synced>{synced}</span> Updates as they sync.</p>\
-         {live}\
-         {chart}{strip}\
-         <p><strong>{}</strong> of their own work in the last {days} days. \
-         Time the AI ran alone (grey) is shown but never counted. \
-         <a href='/recap/{link}'>Weekly recap</a></p>\
-         <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
-         backed by receipts the server checked.</p>\
-         <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}{external}{year}<script>{script}</script>{SOURCE_FOOTER}",
-        hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
+         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
+         <span id=synced>{synced}</span></p>\
+         {live}{strip}\
+         <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
+         {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
+         {chart}{table}{year}\
+         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+        tab(7),
+        tab(30),
+        tab(60),
+        total = match data["verified_secs"].as_i64().unwrap_or(0) {
+            // Someone new: the line under this already says there is no time.
+            0 if rows.is_empty() => String::new(),
+            verified => format!(
+                "<p><strong>{}</strong> in the last {days} days. \
+                 <strong>{}</strong> backed by receipts the server checked, all time.</p>",
+                hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
+                hours(verified),
+            ),
+        },
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
-        verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
         link = ember_core::encode(&username),
         strip = strip,
@@ -1747,29 +1789,28 @@ async fn project_json(
 }
 
 fn receipt_list(data: &serde_json::Value) -> String {
-    let items: String = data["receipts"]
+    let rows: String = data["receipts"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|r| {
+            let created = ember_core::utc_date(r["created_at"].as_i64().unwrap_or(0));
             format!(
-                "<li><a href='{}'>{}</a>: claimed {}, log supports {}{}</li>",
+                "<tr><td><a href='{}'>{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 escape(r["url"].as_str().unwrap_or("")),
-                escape(&ember_core::utc_date(r["created_at"].as_i64().unwrap_or(0))),
+                escape(&brand::short_date(&created)),
                 hours(r["claimed_secs"].as_i64().unwrap_or(0)),
                 hours(r["supported_secs"].as_i64().unwrap_or(0)),
-                if r["verified_secs"].as_i64().unwrap_or(0) > 0 {
-                    ", verified"
-                } else {
-                    ""
-                },
+                hours(r["verified_secs"].as_i64().unwrap_or(0)),
             )
         })
         .collect();
-    if items.is_empty() {
-        "<p class=muted>No receipts submitted for this project yet.</p>".to_string()
+    if rows.is_empty() {
+        "<p class=muted>None yet.</p>".to_string()
     } else {
-        format!("<ul class=list>{items}</ul>")
+        format!(
+            "<table><tr><th>Submitted</th><th>Claimed</th><th>Log supports</th><th>Verified</th></tr>{rows}</table>"
+        )
     }
 }
 
@@ -1786,24 +1827,20 @@ async fn project_html(
     let secs = |k: &str| hours(data[k].as_i64().unwrap_or(0));
     let repo = match data["repo_url"].as_str() {
         Some(url) => format!(
-            "<p>Code: <a href='{u}' rel=noopener>{}</a></p>",
-            escape(url.trim_start_matches("https://github.com/")),
+            "<p><a href='{u}' rel=noopener>{}</a></p>",
+            escape(url.trim_start_matches("https://")),
             u = escape(url)
         ),
-        None => {
-            "<p class=muted>No GitHub repo linked. Run <code>ember link</code> in the project.</p>"
-                .to_string()
-        }
+        None => String::new(),
     };
     let body = format!(
-        "<p class=muted><a href='/u/{user_enc}'>{user}</a> / project</p><h1>{name}</h1>{repo}\
-         <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
-         <span id=synced>{synced}</span> This page updates every 30 seconds.</p>\
-         {chart}\
-         <p><strong>{total}</strong> of their own work on this project, all time. \
-         Time the AI ran alone (grey) is shown but never counted.</p>\
-         <p class=muted><strong>{verified}</strong> of it is backed by receipts the server checked.</p>\
-         <h2>Receipts</h2>{receipts}",
+        "<h1>{name}</h1><p>by <a href='/u/{user_enc}'>{user}</a></p>{repo}\
+         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
+         <span id=synced>{synced}</span></p>\
+         {chart}{CHART_KEY}\
+         <p><strong>{total}</strong> on this project, all time. \
+         <strong>{verified}</strong> backed by receipts the server checked.</p>\
+         <h2>Receipts</h2>{receipts}{SOURCE_FOOTER}",
         user_enc = escape(&ember_core::encode(&username)),
         user = escape(&username),
         name = escape(&project),
@@ -2645,7 +2682,7 @@ fn tools_html(receipt: &Receipt) -> String {
     }
     format!(
         "<h2>Credited time by tool</h2>\
-         <p class=muted>Tool names are reported by the client. The server only knows the ones Ember writes itself.</p>\
+         <p class=muted>Tool names come from the submitter's computer.</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
     )
 }
@@ -2809,15 +2846,23 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         repo: repo.as_deref(),
         public_url: &s.public_url,
     });
+    let claimed = review["review"]["claimed_secs"].as_i64().unwrap_or(0);
     let page = format!(
-        "{head}<style>dl{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}}dt{{color:var(--muted)}}dd{{margin:0}}\
-         .flags li,span.flags{{color:#a40}}textarea{{width:100%;font:inherit}}th,td{{padding:2px 16px 2px 0;border:0}}.ok{{color:#070}}\
+        "{head}<style>.flags li,span.flags{{color:#a40}}.ok{{color:#070}}\
          @media(prefers-color-scheme:dark){{.flags li,span.flags{{color:#fb6}}.ok{{color:#6d6}}}}</style>\
-         {HEADER}<h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
-         The server re-ran the credit rules on this log.</p>\
-         {card}{strip}\
-         {tools}{timelapse}<h2>Commits (reported by the submitter, not checked)</h2>\
-         <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
+         {HEADER}<h1>{heading}</h1><p>by <a href='/u/{user_enc}'>{user}</a>, {from} to {to} (UTC)</p>\
+         <p class=today>{verified}</p><p class=muted>{state} The server re-ran the credit rules on this log.</p>\
+         {strip}{card}\
+         {tools}{timelapse}<h2>Commits</h2>\
+         <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}{SOURCE_FOOTER}",
+        verified = hours(sub.verified_secs),
+        state = if db::review_held(&review) {
+            format!("verified of {} claimed. Held.", hours(claimed))
+        } else {
+            format!("verified of {} claimed.", hours(claimed))
+        },
+        from = brand::short_date(&ember_core::utc_date(sub.win_from)),
+        to = brand::short_date(&ember_core::utc_date(sub.win_to)),
         head = brand::head("Ember receipt"),
         tools = tools_html(&receipt),
         timelapse = timelapse_html(&receipt),
@@ -2875,8 +2920,8 @@ async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiRes
     let nonce = random_hex(16)?;
     let html = format!(
         "{head}<style>.code{{font:700 2rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;margin:1rem 0}}</style>\
-         {HEADER}<h1>Sign in to Ember from your terminal</h1>\
-         <p>Your terminal should show this code:</p>\
+         {HEADER}<h1>Sign in from your terminal</h1>\
+         <p>Check that your terminal shows this code:</p>\
          <p class=code>{code}</p>\
          <p>If it does, continue. If you didn't just run <code>ember login --browser</code>, \
          or the code is different, close this tab.</p>\
@@ -3057,8 +3102,7 @@ async fn callback(
     };
     let head = brand::head("Signed in to Ember");
     let page = format!(
-        "{head}<style>pre{{white-space:pre-wrap;word-break:break-all;background:var(--cream);color:#17171d;border:1px solid var(--line);padding:12px;border-radius:6px}}</style>\
-         {HEADER}<h1>You're in</h1><p>{intro}</p>\
+        "{head}{HEADER}<h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
          <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
@@ -6602,7 +6646,7 @@ mod tests {
         assert_eq!(code, StatusCode::OK);
         assert!(html.contains("<h1>game</h1>"));
         assert!(html.contains(&format!("href='/s/{id}'")));
-        assert!(html.contains("claimed") && html.contains("log supports"));
+        assert!(html.contains("Claimed") && html.contains("Log supports"));
         assert!(html.contains("id=today") && html.contains("id=synced"));
         assert!(html.contains("<svg"));
         assert!(html.contains("data-json='/api/users/luke/projects/game?days=7'"));

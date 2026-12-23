@@ -1,18 +1,16 @@
 // Ember app main screen. All data comes from the snapshot command (ember::live).
-const COLORS = {
-  "claude-code": "#ff8c37", cursor: "#338eda", git: "#33d6a6", codex: "#f1c40f",
+const NAMES = {
+  "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
+  gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
 };
-const FALLBACK = ["#ec3750", "#8e6bd6", "#17171d99", "#33d6a6"];
-const color = (tool) =>
-  COLORS[tool] || FALLBACK[[...tool].reduce((a, c) => a + c.charCodeAt(0), 0) % FALLBACK.length];
-const NAMES = { "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code" };
 const name = (t) => NAMES[t] || t;
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const $ = (id) => document.getElementById(id);
 const dur = (s) => {
   s = Math.max(0, Math.round(s));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  if (h) return `${h}h ${m}m`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
   if (m) return `${m}m`;
   return `${s}s`;
 };
@@ -23,47 +21,95 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-function row(tool, right, cls) {
+function row(left, right, cls) {
   const r = el("div", "row " + (cls || ""));
-  const bar = el("span", "bar");
-  bar.style.background = color(tool);
-  r.append(bar, document.createTextNode(name(tool)), el("em", "", right));
+  const text = el("span", "cut", left);
+  text.title = left;
+  r.append(el("span", "bar"), text, el("em", "", right));
   return r;
+}
+
+// A tool's time as a bar: your part, then the AI's, against the busiest tool.
+function toolRow(t, parts, max) {
+  const wrap = el("div", "tool"), line = el("div", "row"), right = [];
+  if (t.secs) right.push(dur(t.secs));
+  if (t.commits) right.push(count(t.commits, "commit"));
+  line.append(el("span", "cut", name(t.tool)), el("em", "", right.join(" · ")));
+  wrap.append(line);
+  if (t.secs) {
+    const meter = el("div", "meter");
+    for (const who of ["you", "ai"]) {
+      if (!parts[who]) continue;
+      const i = el("i", who);
+      i.style.width = (parts[who] / max) * 100 + "%";
+      i.title = `${who === "ai" ? "ai alone" : "you"} ${dur(parts[who])}`;
+      meter.append(i);
+    }
+    wrap.append(meter);
+  }
+  return wrap;
+}
+
+// A failed action stays on screen for a while: the next refresh, at most
+// 3 seconds later, would wipe it before it could be read.
+let errUntil = 0;
+function fail(e) {
+  $("err").textContent = String(e);
+  $("err").hidden = false;
+  errUntil = Date.now() + 10000;
 }
 
 function render(s) {
   const h = Math.floor(s.you / 3600), m = Math.floor((s.you % 3600) / 60);
   $("total").replaceChildren(
-    document.createTextNode(h), el("small", "", "h"), document.createTextNode(" " + m), el("small", "", "m"));
-  $("you").textContent = "you " + dur(s.you);
-  $("ai").textContent = "ai " + dur(s.ai);
+    ...(h ? [document.createTextNode(h), el("small", "", "h")] : []),
+    document.createTextNode(m), el("small", "", "m"));
+  $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
 
+  const running = s.agents.filter((a) => a.running).length;
   $("agents-sec").hidden = s.agents.length === 0;
+  $("agents-n").textContent = running ? count(running, "agent") + " running" : "no agents running";
+  $("agents-d").classList.toggle("live", running > 0);
   $("agents").replaceChildren(...s.agents.map((a) =>
-    row(a.tool, `${a.project} · ${a.running ? dur(s.now - a.since) : "idle"}`, a.running ? "run" : "idle")));
+    row(`${name(a.tool)} · ${a.project}`, a.running ? dur(s.now - a.since) : "idle", a.running ? "run" : "idle")));
 
+  $("strip").setAttribute("aria-label", `today by hour: you ${dur(s.you)}, ai alone ${dur(s.ai)}`);
   $("strip").replaceChildren(...s.today.map((p) => {
-    const i = el("i");
+    const i = el("i", p.who === "ai" ? "ai" : "you");
     i.style.left = (p.start / 864) + "%";
     i.style.width = Math.max(p.len / 864, 0.4) + "%";
-    i.style.background = p.who === "ai" ? "var(--blue)" : "var(--orange)";
     i.title = `${name(p.tool)} ${dur(p.len)}`;
     return i;
   }));
 
+  const sum = (k) => s.week.reduce((a, d) => a + d[k], 0);
+  const empty = sum("you") + sum("ai") === 0 && s.tools.length === 0;
+  $("empty").hidden = !empty;
+  $("week-sec").hidden = empty;
+  $("week-total").textContent = dur(sum("you"));
   const max = Math.max(1, ...s.week.map((d) => d.you + d.ai));
   $("week").replaceChildren(...s.week.map((d, i) => {
-    const col = el("div", i === 6 ? "now" : "");
-    const ai = el("span"), you = el("span");
-    ai.style.height = (d.ai / max) * 100 + "%"; ai.style.background = "var(--blue)";
-    you.style.height = (d.you / max) * 100 + "%"; you.style.background = "var(--orange)";
-    const wd = new Date(d.date + "T12:00:00Z").toLocaleDateString("en", { weekday: "narrow", timeZone: "UTC" });
-    col.append(ai, you, document.createTextNode(wd));
+    const col = el("div", i === 6 ? "now" : ""), bars = el("span", "bars");
+    for (const who of ["ai", "you"]) {
+      if (!d[who]) continue;
+      const bar = el("i", who);
+      bar.style.height = Math.max(2, (d[who] / max) * 64) + "px";
+      bars.append(bar);
+    }
+    const wd = new Date(d.date + "T12:00:00Z").toLocaleDateString("en", { weekday: "short", timeZone: "UTC" });
+    col.title = `you ${dur(d.you)}, ai alone ${dur(d.ai)}`;
+    col.append(el("span", "", d.you >= 60 ? dur(d.you) : ""), bars, el("span", "", wd));
     return col;
   }));
 
-  $("tools").replaceChildren(...s.tools.map((t) =>
-    row(t.tool, t.secs ? dur(t.secs) + (t.commits ? ` · ${t.commits} commits` : "") : `${t.commits} commits`)));
+  const parts = {};
+  for (const p of s.today) {
+    const t = (parts[p.tool] = parts[p.tool] || { you: 0, ai: 0 });
+    t[p.who] += p.len;
+  }
+  const most = Math.max(1, ...s.tools.map((t) => t.secs));
+  $("tools-sec").hidden = s.tools.length === 0;
+  $("tools").replaceChildren(...s.tools.map((t) => toolRow(t, parts[t.tool] || {}, most)));
 
   const p = $("pause");
   p.textContent = s.paused ? "resume" : "pause";
@@ -71,7 +117,7 @@ function render(s) {
   p.onclick = async () => { await call("set_paused", { paused: !s.paused }); refresh(); };
   lastOk = true;
   $("app").hidden = inSetup;
-  $("err").hidden = true;
+  if (Date.now() > errUntil) $("err").hidden = true;
 }
 
 const tauri = window.__TAURI__ && window.__TAURI__.core;
@@ -98,11 +144,12 @@ let lastOk = false;
 async function loadSettings() {
   let s;
   try { s = await call("settings"); } catch (e) { $("account-msg").textContent = String(e); return; }
-  $("tool-rows").replaceChildren(...s.tools.map((t) =>
-    row(t.tool, t.found ? TOOL_STATE[t.state] : "not found", t.found ? (t.state === "on" ? "" : "") : "idle")));
-  const todo = s.tools.some((t) => t.found && t.state !== "on");
-  $("setup-all").disabled = !todo;
-  $("setup-all").textContent = todo ? "set up all" : "all set";
+  const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
+  $("tool-rows").replaceChildren(...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)));
+  $("missing-d").hidden = missing.length === 0;
+  $("missing-n").textContent = missing.length + " not found on this computer";
+  $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
+  $("setup-all").hidden = !found.some((t) => t.state !== "on");
 
   try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
   catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
@@ -114,9 +161,9 @@ async function loadSettings() {
 
   $("notices").checked = s.update_notices;
 
-  $("excluded").replaceChildren(...(s.excluded.length ? s.excluded : []).map((x) => {
+  $("excluded").replaceChildren(...s.excluded.map((x) => {
     const r = el("div", "row");
-    const p = el("span", "path", x.path);
+    const p = el("span", "cut", x.path);
     p.title = x.path;
     const b = el("button", "x", "remove");
     b.onclick = async () => { await call("include_folder", { path: x.path }); loadSettings(); };
@@ -126,32 +173,38 @@ async function loadSettings() {
 }
 
 async function busy(btn, msgEl, working, f) {
-  btn.disabled = true; msgEl.textContent = working;
+  btn.disabled = true; msgEl.classList.remove("bad"); msgEl.textContent = working;
   try { msgEl.textContent = (await f()) || ""; }
-  catch (e) { msgEl.textContent = String(e); }
+  catch (e) { msgEl.classList.add("bad"); msgEl.textContent = String(e); }
   btn.disabled = false;
 }
 
 $("remind").onchange = async () => {
   try { await call("set_reminders", { on: $("remind").checked }); }
-  catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
+  catch (e) { fail(e); }
 };
-$("open-setup").onclick = () => show("setup");
+$("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
 $("back").onclick = () => { show("main"); refresh(); };
-$("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up...", async () => {
+$("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
   const done = await call("setup_all");
   await loadSettings();
   return done.length ? "restart " + done.map(name).join(", ") : "nothing to do";
 });
-$("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser...", async () => {
+$("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser", async () => {
   await call("sign_in", { server: $("server").value });
   await loadSettings();
   return "";
 });
-$("sign-out").onclick = async () => { await call("sign_out"); loadSettings(); };
-$("profile").onclick = () => busy($("profile"), $("account-msg"), "", () => call("open_profile").then(() => ""));
-$("why").onclick = async () => { try { await call("open_explain"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
-$("exclude").onclick = async () => { try { await call("exclude_folder"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
+$("sign-out").onclick = () => busy($("sign-out"), $("account-msg"), "", async () => {
+  await call("sign_out");
+  await loadSettings();
+});
+$("profile").onclick = () => busy($("profile"), $("account-msg"), "", async () => { await call("open_profile"); });
+$("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () => {
+  await call("exclude_folder");
+  await loadSettings();
+});
+$("why").onclick = async () => { try { await call("open_explain"); } catch (e) { fail(e); } };
 
 async function refresh() {
   if (inSetup) return;

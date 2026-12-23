@@ -189,18 +189,18 @@ async fn board_html(
     let body = if b.rows.is_empty() {
         "<p>Nobody has a day on this board yet.</p>".to_string()
     } else {
-        format!("<table><tr><th>#</th><th>Who</th><th>Days</th></tr>{table}</table>")
+        format!("<table class=board><tr><th>#</th><th>Who</th><th>Days</th></tr>{table}</table>")
     };
     let page = format!(
-        "{head}{HEADER}<h1>{name} this week</h1><p>{from} to {to} (UTC)</p>{body}\
+        "{head}{HEADER}<h1>{name} this week</h1><p class=muted>{from} to {to} (UTC)</p>{body}\
          <p class=muted>Only people who joined are listed. A day counts with {min} minutes \
          of your own time on your program project; more time than that doesn't move you up. \
          Days are as synced, not reviewed. Join: <code>ember leaderboard join {slug}</code></p>{}",
         api::SOURCE_FOOTER,
         head = brand::head(&format!("{} on Ember", escape(&b.name))),
         name = escape(&b.name),
-        from = escape(&b.from),
-        to = escape(&b.to),
+        from = escape(&brand::short_date(&b.from)),
+        to = escape(&brand::short_date(&b.to)),
         min = live::STREAK_MIN_SECS / 60,
         slug = escape(&slug),
     );

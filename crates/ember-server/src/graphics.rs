@@ -276,40 +276,21 @@ pub fn day_strip(bars: &[Bar], day: i64, offset: i32, caption: &str) -> String {
         .filter(|b| b.to > start && b.from < start + DAY)
         .cloned()
         .collect();
-    let (w, h) = (720.0, 56.0);
-    let body = strip_body(&today, start, offset, (0.0, 4.0, w, h), "currentColor");
-    let mut labels = String::new();
-    for (i, t) in ["00", "06", "12", "18", "24"].iter().enumerate() {
-        let anchor = match i {
-            0 => "start",
-            4 => "end",
-            _ => "middle",
-        };
-        labels.push_str(&format!(
-            "<text x='{}' y='{}' font-size='22' fill='currentColor' fill-opacity='.65' \
-             text-anchor='{anchor}' font-family=\"{FONT}\">{t}</text>",
-            w * i as f64 / 4.0,
-            h + 26.0
-        ));
-    }
-    let mut legend = String::new();
-    let mut lx = 0.0;
-    for (c, name) in legend_entries(&today) {
-        legend.push_str(&format!(
-            "<rect x='{lx}' y='{}' width='26' height='14' fill='{c}'/>\
-             <text x='{}' y='{}' font-size='22' fill='currentColor' font-family=\"{FONT}\">{name}</text>",
-            h + 42.0,
-            lx + 34.0,
-            h + 56.0
-        ));
-        lx += 52.0 + name.len() as f64 * 12.0;
-    }
+    let (w, h) = (720.0, 48.0);
+    let body = strip_body(&today, start, offset, (0.0, 0.0, w, h), "currentColor");
+    // The hours and the key are HTML, so they stay readable on a phone, where
+    // the picture shrinks.
+    let legend: String = legend_entries(&today)
+        .into_iter()
+        .map(|(c, name)| format!("<span><i style='background:{c}'></i>{name}</span>"))
+        .collect();
     format!(
-        "<figure class=daystrip style='margin:12px 0'>\
-         <svg viewBox='0 0 {w} {vh}' width='100%' role='img' \
-         aria-label='Credited work on {label}, by tool'>{body}{labels}{legend}</svg>\
+        "<figure class=daystrip>\
+         <svg viewBox='0 0 {w} {h}' preserveAspectRatio='none' style='height:40px' role='img' \
+         aria-label='Credited work on {label}, by tool'>{body}</svg>\
+         <div class=axis aria-hidden=true><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>\
+         <div class=key>{legend}</div>\
          <figcaption class=muted>{cap}</figcaption></figure>",
-        vh = h + 66.0,
         label = escape(&day_label(day)),
         cap = escape(caption),
     )
@@ -532,10 +513,7 @@ pub fn profile_strip(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<
             } else {
                 day_label(day)
             };
-            let caption = format!(
-                "{when}, {} of credited work, on their own clock, to the nearest quarter hour. Colour is the tool. Grey is a private project.",
-                hours(secs)
-            );
+            let caption = format!("{when}: {}, to the nearest quarter hour.", hours(secs));
             return Ok(day_strip(&bars, day, offset, &caption));
         }
     }
@@ -556,7 +534,7 @@ pub fn receipt_strip(
     let bars = load_bars(conn, user, start, start + DAY, Some(project))?;
     let secs = covered_secs(&bars, start, start + DAY);
     let caption = format!(
-        "{}: {} of credited work on this project, on their own clock, to the nearest quarter hour.",
+        "{}: {} on this project, to the nearest quarter hour.",
         day_label(day),
         hours(secs)
     );

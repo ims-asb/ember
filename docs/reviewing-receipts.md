@@ -15,7 +15,8 @@ client wrote, so any the server doesn't know (anything but `claude-code`, `codex
 Treat that as a question to ask, not as proof of anything.
 `@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
 
-The page opens with the **reviewer card**: the holds and notes, then one list of
+The page opens with the verified time, what was claimed, and a strip of the last day.
+Under that is the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
 
 - Rows marked "reported by the submitter", "from the submitter's git" or "from the
