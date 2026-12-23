@@ -1,3 +1,4 @@
 /target
 /app/target
 /app/gen
+__pycache__/
