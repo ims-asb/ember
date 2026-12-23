@@ -11,9 +11,10 @@ requests. Open `index.html` through any static file server, for example:
 
 All people, projects and numbers are sample data. Receipt rows, hold and note
 texts, the paste text and the approval rules follow Ember's code on main at
-4002e16 (Dec 21, 2026): crates/ember-server/src/card.rs, api.rs, graphics.rs,
+4002e16 (Dec 21, 2026), rechecked at 41fee64 (Dec 23): crates/ember-server/src/card.rs, api.rs, graphics.rs,
 program_ui.rs and programs.rs.
 
-Files: `index.html`, `assets/style.css`, `assets/app.js` (all behaviour),
-`assets/data.js` (the six sample submissions), `fonts/` (Figtree, SIL OFL,
-copied from Ember's site), `favicon.svg` (Ember's bars logo).
+Files: `index.html`, `assets/style.css`, `assets/app.js` (all behaviour) and
+`assets/data.js` (the six sample submissions). The shared header, footer, fonts
+and theme come from the site around it (see `../README.md`), so open it from
+the built site, for example `python3 -m http.server` in `web/`.

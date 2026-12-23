@@ -5,8 +5,8 @@ export and swipe through a short story of slides about your logged time, then
 save a summary picture (square 1080 x 1080, or phone story 1080 x 1920).
 
 Everything runs in the browser tab. The page makes no network requests: its
-Content-Security-Policy sets `connect-src 'none'`, and nothing is saved to
-storage or cookies.
+Content-Security-Policy sets `connect-src 'none'`, and it sets no cookies. The
+only thing it stores is the site-wide light or dark choice, in your browser.
 
 ## Files it reads
 
@@ -44,6 +44,6 @@ Limits from the export format:
 - `assets/sample.js`: made-up sample data in the local export shape
 - `assets/card.js`: draws the summary picture on a canvas
 - `assets/app.js`: slides, navigation, saving
-- `assets/style.css`, `fonts/` (Figtree, OFL), `favicon.svg` (Ember's bars logo)
+- `assets/style.css`. Fonts, the logo and light or dark come from the shared `../assets/`
 
 Serve the folder with any static server (`python3 -m http.server`) and open it.

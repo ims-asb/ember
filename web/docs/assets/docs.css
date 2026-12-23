@@ -1,9 +1,9 @@
-/* Ember help. Brand from site/index.html in the Ember repo: Figtree,
+/* Ember help pages. The header, footer, search and font come from
+   ../../assets/site.css. Brand from site/index.html in the Ember repo: Figtree,
    Hack Club colours with orange leading, the bars mark, 6px buttons. */
-@font-face{font-family:Figtree;font-weight:300 900;font-style:normal;font-display:swap;src:url(../fonts/figtree-latin.woff2) format("woff2")}
 :root{
   color-scheme:light dark;
-  --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--green:#33d6a6;
+  --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;
   --bg:light-dark(#fffdf9,#17171d);
   --ink:light-dark(#17171d,#f4efe7);
   --soft:light-dark(#fff6eb,#22222b);
@@ -18,7 +18,7 @@
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:80px;scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Phantom Sans",Figtree,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
 a{color:var(--link);text-underline-offset:3px}
 a:hover{text-decoration-thickness:2px}
 :focus-visible{outline:3px solid var(--blue);outline-offset:3px;border-radius:4px}
@@ -35,44 +35,18 @@ table{border-collapse:collapse;width:100%;margin:0 0 18px;font-size:15px}
 th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
 th{font-weight:800}
 .scroll{overflow-x:auto}
-.skip{position:absolute;left:-999px;top:8px;background:var(--btn);color:var(--btnink);padding:10px 16px;border-radius:6px;z-index:20;font-weight:700}
-.skip:focus{left:12px}
-
-/* Header band */
-.top{background:var(--band);color:var(--bandink);position:sticky;top:0;z-index:10}
-.bar{max-width:1240px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:9px;font-weight:800;font-size:24px;letter-spacing:-.04em;text-decoration:none;color:var(--bandink)}
-.brand svg{width:26px;height:26px;flex:none}
-.brand small{font-size:15px;font-weight:700;letter-spacing:0;opacity:.75}
-.find{position:relative;margin-left:auto;flex:1 1 260px;max-width:420px}
-.find input{width:100%;font:600 16px Figtree,system-ui,sans-serif;padding:10px 40px 10px 14px;border-radius:6px;border:2px solid var(--bandink);background:#fffdf9;color:#17171d;min-height:44px}
-.find input::placeholder{color:#55555c}
-.find kbd{position:absolute;right:10px;top:11px;font:700 13px Figtree,sans-serif;border:1px solid #17171d55;border-radius:4px;padding:1px 6px;color:#17171d;background:#fff6eb}
-.hits{position:absolute;left:0;right:0;top:calc(100% + 6px);background:var(--bg);color:var(--ink);border:2px solid var(--ink);border-radius:6px;max-height:min(70vh,520px);overflow:auto;box-shadow:0 12px 30px #0004;display:none}
-.hits.open{display:block}
-.hits a{display:block;padding:10px 14px;text-decoration:none;color:var(--ink);border-bottom:1px solid var(--line)}
-.hits a b{display:block;font-weight:800}
-.hits a span{display:block;font-size:14px;color:var(--muted)}
-.hits a mark{background:var(--yellow);color:#17171d;border-radius:2px}
-.hits a[aria-selected=true],.hits a:hover{background:var(--soft)}
-.hits p{padding:12px 14px;margin:0;color:var(--muted)}
-nav.sections{background:var(--ink);}
-nav.sections .row{max-width:1240px;margin:0 auto;padding:0 12px;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
-nav.sections a{flex:none;color:var(--bg);text-decoration:none;font-weight:700;font-size:15px;padding:10px 12px;border-bottom:3px solid transparent}
-nav.sections a[aria-current=page]{border-color:var(--orange);color:var(--orange)}
-nav.sections a:hover{color:var(--orange)}
 
 /* Page */
 main{max-width:1240px;margin:0 auto;padding:36px 20px 80px;display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:48px}
 main.wide{grid-template-columns:minmax(0,1fr)}
-.toc{position:sticky;top:120px;align-self:start;font-size:15px}
+.toc{position:sticky;top:84px;align-self:start;font-size:15px}
 .toc b{display:block;margin-bottom:6px}
 .toc a{display:block;color:var(--muted);text-decoration:none;padding:4px 0 4px 10px;border-left:3px solid var(--line)}
 .toc a:hover,.toc a.on{color:var(--ink);border-color:var(--orange)}
 article{max-width:760px}
 .lead{font-size:20px;line-height:1.5;color:var(--muted);margin-bottom:22px}
-.tag{display:inline-block;font:700 13px Figtree,sans-serif;border-radius:6px;padding:2px 8px;background:var(--red);color:#fff;vertical-align:middle;letter-spacing:0}
-.tag.later{background:var(--blue)}
+.tag{display:inline-block;font:700 13px Figtree,sans-serif;border-radius:6px;padding:2px 8px;background:var(--red);color:#17171d;vertical-align:middle;letter-spacing:0}
+.tag.later{background:var(--blue);color:#17171d}
 .note{border-left:5px solid var(--orange);background:var(--soft);padding:12px 16px;border-radius:0 6px 6px 0;margin:0 0 18px}
 .note.warn{border-color:var(--red)}
 .note p:last-child{margin:0}
@@ -101,10 +75,6 @@ details[open]{padding-bottom:8px}
 summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style-position:outside}
 .pager{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:56px;padding-top:20px;border-top:2px solid var(--line)}
 .pager a{font-weight:800;text-decoration:none}
-footer{background:var(--ink);color:var(--bg)}
-footer .row{max-width:1240px;margin:0 auto;padding:26px 20px;display:flex;gap:10px 28px;flex-wrap:wrap;align-items:center;font-size:15px}
-footer a{color:var(--orange)}
-footer svg{width:20px;height:20px}
 
 /* Hero on start page */
 .hero{background:var(--band);color:var(--bandink)}
@@ -126,7 +96,7 @@ footer svg{width:20px;height:20px}
 .span.human{background:var(--orange)}
 .span.inferred{background:repeating-linear-gradient(135deg,var(--orange) 0 6px,#ffc48f 6px 12px)}
 .span.agent{background:var(--line);top:84px;height:16px}
-.brk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(90deg,transparent 0 8px,light-dark(#33d6a633,#33d6a62a) 8px 16px);border-left:2px solid var(--green);border-right:2px solid var(--green);cursor:grab;display:flex;align-items:flex-start;justify-content:center;padding:4px 2px;font:700 12px Figtree,sans-serif;color:var(--ink)}
+.brk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(90deg,transparent 0 8px,light-dark(#338eda2e,#338eda38) 8px 16px);border-left:2px solid var(--blue);border-right:2px solid var(--blue);cursor:grab;display:flex;align-items:flex-start;justify-content:center;padding:4px 2px;font:700 12px Figtree,sans-serif;color:var(--ink)}
 .chip{position:absolute;top:10px;transform:translateX(-50%);min-width:44px;min-height:44px;padding:4px 6px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font:800 12px/1.1 Figtree,sans-serif;cursor:grab;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;touch-action:none}
 .chip[data-k=prompt]{background:var(--orange);color:#17171d;border-color:#17171d}
 .chip[data-k=stop]{background:var(--ink);color:var(--bg)}
@@ -156,13 +126,10 @@ footer svg{width:20px;height:20px}
   main{grid-template-columns:minmax(0,1fr);gap:0;padding-top:24px}
   .toc{display:none}
   .hero .in{grid-template-columns:minmax(0,1fr)}
-  .top{position:static}
   html{scroll-padding-top:12px}
 }
 @media(max-width:600px){
   body{font-size:16px}
-  .find{flex-basis:100%;max-width:none;margin-left:0}
-  .find kbd{display:none}
   .toolrow{grid-template-columns:minmax(0,1fr)}
   .sum b{font-size:22px}
   table{font-size:14px}

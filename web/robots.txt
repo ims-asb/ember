@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ims-asb.github.io/ember/sitemap.xml

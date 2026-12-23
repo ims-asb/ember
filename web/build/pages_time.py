@@ -89,7 +89,7 @@ def time_page():
   <span><i style="background:var(--orange)"></i>You</span>
   <span><i style="background:repeating-linear-gradient(135deg,var(--orange) 0 3px,#ffc48f 3px 6px)"></i>Inferred (reading)</span>
   <span><i style="background:var(--line)"></i>AI alone</span>
-  <span><i style="background:repeating-linear-gradient(90deg,transparent 0 3px,#33d6a6 3px 6px)"></i>Break</span>
+  <span><i style="background:repeating-linear-gradient(90deg,transparent 0 3px,#338eda 3px 6px)"></i>Break</span>
  </div>
  <p class="out" style="margin:0 0 6px">P prompt · AI the AI finishes · E hand edit · T test run · C commit. Click one to change it. Keys: Tab to it, ← → to move 15 s (Shift for 1 min), Delete to remove. On a break, + and − change its length.</p>
  <div class="sum" aria-hidden="true">
@@ -111,4 +111,4 @@ def time_page():
            ("examples", "Examples"), ("try", "Try it"), ("yours", "See your own")]
     return page("time.html", "How time counts",
                 "How Ember decides which minutes count: your prompts, edits, tests and commits earn the gap before them; AI-alone time never counts. Rules, worked examples and a drag-and-drop timeline demo.",
-                body, toc=toc, scripts=("credit.js", "demo.js"))
+                body, toc=toc, scripts=("assets/credit.js", "docs/assets/demo.js"))

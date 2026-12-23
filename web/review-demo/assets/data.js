@@ -1,7 +1,7 @@
 // Sample data. Every person, project, repo, receipt id and number below is
 // made up for this demo. The fields mirror what Ember's server stores for a
 // receipt (crates/ember-server/src/card.rs and crates/ember-core/src/receipt.rs
-// on main at 4002e16), and the hold and note texts are copied from that code.
+// on main at 4002e16, rechecked at 41fee64), and the hold and note texts are copied from that code.
 //
 // Times are in seconds, like Ember's own JSON.
 window.EMBER_SAMPLE = {
@@ -132,7 +132,7 @@ window.EMBER_SAMPLE = {
       ],
       strip: null,
       flagged: "Held: the computer's clock.",
-      why: "Some log entries carry times later than the moment the server received them, so the computer's clock was ahead. A clock set to the wrong time zone does this, and so does someone faking times, and Ember can't tell which. Everything else is clean: the chain is intact and the recount supports the 2h 30m claimed. Verified time is 0 while the hold stands, and a hold can't be cleared.",
+      why: "Some log entries carry times later than the moment the server received them, so the computer's clock was ahead. A clock set to the wrong time zone does this, and so does someone faking times, and Ember can't tell which. Everything else is clean: the chain is intact and the recount supports the 2h 30m claimed. Verified time is 0 while the hold stands, and a hold about the clock can't be released by anyone.",
       look: "Ask what happened to their clock. If the answer and the repo line up, approve with a written reason, because approving any hours above the verified 0 needs one.",
       ask: "Hi sam-o, your Ember receipt for weather-desk was held because some times in the log are later than when the server received them. Was your computer's clock or time zone set wrong this week?"
     },

@@ -5,16 +5,17 @@ from layout import esc, page
 CMDS = [
     # Getting going
     ("setup", "Set up", ["ember setup <tool|git|browser|all> [--write] [--remove]"],
-     "Connects Ember to an AI tool. Without <code>--write</code> it only shows the change. Tools: <code>claude-code</code>, <code>cursor</code>, <code>copilot</code>, <code>gemini</code>, <code>opencode</code>, <code>qwen</code>, <code>amp</code>, <code>antigravity</code>, <code>droid</code>, <code>windsurf</code>, plus <code>git</code> (run inside a project), <code>browser</code> and <code>all</code>. <a href=\"tools/index.html\">Setup pages</a>.",
+     "Connects Ember to an AI tool. Without <code>--write</code> it only shows the change. Tools: <code>claude-code</code>, <code>cursor</code>, <code>copilot</code>, <code>gemini</code>, <code>opencode</code>, <code>qwen</code>, <code>amp</code>, <code>antigravity</code>, <code>droid</code>, <code>windsurf</code>, and, newer than v0.1.0, <code>kilo</code> and <code>junie</code>, plus <code>git</code> (run inside a project), <code>browser</code> and <code>all</code>. <a href=\"tools/index.html\">Setup pages</a>.",
      [("--write", "Make the change. A <code>.ember-backup</code> copy of the old file is kept."),
       ("--remove", "Take Ember out of that tool instead. Add <code>--write</code> to do it.")]),
     ("doctor", "Set up", ["ember doctor"],
      "Checks everything: sign-in, every tool's hook, the git hook, Codex, your log, syncing, locks and folder privacy. Each problem comes with a \"Fix:\" line. It exits with an error if something essential is broken.", []),
     ("import", "Set up", ["ember import"],
      "Reads new sessions from tools that need no setup: Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent and Freebuff. <code>report</code>, <code>sync</code>, <code>export</code>, <code>receipt</code>, <code>explain</code> and <code>live</code> do this by themselves.", []),
-    ("update", "Set up", ["ember update [--check]"],
-     "Downloads the newest release, checks its fingerprint, and replaces itself.",
-     [("--check", "Only say whether there's a newer version.")]),
+    ("update", "Set up", ["ember update [--check]", "ember update --notices <on|off>"],
+     "Downloads the newest release, checks its fingerprint, and replaces itself. Ember also says when a newer release is out, at most once a day.",
+     [("--check", "Only say whether there's a newer version."),
+      ("--notices on|off", "<span class=\"tag later\">newer than v0.1.0</span> Turn the once-a-day notice on or off. <code>EMBER_NO_UPDATE_CHECK=1</code> turns it off too.")]),
 
     # Seeing your time
     ("status", "Your time", ["ember status"],
@@ -27,6 +28,9 @@ CMDS = [
      [("--date YYYY-MM-DD", "Which day. Default: today."),
       ("--project NAME", "Only this project."),
       ("--all", "List every action, not just the ones a rule or break changed.")]),
+    ("recap", "Your time", ["ember recap [--date YYYY-MM-DD]"],
+     "<span class=\"tag later\">newer than v0.1.0</span> One week, Monday to Sunday, day by day and by project. Without a date: last week, or this week so far when last week is empty. The same view is on your server at <code>/recap/&lt;name&gt;</code>.",
+     [("--date YYYY-MM-DD", "Any day in the week you want.")]),
     ("goal", "Your time", ["ember goal", "ember goal set HOURS [--daily|--weekly] [--project NAME]", "ember goal clear [--daily|--weekly] [--project NAME]"],
      "Shows, sets or clears a time goal. A goal is daily unless you say <code>--weekly</code>.",
      [("set HOURS", "Set a goal, like <code>ember goal set 2</code>."),
@@ -47,7 +51,7 @@ CMDS = [
      "Prints today's time, the day strip, the week, time per tool and agents running now, as JSON. Made for apps that show Ember's numbers.", []),
     ("tokens", "Your time", ["ember tokens <on|off>", "ember tokens [--days N]"],
      "Adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Off until you turn it on. Saves and sends nothing.",
-     [("on / off", "Turn token stats on or off."),
+     [("on / off", "Turn token stats on or off. <span class=\"tag later\">newer than v0.1.0</span> It also shows an estimated cost per model at API list prices, which is not what a subscription bills you."),
       ("--days N", "How many days to add up.")]),
 
     # Pausing
@@ -67,11 +71,12 @@ CMDS = [
      "Sends your daily totals and work blocks to the server now. It also happens by itself while you work, at most every 5 minutes.",
      [("--days N", "How many days to send. Default 7."),
       ("--quiet", "Print nothing unless something goes wrong. (Not shown in <code>ember help --all</code>.)")]),
-    ("receipt", "Sign in and sync", ["ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]"],
+    ("receipt", "Sign in and sync", ["ember receipt [--project NAME] [--hours N] [--out FILE] [--kindle NAME] [--submit [--yes]]"],
      "Builds a receipt for one project. Run it inside the project folder so your commits are included. Without <code>--submit</code> or <code>--out</code>, it shows a preview.",
      [("--project NAME", "Which project. Default: this folder's."),
       ("--hours N", "How far back. Default 24, from 1 to 2160."),
       ("--out FILE", "Save the receipt to a file instead."),
+      ("--kindle NAME", "<span class=\"tag later\">newer than v0.1.0</span> Add a summary of a Kindle timelapse: times, counts and a fingerprint, with no pictures. The server can't check it and it changes no hours."),
       ("--submit", "Sync, show what becomes public, ask, then send it and print the link."),
       ("--yes", "Don't ask before sending. Needed when there's no terminal to ask in.")]),
     ("link", "Sign in and sync", ["ember link [GITHUB_URL] [--project NAME]"],
@@ -84,6 +89,14 @@ CMDS = [
      "Join or leave the public daily and weekly boards. Off unless you join. Shows only your username and time.", []),
     ("devices", "Sign in and sync", ["ember devices", "ember devices remove ID_PREFIX"],
      "Lists computers that synced to your account. <code>remove</code> retires one by the start of its id (4 characters will do). Its time stays.", []),
+    ("remote", "Sign in and sync", ["ember remote [list]", "ember remote add HOST [--setup]", "ember remote pull [HOST]", "ember remote watch", "ember remote remove HOST", "ember remote release"],
+     "<span class=\"tag later\">newer than v0.1.0</span> Counts AI work on a server you reach over SSH, from your laptop. <a href=\"tools/ssh.html\">More</a>.",
+     [("add HOST", "Start reading a server, with what you type after <code>ssh</code>."),
+      ("--setup", "With <code>add</code>: also connect the AI tools on the server."),
+      ("pull [HOST]", "Read the servers now."),
+      ("watch", "Read them, and sync if you're signed in, every 5 minutes until you stop it."),
+      ("remove HOST", "Read what's new, then stop. Counted time stays."),
+      ("release", "Run on the server: let go of the computer that reads it.")]),
     ("token", "Sign in and sync", ["ember token rotate"],
      "Swaps your sign-in token for a new one. The old one stops working.", []),
     ("logout", "Sign in and sync", ["ember logout [--revoke [--yes]]"],
@@ -110,7 +123,7 @@ CMDS = [
 
     # Kindle
     ("kindle", "Kindle timelapse", [
-        "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE]",
+        "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE] [--app NAMES]",
         "ember kindle pause|resume [--name N]",
         "ember kindle verify [--name N] [--every SECS]",
         "ember kindle receipt [--name N] [--every SECS]",
@@ -122,6 +135,7 @@ CMDS = [
       ("--count N", "Stop after N pictures."),
       ("--low-cpu", "Fewer pictures and lighter video making."),
       ("--camera DEVICE", "Also take a camera picture each time. Needs ffmpeg."),
+      ("--app NAMES", "Only picture these apps' windows. Linux with X11 only; it refuses on macOS, Windows and Wayland. A session keeps the apps it started with."),
       ("--fps N", "Video speed for <code>stitch</code>. Default 24."),
       ("--out FILE", "Where <code>stitch</code> saves the video. Default <code>timelapse.mp4</code> in the session folder.")]),
 

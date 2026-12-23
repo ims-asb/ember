@@ -1,12 +1,5 @@
 /* Ember Wrapped. Brand tokens come from Ember's site/index.html (Hack Club
    colours, orange lead, Figtree). */
-@font-face {
-  font-family: Figtree;
-  font-weight: 300 900;
-  font-style: normal;
-  font-display: swap;
-  src: url(../fonts/figtree-latin.woff2) format("woff2");
-}
 :root {
   color-scheme: light dark;
   --ink: #17171d;
@@ -16,7 +9,6 @@
   --red: #ec3750;
   --yellow: #f1c40f;
   --blue: #338eda;
-  --green: #33d6a6;
   --bg: light-dark(#fffdf9, #17171d);
   --fg: light-dark(#17171d, #fff6eb);
   --soft: light-dark(#fff6eb, #23232b);
@@ -89,7 +81,7 @@ code { font: 700 .9em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-w
 }
 
 /* ---------- Story ---------- */
-.story { position: fixed; inset: 0; background: var(--ink); z-index: 10; }
+.story { position: fixed; inset: 0; background: var(--ink); z-index: 60; }
 .track {
   position: absolute; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden;
   scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; outline: none;

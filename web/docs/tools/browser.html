@@ -1,59 +1,83 @@
 <!DOCTYPE html>
-<html lang="en" data-root="../">
+<html lang="en" data-root="../../">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Browser (localhost testing) setup · Ember help</title>
-<meta name="claude:search" content="Ember setup page for Browser (localhost testing): the exact command to connect it, how to check it works, and common fixes.">
+<title>Browser: localhost and web chats setup · Ember help</title>
+<meta name="description" content="Ember setup page for Browser: localhost and web chats: the exact command to connect it, how to check it works, and common fixes.">
+<meta name="claude:search" content="Ember setup page for Browser: localhost and web chats: the exact command to connect it, how to check it works, and common fixes.">
 <meta name="theme-color" content="#ff8c37">
-<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../assets/style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Browser: localhost and web chats setup · Ember help">
+<meta property="og:description" content="Ember setup page for Browser: localhost and web chats: the exact command to connect it, how to check it works, and common fixes.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/docs/tools/browser.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/help.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Browser: localhost and web chats setup · Ember help">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/theme.js"></script>
+<link rel="stylesheet" href="../../docs/assets/docs.css">
 </head>
-<body>
-<a class="skip" href="#content">Skip to content</a>
-<header class="top">
- <div class="bar">
-  <a class="brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg>ember <small>help</small></a>
-  <div class="find" role="search">
-   <label for="q" class="skip">Search the help pages</label>
-   <input id="q" type="search" placeholder="Search help" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+<body class="docs">
+<a class="site-skip" href="#content">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../../download.html">Download</a><a href="../../docs/index.html" aria-current=page>Help</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
    <kbd aria-hidden="true">/</kbd>
-   <div id="hits" class="hits" role="listbox" aria-label="Search results"></div>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
   </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
  </div>
- <nav class="sections" aria-label="Sections"><div class="row"><a href="../index.html">Start here</a><a href="../tools/index.html" aria-current=page>Tools</a><a href="../time.html">How time counts</a><a href="../privacy.html">Privacy</a><a href="../organizers.html">For organizers</a><a href="../commands.html">Commands</a><a href="../faq.html">FAQ and fixes</a></div></nav>
 </header>
+<nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../../docs/index.html">Start here</a><a href="../../docs/tools/index.html" aria-current=page>Tools</a><a href="../../docs/time.html">How time counts</a><a href="../../docs/privacy.html">Privacy</a><a href="../../docs/organizers.html">For organizers</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/faq.html">FAQ and fixes</a></div></nav>
 
 <main id="content" class="" tabindex="-1">
-<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#setup">Set up</a><a href="#check">Check it works</a><a href="#fixes">Common fixes</a></nav>
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#setup">Set up</a><a href="#projects">Which project</a><a href="#check">Check it works</a><a href="#fixes">Common fixes</a></nav>
 <article>
-<p><a href="index.html">All tools</a></p><h1>Browser (localhost testing)</h1>
-<p class="lead">The Ember browser extension counts the time you spend testing your own project on <code>localhost</code>. It works in Chrome, Chromium, Edge and Firefox, on Mac and Linux.</p>
-<div class="note"><p>It's off until you tick a box. Then, every 30 seconds, if the tab in front is a localhost page and you were active in the last minute, it sends one tick to Ember. The tick has no address, title or page text. The extension never talks to the internet.</p></div>
+<p><a href="index.html">All tools</a></p><h1>Browser: localhost and web chats</h1>
+<p class="lead">The Ember browser extension counts the time you spend in the browser on your project: testing it on <code>localhost</code>, and chatting about it on ChatGPT or Claude. It works in Chrome, Chromium, Edge and Firefox 128 or newer, on Mac and Linux.</p>
+<div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no address, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
 <ol class="steps">
-<li><b>Let the extension talk to Ember</b><div class="cmd"><pre><code>ember setup browser --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>Leave out <code>--write</code> to see what it would write.</p></li>
+<li><b>Let the extension talk to Ember</b><div class="cmd"><pre><code>ember setup browser --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>Leave out <code>--write</code> to see what it would write. If Ember was installed before the chat boxes existed, run <code>ember update</code> first, or chat time is logged as localhost time.</p></li>
 <li><b>Load the extension</b><p>The extension is the <code>extension/</code> folder in the <a href="https://github.com/ims-asb/ember/tree/main/extension">Ember repo</a>, so download or clone the repo first.</p>
 <p>Chrome, Edge or Chromium: open <code>chrome://extensions</code>, turn on <b>Developer mode</b>, click <b>Load unpacked</b>, and pick the <code>extension</code> folder.</p>
 <p>Firefox: open <code>about:debugging</code>, click <b>This Firefox</b>, then <b>Load Temporary Add-on</b>, and pick <code>extension/manifest.json</code>.</p></li>
-<li><b>Turn it on</b><p>Click the Ember icon and tick <b>Count time on localhost pages</b>.</p></li>
+<li><b>Pick what to count</b><p>Click the Ember icon. Under <b>Count time on</b>, tick <b>localhost</b>, <b>ChatGPT</b> or <b>Claude</b>. The browser asks for access to a chat site only when you tick its box.</p></li>
 </ol>
-<p>Ticks count as testing for the <b>last project you used</b> with any tool.</p>
+<h3 id="projects">Which project gets the time</h3>
+<p><b>localhost:</b> leave <b>Project</b> empty and the time goes to the last project you used with any tool. It's logged as <code>via browser</code>.</p>
+<p><b>Web chats</b> <span class="tag later">newer than v0.1.0</span><b>:</b> type a project in the popup first, or nothing is counted. The icon shows <b>on</b> while a chat is being counted, so change or clear the project when you switch to something else. Chats are logged as <code>via chatgpt-web</code> or <code>via claude-web</code>, and that name shows on your receipts.</p>
+<p>Time is never counted twice. The ticks go in the same log as your other tools, and <a href="../time.html">the same rules</a> split one timeline. A chat tick shows you were there, but it isn't a test run or a hand edit, so it doesn't stop a run of prompts from being capped.</p>
 <h2 id="check">Check it works</h2>
-<p>Open your project on localhost and use it for a minute. Then run <code>ember status</code>. "Events logged" should end with <code>via browser</code>.</p>
+<p>Use a page you turned on for a minute. Then run <code>ember status</code>. "Events logged" should end with <code>via browser</code>, <code>via chatgpt-web</code> or <code>via claude-web</code>.</p>
 <h2 id="fixes">Common fixes</h2>
 <ul>
 <li><b>"browser setup isn't supported on Windows yet".</b> Right, Windows doesn't work yet.</li>
 <li><b>"found no Chrome, Chromium, Edge or Firefox profile folder".</b> Open your browser once so it makes its profile folder, then run setup again.</li>
-<li><b>"no project yet".</b> Ember doesn't know which project you're testing. Send one prompt with your AI tool first.</li>
+<li><b>"no project yet".</b> Ember doesn't know which project you're testing. Send one prompt with your AI tool first, or type a project in the popup.</li>
+<li><b>A chat isn't counted.</b> Chats need a project in the popup, and the tab has to be in front.</li>
 <li><b>Firefox forgot it.</b> Temporary add-ons are removed when Firefox closes. Load it again.</li>
 </ul>
-<div class="pager"><a href="git.html">← git commits</a><a href="wakatime.html">WakaTime and Hackatime →</a></div>
+<div class="pager"><a href="git.html">← git commits</a><a href="ssh.html">AI on a server (SSH) →</a></div>
 </article>
 </main>
-<footer><div class="row"><svg viewBox="0 0 100 100" aria-hidden="true" fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></svg><span>Ember help, written from the code on <code>main</code> of <a href="https://github.com/ims-asb/ember">ims-asb/ember</a>. Ember is AGPL-3.0.</span></div></footer>
-<script src="../assets/search-index.js"></script>
-<script src="../assets/site.js"></script>
-
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../../index.html">Home</a><a href="../../download.html">Download</a><a href="../../docs/index.html">Help</a><a href="../../docs/commands.html">Commands</a><a href="../../docs/privacy.html">Privacy</a><a href="../../whats-new.html">What's new</a><a href="../../wrapped/index.html">Ember Wrapped</a><a href="../../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/site.js"></script>
 </body>
 </html>

@@ -1,26 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-root="../">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Try Ember as a reviewer</title>
-<meta name="claude:search" content="A hands-on demo for people who run Hack Club YSWS programs: review a sample queue of six Ember receipts, approve, ask or reject, and see what Ember flagged and why. It also has a reviewer hours calculator, the steps to accept Ember, its honest limits, and a message to post to participants. Orange and ink, with Ember's bars logo and day strips.">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<!--site:head-->
+<title>Reviewer demo · Ember</title>
+<meta name="description" content="A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.">
+<meta name="claude:search" content="A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.">
+<meta name="theme-color" content="#ff8c37">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Reviewer demo · Ember">
+<meta property="og:description" content="A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/review-demo/index.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/review-demo.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Reviewer demo · Ember">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/theme.js"></script>
+<!--/site:head-->
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-<a class="skip" href="#demo">Skip to the demo</a>
-<header class="site">
-  <div class="wrap bar">
-    <a class="logo" href="#top">
-      <svg viewBox="0 0 100 100" aria-hidden="true"><rect x="10" y="12" width="20" height="76" rx="5" fill="#ff8c37"/><rect x="10" y="12" width="56" height="20" rx="5" fill="#ff8c37"/><rect x="72" y="12" width="18" height="20" rx="5" fill="#ff8c37"/><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/><rect x="10" y="68" width="80" height="20" rx="5" fill="#ff8c37"/></svg>
-      <span>ember</span> <em>reviewer demo</em>
-    </a>
-    <nav aria-label="Sections" class="scroll">
-      <a href="#demo">Demo</a><a href="#calc">Calculator</a><a href="#accept">Accept Ember</a><a href="#limits">Limits</a><a href="#message">Message</a>
-    </nav>
+<!--site:top-->
+<a class="site-skip" href="#top">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html" aria-current=page>Reviewer demo</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
   </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
 </header>
+<!--/site:top-->
+<nav class="site-sub" aria-label="Demo sections"><div class="site-sub-in"><a href="#demo">Review queue</a><a href="#calc">Calculator</a><a href="#accept">Accept Ember</a><a href="#limits">Limits</a><a href="#message">Message</a></div></nav>
 
 <main>
 <section id="top" class="open">
@@ -130,7 +151,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
           <li>The first release, v0.1.0, came out on Dec 12, 2026. Kindle timelapses, the reviewer-only analysis and backups need a newer build than that.</li>
           <li>Hack Club sign-in hasn't been shown working against the real Hack Club Auth, and no running server is confirmed.</li>
           <li>Most editor and agent hooks are tested against sample files, not seen working in each real tool. It hasn't been run on a real Windows laptop.</li>
-          <li>An honest long day can trip a hold, and there is no way to clear a hold yet. You can still approve with a written reason.</li>
+          <li>An honest long day can trip a hold. You can approve hours with a written reason, and on Ember's <code>main</code> branch (not in the v0.1.0 release yet) a program reviewer can also release some holds, with a reason. Holds about broken logs or wrong clocks can never be released. <a href="../docs/organizers.html#release">How releasing works</a>.</li>
         </ul>
       </div>
     </div>
@@ -151,15 +172,25 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
     </div>
   </div>
 </section>
-</main>
-
-<footer class="foot">
+<div class="foot">
   <div class="wrap">
-    <p>Built from Ember's public repo, <a href="https://github.com/ims-asb/ember">github.com/ims-asb/ember</a>, at commit 4002e16 (Dec 21, 2026). Hold and note texts are copied from its code; the receipt layout here is shortened. Ember is an independent open-source project, and this demo isn't from Hack Club.</p>
+    <p>Built from Ember's public repo, <a href="https://github.com/ims-asb/ember">github.com/ims-asb/ember</a>, checked against <code>main</code> at commit 41fee64 (Dec 23, 2026). Hold and note texts are copied from its code; the receipt layout here is shortened. Ember is an independent open-source project, and this demo isn't from Hack Club.</p>
     <p class="muted">All submissions on this page are sample data.</p>
   </div>
-</footer>
+</div>
+</main>
 
+<!--site:foot-->
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+ </div>
+</footer>
+<script src="../assets/search-index.js"></script>
+<script src="../assets/site.js"></script>
+<!--/site:foot-->
 <script src="assets/data.js"></script>
 <script src="assets/app.js"></script>
 </body>

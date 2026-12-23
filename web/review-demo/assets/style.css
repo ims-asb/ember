@@ -1,27 +1,26 @@
 /* Ember's look, from site/index.html and crates/ember-server/src/brand.rs:
    ink and cream, Figtree, Hack Club colours with orange leading, 6px buttons. */
-@font-face{font-family:Figtree;font-weight:300 900;font-style:normal;font-display:swap;src:url(../fonts/figtree-latin.woff2) format('woff2')}
 
 :root{
   color-scheme:light dark;
   --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--slate:#8492a6;--grey:#b5ada3;
   --ink:#17171d;--cream:#fff6eb;
   --bg:#fffdf9;--fg:#17171d;--panel:#fff6eb;--line:#e3ddd3;--muted:#55555c;--track:#f1ebe1;
-  --hold:#a33a00;--ok:#0a6b2a;--sel:#fff0e0;--red-t:#c0203a;--blue-t:#1d64a8;
+  --hold:#a33a00;--ok:#1d64a8;--sel:#fff0e0;--red-t:#c0203a;--blue-t:#1d64a8;
   --sans:'Phantom Sans',Figtree,system-ui,-apple-system,'Segoe UI',sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme=light]){
     --bg:#17171d;--fg:#fff6eb;--panel:#202028;--line:#3a3a42;--muted:#b5aea4;--track:#2a2a33;
-    --hold:#ffb366;--ok:#6fdc8c;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
+    --hold:#ffb366;--ok:#7cbcf2;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
   }
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{
   color-scheme:dark;
   --bg:#17171d;--fg:#fff6eb;--panel:#202028;--line:#3a3a42;--muted:#b5aea4;--track:#2a2a33;
-  --hold:#ffb366;--ok:#6fdc8c;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
+  --hold:#ffb366;--ok:#7cbcf2;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
 }
 
 *{box-sizing:border-box;min-width:0}
@@ -40,8 +39,6 @@ pre code{background:none;color:inherit;border:0;padding:0;font:inherit;overflow-
 .muted{color:var(--muted)}
 .small{font-size:14px;color:var(--muted)}
 .intro{font-size:18px;max-width:68ch}
-.skip{position:absolute;left:-999px;top:8px;background:var(--ink);color:var(--cream);padding:8px 12px;border-radius:6px;z-index:9}
-.skip:focus{left:8px}
 [hidden]{display:none!important}
 
 /* Buttons: 6px corners, 44px targets. */
@@ -52,21 +49,6 @@ button,.btn{font:700 16px var(--sans);border-radius:6px;min-height:44px;padding:
 .btn.ink:hover{background:#000}
 .chip{background:transparent;color:var(--fg);border-color:var(--line);min-height:44px;padding:6px 14px;font-size:15px}
 .chip:hover,.chip[aria-pressed=true]{border-color:var(--orange)}
-
-/* Header */
-header.site{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:2px solid var(--fg)}
-header .bar{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:60px}
-.logo{display:inline-flex;align-items:center;gap:8px;text-decoration:none;font-weight:800;font-size:24px;letter-spacing:-.04em;flex:none}
-.logo svg{width:26px;height:26px}
-.logo em{font-style:normal;font-weight:600;font-size:15px;letter-spacing:0;color:var(--muted)}
-header nav{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
-header nav a{flex:none;text-decoration:none;font-weight:700;font-size:15px;padding:10px 10px;border-radius:6px;min-height:44px;display:inline-flex;align-items:center}
-header nav a:hover{background:var(--panel)}
-@media (max-width:760px){
-  header .bar{flex-wrap:wrap;gap:0;padding-top:6px}
-  header nav{width:100%;margin:0 -10px}
-  .logo em{display:none}
-}
 
 /* Opening */
 .open{background:var(--orange);color:var(--ink);padding:clamp(28px,5vw,56px) 0 clamp(24px,4vw,44px)}
@@ -236,8 +218,4 @@ ul.commits li{margin:.2rem 0;overflow-wrap:anywhere}
 
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 
-/* On a phone the two-row header would cover a fifth of the screen, so it scrolls away. */
-@media (max-width:700px){
-  header.site{position:static}
-  html{scroll-padding-top:12px}
-}
+

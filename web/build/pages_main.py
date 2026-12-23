@@ -46,7 +46,7 @@ def start():
 {cmd("ember setup all")}
 <p>This does it. It keeps a backup of every file it edits (it ends in <code>.ember-backup</code>):</p>
 {cmd("ember setup all --write")}
-<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid and Windsurf. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
+<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid and Windsurf, and on <code>main</code> also Kilo Code CLI and Junie. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
 <p>Restart your AI tool afterwards so it loads the new hooks. Then check:</p>
 {cmd("ember doctor")}
 <p class="out">Each line starts with ✓ (fine), – (not needed or not done yet) or ✗ (needs a fix). Every ✗ line comes with a "Fix:" line that says what to run.</p>
@@ -60,6 +60,7 @@ def start():
 {cmd("ember report")}
 <p>It shows, per project, the time credited to <b>you</b>, how much of that was <b>inferred</b> (reading what the AI did), the time the <b>AI ran alone</b> (never counted), and how many prompts you sent. Want to see why each minute counted or didn't?</p>
 {cmd("ember explain")}
+<p>For a whole week, day by day and by project, there's <code>ember recap</code> <span class="tag later">newer than v0.1.0</span>.</p>
 <p>To check Ember is listening right now:</p>
 {cmd("ember status")}
 <p class="out">"Events logged" shows the last thing Ember saw, which project, and which tool sent it.</p>
@@ -89,6 +90,7 @@ def start():
 <ul>
 <li><a href="time.html">How time counts</a>, with a timeline you can drag around.</li>
 <li><a href="privacy.html">What leaves your computer</a> (short answer: counts, never your prompts or code).</li>
+<li><a href="tools/ssh.html">AI tools on a server</a> you reach over SSH.</li>
 <li><a href="faq.html">Something wrong?</a></li>
 </ul>
 <h3 id="uninstall">Removing Ember</h3>
@@ -159,7 +161,12 @@ def privacy():
 <li><code>ember link</code> sends the GitHub address you give it.</li>
 <li><code>ember wakatime on</code> points your editor's WakaTime plugin at your Ember server. The plugin sends file paths and line numbers; the server throws those away and keeps only the time, project, category and whether you saved.</li>
 <li><code>ember auto on hackatime</code> sends your daily Hackatime totals. Your Hackatime key only ever goes to Hackatime.</li>
+<li>Once a day at most, Ember asks GitHub whether a newer release is out. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops it. <span class="tag later">newer than v0.1.0</span></li>
 </ul>
+<h3 id="remote-data">Servers you read over SSH <span class="tag later">newer than v0.1.0</span></h3>
+<p><code>ember remote</code> copies the server's Ember events into your laptop's own log over your own <code>ssh</code>. They are then synced like any other time, so nothing new leaves your laptop. The server itself never signs in. <a href="tools/ssh.html">More</a>.</p>
+<h3 id="chat-data">Web chats <span class="tag later">newer than v0.1.0</span></h3>
+<p>With "Count time on" ticked for ChatGPT or Claude in the browser extension, Ember writes down the times you were active in a chat and its project. It never reads what you or the AI wrote. <a href="tools/browser.html">More</a>.</p>
 
 <h2 id="who">Who can see what</h2>
 <p><b>Anyone</b> can see your username, hours per project and per day, your verified hours, when you last synced, your receipts, and repo links you added. Profiles are at <code>/u/your-name</code>, receipts at <code>/s/id</code>.</p>
@@ -167,6 +174,8 @@ def privacy():
 <li><code>ember private on</code> shows a project as "Private project" on your profile. Its hours still count. A receipt's data still includes the project's name.</li>
 <li>The public boards are off until you run <code>ember leaderboard join</code>. They show your username, rank and time, never project names.</li>
 <li>A reviewer reading your receipt sees the project name, hours, prompt counts, commit subjects, and holds and notes.</li>
+<li>Your profile also draws a year of days, darker on days with more logged time. It uses the same daily totals the profile already shows. Verified time per day isn't public, so it isn't drawn. <span class="tag later">newer than v0.1.0</span></li>
+<li>The weekly recap at <code>/recap/your-name</code> regroups that same logged time by day and project for one week. Private projects are added together with no name. <span class="tag later">newer than v0.1.0</span></li>
 <li>Nobody can read your prompts, code or files. The server never gets them.</li>
 </ul>
 
@@ -182,10 +191,11 @@ def privacy():
 <p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
 
 <h2 id="kindle">Kindle timelapse <span class="tag later">newer than v0.1.0</span></h2>
-<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. Nothing from Kindle is ever uploaded. Make sure everyone who could be on camera is okay with it.</p>
+<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. The pictures and video never leave your computer. Make sure everyone who could be on camera is okay with it.</p>
+<p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a fingerprint of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for the video.</p>
 
 <h2 id="tokens">Token stats</h2>
-<p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent.</p>
+<p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. On <code>main</code> it also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>
 <div class="pager"><a href="time.html">← How time counts</a><a href="organizers.html">For organizers →</a></div>
 '''
     toc = [("never", "Never collected"), ("local", "On your computer"), ("sent", "What gets sent"),
@@ -265,8 +275,19 @@ def organizers():
 <p>A receipt proves the log wasn't changed later and the hours follow the rules. It can't prove who sat at the keyboard. That's why a person (you) decides.</p>
 
 <h2 id="holds">Holds</h2>
-<p>A hold stops verified time. It is a reason to look, not a verdict. There is no way to clear a hold yet, but a program reviewer can still approve hours with a written reason.</p>
+<p>A hold stops verified time. It is a reason to look, not a verdict. A program reviewer can approve hours with a written reason, and on <code>main</code> a reviewer can also release a hold. <span class="tag later">newer than v0.1.0</span></p>
 <div class="scroll"><table class="stack"><thead><tr><th>Hold</th><th>What it means</th></tr></thead><tbody>{holds}</tbody></table></div>
+
+<h3 id="release">Releasing a hold <span class="tag later">newer than v0.1.0</span></h3>
+<p>An honest person can trip a hold that is about how the work looks. Once you've looked and the work is honest, a reviewer of a program the person is in can release it, with a written reason. Then the receipt's time counts as verified by the usual rules: only time the server saw within 6 hours, counted once, and never more than was claimed.</p>
+<ul>
+<li><b>All or nothing.</b> Every hold on the receipt goes, or none.</li>
+<li><b>Some can't be released by anyone:</b> a broken chain, entries out of time order, a rewritten log, seals that fail, wrong clocks, and a log another account also has.</li>
+<li><b>It counts everywhere,</b> on the person's profile and for other programs, not only in yours.</li>
+<li><b>The receipt isn't changed.</b> Its page still lists every hold, under "Held, then released by a reviewer" and the date. It doesn't say why, by whom or by which program.</li>
+<li><b>There is no undo.</b> Your program keeps the reason and your name, and the server's audit log keeps a fingerprint of the reason. A receipt sent before releases existed has to be sent again first.</li>
+</ul>
+<p>In the program pages, a held receipt has a "Release hold" form, or says why it can't be released. The API call is <code>POST /api/programs/&lt;program&gt;/submissions/&lt;id&gt;/release</code> with a <code>reason</code> of up to 1,000 characters and a <code>reviewer</code> name; the person who sent the receipt can't be the reviewer.</p>
 
 <h2 id="notes">Notes</h2>
 <p>A note never stops time. It points at something worth a look.</p>
@@ -297,7 +318,7 @@ ember-server programs list</code></pre>
 </dl>
 <div class="pager"><a href="privacy.html">← Privacy</a><a href="commands.html">Commands →</a></div>
 '''
-    toc = [("accept", "Accept Ember"), ("read", "Read a receipt"), ("holds", "Holds"), ("notes", "Notes"), ("run", "Run a program")]
+    toc = [("accept", "Accept Ember"), ("read", "Read a receipt"), ("holds", "Holds"), ("release", "Releasing a hold"), ("notes", "Notes"), ("run", "Run a program")]
     return page("organizers.html", "For program organizers",
                 "Guide for program organizers and reviewers who accept Ember hours: how to ask for receipts, read the reviewer card, and what each hold and note on a receipt means.",
                 body, toc=toc)
@@ -320,7 +341,7 @@ FAQ = [
         ("The installer says it couldn't download, or has no build for my computer",
          "<p>Build Ember yourself instead. You need <a href=\"https://rustup.rs\">Rust</a> first, then run <code>cargo install --git https://github.com/ims-asb/ember ember</code>. This also gets you the newest code from <code>main</code>.</p>"),
         ("How do I update?",
-         "<p><code>ember update</code>. It downloads the newest release and checks its fingerprint before replacing itself. <code>ember update --check</code> only looks.</p>"),
+         "<p><code>ember update</code>. It downloads the newest release and checks its fingerprint before replacing itself. <code>ember update --check</code> only looks. Ember also tells you when a newer release is out, at most once a day.</p>"),
     ]),
     ("Nothing is being tracked", [
         ("ember report says \"No tracked time yet\"",
@@ -354,7 +375,7 @@ FAQ = [
         ("\"no tracked time for … in the last 24 hours\"",
          "<p>The receipt is for the project of the folder you're in. Move into the right folder, or add <code>--project NAME</code>, or a longer <code>--hours</code>.</p>"),
         ("My receipt has a hold",
-         "<p>A hold stops that receipt's time from being \"verified\". It isn't an accusation: a reviewer still decides. <a href=\"organizers.html#holds\">What each hold means</a>.</p>"),
+         "<p>A hold stops that receipt's time from being \"verified\". It isn't an accusation: a reviewer still decides, and on <code>main</code> a reviewer of your program can release some holds after looking. <a href=\"organizers.html#holds\">What each hold means</a>.</p>"),
         ("doctor says \"the log was changed or damaged\"",
          "<p>Run <code>ember verify</code>. Don't edit <code>ledger.jsonl</code> by hand: any change breaks the chain, and receipts that cover it get held.</p>"),
     ]),

@@ -1,7 +1,7 @@
 // Try Ember as a reviewer: everything runs here, in the browser. Nothing is
 // sent anywhere. The card rows, paste text and approval rules follow Ember's
 // own code on main (crates/ember-server/src/card.rs, programs.rs,
-// program_ui.rs and graphics.rs at 4002e16).
+// program_ui.rs and graphics.rs at 4002e16, rechecked at 41fee64).
 {
   const DATA = window.EMBER_SAMPLE;
   const SUBS = DATA.submissions;

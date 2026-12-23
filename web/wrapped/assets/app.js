@@ -243,7 +243,7 @@
       if (s.days.length >= 2) {
         const n = slide("Year strip", "f-cream");
         const col = F.projectColours(s);
-        const PAL = ["var(--orange)", "var(--red)", "var(--blue)", "#a633d6", "light-dark(#17171d, #fff6eb)"];
+        const PAL = ["var(--orange)", "var(--red)", "var(--blue)", "var(--yellow)", "light-dark(#17171d, #fff6eb)"];
         const OTHER = "light-dark(#b5aea4, #6b6b73)";
         const strip = el("div", "year" + (s.short ? " few" : ""));
         if (s.span > 120) strip.style.gap = "0";

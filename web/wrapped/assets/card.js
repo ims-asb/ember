@@ -5,11 +5,11 @@
 
   const C = {
     ink: "#17171d", cream: "#fff6eb", paper: "#fffdf9", orange: "#ff8c37",
-    red: "#ec3750", yellow: "#f1c40f", blue: "#338eda", green: "#33d6a6", muted: "#55555c",
+    red: "#ec3750", yellow: "#f1c40f", blue: "#338eda", muted: "#55555c",
   };
   // Colours for the top five projects on a dark strip; the rest share "other".
-  const STRIP = [C.orange, C.red, C.blue, C.yellow, C.green];
-  const OTHER = "#8a8a92";
+  const STRIP = [C.orange, C.red, C.blue, C.yellow, C.cream];
+  const OTHER = C.muted;
   const FONT = "Figtree, system-ui, sans-serif";
 
   // ---- Formatting shared with the slides ----
