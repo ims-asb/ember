@@ -108,6 +108,8 @@ async function loadSettings() {
   if (s.username) $("who").textContent = "signed in as " + s.username;
   else if (s.server && !$("server").value) $("server").value = s.server;
 
+  $("notices").checked = s.update_notices;
+
   $("excluded").replaceChildren(...(s.excluded.length ? s.excluded : []).map((x) => {
     const r = el("div", "row");
     const p = el("span", "path", x.path);
@@ -147,5 +149,17 @@ async function refresh() {
   try { render(await call("snapshot")); }
   catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
 }
+async function checkUpdate() {
+  if (!tauri) return;
+  let latest = null;
+  try { latest = await call("update_notice"); } catch (e) { return; }
+  $("update").hidden = !latest;
+  if (latest) $("update").textContent = `ember ${latest} is out. get it`;
+}
+$("update").onclick = () => call("open_releases");
+$("notices").onchange = async () => { await call("set_update_notices", { on: $("notices").checked }); checkUpdate(); };
+
 refresh();
 setInterval(refresh, 3000);
+checkUpdate();
+setInterval(checkUpdate, 3600 * 1000);

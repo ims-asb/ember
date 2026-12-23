@@ -41,14 +41,17 @@ pub fn data_dir() -> Result<PathBuf, String> {
 /// Create the data folder if needed. On Unix only you can open it (mode 0700).
 pub fn ensure_dir() -> Result<PathBuf, String> {
     let dir = data_dir()?;
+    create_private_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Create a folder that, on Unix, only you can open (mode 0700).
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
-    builder
-        .create(&dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    Ok(dir)
+    builder.create(dir)
 }
 
 /// Write a private file: on Unix only you can read it (mode 0600), even if it

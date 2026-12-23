@@ -117,6 +117,7 @@ pub fn run(env: &Env) -> Vec<Check> {
     checks.extend(fold_unused_tools(hooks));
     checks.push(codex);
     checks.push(ledger_check(&env.data_dir));
+    checks.extend(remote_checks(&env.data_dir));
     checks.extend(sync_checks(env));
     checks.extend(folder_checks(&env.data_dir));
     checks
@@ -260,6 +261,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
         ("antigravity", "Antigravity"),
         ("droid", "Factory Droid"),
         ("windsurf", "Windsurf"),
+        ("junie", "Junie"),
     ];
     let mut out = Vec::new();
     for (tool, name) in tools {
@@ -349,7 +351,7 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
         Check::bad(
             label,
             "no tool is hooked up yet, so nothing is being logged",
-            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf), \
+            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf, junie), \
              or just use Codex",
         )
         .essential()
@@ -382,6 +384,24 @@ fn ledger_check(dir: &Path) -> Check {
         )
         .essential(),
     }
+}
+
+/// One line per server read over SSH, from the last time it was read.
+fn remote_checks(dir: &Path) -> Vec<Check> {
+    crate::remote::health(dir)
+        .into_iter()
+        .map(|(host, problem)| {
+            let label = "Server over SSH";
+            match problem {
+                None => Check::ok(label, format!("{host} is being read")),
+                Some(e) => Check::bad(
+                    label,
+                    format!("{host}: {e}"),
+                    format!("fix that, then run `ember remote pull {host}`"),
+                ),
+            }
+        })
+        .collect()
 }
 
 // ---- sync and locks ----

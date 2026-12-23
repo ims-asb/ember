@@ -11,8 +11,9 @@ run of log entries, plus the git commits made in the window. The same data is at
 
 The page has a small table of credited time per tool. Tool names are whatever the
 client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
-`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
+`@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
 
 The page opens with the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
@@ -25,7 +26,8 @@ facts, then text to paste.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
-- Verified time says "held" when a hold stops it.
+- Verified time says "held" when a hold stops it, and "hold released" after a reviewer
+  released it.
 - The text to paste is for the field "Optional - Override Hours Spent
   Justification" in a program's own YSWS Airtable base (it reaches the Unified
   YSWS DB as "Override Hours Spent Justification"). It lists the
@@ -45,8 +47,8 @@ The server did these checks itself, without trusting the client:
    which catches faked clocks.
 4. **Holds and notes.** It listed what holds the time and what is only a note.
 
-Only a receipt whose chain holds and that has **no holds** counts as verified time
-on the person's profile. Held receipts are still readable.
+Only a receipt whose chain holds and that has **no holds** (or whose holds a reviewer
+released) counts as verified time on the person's profile. Held receipts are still readable.
 
 ## Holds and notes
 
@@ -59,7 +61,7 @@ Neither is a verdict.
 | --- | --- |
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
-| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are skipped. |
+| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code, and any tool ending in `@ssh`) are skipped. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. |
 | N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. |
@@ -90,7 +92,21 @@ Neither is a verdict.
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
 | Nothing in this receipt was seen by the server before it was submitted | No sync covered it, so none of it is verified. |
 
-**Holds stop verified time. Notes do not.** A reviewer sees both. There is no way to clear a hold yet. A program reviewer can still approve hours above verified time, with a written reason.
+**Holds stop verified time. Notes do not.** A reviewer sees both. A program reviewer can release some holds, or approve hours above verified time, each with a written reason.
+
+### Releasing a hold
+
+An honest person can trip a hold that is about how the work looks. A reviewer of a
+program the person is in can release it (see [programs.md](programs.md#releasing-a-hold)).
+Then the receipt's time counts as verified, by the same rules as a receipt with no holds:
+only time the server saw within 6 hours, counted once, and never more than was claimed.
+
+- The receipt is not changed. The page still lists every hold, under "Held, then
+  released by a reviewer" and the date, and so does the text to paste.
+- It is all or nothing: every hold on the receipt goes, or none.
+- These can't be released by anyone: a broken chain, entries out of time order,
+  a rewritten log, seals that fail, wrong clocks, and a log another account also has.
+- If the log later turns out to be shared with another account, the receipt is held again.
 
 ## Time claimed twice
 

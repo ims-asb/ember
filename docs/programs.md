@@ -24,7 +24,7 @@ Tell your members what that is in their own time zone.
 | Name in the JSON | What it is |
 |---|---|
 | `credited_secs` | What Ember counted by its rules: human time only, never the AI's time alone. Linked project only. |
-| `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no holds. |
+| `verified_secs` | Credited time backed by a receipt that the server checked, with a clean chain and no holds (or holds a reviewer released). |
 | `approved_secs` | What a reviewer signed off on. |
 | `manual_secs` | Manual (hardware) hours a reviewer entered. Always labelled "manual (hardware)". |
 
@@ -80,7 +80,7 @@ The list shows submissions (receipts) from roster members for their **linked
 project**, for the week the receipt's window ends in. `week` is any date in the
 week (default: this week). `status` is `pending`, `approved` or `rejected`.
 Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
-seconds, its holds and notes (`flags`, `notes` and `held`), the reviewer `card`
+seconds, its holds and notes (`flags`, `notes`, `held`, `can_release`, `released_at`), the reviewer `card`
 (the same as on `/api/submissions/<id>`), and the latest decision.
 
 To decide:
@@ -98,6 +98,31 @@ To decide:
 - Deciding again replaces the earlier decision for totals, but **every decision is
   kept** in an audit table (who, what, when, the override reason).
 - Suspended accounts can't be approved.
+
+## Releasing a hold
+
+A held receipt has no verified time. When you have looked and the work is honest,
+release the hold:
+
+```
+POST $P/submissions/<submission id>/release
+{"reason": "watched the recording, a long day but a real one", "reviewer": "Mara"}
+```
+
+- `reason` (up to 1,000 characters) and `reviewer` are required. The receipt's owner
+  can't be the reviewer.
+- It works for roster members' linked projects, like a decision. The reply has the
+  receipt's new `verified_secs`. It does not approve anything: that is still your decision.
+- `can_release` in the list says whether a held receipt can be released. A broken
+  chain, a wrong clock or a log another account also has can't be (409). A receipt
+  sent before releases existed must be submitted again first (409).
+- The verified time counts everywhere, not only in your program: on the person's
+  profile and for other programs. The receipt page says it was released and when, not
+  why, by whom, or by which program.
+- Your program's list shows `release` (`reason`, `reviewer`, `at`). The person's own
+  data export has your name and the date but not the reason.
+- Every release is also in the server's hash-chained audit log
+  ([blue-team.md](blue-team.md)), with a hash of the reason. There is no undo.
 
 ## Hardware hours
 
@@ -153,6 +178,7 @@ cap, suspended accounts, and the audit table.
   held and note counts and a link to each receipt (`/s/<id>`). Each one has an
   approve form (hours start at the verified time, plus a note) and a reject form.
   Approving above the verified time needs the override reason, as in the API.
+  A held receipt has a "Release hold" form with a reason, or says why it can't be released.
   Errors, such as going over the weekly cap, show at the top of the page.
 - A hardware-hours form on the same page: member, week, hours, evidence link, note.
 - `/p/<slug>/totals`: the week by crew and team. `?week=YYYY-MM-DD` picks a week.

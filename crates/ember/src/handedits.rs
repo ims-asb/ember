@@ -124,8 +124,9 @@ fn short_hash(parts: &[&str]) -> String {
 /// The folder a hook payload is about. Every tool names it differently.
 fn payload_folder(v: &Value) -> Option<PathBuf> {
     let first = |k: &str| v.get(k).and_then(|a| a.get(0)).and_then(Value::as_str);
-    v.get("cwd")
+    v.get("project_path")
         .and_then(Value::as_str)
+        .or_else(|| v.get("cwd").and_then(Value::as_str))
         .or_else(|| v.pointer("/tool_info/cwd").and_then(Value::as_str))
         .or_else(|| first("workspace_roots"))
         .or_else(|| first("workspacePaths"))
@@ -137,16 +138,21 @@ fn payload_folder(v: &Value) -> Option<PathBuf> {
 /// Which session a payload belongs to, so one agent stopping doesn't hide
 /// another that is still working. Tools that don't say share one per tool.
 fn payload_session(v: &Value, tool: &str) -> String {
-    let id = [
-        "session_id",
-        "sessionId",
-        "conversation_id",
-        "conversationId",
-        "trajectory_id",
-    ]
-    .iter()
-    .find_map(|k| v.get(*k).and_then(Value::as_str))
-    .unwrap_or("");
+    // Junie's stop doesn't say which session it ends.
+    let keys: &[&str] = match tool {
+        "junie" => &[],
+        _ => &[
+            "session_id",
+            "sessionId",
+            "conversation_id",
+            "conversationId",
+            "trajectory_id",
+        ],
+    };
+    let id = keys
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str))
+        .unwrap_or("");
     short_hash(&[tool, id])
 }
 
@@ -172,7 +178,18 @@ pub fn after_hook(input: &str, event: &Event) {
 
 fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
     let v = crate::logread::parse_json(input).ok()?;
-    let root = repo_root(&payload_folder(&v)?)?;
+    // The event's project was worked out by the tool's own reader. When the
+    // payload's folder is another one (Junie's stop and tool events name none),
+    // the repository is the one noted under that project name.
+    let root = payload_folder(&v)
+        .and_then(|f| repo_root(&f))
+        .filter(|r| hooks::project_name(r) == event.project)
+        .or_else(|| {
+            active_repos(dir, event.ts)
+                .into_iter()
+                .find(|r| r.project == event.project)
+                .map(|r| r.root)
+        })?;
     let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
     store::locked("hand-edits", || {
         std::fs::create_dir_all(repos_dir(dir)).map_err(|e| e.to_string())?;
@@ -248,8 +265,9 @@ pub fn watch() -> Result<(), String> {
         let mut trees: HashMap<PathBuf, Tree> = HashMap::new();
         // A damaged control file stops it too: when in doubt, don't record.
         while control::load(&dir).is_ok_and(|c| c.hand_edits && !c.paused) {
-            // Agents without hooks are only known from their logs.
-            crate::cli::import_quietly();
+            // Agents without hooks are only known from their logs. Only this
+            // computer's: looking must never open an SSH connection.
+            crate::cli::import_local();
             let repos = active_repos(&dir, store::now());
             if repos.is_empty() {
                 break;
@@ -831,6 +849,29 @@ mod tests {
         let one = id(serde_json::json!({"session_id": "secret-1"}));
         assert_ne!(one, id(serde_json::json!({"session_id": "secret-2"})));
         assert!(!one.contains("secret"));
+    }
+
+    #[test]
+    fn a_junie_stop_that_names_no_folder_ends_its_run() {
+        let t = Temp::repo("junie");
+        let data = std::env::temp_dir().join(format!("ember-hand-junied-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let hook = |input: Value, ts| {
+            let input = input.to_string();
+            let event = hooks::from_junie(&input, ts, &data).unwrap().unwrap();
+            note(&data, &input, &event)
+        };
+        let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit",
+            "session_id": "s", "cwd": "/", "project_path": t.0, "prompt": "add a boss"});
+        hook(prompt, NOW).unwrap();
+        let repos = active_repos(&data, NOW + 100);
+        assert_eq!(repos[0].root, t.0);
+        assert!(repos[0].busy(NOW + 70, NOW + 100));
+        hook(serde_json::json!({"hook_event_name": "Stop"}), NOW + 110).unwrap();
+        let repos = active_repos(&data, NOW + 200);
+        assert_eq!(repos.len(), 1);
+        assert!(!repos[0].busy(NOW + 170, NOW + 200));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// The reason for all this, through the real credit rules: 20 minutes of

@@ -70,7 +70,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
-| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
+| GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `released_at`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
 
 ### GET /.well-known/trackertracker.json
@@ -128,6 +128,8 @@ never part of any other number.
 Body is the receipt `ember receipt --out FILE` writes. The server checks the chain,
 recomputes the hours, compares with earlier sync heads and returns the review.
 The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
+`released_at` (on `GET /api/submissions/{id}`) is when a reviewer released the holds, or `null`;
+the holds stay in `flags`.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
@@ -195,6 +197,14 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+## README badge
+
+`GET /badge/<name>.svg` is a small badge ("ember | 12h 30m verified") for a README.
+`GET /badge/<name>/<project>.svg` is the same for one project (a private project
+answers 404). The number is time backed by receipts the server checked, never the
+claimed total. Markdown: `[![ember](https://SERVER/badge/NAME.svg)](https://SERVER/u/NAME)`.
+A suspended account has no badge.
 
 ## Day strip and fingerprint card
 

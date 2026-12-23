@@ -40,4 +40,6 @@ footer .r{margin-left:auto}
 input{width:100%;font:700 14px Figtree,system-ui,sans-serif;padding:9px 12px;border-radius:6px;border:2px solid var(--ink);background:var(--cream);color:var(--ink)}
 .row .x{margin-left:auto;font:700 12px Figtree,system-ui,sans-serif;border:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
 .row .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
+.check input{width:16px;height:16px;flex:none}
 #setup{padding-bottom:20px}

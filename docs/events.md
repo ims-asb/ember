@@ -253,6 +253,9 @@ goes with every sync as `device` and in each receipt as `device`.
   from each computer) give 30 verified minutes, not 60. Daily totals are sums,
   so they can't be deduplicated by the clock: they are bounded by the per-date
   caps instead.
+- **A server you reach over SSH** is not a device: your computer reads its log into
+  its own ([remote-servers.md](remote-servers.md)), so there both the daily totals
+  and receipts count the same time once.
 - **Old clients** send no `device`; the server files them under the device
   `"default"`, which also holds everything synced before this change.
 - **Privacy:** an id is never on a public page, API or board. `GET /api/devices`
@@ -347,7 +350,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -388,7 +391,7 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex excepted), before 2020 or in the future. Receipts older than
+up (Codex and the other tools read after the fact, and `@ssh` events, excepted), before 2020 or in the future. Receipts older than
 version 2, or newer than the server knows, are refused.
 
 ### The same time is counted once
@@ -437,7 +440,8 @@ text; the salt stays on your machine, so the numbers can't be turned back into
 words by anyone who only has the receipt. They do reveal one thing, as the SimHash
 does: that two prompts in the same account share words (or are the same prompt).
 Two prompts about the same subject agree in many slots even when reworded. These
-checks are holds, and a held receipt's time is kept out of verified time:
+checks are holds, and a held receipt's time is kept out of verified time unless a
+program reviewer releases it:
 
 - Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
   prompt in 8 or more of 16 slots (about half their content words): one request,
@@ -545,7 +549,7 @@ convictions, so it derives the level from a user's receipts:
 
 | Level | When |
 |---|---|
-| green 2 | a receipt with no holds that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| green 2 | a receipt with no holds (or whose holds a reviewer released) that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
 | red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
 | blue 0 | everything else: no receipts yet, held receipts, or receipts with no holds that nothing sealed |
 
@@ -713,6 +717,25 @@ nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
 "no opinion", so a hook can never block a prompt. The opencode plugin is a
 small JavaScript file you can read; it runs `ember hook opencode` and ignores
 any error. It will not overwrite an `ember.js` plugin that is not Ember's.
+
+## JetBrains Junie CLI
+
+`ember setup junie --write` adds hooks to `~/.junie/config.json` (or
+`$JUNIE_HOME/config.json`) for `SessionStart`, `UserPromptSubmit`, `Stop` and
+`PostToolUse`. The hooks print nothing, because Junie adds hook output to the
+model's context.
+
+Only `SessionStart` and `UserPromptSubmit` name the project (`project_path`), so
+Ember keeps that project name in `junie_project.json` in its data folder and
+uses it for the turn's `Stop` and tool events, for up to 12 hours.
+
+What this does not cover:
+
+- With two Junie sessions open in different projects, turn and tool events go to
+  the project of whichever session was prompted or started last.
+- Junie sends `UserPromptSubmit` from its terminal UI only, so headless runs and
+  ACP clients log no prompts.
+- The Junie plugin inside JetBrains IDEs is not tracked.
 
 ## Editor time (WakaTime plugins)
 

@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::api::{escape, hours, now, AppState};
 use crate::brand::{self, HEADER};
 use crate::db;
-use crate::programs::{self, ManualBody, Program, ReviewBody, Week};
+use crate::programs::{self, ManualBody, Program, ReleaseBody, ReviewBody, Week};
 
 const COOKIE: &str = "ember_review";
 /// How long a sign-in lasts.
@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route("/p/{slug}/logout", get(logout_form).post(logout_post))
         .route("/p/{slug}/totals", get(totals_page))
         .route("/p/{slug}/review/{id}", axum::routing::post(review_post))
+        .route("/p/{slug}/release/{id}", axum::routing::post(release_post))
         .route("/p/{slug}/hardware", axum::routing::post(hardware_post))
 }
 
@@ -394,7 +395,9 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         .filter(|n| n.starts_with(ember_core::receipt::MANY_HOURS_NOTE))
         .map(|n| format!("<p><strong>{}</strong></p>", escape(n)))
         .collect();
-    let flags = obvious + &block("flags", "held") + &block("notes", "notes") + card;
+    let released = sub["released_at"].is_i64();
+    let hold_word = if released { "released" } else { "held" };
+    let flags = obvious + &block("flags", hold_word) + &block("notes", "notes") + card;
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -415,11 +418,12 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         ),
         None => String::new(),
     };
+    let release = release_html(slug, id, &hidden, sub);
     format!(
         "<div class=card><p><strong>{user}</strong> on {project} · \
          <a href='/s/{eid}'>receipt</a></p>\
-         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} held · {nnotes} notes</p>\
-         {flags}{decided}\
+         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} {hold_word} · {nnotes} notes</p>\
+         {flags}{release}{decided}\
          <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=approve>\
          <label for=h-{eid}>Approved hours</label>\
          <input id=h-{eid} name=approved_hours type=number step=any min=0 value='{field}'>\
@@ -441,6 +445,38 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         nflags = count(&sub["flags"]),
         nnotes = count(&sub["notes"]),
         field = hours_field(verified),
+    )
+}
+
+/// The release form on a held receipt, why it can't be released, or who
+/// released it.
+fn release_html(slug: &str, id: &str, hidden: &str, sub: &Value) -> String {
+    let eid = escape(&ember_core::encode(id));
+    if let Some(at) = sub["released_at"].as_i64() {
+        let date = ember_core::utc_date(at);
+        return match sub["release"]["reason"].as_str() {
+            Some(reason) => format!(
+                "<p class=muted>Hold released on {date} (UTC) by {}: {}</p>",
+                escape(sub["release"]["reviewer"].as_str().unwrap_or("")),
+                escape(reason)
+            ),
+            None => format!("<p class=muted>Hold released on {date} (UTC) by another program.</p>"),
+        };
+    }
+    if sub["held"] != true {
+        return String::new();
+    }
+    if sub["can_release"] != true {
+        return "<p class=muted>This hold can't be released: the log or a clock failed a check, \
+                or another account has the same log.</p>"
+            .into();
+    }
+    format!(
+        "<form method=post action='/p/{slug}/release/{eid}'>{hidden}\
+         <label for=l-{eid}>Why release the hold (logged with your name)</label>\
+         <textarea id=l-{eid} name=reason rows=2 maxlength=1000 required></textarea>\
+         <p><button type=submit>Release hold</button></p></form>",
+        slug = escape(&ember_core::encode(slug)),
     )
 }
 
@@ -720,6 +756,62 @@ async fn review_post(
             e.0,
         ),
     }
+}
+
+#[derive(Deserialize)]
+struct ReleaseForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    week: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn release_post(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Form(f): Form<ReleaseForm>,
+) -> Response {
+    let conn = db::lock(&s.conn);
+    let sess = match guard(&conn, &headers, &slug) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !same(&f.csrf, &sess.csrf) {
+        return csrf_refused(&slug);
+    }
+    let week = Week::parse(Some(&f.week))
+        .or_else(|_| Week::parse(None))
+        .expect("this week parses");
+    let body = ReleaseBody {
+        reason: f.reason,
+        reviewer: sess.reviewer.clone(),
+    };
+    let (notice, status) = match programs::release_hold(&conn, &slug, &id, &body) {
+        Ok(v) => (
+            (
+                true,
+                format!(
+                    "Released the hold for {}. The receipt now verifies {}.",
+                    v["username"].as_str().unwrap_or(""),
+                    hours(v["verified_secs"].as_i64().unwrap_or(0))
+                ),
+            ),
+            StatusCode::OK,
+        ),
+        Err(e) => ((false, error_text(&e)), e.0),
+    };
+    queue_view(
+        &s.public_url,
+        &conn,
+        &slug,
+        &sess,
+        &week,
+        Some(notice),
+        status,
+    )
 }
 
 #[derive(Deserialize)]

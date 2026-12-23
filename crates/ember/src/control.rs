@@ -70,6 +70,9 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
     let mut c = load(dir)?;
     let changed = c.paused != paused;
     c.paused = paused;
+    if changed {
+        crate::remote::note_pause(dir, paused, store::now())?;
+    }
     save(dir, &c)?;
     Ok(changed)
 }

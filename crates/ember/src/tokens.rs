@@ -9,6 +9,9 @@
 //! ledger entry, and nothing is ever uploaded or synced. Prompt text, file
 //! names and project names are never read out of the logs, only the model name,
 //! the time and the token counts.
+//!
+//! Each model also gets an estimated cost, from the list prices in
+//! [`crate::prices`]. It is worked out on this computer; nothing is looked up.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,6 +19,7 @@ use std::path::{Path, PathBuf};
 use ember_core::parse_rfc3339;
 use serde_json::Value;
 
+use crate::prices::{self, Reply};
 use crate::store;
 
 /// Token counts for one model.
@@ -24,6 +28,9 @@ pub struct Usage {
     pub input: u64,
     pub cached: u64,
     pub output: u64,
+    /// Estimated cost in nanodollars. Zero when the model has no known price,
+    /// which [`render`] shows as unknown.
+    pub cost: u64,
 }
 
 impl Usage {
@@ -31,6 +38,18 @@ impl Usage {
         self.input += other.input;
         self.cached += other.cached;
         self.output += other.output;
+        self.cost += other.cost;
+    }
+}
+
+/// One reply's counts and estimated cost. `input` in [`Usage`] includes what
+/// was written to the cache.
+fn usage_of(model: &str, reply: Reply) -> Usage {
+    Usage {
+        input: reply.input + reply.cache_write_5m + reply.cache_write_1h,
+        cached: reply.cache_read,
+        output: reply.output,
+        cost: prices::cost(model, reply).unwrap_or(0),
     }
 }
 
@@ -74,11 +93,23 @@ pub fn read_claude(text: &str, since: i64, out: &mut BTreeMap<String, Usage>) {
         else {
             continue;
         };
-        let usage = Usage {
-            input: num(u, "input_tokens") + num(u, "cache_creation_input_tokens"),
-            cached: num(u, "cache_read_input_tokens"),
-            output: num(u, "output_tokens"),
-        };
+        // The split by cache lifetime is nested; older logs only have the total.
+        let written = num(u, "cache_creation_input_tokens");
+        let hour = u
+            .get("cache_creation")
+            .map_or(0, |c| num(c, "ephemeral_1h_input_tokens"))
+            .min(written);
+        let usage = usage_of(
+            model,
+            Reply {
+                input: num(u, "input_tokens"),
+                cache_read: num(u, "cache_read_input_tokens"),
+                cache_write_5m: written - hour,
+                cache_write_1h: hour,
+                output: num(u, "output_tokens"),
+                fast: u.get("speed").and_then(Value::as_str) == Some("fast"),
+            },
+        );
         last.insert(id.to_string(), (model.to_string(), ts, usage));
     }
     for (model, ts, usage) in last.into_values() {
@@ -131,11 +162,16 @@ pub fn read_codex(text: &str, since: i64, out: &mut BTreeMap<String, Usage>) {
                     continue;
                 }
                 let cached = num(last, "cached_input_tokens");
-                out.entry(model.clone()).or_default().add(Usage {
-                    input: num(last, "input_tokens").saturating_sub(cached),
-                    cached,
-                    output: num(last, "output_tokens"),
-                });
+                let usage = usage_of(
+                    &model,
+                    Reply {
+                        input: num(last, "input_tokens").saturating_sub(cached),
+                        cache_read: cached,
+                        output: num(last, "output_tokens"),
+                        ..Reply::default()
+                    },
+                );
+                out.entry(model.clone()).or_default().add(usage);
             }
             _ => {}
         }
@@ -207,6 +243,14 @@ pub fn collect(since: i64) -> BTreeMap<String, Usage> {
     out
 }
 
+/// Nanodollars as dollars, to the cent.
+fn dollars(nanos: u64) -> String {
+    match (nanos + 5_000_000) / 10_000_000 {
+        0 if nanos > 0 => "<$0.01".into(),
+        cents => format!("${}.{:02}", cents / 100, cents % 100),
+    }
+}
+
 pub fn render(stats: &BTreeMap<String, Usage>, days: i64) -> String {
     if stats.is_empty() {
         return format!("No Claude Code or Codex token usage found in the last {days} days.\n");
@@ -215,22 +259,45 @@ pub fn render(stats: &BTreeMap<String, Usage>, days: i64) -> String {
     rows.sort_by_key(|(_, u)| std::cmp::Reverse(u.input + u.cached + u.output));
     let mut s =
         format!("Tokens in the last {days} days (read from your own logs, never uploaded)\n");
+    let line = |name: &str, u: Usage, cost: &str| {
+        format!(
+            "{name:<28} {:>12} {:>12} {:>12} {cost:>10}\n",
+            u.input, u.cached, u.output
+        )
+    };
     s.push_str(&format!(
-        "{:<28} {:>12} {:>12} {:>12}\n",
-        "model", "input", "cached", "output"
+        "{:<28} {:>12} {:>12} {:>12} {:>10}\n",
+        "model", "input", "cached", "output", "est. cost"
     ));
     let mut total = Usage::default();
-    for (m, u) in rows {
-        total.add(*u);
+    let mut unknown = 0;
+    for (m, u) in &rows {
+        total.add(**u);
+        // A reply with no tokens costs nothing whatever the model is.
+        let priced = prices::cost(m, Reply::default()).is_some();
+        unknown += usize::from(!priced);
+        let cost = if priced {
+            dollars(u.cost)
+        } else {
+            "unknown".into()
+        };
+        s.push_str(&line(m, **u, &cost));
+    }
+    let cost = if unknown == rows.len() {
+        "unknown".into()
+    } else {
+        dollars(total.cost)
+    };
+    s.push_str(&line("total", total, &cost));
+    s.push_str(&format!(
+        "\nCost is an estimate: API list prices as of {}. A subscription or plan bills differently.\n",
+        prices::AS_OF
+    ));
+    if unknown > 0 && unknown < rows.len() {
         s.push_str(&format!(
-            "{:<28} {:>12} {:>12} {:>12}\n",
-            m, u.input, u.cached, u.output
+            "The total leaves out {unknown} model(s) with no known price.\n"
         ));
     }
-    s.push_str(&format!(
-        "{:<28} {:>12} {:>12} {:>12}\n",
-        "total", total.input, total.cached, total.output
-    ));
     s
 }
 
@@ -297,7 +364,9 @@ not json
             Usage {
                 input: 102,
                 cached: 50,
-                output: 40
+                output: 40,
+                // 2 input, 50 cache reads, 100 cache writes, 40 output.
+                cost: 2 * 2_000 + 50 * 100 + 100 * 2_500 + 40 * 10_000,
             }
         );
         let mut later = BTreeMap::new();
@@ -307,6 +376,33 @@ not json
             &mut later,
         );
         assert!(later.is_empty());
+    }
+
+    #[test]
+    fn hour_long_cache_writes_are_priced_higher() {
+        let text = r#"{"timestamp":"2026-12-04T10:00:00Z","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_1h_input_tokens":1000,"ephemeral_5m_input_tokens":0}}}}"#;
+        let mut out = BTreeMap::new();
+        read_claude(text, 0, &mut out);
+        let u = out["claude-sonnet-4-6"];
+        assert_eq!((u.input, u.cost), (1000, 1000 * 6_000));
+    }
+
+    #[test]
+    fn the_total_says_what_it_leaves_out() {
+        let priced = usage_of(
+            "claude-opus-5-6",
+            Reply {
+                output: 1_000_000,
+                ..Reply::default()
+            },
+        );
+        let mut m = BTreeMap::from([("claude-opus-5-6".to_string(), priced)]);
+        assert!(!render(&m, 7).contains("leaves out"));
+        m.insert("mystery".into(), Usage::default());
+        let s = render(&m, 7);
+        assert!(s.contains("$20.00") && s.contains("unknown"), "{s}");
+        assert!(s.contains("leaves out 1 model"), "{s}");
+        assert!(s.contains(prices::AS_OF));
     }
 
     #[test]
@@ -322,7 +418,8 @@ not json
             Usage {
                 input: 600,
                 cached: 400,
-                output: 200
+                output: 200,
+                cost: 600 * 1_250 + 400 * 125 + 200 * 10_000,
             }
         );
     }
@@ -336,10 +433,13 @@ not json
                 input: 1,
                 cached: 2,
                 output: 3,
+                cost: 0,
             },
         );
         let s = render(&m, 7);
         assert!(s.contains("total"));
+        // An unpriced model is unknown, never $0.00.
+        assert!(s.contains("unknown") && !s.contains('$'), "{s}");
         assert!(render(&BTreeMap::new(), 7).starts_with("No "));
     }
 }
