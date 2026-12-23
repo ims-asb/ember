@@ -424,6 +424,14 @@ pub fn panel(stats: &Value) -> String {
     let daily = stats["goals"]["daily_secs"].as_i64().unwrap_or(0);
     let weekly = stats["goals"]["weekly_secs"].as_i64().unwrap_or(0);
     let has_goals = daily > 0 || weekly > 0;
+    // Bars are drawn against the longest day (or the daily goal), not 24 hours:
+    // against a whole day, an hour is a sliver.
+    let longest = stats["week"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["secs"].as_i64())
+        .fold(daily.max(3_600), i64::max);
     let mut strips = String::new();
     for d in stats["week"].as_array().into_iter().flatten() {
         let secs = d["secs"].as_i64().unwrap_or(0);
@@ -435,12 +443,15 @@ pub fn panel(stats: &Value) -> String {
         };
         // At least a sliver, so a short day still shows up.
         let width = if secs > 0 {
-            pct(secs, 86_400).max(0.8)
+            pct(secs, longest).max(0.8)
         } else {
             0.0
         };
         let tick = if daily > 0 {
-            format!("<b class=tick style='left:{:.2}%'></b>", pct(daily, 86_400))
+            format!(
+                "<b class=tick style='left:{:.2}%'></b>",
+                pct(daily, longest)
+            )
         } else {
             String::new()
         };
@@ -448,7 +459,11 @@ pub fn panel(stats: &Value) -> String {
             "<div class='{class}'><span>{label}</span>\
              <div class=track aria-hidden=true><i style='width:{width:.2}%'></i>{tick}</div>\
              <em>{}</em></div>",
-            hm(secs)
+            if d["future"] == true {
+                String::new()
+            } else {
+                hm(secs)
+            }
         ));
     }
     format!(
@@ -458,33 +473,32 @@ pub fn panel(stats: &Value) -> String {
          <div class=goals id=goals{goals_hidden}>{g_day}{g_week}</div>\
          <h2>This week <span class=muted id=week-total>{week_total}</span></h2>\
          <div class=strips id=strips role=group aria-label='Time per day this week'>{strips}</div>\
-         <p class=muted>Each bar is one day ({zone}), from midnight to midnight.<span id=goal-key{key_hidden}> Tick: daily goal.</span></p>\
+         <p class=muted id=goal-key{key_hidden}>Line: daily goal.</p>\
          </section>",
         note = streak_note(streak),
         goals_hidden = if has_goals { "" } else { " hidden" },
         g_day = goal_row("day", "Today", today_secs, daily),
         g_week = goal_row("week", "Week", week_secs, weekly),
         week_total = hm(week_secs),
-        zone = stats["zone"].as_str().unwrap_or("UTC"),
         key_hidden = if daily > 0 { "" } else { " hidden" },
     )
 }
 
 const CSS: &str = "#live-panel{margin:1.5rem 0}\
-    #live-panel h2{font-size:1.1rem;margin:1.5rem 0 .6rem}\
+    #live-panel h2{display:flex;justify-content:space-between;align-items:baseline;margin:1.8rem 0 .6rem}#week-total{color:var(--fg);font-size:1rem}\
     #live-panel [hidden]{display:none}\
-    .sn{margin:0;font-size:1.1rem}.sn b{font-size:2.5rem;line-height:1;margin-right:.2rem}\
+    .sn{margin:0;font-size:1.1rem}.sn b{font-size:2rem;font-weight:800;line-height:1;margin-right:.2rem}\
     .streak .muted{margin:.2rem 0 0}\
     .goals{display:grid;gap:.8rem;margin-top:1rem}\
     .gl{display:flex;justify-content:space-between;gap:1rem;font-weight:600;margin-bottom:.3rem}\
-    .meter{height:10px;border-radius:6px;background:var(--track);overflow:hidden}\
+    .meter{height:10px;border-radius:3px;background:var(--track);overflow:hidden}\
     .meter i{display:block;height:100%;background:#ff8c37;transition:width .4s}\
     .strips{display:grid;gap:6px}\
-    .strip{display:grid;grid-template-columns:2.6em minmax(0,1fr) 5.5em;gap:10px;align-items:center;font-size:.9rem}\
+    .strip{display:grid;grid-template-columns:2.6em minmax(0,1fr) 4.2em;gap:10px;align-items:center;font-size:.9rem}\
     .strip.later{color:var(--muted)}.strip.later .track{opacity:.5}.strip.now span{font-weight:700}\
     .strip em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}\
-    .track{position:relative;height:18px;border-radius:6px;background:var(--track)}\
-    .track i{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:#ff8c37;transition:width .4s}\
+    .track{position:relative;height:18px;border-radius:4px;background:var(--track)}\
+    .track i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:#ff8c37;transition:width .4s}\
     .tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:#17171d}\
     @media(prefers-color-scheme:dark){.tick{background:#fff6eb}}\
     @media(prefers-reduced-motion:reduce){.meter i,.track i{transition:none}}";
@@ -507,11 +521,11 @@ $('streak-note').textContent=(st.today_done?'Today counts.':'Log '+hm(st.min_sec
 var g=d.goals;$('goals').hidden=!(g.daily_secs>0||g.weekly_secs>0);\
 goal('day',d.today_secs,g.daily_secs);goal('week',d.week_secs,g.weekly_secs);\
 $('week-total').textContent=hm(d.week_secs);$('goal-key').hidden=!(g.daily_secs>0);\
-var rows=$('strips').children;d.week.forEach(function(x,i){var r=rows[i];if(!r)return;\
+var rows=$('strips').children,top=d.week.reduce(function(a,x){return Math.max(a,x.secs)},Math.max(3600,g.daily_secs));d.week.forEach(function(x,i){var r=rows[i];if(!r)return;\
 r.className='strip'+(x.today?' now':x.future?' later':'');\
-r.querySelector('i').style.width=(x.secs>0?Math.max(.8,pct(x.secs,86400)):0)+'%';\
-var tk=r.querySelector('.tick');if(g.daily_secs>0){if(!tk){tk=document.createElement('b');tk.className='tick';r.querySelector('.track').appendChild(tk)}tk.style.left=pct(g.daily_secs,86400)+'%'}else if(tk)tk.remove();\
-r.querySelector('em').textContent=hm(x.secs)})}\
+r.querySelector('i').style.width=(x.secs>0?Math.max(.8,pct(x.secs,top)):0)+'%';\
+var tk=r.querySelector('.tick');if(g.daily_secs>0){if(!tk){tk=document.createElement('b');tk.className='tick';r.querySelector('.track').appendChild(tk)}tk.style.left=pct(g.daily_secs,top)+'%'}else if(tk)tk.remove();\
+r.querySelector('em').textContent=x.future?'':hm(x.secs)})}\
 var base=b.dataset.json.split('?')[0];\
 function poll(){if(b.dataset.live)return;fetch(base+'/stats',{cache:'no-store'}).then(function(r){return r.json()}).then(show).catch(function(){})}\
 setInterval(poll,30000);\

@@ -259,9 +259,13 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
         }
     };
     let when = if b.from == b.to {
-        escape(&b.from)
+        escape(&brand::short_date(&b.from))
     } else {
-        format!("{} to {}", escape(&b.from), escape(&b.to))
+        format!(
+            "{} to {}",
+            escape(&brand::short_date(&b.from)),
+            escape(&brand::short_date(&b.to))
+        )
     };
     let mut table = String::new();
     for r in &b.rows {
@@ -276,17 +280,16 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
         "<p>Nobody has time on this board yet.</p>".to_string()
     } else {
         format!(
-            "<table><tr><th>#</th><th>Who</th><th>Time</th></tr>{table}</table>\
+            "<table class=board><tr><th>#</th><th>Who</th><th>Time</th></tr>{table}</table>\
              <p class=muted>{} on this board.</p>",
             b.people
         )
     };
     let page = format!(
         "{head}{HEADER}<h1>Leaderboard</h1>\
-         <p>{} · {} · {when} (UTC)</p>{body}\
-         <p class=muted>Only people who joined are listed. Time is what each person synced, \
-         at most {} hours a day, and is not reviewed. Project names are never shown. \
-         Join: <code>ember leaderboard join</code></p>{}",
+         <p class=tabs>{}{}<span class=muted>{when} (UTC)</span></p>{body}\
+         <p class=muted>Only people who joined are listed. Synced time, not reviewed, at most {} hours a day.</p>\
+         <p>Join: <code>ember leaderboard join</code></p>{}",
         tab(Period::Day, "Today"),
         tab(Period::Week, "This week"),
         DAY_CAP_SECS / 3_600,

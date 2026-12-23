@@ -217,11 +217,9 @@ async fn submission_report(
     let r: Receipt = serde_json::from_str(&sub.receipt).map_err(internal)?;
     let body = ember_core::report::render_html(&r, &review, &analysis);
     let page = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Ember review report</title>\
-         <style>:root{{color-scheme:light dark}}body{{font:16px system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 16px}}</style>\
-         <p><a href='/s/{id}'>Back to the receipt</a></p>{body}"
+        "{head}{HEADER}<p><a href='/s/{id}'>Back to the receipt</a></p>{body}</main>",
+        head = crate::brand::head("Ember review report"),
+        HEADER = crate::brand::HEADER,
     );
     Ok(Html(page).into_response())
 }
