@@ -117,6 +117,7 @@ async function call(cmd, args) {
   // Opened in a plain browser (design preview): read saved sample data.
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
+  if (cmd === "reminders_on") return true;
 }
 
 // ---- setup screen ----
@@ -141,10 +142,15 @@ async function loadSettings() {
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
   $("setup-all").hidden = !found.some((t) => t.state !== "on");
 
+  try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
+  catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
+
   $("signed-in").hidden = !s.username;
   $("signed-out").hidden = !!s.username;
   if (s.username) $("who").textContent = "signed in as " + s.username;
   else if (s.server && !$("server").value) $("server").value = s.server;
+
+  $("notices").checked = s.update_notices;
 
   $("excluded").replaceChildren(...s.excluded.map((x) => {
     const r = el("div", "row");
@@ -164,6 +170,10 @@ async function busy(btn, msgEl, working, f) {
   btn.disabled = false;
 }
 
+$("remind").onchange = async () => {
+  try { await call("set_reminders", { on: $("remind").checked }); }
+  catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
+};
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
 $("back").onclick = () => { show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
@@ -191,5 +201,17 @@ async function refresh() {
   try { render(await call("snapshot")); }
   catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
 }
+async function checkUpdate() {
+  if (!tauri) return;
+  let latest = null;
+  try { latest = await call("update_notice"); } catch (e) { return; }
+  $("update").hidden = !latest;
+  if (latest) $("update").textContent = `ember ${latest} is out. get it`;
+}
+$("update").onclick = () => call("open_releases");
+$("notices").onchange = async () => { await call("set_update_notices", { on: $("notices").checked }); checkUpdate(); };
+
 refresh();
 setInterval(refresh, 3000);
+checkUpdate();
+setInterval(checkUpdate, 3600 * 1000);

@@ -28,6 +28,8 @@ pub struct Settings {
     pub server: Option<String>,
     pub username: Option<String>,
     pub excluded: Vec<Excluded>,
+    /// Whether to say when a newer version is out.
+    pub update_notices: bool,
 }
 
 /// Hook state of every tool `ember setup all` knows, under `home`.
@@ -42,7 +44,7 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
-                "opencode" => setup::opencode_state(&text, exe),
+                "opencode" | "kilo" => setup::opencode_state(&text, exe),
                 _ => setup::json_hook_state(&text, tool, exe),
             } {
                 Install::Current => "on",
@@ -75,6 +77,7 @@ pub fn settings() -> Result<Settings, String> {
         server: cfg.map(|c| c.server),
         username,
         excluded: control::load(&dir)?.excluded,
+        update_notices: crate::update::notices_enabled(),
     })
 }
 

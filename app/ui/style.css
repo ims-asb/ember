@@ -69,3 +69,6 @@ label{display:block;font-weight:600;margin-bottom:5px}
 input{width:100%;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink)}
 .x{flex:none;margin-left:auto;padding:0;font:600 13px Figtree,system-ui,sans-serif;border:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
 .x:hover{color:var(--ink)}
+.check{display:flex;align-items:center;gap:10px;margin-bottom:8px;cursor:pointer}
+.check input{flex:none;width:16px;height:16px;padding:0;accent-color:var(--red)}
+#update{display:block;width:calc(100% - 36px);margin:14px 18px 0}

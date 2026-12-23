@@ -97,7 +97,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Days since 1970-01-01 for a real `YYYY-MM-DD`, else `None` (2026-02-31 is no day).
-fn parse_day(s: &str) -> Option<i64> {
+pub(crate) fn parse_day(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return None;
@@ -121,6 +121,31 @@ fn span(period: Period, day: i64) -> (String, String) {
         ember_core::utc_date(a * 86_400),
         ember_core::utc_date(b * 86_400),
     )
+}
+
+/// The Monday-to-Sunday week that holds `date` (this week when `None`), as
+/// its first and last date. Refuses the same dates the site-wide board does.
+pub(crate) fn week_of(date: Option<&str>) -> Result<(String, String), (StatusCode, String)> {
+    Ok(span(Period::Week, day_asked(date)?))
+}
+
+/// `date` as days since 1970, or today. Not the future, not over 400 days back.
+fn day_asked(date: Option<&str>) -> Result<i64, (StatusCode, String)> {
+    let today = now().div_euclid(86_400);
+    let day = match date {
+        None => today,
+        Some(d) => parse_day(d).ok_or(err(
+            StatusCode::BAD_REQUEST,
+            "date must be a real YYYY-MM-DD",
+        ))?,
+    };
+    if day > today || day < today - MAX_AGE_DAYS {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "date must be today or up to 400 days back",
+        ));
+    }
+    Ok(day)
 }
 
 /// Everyone who joined, ranked by credited time between `from` and `to`
@@ -179,20 +204,7 @@ fn build(s: &AppState, q: &BoardQuery) -> Result<Board, (StatusCode, String)> {
         Some("week") => Period::Week,
         Some(_) => return Err(err(StatusCode::BAD_REQUEST, "period must be day or week")),
     };
-    let today = now().div_euclid(86_400);
-    let day = match &q.date {
-        None => today,
-        Some(d) => parse_day(d).ok_or(err(
-            StatusCode::BAD_REQUEST,
-            "date must be a real YYYY-MM-DD",
-        ))?,
-    };
-    if day > today || day < today - MAX_AGE_DAYS {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "date must be today or up to 400 days back",
-        ));
-    }
+    let day = day_asked(q.date.as_deref())?;
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let (from, to) = span(period, day);
     let conn = db::lock(&s.conn);
@@ -268,8 +280,7 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
         "<p>Nobody has time on this board yet.</p>".to_string()
     } else {
         format!(
-            "<style>.board td:first-child{{width:2.5em;color:var(--muted)}}.board td:nth-child(2),.board th:nth-child(2){{text-align:left}}.board td:nth-child(2){{white-space:normal}}</style>\
-             <table class=board><tr><th>#</th><th>Who</th><th>Time</th></tr>{table}</table>\
+            "<table class=board><tr><th>#</th><th>Who</th><th>Time</th></tr>{table}</table>\
              <p class=muted>{} on this board.</p>",
             b.people
         )

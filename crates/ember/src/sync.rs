@@ -186,6 +186,28 @@ pub fn set_leaderboard(cfg: &Config, joined: bool) -> Result<(), String> {
     .map(|_| ())
 }
 
+fn program_board_path(program: &str) -> String {
+    format!("/api/leaderboard/programs/{}", ember_core::encode(program))
+}
+
+/// Whether this account is on a program's weekly board.
+pub fn program_board_joined(cfg: &Config, program: &str) -> Result<bool, String> {
+    let path = format!("{}/me", program_board_path(program));
+    let text = request(cfg, "GET", &path, &serde_json::Value::Null)?;
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(v["joined"].as_bool().unwrap_or(false))
+}
+
+/// Join (`true`) or leave (`false`) one program's weekly board.
+pub fn set_program_board(cfg: &Config, program: &str, joined: bool) -> Result<(), String> {
+    put(
+        cfg,
+        &program_board_path(program),
+        &serde_json::json!({ "joined": joined }),
+    )
+    .map(|_| ())
+}
+
 /// Ask the server for a new token. The one in `cfg` stops working.
 pub fn rotate_token(cfg: &Config) -> Result<String, String> {
     let text = post(cfg, "/api/token/rotate", &serde_json::json!(null))?;

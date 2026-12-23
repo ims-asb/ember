@@ -61,11 +61,12 @@ dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin:1rem 0}
 dt,dd{margin:0;padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}dt{color:var(--muted);padding-right:16px}\
 .today{font-size:3rem;font-weight:800;letter-spacing:-.04em;line-height:1;margin:1.2rem 0 .3rem}.muted{color:var(--muted);font-size:.9rem}\
 .tabs{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px}.tabs b,.tabs a{padding:4px 0}.tabs b{border-bottom:3px solid var(--bar)}\
-svg{max-width:100%}svg.chart,figure svg{display:block;width:100%;height:auto}svg.chart{margin:1rem 0}.lbl{font-size:14px;fill:var(--muted)}.bar{fill:var(--bar)}.alone{fill:#338eda}\
+svg{max-width:100%}svg.chart,figure svg{display:block;width:100%;height:auto}svg.chart{margin:1rem 0}.lbl{font-size:12px;fill:var(--muted)}.chart .lbl{font-size:14px}.bar{fill:var(--bar)}.alone{fill:#338eda}\
 .daystrip{margin:1.5rem 0}.axis{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-top:4px}\
 .key{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:.9rem;margin:.3rem 0}.key i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px}\
 ul{padding-left:1.2rem;margin:.5rem 0}li{margin:.3rem 0;overflow-wrap:anywhere}\
-@media(max-width:480px){.lbl{font-size:20px}td,th{padding-left:10px}}";
+.board td:first-child{width:2.5em;color:var(--muted)}.board td:nth-child(2),.board th:nth-child(2){text-align:left;white-space:normal}\
+@media(max-width:480px){.chart .lbl{font-size:20px}td,th{padding-left:10px}}";
 
 /// `2026-12-23` as `Dec 23`, with the year when it isn't this one. Anything
 /// that isn't a date comes back as it is (not escaped).

@@ -5,6 +5,7 @@
 <body>
 <main id="app" hidden>
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">ember</span></header>
+  <button id="update" class="btn on" hidden></button>
   <section><h2>today</h2>
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>
@@ -27,6 +28,9 @@
     <div id="signed-out" hidden><label for="server">server</label><input id="server" type="url" placeholder="https://" autocomplete="off" spellcheck="false">
       <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div></div>
     <p id="account-msg" class="msg" role="status"></p></section>
+  <section><h2>notices</h2>
+    <label class="check"><input id="remind" type="checkbox">remind me in the evening before a streak ends</label>
+    <label class="check"><input id="notices" type="checkbox">say when a new version is out (checks GitHub once a day)</label></section>
   <section><h2>excluded folders</h2><div id="excluded" class="rows"></div>
     <div class="actions"><button id="exclude" class="btn">exclude a folder</button><span id="exclude-msg" class="msg" role="status"></span></div></section>
 </main>

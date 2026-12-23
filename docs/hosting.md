@@ -118,6 +118,18 @@ allowance.
 
 ## Update
 
+Run the fast path command again. It backs up the database, keeps the old server as
+`/usr/local/bin/ember-server.previous`, restarts and checks `/healthz`.
+
+To go back to the server from before the update (the database stays as it is):
+
+```
+install -m 755 /usr/local/bin/ember-server.previous /usr/local/bin/ember-server
+systemctl restart ember
+```
+
+By hand instead (take a backup first, see below):
+
 ```
 cd ember
 git pull

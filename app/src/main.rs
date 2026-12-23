@@ -11,11 +11,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 fn json<T: serde::Serialize>(v: T) -> Result<serde_json::Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
@@ -67,6 +69,22 @@ async fn open_profile() -> Result<(), String> {
     Ok(())
 }
 
+/// The newer version's number, if there is one and notices are on.
+#[tauri::command]
+async fn update_notice() -> Result<Option<String>, String> {
+    blocking(|| Ok(ember::update::app_notice())).await
+}
+
+#[tauri::command]
+fn set_update_notices(on: bool) -> Result<(), String> {
+    ember::update::set_notices(on)
+}
+
+#[tauri::command]
+fn open_releases() {
+    ember::appctl::open_url(&ember::update::releases_url());
+}
+
 /// Pick a folder in the system dialog and stop recording work in it.
 #[tauri::command]
 async fn exclude_folder(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
@@ -83,6 +101,32 @@ fn include_folder(path: String) -> Result<bool, String> {
     Ok(ember::appctl::include_folder(&PathBuf::from(path))?.is_some())
 }
 
+#[tauri::command]
+fn reminders_on() -> Result<bool, String> {
+    ember::reminder::is_on()
+}
+
+#[tauri::command]
+fn set_reminders(on: bool) -> Result<(), String> {
+    ember::reminder::set_on(on)
+}
+
+/// Every few minutes, show the streak reminder if one is due. All the rules
+/// (once a day, evenings only, off switch) are in `ember::reminder`.
+fn watch_streak(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        if let Ok(Some(note)) = ember::reminder::take() {
+            let _ = app
+                .notification()
+                .builder()
+                .title(note.title)
+                .body(note.body)
+                .show();
+        }
+        std::thread::sleep(Duration::from_secs(600));
+    });
+}
+
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -94,11 +138,20 @@ fn main() -> std::process::ExitCode {
     // Hooks and scripts call this binary like `ember`: no window, no startup cost.
     // Old macOS passes `-psn_...` when Finder opens the app: that is not a command.
     let first = std::env::args_os().nth(1);
-    if first.is_some_and(|a| !a.to_string_lossy().starts_with("-psn_")) {
+    if let Some(command) = first.filter(|a| !a.to_string_lossy().starts_with("-psn_")) {
+        // `update` swaps in the command-line binary, which would replace the app.
+        if command == "update" && !std::env::args().any(|a| a == "--check" || a == "--notices") {
+            eprintln!(
+                "Update the app by downloading it: {}",
+                ember::update::releases_url()
+            );
+            return std::process::ExitCode::FAILURE;
+        }
         return ember::cli::run();
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             snapshot,
             set_paused,
@@ -108,7 +161,12 @@ fn main() -> std::process::ExitCode {
             sign_out,
             open_profile,
             exclude_folder,
-            include_folder
+            include_folder,
+            reminders_on,
+            set_reminders,
+            update_notice,
+            set_update_notices,
+            open_releases
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;
@@ -125,6 +183,7 @@ fn main() -> std::process::ExitCode {
                     _ => {}
                 })
                 .build(app)?;
+            watch_streak(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

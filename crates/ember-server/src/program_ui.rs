@@ -19,7 +19,8 @@ use serde_json::Value;
 use crate::api::{escape, hours, now, AppState};
 use crate::brand::{self, HEADER};
 use crate::db;
-use crate::programs::{self, ManualBody, Program, ReviewBody, Week};
+use crate::programs::{self, ManualBody, Program, ReleaseBody, ReviewBody, Week};
+use crate::release::Releases;
 
 const COOKIE: &str = "ember_review";
 /// How long a sign-in lasts.
@@ -43,6 +44,11 @@ pub fn routes() -> Router<AppState> {
         .route("/p/{slug}/logout", get(logout_form).post(logout_post))
         .route("/p/{slug}/totals", get(totals_page))
         .route("/p/{slug}/review/{id}", axum::routing::post(review_post))
+        .route("/p/{slug}/release/{id}", axum::routing::post(release_post))
+        .route(
+            "/p/{slug}/release/{id}/undo",
+            axum::routing::post(undo_post),
+        )
         .route("/p/{slug}/hardware", axum::routing::post(hardware_post))
 }
 
@@ -354,9 +360,9 @@ fn week_title(here: &str) -> String {
     }
 }
 
-/// `1 note`, `2 notes`, `1 held`, `2 held`.
+/// `1 note`, `2 notes`; `held` and `released` stay as they are.
 fn counted(n: usize, word: &str) -> String {
-    let s = if n == 1 || word == "held" { "" } else { "s" };
+    let s = if n != 1 && word == "note" { "s" } else { "" };
     format!("{n} {word}{s}")
 }
 
@@ -405,7 +411,9 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         .filter(|n| n.starts_with(ember_core::receipt::MANY_HOURS_NOTE))
         .map(|n| format!("<p><strong>{}</strong></p>", escape(n)))
         .collect();
-    let flags = obvious + &block("flags", "held") + &block("notes", "note") + card;
+    let released = sub["released_at"].is_i64();
+    let hold_word = if released { "released" } else { "held" };
+    let flags = obvious + &block("flags", hold_word) + &block("notes", "note") + card;
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -426,10 +434,11 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         ),
         None => String::new(),
     };
+    let release = release_html(slug, id, &hidden, sub);
     format!(
         "<div class=card><h4>{user}: <a href='/s/{eid}'>{project}</a></h4>\
-         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} held · {nnotes}</p>\
-         {flags}{decided}\
+         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} {hold_word} · {nnotes}</p>\
+         {flags}{release}{decided}\
          <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=approve>\
          <div class=pair><div><label for=h-{eid}>Approved hours</label>\
          <input id=h-{eid} name=approved_hours type=number step=any min=0 value='{field}'></div>\
@@ -453,6 +462,45 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         nnotes = counted(count(&sub["notes"]), "note"),
         field = hours_field(verified),
     )
+}
+
+/// What this program last did about the hold, and the form to release it or
+/// to undo that, or why it can't be released.
+fn release_html(slug: &str, id: &str, hidden: &str, sub: &Value) -> String {
+    let eid = escape(&ember_core::encode(id));
+    let last = &sub["release"];
+    let mut out = String::new();
+    if let Some(at) = last["at"].as_i64() {
+        out = format!(
+            "<p class=muted>{} on {} (UTC) by {}: {}</p>",
+            if last["action"] == "undo" {
+                "Release undone"
+            } else {
+                "Hold released"
+            },
+            ember_core::utc_date(at),
+            escape(last["reviewer"].as_str().unwrap_or("")),
+            escape(last["reason"].as_str().unwrap_or(""))
+        );
+    }
+    let form = |path: &str, label: &str, button: &str| {
+        format!(
+            "<form method=post action='/p/{slug}/release/{eid}{path}'>{hidden}\
+             <label for=l-{eid}>{label} (logged with your name)</label>\
+             <textarea id=l-{eid} name=reason rows=2 maxlength=1000 required></textarea>\
+             <p><button type=submit class=quiet>{button}</button></p></form>",
+            slug = escape(&ember_core::encode(slug)),
+        )
+    };
+    if sub["released_at"].is_i64() {
+        out += &form("/undo", "Why undo the release", "Undo release");
+    } else if sub["can_release"] == true {
+        out += &form("", "Why release the hold for this program", "Release hold");
+    } else if sub["held"] == true {
+        out += "<p class=muted>This hold can't be released: the log or a clock failed a check, \
+                or another account has the same log.</p>";
+    }
+    out
 }
 
 fn hardware_form(slug: &str, week: &Week, csrf: &str, people: &[String]) -> String {
@@ -479,6 +527,19 @@ fn hardware_form(slug: &str, week: &Week, csrf: &str, people: &[String]) -> Stri
         csrf = escape(csrf),
         start = week.start_date(),
     )
+}
+
+/// The folded reviewer card, as this program sees it: with its own releases.
+fn reviewer_card(public_url: &str, conn: &Connection, slug: &str, id: &str) -> String {
+    let Ok(Some(mut l)) = crate::card::load(conn, id) else {
+        return String::new();
+    };
+    let Ok(releases) = Releases::load(conn, slug, l.sub.user) else {
+        return String::new();
+    };
+    releases.apply(id, &mut l.stored);
+    l.sub.verified_secs = releases.verified(conn, id).unwrap_or(l.sub.verified_secs);
+    crate::card::details_html(&l.input(public_url))
 }
 
 fn queue_view(
@@ -537,10 +598,7 @@ fn queue_view(
         ));
         for s in mine {
             let id = s["id"].as_str().unwrap_or("");
-            let card = match crate::card::load(conn, id) {
-                Ok(Some(l)) => crate::card::details_html(&l.input(public_url)),
-                _ => String::new(),
-            };
+            let card = reviewer_card(public_url, conn, slug, id);
             body.push_str(&submission_card(slug, &start, &sess.csrf, s, &card));
         }
     }
@@ -561,6 +619,15 @@ fn queue_view(
             ));
         }
         body.push_str("</table></div>");
+        // A decided receipt whose hold was released keeps its forms, so the
+        // release can be undone and the decision changed.
+        for s in subs
+            .iter()
+            .filter(|s| s["state"] != "pending" && s["release"].is_object())
+        {
+            let card = reviewer_card(public_url, conn, slug, s["id"].as_str().unwrap_or(""));
+            body.push_str(&submission_card(slug, &start, &sess.csrf, s, &card));
+        }
     }
     let people = programs::roster_usernames(conn, slug).unwrap_or_default();
     body.push_str(&hardware_form(slug, week, &sess.csrf, &people));
@@ -662,13 +729,7 @@ async fn review_post(
                 let secs = (v * 3600.0).round() as i64;
                 // The prefilled value is rounded for display; don't let that
                 // look like a tiny override.
-                let verified: i64 = conn
-                    .query_row(
-                        "SELECT verified_secs FROM submissions WHERE id = ?1",
-                        params![id],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(0);
+                let verified = programs::verified_here(&conn, &slug, &id).unwrap_or(0);
                 Some(if (secs - verified).abs() <= 1 {
                     verified
                 } else {
@@ -730,6 +791,89 @@ async fn review_post(
             e.0,
         ),
     }
+}
+
+#[derive(Deserialize)]
+struct ReleaseForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    week: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn release_post(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Form(f): Form<ReleaseForm>,
+) -> Response {
+    release_or_undo(&s, &headers, &slug, &id, f, false)
+}
+
+async fn undo_post(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Form(f): Form<ReleaseForm>,
+) -> Response {
+    release_or_undo(&s, &headers, &slug, &id, f, true)
+}
+
+fn release_or_undo(
+    s: &AppState,
+    headers: &HeaderMap,
+    slug: &str,
+    id: &str,
+    f: ReleaseForm,
+    undo: bool,
+) -> Response {
+    let conn = db::lock(&s.conn);
+    let sess = match guard(&conn, headers, slug) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !same(&f.csrf, &sess.csrf) {
+        return csrf_refused(slug);
+    }
+    let week = Week::parse(Some(&f.week))
+        .or_else(|_| Week::parse(None))
+        .expect("this week parses");
+    let body = ReleaseBody {
+        reason: f.reason,
+        reviewer: sess.reviewer.clone(),
+    };
+    let (notice, status) = match programs::release_hold(&conn, slug, id, &body, undo) {
+        Ok(v) => {
+            let who = v["username"].as_str().unwrap_or("");
+            let approved = v["approved_secs"].as_i64().unwrap_or(0);
+            let msg = if !undo {
+                format!(
+                    "Released the hold for {who}. The receipt now verifies {} in this program.",
+                    hours(v["verified_secs"].as_i64().unwrap_or(0))
+                )
+            } else if approved > 0 {
+                format!(
+                    "Undid the release for {who}. {} is still approved: decide again below to change that.",
+                    hours(approved)
+                )
+            } else {
+                format!("Undid the release for {who}. The receipt is held again.")
+            };
+            ((true, msg), StatusCode::OK)
+        }
+        Err(e) => ((false, error_text(&e)), e.0),
+    };
+    queue_view(
+        &s.public_url,
+        &conn,
+        slug,
+        &sess,
+        &week,
+        Some(notice),
+        status,
+    )
 }
 
 #[derive(Deserialize)]

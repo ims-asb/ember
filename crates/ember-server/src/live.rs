@@ -191,7 +191,7 @@ fn goals_for(conn: &Connection, user: i64) -> rusqlite::Result<(i64, i64)> {
 }
 
 /// Dates with at least [`STREAK_MIN_SECS`] of own time, any order.
-fn qualifying_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn qualifying_dates(conn: &Connection, user: i64) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT date FROM days WHERE user_id = ?1 GROUP BY date
          HAVING SUM(credited_secs) >= ?2",

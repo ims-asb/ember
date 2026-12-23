@@ -110,7 +110,7 @@ fn tool_style(tool: &str) -> (&'static str, &'static str) {
     if !PUBLIC_TOOL_COLOURS {
         return (ORANGE, "work");
     }
-    match tool {
+    match ember_core::base_tool(tool) {
         "claude-code" => (ORANGE, "claude-code"),
         "cursor" => (RED, "cursor"),
         "codex" => (YELLOW, "codex"),

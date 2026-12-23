@@ -188,7 +188,7 @@ pub struct Why {
     pub ts: i64,
     pub project: String,
     pub tool: String,
-    /// "prompt", "edit", "test" or "commit".
+    /// "prompt", "edit", "test", "commit" or "chat" (a web chat tick).
     pub action: &'static str,
     /// Seconds it earned.
     pub earned: i64,
@@ -442,7 +442,11 @@ pub(crate) fn credit_spans(
                 ts: e.ts,
                 project: e.project.clone(),
                 tool: e.tool.clone(),
-                action: action_name(&e.kind),
+                action: if crate::event::is_chat_tool(&e.tool) {
+                    "chat"
+                } else {
+                    action_name(&e.kind)
+                },
                 earned,
                 uncapped,
                 reason,
@@ -1136,6 +1140,27 @@ mod tests {
         let last = whys.last().unwrap();
         assert_eq!(last.reason, Reason::Streak);
         assert_eq!((last.earned, last.uncapped), (15, 60));
+    }
+
+    #[test]
+    fn chat_ticks_never_count_time_twice() {
+        // A chat open beside a coding agent in the same project, and one for
+        // another project: each second of the clock is counted once.
+        let mut events = vec![prompt(1000, "game"), ev(1010, "game", EventKind::AgentTool)];
+        for i in 1..=10 {
+            let project = if i > 5 { "site" } else { "game" };
+            let mut tick = ev(1000 + i * 30, project, EventKind::TestRun);
+            tick.tool = "claude-web".into();
+            events.push(tick);
+        }
+        events.push(ev(1200, "game", EventKind::AgentStop));
+        events.push(prompt(1330, "game"));
+        let totals = credit(&events, Rules::default());
+        let sum: i64 = totals.values().map(|t| t.credited).sum();
+        assert!(sum <= 330, "{sum}");
+        assert!(explain(&events, Rules::default())
+            .iter()
+            .any(|w| w.action == "chat"));
     }
 }
 
