@@ -86,3 +86,5 @@ body{font-family:var(--site-sans)}
   .site-find kbd{display:none}
 }
 @media print{.site-head,.site-foot{display:none}}
+main[tabindex="-1"]:focus{outline:none}
+html:not(.js) .site-find{display:none}

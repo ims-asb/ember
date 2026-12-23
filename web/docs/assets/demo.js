@@ -106,8 +106,9 @@
         el.style.left = x(real(e));
         const w = res.whys.find((w) => w.ts === real(e) && w.action === e.kind && !w._used);
         if (w) w._used = true;
-        el.innerHTML = `${{ prompt: 'P', stop: 'AI', edit: 'E', test: 'T', commit: 'C' }[e.kind]}<small>${clock(real(e))}</small>`;
-        el.setAttribute('aria-label', `${NAMES[e.kind]} at ${clock(real(e))}${w ? ', earns ' + fmt(w.earned) : ''}. Arrow keys move it, Delete removes it.`);
+        // The name is the visible time with hidden words around it, so what a
+        // screen reader says starts from what sighted people see.
+        el.innerHTML = `<span aria-hidden="true">${{ prompt: 'P', stop: 'AI', edit: 'E', test: 'T', commit: 'C' }[e.kind]}</span><span class="site-hide">${NAMES[e.kind]} at </span><small>${clock(real(e))}</small><span class="site-hide">${w ? ', earns ' + fmt(w.earned) : ''}. Arrow keys move it, Delete removes it.</span>`;
         el._e = e;
         track.append(el);
       }

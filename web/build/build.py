@@ -125,7 +125,7 @@ HAND_MADE = {
         "wrapped", "#start", "Skip to content"),
     "review-demo/index.html": ("Reviewer demo · Ember",
         "A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.",
-        "review-demo", "#top", "Skip to content"),
+        "review-demo", "#content", "Skip to content"),
 }
 
 

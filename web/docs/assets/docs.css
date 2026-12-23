@@ -29,7 +29,7 @@ h3{font-size:21px;letter-spacing:-.02em;margin:32px 0 8px}
 p,ul,ol{margin:0 0 14px}
 li{margin:4px 0}
 code{font:600 .86em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
-pre{overflow-x:auto;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font:500 14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0 0 16px}
+pre{overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font:500 14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0 0 16px}
 pre code{background:none;border:0;padding:0;font:inherit}
 table{border-collapse:collapse;width:100%;margin:0 0 18px;font-size:15px}
 th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
@@ -37,8 +37,9 @@ th{font-weight:800}
 .scroll{overflow-x:auto}
 
 /* Page */
-main{max-width:1240px;margin:0 auto;padding:36px 20px 80px;display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:48px}
-main.wide{grid-template-columns:minmax(0,1fr)}
+
+.docs-grid{max-width:1240px;margin:0 auto;padding:36px 20px 80px;display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:48px}
+.docs-grid.wide{grid-template-columns:minmax(0,1fr)}
 .toc{position:sticky;top:84px;align-self:start;font-size:15px}
 .toc b{display:block;margin-bottom:6px}
 .toc a{display:block;color:var(--muted);text-decoration:none;padding:4px 0 4px 10px;border-left:3px solid var(--line)}
@@ -51,7 +52,7 @@ article{max-width:760px}
 .note.warn{border-color:var(--red)}
 .note p:last-child{margin:0}
 .cmd{display:flex;align-items:stretch;border:2px solid var(--ink);border-radius:6px;margin:0 0 16px;background:var(--soft);overflow:hidden}
-.cmd pre{flex:1;margin:0;border:0;border-radius:0;background:none;white-space:pre}
+.cmd pre{flex:1;margin:0;border:0;border-radius:0;background:none}
 .cmd button{flex:none;align-self:stretch}
 button,.btn{font:700 15px Figtree,system-ui,sans-serif;background:var(--btn);color:var(--btnink);border:0;border-radius:6px;padding:10px 16px;min-height:44px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .cmd button{border-radius:0}
@@ -85,6 +86,7 @@ summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style
 .flow div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;background:#fffdf9;color:#17171d;border-radius:6px;padding:10px 14px;font-weight:700}
 .flow i{font-style:normal;width:30px;height:30px;border-radius:6px;background:#17171d;color:#ff8c37;display:grid;place-items:center;font-weight:800}
 .flow small{display:block;font-weight:500;color:#55555c}
+.flow small code{background:#fff6eb;border-color:#e3ddd3;color:#17171d}
 
 /* Demo */
 .demo{border:2px solid var(--ink);border-radius:6px;padding:16px;margin:0 0 22px;background:var(--soft)}
@@ -100,11 +102,12 @@ summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style
 .chip{position:absolute;top:10px;transform:translateX(-50%);min-width:44px;min-height:44px;padding:4px 6px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font:800 12px/1.1 Figtree,sans-serif;cursor:grab;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;touch-action:none}
 .chip[data-k=prompt]{background:var(--orange);color:#17171d;border-color:#17171d}
 .chip[data-k=stop]{background:var(--ink);color:var(--bg)}
-.chip[data-k=edit]{background:var(--blue);color:#fff;border-color:#17171d}
+.chip[data-k=edit]{background:var(--blue);color:#17171d;border-color:#17171d}
 .chip[data-k=test]{background:var(--yellow);color:#17171d;border-color:#17171d}
-.chip[data-k=commit]{background:var(--red);color:#fff;border-color:#17171d}
+.chip[data-k=commit]{background:var(--red);color:#17171d;border-color:#17171d}
 .chip.sel{outline:3px solid var(--blue);outline-offset:2px}
-.chip small{font-weight:600;font-size:11px}
+.chip small{font-weight:700;font-size:11px}
+.chip[data-k=commit] small{background:#fffdf9;color:#17171d;border-radius:3px;padding:0 3px;margin-top:1px}
 .chip.lo{top:46px}
 .axis{position:relative;height:20px;font-size:12px;color:var(--muted)}
 .axis span{position:absolute;transform:translateX(-50%)}
@@ -123,7 +126,7 @@ summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style
 .presets button{font-size:13px;padding:6px 10px;min-height:36px}
 
 @media(max-width:900px){
-  main{grid-template-columns:minmax(0,1fr);gap:0;padding-top:24px}
+  .docs-grid{grid-template-columns:minmax(0,1fr);gap:0;padding-top:24px}
   .toc{display:none}
   .hero .in{grid-template-columns:minmax(0,1fr)}
   html{scroll-padding-top:12px}

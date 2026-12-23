@@ -94,10 +94,21 @@
 
   // Search across every page. The index is built from the pages themselves.
   const box = $('#site-q'), list = $('#site-hits');
-  const INDEX = window.EMBER_INDEX || [];
-  let sel = -1, shown = [];
+  // The index is about 100 KB, so it loads only once someone uses the box.
+  let sel = -1, shown = [], prepared = null, loading = false;
   const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
-  const prepared = INDEX.map((d) => ({ ...d, T: norm(d.title), H: norm(d.head || ''), X: norm(d.text) }));
+  function loadIndex() {
+    if (prepared || loading || !box) return;
+    loading = true;
+    const sc = document.createElement('script');
+    sc.src = root + 'assets/search-index.js';
+    sc.onload = () => {
+      prepared = (window.EMBER_INDEX || []).map((d) => ({ ...d, T: norm(d.title), H: norm(d.head || ''), X: norm(d.text) }));
+      if (box.value.trim()) render();
+    };
+    sc.onerror = () => { loading = false; if (box.value.trim()) render(); };
+    document.head.append(sc);
+  }
   // Little words like "my" or "how" are skipped, unless they are all you typed.
   const STOP = new Set('a an and are as at be can do does for from how i in is it me my of on or so that the this to what when where which who why with you your'.split(' '));
   function search(q) {
@@ -105,7 +116,7 @@
     if (words.some((w) => !STOP.has(w))) words = words.filter((w) => !STOP.has(w));
     if (!words.length) return [];
     const out = [];
-    for (const d of prepared) {
+    for (const d of prepared || []) {
       let score = 0, ok = true;
       for (const w of words) {
         const inT = d.T.includes(w), inH = d.H.includes(w), inX = d.X.includes(w);
@@ -132,7 +143,9 @@
     shown = q ? search(q) : [];
     sel = shown.length ? 0 : -1;
     if (!q) { list.classList.remove('open'); box.setAttribute('aria-expanded', 'false'); return; }
-    list.innerHTML = shown.length
+    list.innerHTML = !prepared
+      ? `<p>${loading ? 'Loading the search…' : 'Search could not load. Check your connection and try again.'}</p>`
+      : shown.length
       ? shown.map((d, i) => `<a role="option" id="site-hit${i}" href="${esc(root + d.url)}" aria-selected="${i === sel}"><b>${esc(d.head ? d.head : d.title)}</b><span>${esc(d.head ? d.title + ' · ' : '')}${snippet(d.text, q)}</span></a>`).join('')
       : `<p>Nothing found for “${esc(q)}”. Try one word, like <b>install</b> or <b>receipt</b>.</p>`;
     list.classList.add('open');
@@ -147,8 +160,9 @@
     $('#site-hit' + sel)?.scrollIntoView({ block: 'nearest' });
   }
   if (box) {
-    box.addEventListener('input', render);
-    box.addEventListener('focus', () => box.value.trim() && render());
+    box.addEventListener('input', () => { loadIndex(); render(); });
+    box.addEventListener('focus', () => { loadIndex(); if (box.value.trim()) render(); });
+    box.addEventListener('pointerenter', loadIndex, { once: true });
     box.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }

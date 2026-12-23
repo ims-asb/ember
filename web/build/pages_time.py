@@ -61,6 +61,7 @@ def time_page():
 
 <h2 id="try">Try it</h2>
 <p>Drag the actions and the breaks along the timeline and watch the counted time change. It uses the same rules as Ember, copied line by line and checked against Ember's own code on 4,000 random sessions.</p>
+<noscript><p>The timeline below needs JavaScript. The rules after it say the same thing in words.</p></noscript>
 <div class="demo" id="demo">
  <div class="presets" role="group" aria-label="Examples to load">
   <button type="button" class="quiet" data-preset="session">A normal session</button>

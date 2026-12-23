@@ -28,7 +28,7 @@ def pr(n):
 # ---------- Home ----------
 
 def home():
-    content = f'''<main id="content" class="home">
+    content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
  <div class="h-in">
   <h1 id="h-title"><span>Show you</span><span>did it.</span></h1>
@@ -208,7 +208,7 @@ def download():
 <p>Then make it runnable with <code>chmod +x</code> and move it to a folder on your <code>PATH</code>.</p>'''
     sums_line = (f'<a href="{esc(sums["url"])}">SHA256SUMS</a> lists a fingerprint for every file.' if sums
                  else 'This release has no SHA256SUMS file, so the install commands will stop.')
-    content = f'''<main id="content" class="dl">
+    content = f'''<main id="content" class="dl" tabindex="-1">
 <section class="p-hero p-blue" aria-labelledby="dl-title">
  <div class="p-in">
   <h1 id="dl-title">Download Ember</h1>
@@ -254,7 +254,7 @@ def download():
 </div>
 </main>'''
     data = json.dumps({"tag": rel["tag"], "have": [a["name"] for a in rel["assets"]]})
-    content = content.replace('<main id="content" class="dl">', f'<main id="content" class="dl" data-release=\'{esc(data)}\'>')
+    content = content.replace('<main id="content" class="dl" tabindex="-1">', f'<main id="content" class="dl" tabindex="-1" data-release=\'{esc(data)}\'>')
     return frame("download.html", "Download · Ember",
                  f"Install Ember on Mac, Windows or Linux. {rel['name']}, with the files, fingerprints and the steps after installing.",
                  content, share="download", css=("assets/pages.css",), js=("assets/download.js",), body_class="page-dl")
@@ -301,18 +301,18 @@ V010 = [
 ]
 
 
-def _items(items):
+def _items(items, h="h4"):
     out = []
     for title, body, prs in items:
         links = ", ".join(pr(n) for n in prs)
-        out.append(f'<li><h4>{title}</h4><p>{body}</p><p class="wn-prs">Pull requests {links}</p></li>')
+        out.append(f'<li><{h}>{title}</{h}><p>{body}</p><p class="wn-prs">Pull requests {links}</p></li>')
     return "".join(out)
 
 
 def whats_new():
     rel = release()
     groups = "".join(f'<h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul>' for g, items in ON_MAIN)
-    content = f'''<main id="content" class="wn">
+    content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-hero p-yellow" aria-labelledby="wn-title">
  <div class="p-in">
   <h1 id="wn-title">What's new</h1>
@@ -328,7 +328,7 @@ def whats_new():
 <section class="wn-rel" aria-labelledby="wn-010">
  <h2 id="wn-010"><span class="wn-tag">{esc(rel["tag"])}</span> The first release, {rel["published"][:10]}</h2>
  <p>Its <a href="{esc(rel["url"])}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
- <ul class="wn-list">{_items(V010)}</ul>
+ <ul class="wn-list">{_items(V010, "h3")}</ul>
 </section>
 <p>Every change is in the <a href="{REPO}/pulls?q=is%3Apr+is%3Amerged">merged pull requests</a> on GitHub.</p>
 </div>
@@ -341,7 +341,7 @@ def whats_new():
 # ---------- 404 ----------
 
 def not_found():
-    content = '''<main id="content" class="nf">
+    content = '''<main id="content" class="nf" tabindex="-1">
 <section class="p-hero p-red" aria-labelledby="nf-title">
  <div class="p-in">
   <h1 id="nf-title">No page here.</h1>

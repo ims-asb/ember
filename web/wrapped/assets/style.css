@@ -73,7 +73,7 @@ code { font: 700 .9em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-w
 .how p { color: var(--muted); max-width: 44rem; }
 .how p code { color: var(--fg); background: var(--soft); padding: 1px 5px; border-radius: 4px; }
 .cmd { display: flex; align-items: stretch; background: var(--ink); color: var(--cream); border-radius: 12px; overflow: hidden; border: 2px solid var(--line); }
-.cmd code { flex: 1; padding: 14px 16px; font-size: 16px; overflow-x: auto; white-space: nowrap; }
+.cmd code { flex: 1; padding: 14px 16px; font-size: 16px; overflow-wrap: anywhere; }
 .cmd button { flex: none; min-width: 84px; border: 0; background: var(--orange); color: var(--ink); }
 @media (min-width: 880px) {
   .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: center; }

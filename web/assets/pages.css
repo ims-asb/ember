@@ -15,7 +15,8 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 
 /* Command rows and Mac/Windows/Linux tabs (the same markup as the help). */
 .cmd{display:flex;align-items:stretch;border:2px solid var(--site-fg);border-radius:6px;margin:0 0 14px;background:var(--site-soft);overflow:hidden}
-.cmd pre{flex:1;overflow-x:auto;padding:13px 16px;white-space:pre}
+.cmd pre{flex:1;overflow-x:auto;padding:13px 16px;white-space:pre-wrap}
+.cmd pre code{overflow-wrap:anywhere}
 .cmd button,.os button{font:700 15px var(--site-sans);border:0;cursor:pointer;min-height:44px;padding:10px 16px}
 .cmd button{flex:none;background:var(--site-fg);color:var(--site-bg)}
 .cmd button:hover{background:var(--site-orange);color:#17171d}
@@ -136,6 +137,7 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 /* ---------- Other pages ---------- */
 .p-hero{color:#17171d;padding-block:clamp(40px,6vw,80px) clamp(30px,4vw,52px);border-bottom:2px solid var(--site-ink)}
 .p-blue{background:var(--site-blue)}.p-yellow{background:var(--site-yellow)}.p-red{background:var(--site-red)}
+.p-red .p-lead{font-weight:700;font-size:clamp(19px,2vw,22px)}
 .p-hero h1{font-size:clamp(52px,9vw,120px);letter-spacing:-.06em;line-height:.9;margin-bottom:18px}
 .p-hero a{color:#17171d}
 .p-lead{font-size:clamp(18px,2vw,22px);font-weight:600;max-width:52ch}
@@ -164,7 +166,7 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 .wn-rel .wn-group:nth-of-type(4){border-color:var(--site-blue)}
 .wn-list{list-style:none;margin:0;padding:0}
 .wn-list>li{padding:16px 0;border-bottom:1px solid var(--site-line)}
-.wn-list h4{font-size:19px;letter-spacing:-.02em;margin-bottom:6px}
+.wn-list h3,.wn-list h4{font-size:19px;letter-spacing:-.02em;margin-bottom:6px}
 .wn-list p{margin:0 0 6px}
 .wn-prs{font-size:14px;color:var(--site-muted)}
 

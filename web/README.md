@@ -41,6 +41,10 @@ also checks that every page has a title, a description, a share picture, one
 `main`, and no outside scripts, styles, pictures or cookies. With `--online` it
 also checks the live release and that linked pull requests are merged.
 
+`build/run_commands.py target/debug/ember` asks a real build too: it runs
+every command on the site with a made-up flag at the end, which Ember refuses
+before doing anything, and fails if Ember stopped earlier on a word of ours.
+
 ## Rules for this site
 
 Every person, project and number in the demos is made up and looks it. No

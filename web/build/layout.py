@@ -115,7 +115,7 @@ def foot(path):
 
 def scripts(path, extra=()):
     root = root_of(path)
-    out = [f'<script src="{root}assets/search-index.js"></script>', f'<script src="{root}assets/site.js"></script>']
+    out = [f'<script src="{root}assets/site.js"></script>']
     out += [f'<script src="{root}{s}"></script>' for s in extra]
     return "\n".join(out)
 
@@ -197,13 +197,18 @@ def page(path, title, search_desc, body, toc=None, wide=False, hero="", scripts=
         toc_html = '<nav class="toc" aria-label="On this page"><b>On this page</b>' + ''.join(
             f'<a href="#{i}">{esc(l)}</a>' for i, l in toc) + '</nav>'
     full_title = "Ember help" if path == "docs/index.html" else f"{title} · Ember help"
-    content = f'''{sub_nav(path, SECTIONS, "Help sections")}
-{hero}
-<main id="content" class="{"wide" if wide or not toc else ""}" tabindex="-1">
+    grid = "docs-grid" + (" wide" if wide or not toc else "")
+    inner = f'''<div class="{grid}">
 {toc_html}
 <article>
 {body}
 </article>
+</div>'''
+    # The hero sits inside <main>, so the page's h1 is where "Skip to content" lands.
+    content = f'''{sub_nav(path, SECTIONS, "Help sections")}
+<main id="content" tabindex="-1">
+{hero}
+{inner}
 </main>'''
     return frame(path, full_title, search_desc, content, share="help",
                  css=("docs/assets/docs.css",), js=scripts,
