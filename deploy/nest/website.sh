@@ -11,8 +11,9 @@ PORT="${EMBER_SITE_PORT:-8788}"
 
 have_caddy=1
 command -v caddy >/dev/null || have_caddy=0
-apt-get update -qq
-apt-get install -y -qq git python3 curl ca-certificates caddy >/dev/null
+# </dev/null: this script arrives on stdin, and a package prompt must not eat it.
+apt-get update -qq </dev/null
+apt-get install -y -qq git python3 curl ca-certificates caddy </dev/null >/dev/null
 # A freshly installed Caddy starts its own service on port 80. We don't use it.
 [ "$have_caddy" = 1 ] || systemctl disable --now caddy.service >/dev/null 2>&1 || true
 
@@ -44,10 +45,15 @@ cat > /etc/ember-site/Caddyfile <<CADDY
 	file_server
 	handle_errors {
 		# A redirect, so the 404 page's relative links work from any depth.
-		redir * /404.html
+		@missing expression {http.error.status_code} == 404
+		redir @missing /404.html
+		respond "{http.error.status_code} {http.error.status_text}" {http.error.status_code}
 	}
 }
 CADDY
+# A plain user, like the server's: systemd sandboxing can fail inside a container.
+id ember-site >/dev/null 2>&1 || useradd --system --home-dir /var/lib/ember-site --shell /usr/sbin/nologin ember-site
+install -d -o ember-site -g ember-site -m 750 /var/lib/ember-site
 cat > /etc/systemd/system/ember-site.service <<UNIT
 [Unit]
 Description=Ember website
@@ -55,8 +61,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-DynamicUser=yes
-StateDirectory=ember-site
+User=ember-site
+Group=ember-site
 Environment=XDG_DATA_HOME=/var/lib/ember-site XDG_CONFIG_HOME=/var/lib/ember-site
 ExecStart=$(command -v caddy) run --config /etc/ember-site/Caddyfile --adapter caddyfile
 Restart=always
