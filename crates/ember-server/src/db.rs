@@ -1562,6 +1562,28 @@ pub fn verified_secs_in(
     Ok(legacy_total + ember_core::intervals::total(&union))
 }
 
+/// The verified stretches of the clock that touch `from..` (unix seconds),
+/// merged, so a shared hour appears once. Receipts from before intervals were
+/// kept have no times, so they are not here.
+pub fn verified_stretches(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT verified_intervals FROM submissions
+         WHERE user_id = ?1 AND verified_secs > 0 AND win_to >= ?2",
+    )?;
+    let rows = stmt.query_map(params![user, from], |r| r.get::<_, Option<String>>(0))?;
+    let mut all = Vec::new();
+    for text in rows {
+        if let Some(v) = parse_intervals(text?) {
+            all.extend(v);
+        }
+    }
+    Ok(ember_core::intervals::merge(all))
+}
+
 /// Whether this user hid the project's name on public pages. Other routes
 /// that show a project name publicly should call this.
 pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {

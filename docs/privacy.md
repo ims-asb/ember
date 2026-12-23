@@ -94,7 +94,7 @@ whether it was a write.
 ## Who can see what
 
 Public, no sign-in needed: your username, hours per project and per day,
-your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
+your last sync time, verified hours (in total and, on your profile, per day for the last year), Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
 

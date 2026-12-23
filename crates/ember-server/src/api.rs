@@ -1595,11 +1595,14 @@ async fn profile_html(
     let external = external_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
-    let strip = {
+    let (strip, year) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
-            Some(user) => crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
-            None => String::new(),
+            Some(user) => (
+                crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+                crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
+            ),
+            None => Default::default(),
         }
     };
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
@@ -1614,7 +1617,7 @@ async fn profile_html(
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+         {editor}{external}{year}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
