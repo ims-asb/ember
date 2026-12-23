@@ -98,6 +98,7 @@ const USAGE: &str = "usage:
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
+  ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status]
   ember auto [on|off hackatime] [--yes]
@@ -194,7 +195,13 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
-        ["report", rest @ ..] => result(report(rest)),
+        ["report", rest @ ..] => {
+            let done = report(rest);
+            if done.is_ok() {
+                update::report_notice();
+            }
+            result(done)
+        }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
@@ -207,6 +214,10 @@ pub fn run() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
+        [update::REFRESH_COMMAND] => {
+            update::refresh();
+            ExitCode::SUCCESS
+        }
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),

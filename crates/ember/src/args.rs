@@ -222,7 +222,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[],
+        valued: &[("--notices", "on|off")],
         switches: &["--check"],
     },
 ];
@@ -399,6 +399,8 @@ mod tests {
             &["sync"],
             &["export", "--days", "1"],
             &["verify"],
+            &["update", "--check"],
+            &["update", "--notices", "off"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["kindle", "record", "--low-cpu"],

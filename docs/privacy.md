@@ -195,12 +195,25 @@ Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
 
+## Update notice (on by default)
+
+At most once a day, `ember report` (only in a terminal) and the desktop app ask
+`api.github.com` for Ember's latest release, to say when a newer version is out.
+Nothing about you or your work is in the request; GitHub sees your IP address.
+Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+
 ## Token stats (opt-in, local only)
 
 Off by default. `ember tokens on` lets `ember tokens` read the token counts that
 Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
 nothing, and never uploads or syncs them. `ember tokens off` turns it off.
+
+The cost beside each model is an estimate, worked out on your computer from API
+list prices built into Ember, with the date they were read. It is what the same
+tokens would cost through the API, not your subscription bill. It leaves out
+extras such as web search fees, regional surcharges and, for Codex, cache write
+surcharges. A model Ember has no price for shows as unknown.
 
 ## Browser extension (opt-in, local only)
 

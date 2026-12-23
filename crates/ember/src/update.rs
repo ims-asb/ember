@@ -10,9 +10,13 @@
 //!   `SHA256SUMS`;
 //! - the swap never leaves a half-written binary in place;
 //! - nothing updates on its own: you run `ember update`.
+//!
+//! The one thing that happens without asking is the update notice: at most once
+//! a day, `ember report` (in a terminal) and the desktop app look up the latest
+//! release's version number. See [`report_notice`].
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -404,18 +408,160 @@ fn refresh_hooks(exe: &Path) {
     }
 }
 
+// ---- the update notice ----
+
+/// Look for a new release at most this often.
+const NOTICE_EVERY: i64 = 86_400;
+/// The command `report` starts in the background to refresh the cache.
+pub const REFRESH_COMMAND: &str = "update-refresh";
+/// Where to get a new version by hand (the desktop app links here).
+pub fn releases_url() -> String {
+    format!("https://github.com/{REPO}/releases/latest")
+}
+
+fn off_file(dir: &Path) -> PathBuf {
+    dir.join("update_notice_off")
+}
+
+/// On unless turned off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK`.
+pub fn notices_enabled() -> bool {
+    std::env::var_os("EMBER_NO_UPDATE_CHECK").is_none_or(|v| v.is_empty())
+        && store::data_dir().is_ok_and(|d| !off_file(&d).exists())
+}
+
+pub fn set_notices(on: bool) -> Result<(), String> {
+    let path = off_file(&store::ensure_dir()?);
+    if on {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    } else {
+        store::write_private(&path, "off\n")
+    }
+}
+
+/// The newer version the last lookup saw, if any. Never touches the network.
+fn cached_newer(dir: &Path, current: &str) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("update_check.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let latest = v["latest"].as_str()?.trim();
+    is_newer(current, latest).then(|| latest.to_string())
+}
+
+/// Whether to look again. Says yes at most once a day, and records the try
+/// first, so being offline doesn't mean trying on every command.
+fn claim_lookup(dir: &Path, now: i64) -> bool {
+    let path = dir.join("update_tried");
+    let last: Option<i64> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    if last.is_some_and(|t| (0..NOTICE_EVERY).contains(&(now - t))) {
+        return false;
+    }
+    store::create_private_dir(dir)
+        .and_then(|_| std::fs::write(path, now.to_string()))
+        .is_ok()
+}
+
+/// Ask GitHub for the latest version number. The request carries nothing about
+/// you or this computer beyond what any download does (your IP address).
+fn latest_tag(http: &dyn Http) -> Result<String, String> {
+    let body = http.get(&latest_url(), MAX_TEXT)?;
+    let release: ReleaseJson =
+        serde_json::from_slice(&body).map_err(|e| format!("odd reply from GitHub: {e}"))?;
+    match parse_version(&release.tag_name) {
+        Some(_) => Ok(release.tag_name),
+        None => Err("the latest release has no version number".into()),
+    }
+}
+
+/// The background half of the notice: fetch and remember, silently.
+pub fn refresh() {
+    if notices_enabled() {
+        if let Ok(tag) = latest_tag(&UreqHttp) {
+            remember(&tag);
+        }
+    }
+}
+
+fn refresh_in_background() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg(REFRESH_COMMAND)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    // Not waited for: the command you ran finishes now.
+    let _ = command.spawn();
+}
+
+/// Printed after `ember report`. It shows what an earlier lookup found, and if
+/// that is a day old starts a new one without waiting for it, so the report is
+/// never slower and works the same offline. Nothing happens when the output is
+/// not a terminal (scripts, pipes), so those never cause a request.
+pub fn report_notice() {
+    if !std::io::stderr().is_terminal() || !notices_enabled() {
+        return;
+    }
+    let Ok(dir) = store::data_dir() else {
+        return;
+    };
+    if let Some(latest) = cached_newer(&dir, current_version()) {
+        eprintln!(
+            "\nember {latest} is out (you have {}). Run `ember update`. \
+             To hide this: `ember update --notices off`.",
+            current_version()
+        );
+    }
+    if claim_lookup(&dir, store::now()) {
+        refresh_in_background();
+    }
+}
+
+/// The desktop app's version of the notice. May wait on the network, so call
+/// it off the window's thread.
+pub fn app_notice() -> Option<String> {
+    if !notices_enabled() {
+        return None;
+    }
+    let dir = store::data_dir().ok()?;
+    if claim_lookup(&dir, store::now()) {
+        refresh();
+    }
+    cached_newer(&dir, current_version())
+}
+
 // ---- the command ----
 
 /// Remember the answer so other commands can show "update available" without a network call.
 fn remember(latest: &str) {
     if let Ok(dir) = store::data_dir() {
         let text = serde_json::json!({ "checked_at": store::now(), "latest": latest });
-        let _ = std::fs::create_dir_all(&dir)
+        let _ = store::create_private_dir(&dir)
             .and_then(|_| std::fs::write(dir.join("update_check.json"), text.to_string()));
     }
 }
 
 pub fn run(rest: &[&str]) -> Result<(), String> {
+    if let Some(i) = rest.iter().position(|a| *a == "--notices") {
+        let on = match rest.get(i + 1) {
+            Some(&"on") => true,
+            Some(&"off") => false,
+            _ => return Err("--notices needs `on` or `off`".into()),
+        };
+        set_notices(on)?;
+        println!("Update notices are {}.", if on { "on" } else { "off" });
+        return Ok(());
+    }
     let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH).ok_or(format!(
         "there is no release build for {} {} yet",
         std::env::consts::OS,
@@ -750,6 +896,51 @@ mod tests {
         run_with(&http, false, "0.2.0", ASSET, &exe, false).unwrap();
         assert_eq!(http.asked.borrow().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_notice_shows_only_a_newer_cached_version() {
+        let dir = temp("cached");
+        assert_eq!(cached_newer(&dir, "0.1.0"), None);
+        let file = dir.join("update_check.json");
+        std::fs::write(&file, r#"{"checked_at":1,"latest":"v0.2.0"}"#).unwrap();
+        assert_eq!(cached_newer(&dir, "0.1.0").as_deref(), Some("v0.2.0"));
+        assert_eq!(cached_newer(&dir, "0.2.0"), None);
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(cached_newer(&dir, "0.1.0"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn looks_up_at_most_once_a_day_even_when_offline() {
+        let dir = temp("claim");
+        assert!(claim_lookup(&dir, 1_000_000));
+        // No answer was ever saved (offline), and it still waits a day.
+        assert!(!claim_lookup(&dir, 1_000_000 + NOTICE_EVERY - 1));
+        assert!(claim_lookup(&dir, 1_000_000 + NOTICE_EVERY));
+        // A clock set back doesn't silence it for good.
+        assert!(claim_lookup(&dir, 500));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_for_the_lookup_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("mode");
+        let dir = root.join(".ember");
+        assert!(claim_lookup(&dir, 1_000_000));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_lookup_is_one_request_for_the_version() {
+        let http = fake("v0.2.0", b"new", b"new");
+        assert_eq!(latest_tag(&http).unwrap(), "v0.2.0");
+        assert_eq!(*http.asked.borrow(), vec![latest_url()]);
+        assert!(latest_tag(&fake("nightly", b"", b"")).is_err());
     }
 
     #[test]
