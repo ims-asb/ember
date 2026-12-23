@@ -29,6 +29,11 @@ not finished. Each line was checked against `main`.
   It also cannot tell if the last frames were cut off the end, unless you compare
   the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
+- **Browser ticks from a script.** A tick says someone was on a page and nothing
+  about what they made, and a script can write the same event. Runs of up to an
+  hour count once in the rhythm check, so a script that pauses every hour is not
+  held. Over 30 minutes of ticks that are also over half a receipt's credit get a
+  note for the reviewer.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only

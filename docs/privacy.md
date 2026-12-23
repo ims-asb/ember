@@ -204,13 +204,25 @@ nothing, and never uploads or syncs them. `ember tokens off` turns it off.
 
 ## Browser extension (opt-in, local only)
 
-The extension in `extension/` counts time on `localhost` pages. It does nothing
-until you run `ember setup browser --write`, load it, and tick the box in its
-popup. Every 30 seconds, if the focused tab is a localhost page and you were
-active in the last minute, it sends one tick to your local `ember` program
-(through native messaging). The tick holds no URL, page title, page text or
-port, and the extension never contacts a server. Ember logs it as a `test_run`
-event from the tool `browser`, at most once every 25 seconds.
+The extension in `extension/` counts time on `localhost` pages and, if you turn
+them on, on `chatgpt.com` and `claude.ai`. It does nothing until you run
+`ember setup browser --write`, load it, and tick a box in its popup. Each chat
+site has its own box, and ticking it is when the browser asks you to let the
+extension see that site. Unticking it gives the permission back.
+
+Every 30 seconds, if the focused tab is a counted page and you were active in the
+last minute, it sends one tick to your local `ember` program (through native
+messaging). Ember logs it as a `test_run` event from the tool `browser`,
+`chatgpt-web` or `claude-web`, at most once every 25 seconds. A chat tick is only
+logged under a project you picked.
+
+The tick holds the site's name (ChatGPT or Claude), your project name, and
+nothing else: no URL, page title, chat text or port. No script runs on any page,
+so the extension cannot read a chat. The extension never contacts a server. The
+popup asks your local `ember` for your recent project names to suggest them.
+
+The tool name is part of the event, so it goes wherever your events go (a
+receipt you submit shows you used that chat site).
 
 ## Kindle (opt-in, local only)
 
