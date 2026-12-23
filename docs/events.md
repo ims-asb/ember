@@ -105,11 +105,16 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
 4. Time the agent runs with no sign of you is shown as "AI alone" and never counts.
 5. A generic prompt can claim at most 1 minute.
 6. A prompt sent while the agent is still running, straight after another prompt,
-   can claim at most 15 seconds. A prompt after an agent stop, an edit or a test
+   can claim the time it takes to type: 10 seconds plus its characters at your
+   typing pace, at least 15 seconds and at most 1 minute. The pace is learned from
+   the character counts and gaps of this project's earlier prompts, never from keys
+   (see [how time is counted](how-time-is-counted.md#typing-while-the-agent-runs)).
+   It earns that even when your last action was up to 30 minutes ago. A prompt after an agent stop, an edit or a test
    run keeps full credit.
 7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
 8. After 3 prompts in a row with no edit, test or commit between them, each
-   further prompt can claim at most 15 seconds. People steering an AI still do
+   further prompt can claim at most 15 seconds, or its typing time if the agent
+   was running (rule 6). People steering an AI still do
    hand work now and then; a script that only sends prompts does not. Any edit,
    test or commit starts the count again.
 9. A hand edit whose diffstat says **0 lines changed** earns nothing, and is

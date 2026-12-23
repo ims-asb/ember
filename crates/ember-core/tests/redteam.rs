@@ -1125,3 +1125,100 @@ fn a_long_day_and_a_missing_break_are_seen_across_receipts() {
 fn every_hold_across_receipts_can_be_released() {
     assert!(ember_core::holds::releasable(receipt::TOO_MANY_HOLD));
 }
+
+// ---- typing time for prompts sent while the agent runs (rule 6) ----
+
+/// The rules as they were when a busy prompt earned a flat 15 seconds.
+fn flat_15() -> Rules {
+    Rules {
+        busy_prompt_cap: 15,
+        typing_window: 120,
+        ..Rules::default()
+    }
+}
+
+/// A script that keeps sending prompts of `chars` characters and never lets
+/// the agent stop, with `lo..=hi` seconds between them.
+fn busy_loop(wall: i64, seed: u64, chars: (u64, u64), gap: (u64, u64)) -> Vec<Event> {
+    let mut rng = Rng(seed);
+    let (mut t, mut events) = (0, Vec::new());
+    while t < wall {
+        let len = rng.range(chars.0, chars.1);
+        let mut text = String::new();
+        while (text.len() as u64) < len {
+            // Made-up words, so nothing repeats and only the pace can tell.
+            for _ in 0..rng.range(3, 8) {
+                text.push((b'a' + (rng.next() % 26) as u8) as char);
+            }
+            text.push(' ');
+        }
+        events.push(salted_prompt(t, "p", &text));
+        t += rng.range(gap.0, gap.1) as i64;
+    }
+    events
+}
+
+/// RT-27: the loop rule 6 is there for. It earns more a prompt than the flat
+/// 15 seconds did, so this pins how much: never over a minute a prompt, and
+/// never the whole clock at an ordinary pace.
+#[test]
+fn rt27_a_busy_prompt_loop_earns_at_most_a_minute_a_prompt() {
+    for (name, chars, gap) in [
+        ("short prompts", (20, 60), (60, 119)),
+        ("medium prompts", (60, 140), (60, 119)),
+        ("long prompts", (160, 900), (60, 119)),
+        ("long prompts, slow", (160, 900), (121, 600)),
+    ] {
+        let events = busy_loop(4 * H, 27, chars, gap);
+        let n = events.len() as i64;
+        let new = credit(&events, Rules::default())["p"].credited;
+        let old = credit(&events, flat_15())
+            .get("p")
+            .map_or(0, |t| t.credited);
+        println!(
+            "{name}: {n} prompts in 4 h, was {}m, now {}m",
+            old / 60,
+            new / 60
+        );
+        assert!(new <= n * 60, "{name}: {new} s from {n} prompts");
+        assert!(new < 4 * H * 3 / 4, "{name}: {}m of 240m", new / 60);
+    }
+}
+
+/// RT-28: a script teaching the rules that it types slowly, to be paid more
+/// for each character. The pace is bounded, so it can't beat writing longer
+/// prompts, which top out at the same minute.
+#[test]
+fn rt28_a_script_cannot_train_its_typing_pace_past_the_bounds() {
+    let prompt = |t: i64| {
+        let mut p = PromptStats::from_text(&"rework ".repeat(14));
+        p.generic = false;
+        ev(t, "p", EventKind::Prompt(p))
+    };
+    let earned = |training: i64| {
+        let mut events: Vec<Event> = (0..200).map(|i| prompt(i * training)).collect();
+        events.push(prompt(199 * training + 119));
+        ember_core::explain(&events, Rules::default())
+            .last()
+            .unwrap()
+            .earned
+    };
+    let untrained = earned(119);
+    let best = (1..=120).map(earned).max().unwrap();
+    println!("97 characters: {untrained} s untrained, {best} s at best");
+    assert!(best <= 10 + 97 * 48 / 100, "{best}");
+    assert!(best <= 60);
+}
+
+/// RT-29: the busy loop with one prompt length and one pace, the way a simple
+/// script does it, is still held outright.
+#[test]
+fn rt29_a_simple_busy_loop_is_held() {
+    let events: Vec<Event> = (0..240).map(|i| fresh_prompt(i * 60, "p")).collect();
+    assert_held(events, 4 * H, "even pace", "scripted");
+    let events = busy_loop(4 * H, 29, (150, 170), (60, 119));
+    assert_held(events, 4 * H, "even lengths", "length");
+    // Seven hours without a pause is held too, whatever the prompts say.
+    let events = busy_loop(8 * H, 29, (160, 900), (60, 119));
+    assert_held(events, 8 * H, "no breaks", "no break of 20 minutes");
+}

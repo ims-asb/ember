@@ -35,11 +35,14 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 5. A generic prompt (4 words or fewer, naming no file or code: "continue", "make it
    better") can claim at most **1 minute**.
 6. A prompt sent while the agent is still running, straight after another prompt,
-   can claim at most **15 seconds**.
+   can claim the time it takes to type, from **15 seconds** up to **1 minute** (see
+   [below](#typing-while-the-agent-runs)). It can still claim that when your last
+   action was up to 30 minutes ago.
 7. At most one commit per project per **5 minutes** earns credit. Empty commits and
    commits with an AI `Co-Authored-By` trailer are not logged as yours.
 8. After **3 prompts in a row** with no edit, test or commit between them, each
-   further prompt can claim at most **15 seconds**. A person steering an AI still
+   further prompt can claim at most **15 seconds**, or its typing time if you sent
+   it while the agent was running (rule 6). A person steering an AI still
    works by hand now and then; a script that only sends prompts does not. A test or
    commit starts the count again, and so does an edit of 3 lines or more, unless its
    diffstat is exactly the previous edit's.
@@ -54,6 +57,32 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     from your last action anywhere.
 12. Time moved to another project with `ember move` is worked out under the project
     it was logged in, then counted for the new one. The total never changes.
+
+## Typing while the agent runs
+
+Ember never sees your keys. It estimates how long a prompt took to type from the
+word and character counts that are already in the log:
+
+> 10 seconds to think and start, plus the prompt's length at your typing pace.
+
+- **Your pace** starts at 40 words a minute in each project and moves with every
+  prompt whose gap looks like typing: a quarter of the way to it when you were
+  faster, an eighth when you were slower. It stays between 25 and 100 words a minute.
+- **The gap before it** is the limit: a prompt sent 20 seconds after your last action
+  can't earn more than 20 seconds.
+- **Pasted text** (faster than 150 words a minute), generic prompts and prompts a
+  script sent get no estimate. They can claim 15 seconds after a short gap, and
+  nothing once your last action was over 2 minutes ago.
+
+The pace is worked out from the log each time, so the server gets the same number
+from a receipt as you do. It is learned again in each project, each day of the daily
+totals and each receipt, because a receipt shows nothing else to learn it from.
+
+| At the starting pace, 90 s after your last prompt | Credited |
+| --- | --- |
+| 5 words (30 characters) | 19 s |
+| 15 words (90 characters) | 37 s |
+| 27 words (160 characters) | 58 s |
 
 ## Examples
 

@@ -32,7 +32,7 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             "a generic prompt (like \"continue\"): capped at {}",
             short(rules.generic_cap)
         ),
-        Reason::Busy => "sent while the AI was still busy: capped".into(),
+        Reason::Busy => "sent while the AI was still busy: counts the time it takes to type".into(),
         Reason::Streak => "prompt after prompt with no edit, test or commit: capped".into(),
         Reason::EmptyEdit => "an edit that changed no lines: ignored".into(),
         Reason::Blind => "a long run of edits nobody measured: capped".into(),

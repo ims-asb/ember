@@ -43,7 +43,7 @@
     function toCore() {
       return events.map((e) => {
         const ts = real(e);
-        if (e.kind === 'prompt') { const st = C.promptStats(e.text); return { ts, project: 'demo', kind: 'prompt', words: st.words, generic: st.generic, _id: e.id }; }
+        if (e.kind === 'prompt') { const st = C.promptStats(e.text); return { ts, project: 'demo', kind: 'prompt', chars: st.chars, words: st.words, generic: st.generic, _id: e.id }; }
         if (e.kind === 'stop') return { ts, project: 'demo', kind: 'stop', _id: e.id };
         if (e.kind === 'edit') return { ts, project: 'demo', kind: 'edit', diff: { added: +e.lines, removed: 0, bytes: 40 * e.lines, files: 1, secs: 0 }, _id: e.id };
         if (e.kind === 'test') return { ts, project: 'demo', kind: 'test', diff: +e.secs > 0 ? { added: 0, removed: 0, bytes: 0, files: 0, secs: +e.secs } : null, _id: e.id };
@@ -58,7 +58,7 @@
       readcap: (w, e) => `${fmt(w.uncapped)} after the AI finished, but a prompt can only claim 60 s + 3 s per word. This one has ${e.words} words.`,
       break: (w, e, stopped) => stopped ? `${fmt(w.gap)} after the AI finished. That's over 5 minutes, so it's a break.` : `${fmt(w.gap)} since your last action. That's over 2 minutes, so it's a break.`,
       generic: () => 'A short, general prompt like "continue". It can claim 1 minute at most.',
-      busy: () => 'Sent while the AI was still busy, right after another prompt. 15 seconds at most.',
+      busy: (w) => `Sent while the AI was still busy, so it counts the time it takes to type: about ${fmt(w.earned)} for this one, 1 minute at most.`,
       streak: () => 'The 4th prompt in a row with no edit, test or commit in between. 15 seconds at most.',
       empty: () => 'This edit changed 0 lines, so it is ignored.',
       blind: () => 'One of many edits in a row with no size. 15 seconds at most.',

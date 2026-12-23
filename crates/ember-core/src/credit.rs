@@ -17,13 +17,21 @@
 //!    unless you were also doing something yourself (rule 2 still applies).
 //! 5. A generic prompt like "continue" can claim at most [`Rules::generic_cap`].
 //! 6. A prompt sent while the agent is still running, right after another prompt,
-//!    can claim at most [`Rules::busy_prompt_cap`]. Scripts that re-prompt in a loop
-//!    earn almost nothing this way. Prompts after an agent stop, an edit or a test
-//!    keep full credit.
+//!    can claim the time it takes to type: [`Rules::typing_base`] plus its length at
+//!    your own typing pace, never less than [`Rules::busy_prompt_floor`] and never
+//!    more than [`Rules::busy_prompt_cap`]. The pace is learned from this project's
+//!    earlier prompts in the log (see [`Rules::typing_start_ms`]), so anyone with the
+//!    same log gets the same number. The same estimate counts when your last action
+//!    was over [`Rules::heartbeat_gap`] ago but within [`Rules::typing_window`]: the
+//!    wait was not work we can see, typing the prompt was. Generic prompts, prompts
+//!    no person typed and pasted ones get no estimate, only the floor, and nothing
+//!    after a long gap. Prompts after an agent stop, an edit or a test keep full
+//!    credit.
 //! 7. At most one commit per project per [`Rules::commit_gap`] earns credit. Later
 //!    ones still count as presence but earn 0.
 //! 8. After [`Rules::prompt_streak_len`] prompts in a row with no edit, test or commit
-//!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`].
+//!    between them, each further prompt can claim at most [`Rules::prompt_streak_cap`],
+//!    or its typing time when it was sent while the agent was running (rule 6).
 //!    A person steering an AI still does hand work now and then; a script that only
 //!    sends prompts does not. A test or commit starts the count again, and so does
 //!    an edit, unless the edit is a token one: one with no diffstat (nothing says
@@ -48,7 +56,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, EventKind};
+use crate::event::{Event, EventKind, PromptStats};
 use crate::moves::Filing;
 
 /// Tunable limits, in seconds.
@@ -64,7 +72,27 @@ pub struct Rules {
     /// full window. An edit, test or commit always unlocks the full window.
     pub prompt_read_base: i64,
     pub prompt_secs_per_word: i64,
+    /// The most a prompt sent while the agent runs can claim as typing time.
     pub busy_prompt_cap: i64,
+    /// What it can always claim after a short gap, however little was typed.
+    pub busy_prompt_floor: i64,
+    /// Seconds to think of a prompt and start typing it.
+    pub typing_base: i64,
+    /// A prompt sent while the agent runs still earns its typing time when your
+    /// last action was at most this long ago. Later than that, the run's end was
+    /// probably missed.
+    pub typing_window: i64,
+    /// The typing pace a project starts with, in milliseconds a character (300 is
+    /// 40 words a minute). Each prompt whose gap looks like typing moves it: a
+    /// quarter of the way when you were faster, an eighth when you were slower,
+    /// because a gap can hide a pause but not extra speed.
+    pub typing_start_ms: i64,
+    /// The pace never goes outside these: 100 and 25 words a minute.
+    pub typing_fastest_ms: i64,
+    pub typing_slowest_ms: i64,
+    /// Anything quicker than this many milliseconds a character (150 words a
+    /// minute) was pasted.
+    pub paste_ms: i64,
     pub commit_gap: i64,
     /// How many prompts in a row (no edit, test or commit between) are credited
     /// normally. Every prompt after that is capped at `prompt_streak_cap`.
@@ -98,7 +126,14 @@ impl Default for Rules {
             generic_cap: 60,
             prompt_read_base: 60,
             prompt_secs_per_word: 3,
-            busy_prompt_cap: 15,
+            busy_prompt_cap: 60,
+            busy_prompt_floor: 15,
+            typing_base: 10,
+            typing_window: 1_800,
+            typing_start_ms: 300,
+            typing_fastest_ms: 120,
+            typing_slowest_ms: 480,
+            paste_ms: 80,
             commit_gap: 300,
             prompt_streak_len: 3,
             prompt_streak_cap: 15,
@@ -143,6 +178,58 @@ struct ProjectState {
     blind_edits: u32,
     /// Seconds it may still earn, when a move limits it.
     budget: Option<i64>,
+    /// The typing pace learned so far, in milliseconds a character.
+    typing_ms: Option<i64>,
+}
+
+/// Characters a word that count as typed. Longer "words" are links, paths and
+/// other things people paste.
+const MAX_CHARS_PER_WORD: i64 = 12;
+
+/// Fewest characters a prompt needs to say anything about typing pace.
+const MIN_CHARS_FOR_PACE: i64 = 40;
+
+fn typed_chars(p: &PromptStats) -> i64 {
+    i64::from(p.chars).min(i64::from(p.words) * MAX_CHARS_PER_WORD)
+}
+
+/// Whether a person can have typed all of `p` in the `gap` seconds before it.
+fn was_typed(p: &PromptStats, gap: i64, rules: &Rules) -> bool {
+    !p.headless && i64::from(p.chars) * rules.paste_ms <= gap.saturating_mul(1_000)
+}
+
+impl ProjectState {
+    /// Rule 6: seconds it took to type `p`, sent `gap` seconds after your last
+    /// action, or `None` when nothing says a person typed it.
+    fn typing_time(&self, p: &PromptStats, gap: i64, rules: &Rules) -> Option<i64> {
+        if p.generic || !was_typed(p, gap, rules) {
+            return None;
+        }
+        let pace = self.typing_ms.unwrap_or(rules.typing_start_ms);
+        let secs = rules.typing_base + typed_chars(p) * pace / 1_000;
+        Some(secs.min(rules.busy_prompt_cap))
+    }
+
+    /// Learn from a prompt sent `gap` seconds after your last action. A gap too
+    /// long to be only typing says nothing about pace.
+    fn learn_typing(&mut self, p: &PromptStats, gap: i64, rules: &Rules) {
+        let chars = typed_chars(p);
+        if p.generic
+            || chars < MIN_CHARS_FOR_PACE
+            || !(0..=rules.heartbeat_gap).contains(&gap)
+            || !was_typed(p, gap, rules)
+        {
+            return;
+        }
+        let seen = (gap - rules.typing_base).max(0) * 1_000 / chars;
+        if seen > rules.typing_slowest_ms {
+            return;
+        }
+        let seen = seen.max(rules.typing_fastest_ms);
+        let pace = self.typing_ms.unwrap_or(rules.typing_start_ms);
+        let step = if seen < pace { 4 } else { 8 };
+        self.typing_ms = Some(pace + (seen - pace) / step);
+    }
 }
 
 /// Credit a set of events. They do not need to be sorted.
@@ -175,7 +262,7 @@ pub enum Reason {
     ReadCap,
     /// Rule 5: a generic prompt like "continue".
     Generic,
-    /// Rule 6: a prompt sent while the AI was still busy.
+    /// Rule 6: a prompt sent while the AI was still busy earned its typing time.
     Busy,
     /// Rule 8: one prompt after another with no hand work between.
     Streak,
@@ -197,7 +284,8 @@ pub struct Why {
     pub action: &'static str,
     /// Seconds it earned.
     pub earned: i64,
-    /// Seconds it would have earned with no cap (rules 3, 5 to 8, 10).
+    /// Seconds it would have earned with no cap (rules 3, 5 to 8, 10). Typing
+    /// time after a long gap (rule 6) is not capped: the gap alone earns nothing.
     pub uncapped: i64,
     pub reason: Reason,
 }
@@ -360,6 +448,26 @@ pub(crate) fn credit_spans<E: Filing>(
             // but you acted during it, so the short gap above already proves presence.
         }
 
+        // How long this prompt took to type, and what it says about your pace.
+        // Only earlier prompts set the pace it is judged by.
+        let mut typing = None;
+        if let (EventKind::Prompt(p), Some(prev)) = (&e.kind, state.last_human) {
+            let gap = e.ts.saturating_sub(clamp_from(prev, last_human_anywhere));
+            typing = state.typing_time(p, gap, &rules);
+            state.learn_typing(p, gap, &rules);
+            // Rule 6: too long since your last action to count the whole gap, but
+            // the agent was running and you did type this.
+            if state.agent_started.is_some()
+                && gap > rules.heartbeat_gap
+                && gap <= rules.typing_window
+            {
+                if let Some(secs) = typing {
+                    earned = secs;
+                    reason = Reason::Busy;
+                }
+            }
+        }
+
         // What the gap alone would earn, before any cap below.
         let uncapped = if reason == Reason::ReadCap {
             e.ts.saturating_sub(clamp_from(
@@ -379,11 +487,17 @@ pub(crate) fn credit_spans<E: Filing>(
 
         if let EventKind::Prompt(stats) = &e.kind {
             total.prompts += 1;
-            if state.agent_started.is_some() && state.last_was_prompt {
-                cap_at(&mut earned, rules.busy_prompt_cap, Reason::Busy); // Rule 6
+            let mut streak_cap = rules.prompt_streak_cap;
+            if state.agent_started.is_some() {
+                // Rule 6: capped at its typing time, floor included.
+                let typing = typing.unwrap_or(0).max(rules.busy_prompt_floor);
+                if state.last_was_prompt {
+                    cap_at(&mut earned, typing, Reason::Busy);
+                }
+                streak_cap = streak_cap.max(typing);
             }
             if state.prompt_streak >= rules.prompt_streak_len {
-                cap_at(&mut earned, rules.prompt_streak_cap, Reason::Streak); // Rule 8
+                cap_at(&mut earned, streak_cap, Reason::Streak); // Rule 8
             }
             state.prompt_streak = state.prompt_streak.saturating_add(1);
             if stats.generic {
@@ -894,7 +1008,196 @@ mod tests {
             prompt(220, "a"),
             prompt(330, "a"),
         ]);
-        assert_eq!(t["a"].credited, 45);
+        // Typing time for 40 characters each: 10 s + 40 x 0.3 s (rule 6).
+        assert_eq!(t["a"].credited, 3 * 22);
+    }
+
+    fn typed(ts: i64, chars: u32) -> Event {
+        ev(
+            ts,
+            "a",
+            EventKind::Prompt(PromptStats {
+                chars,
+                words: chars.div_ceil(6),
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// What the last of `events` earned.
+    fn last(events: Vec<Event>) -> i64 {
+        explain(&events, Rules::default()).last().unwrap().earned
+    }
+
+    /// The rules as they were when rule 6 was a flat 15 seconds.
+    fn flat_15() -> Rules {
+        Rules {
+            busy_prompt_cap: 15,
+            typing_window: 120,
+            ..Rules::default()
+        }
+    }
+
+    #[test]
+    fn a_busy_prompt_earns_the_time_it_takes_to_type() {
+        let after = |gap, chars| last(vec![typed(0, 90), typed(gap, chars)]);
+        // Short, medium and long, a minute and a half into the run.
+        assert_eq!(after(90, 30), 19);
+        assert_eq!(after(90, 90), 37);
+        assert_eq!(after(90, 160), 58);
+        assert_eq!(after(90, 1_000), 60);
+        // Never more than the gap itself, never less than the old 15 s.
+        assert_eq!(after(25, 90), 25);
+        assert_eq!(after(90, 5), 15);
+    }
+
+    #[test]
+    fn typing_counts_even_after_a_long_wait_for_the_agent() {
+        let after = |gap| last(vec![typed(0, 90), typed(gap, 90)]);
+        assert_eq!(after(120), 37);
+        assert_eq!(after(121), 37);
+        assert_eq!(after(1_800), 37);
+        // By then the end of the run was probably missed.
+        assert_eq!(after(1_801), 0);
+        // The same when your last action was an edit during the run.
+        assert_eq!(last(vec![typed(0, 90), edit(60, "a"), typed(400, 90)]), 37);
+        // But not once the agent stopped: that is rule 3's break.
+        assert_eq!(last(vec![typed(0, 90), stop(60, "a"), typed(400, 90)]), 0);
+    }
+
+    #[test]
+    fn what_nobody_typed_gets_no_typing_time() {
+        let after =
+            |gap, p: PromptStats| last(vec![typed(0, 90), ev(gap, "a", EventKind::Prompt(p))]);
+        let long = PromptStats {
+            chars: 600,
+            words: 100,
+            ..Default::default()
+        };
+        // 600 characters in 40 s is faster than anyone types: pasted.
+        assert_eq!(after(40, long), 15);
+        assert_eq!(after(60, long), 60);
+        let run_by_script = PromptStats {
+            headless: true,
+            ..long
+        };
+        assert_eq!(
+            (after(90, run_by_script), after(300, run_by_script)),
+            (15, 0)
+        );
+        let padded = PromptStats {
+            generic: true,
+            ..long
+        };
+        assert_eq!((after(90, padded), after(300, padded)), (15, 0));
+        // One long link is not 200 typed characters.
+        let link = PromptStats {
+            chars: 200,
+            words: 2,
+            ..Default::default()
+        };
+        assert_eq!(after(90, link), 17);
+    }
+
+    #[test]
+    fn the_typing_pace_follows_the_person() {
+        // Prompts of 100 characters, each `gap` after the last, then one with
+        // time to spare. The first is judged at the starting pace (40 s).
+        let learned = |gap: i64| {
+            let mut events: Vec<Event> = (0..30).map(|i| typed(i * gap, 100)).collect();
+            events.push(typed(29 * gap + 110, 100));
+            last(events)
+        };
+        assert_eq!(learned(40), 40, "at the starting pace nothing moves");
+        assert!((26..=30).contains(&learned(28)), "fast: {}", learned(28));
+        assert!((52..=58).contains(&learned(57)), "slow: {}", learned(57));
+        // Gaps with a long think in them say nothing about pace.
+        assert_eq!(learned(110), 40);
+        // Bounded both ways: 100 and 25 words a minute.
+        assert!(learned(10) >= 10 + 12, "{}", learned(10));
+        for gap in 0..=120 {
+            assert!(learned(gap) <= 10 + 48, "{gap}: {}", learned(gap));
+        }
+        // Another project's pace is its own: a receipt shows only one project,
+        // so what was typed elsewhere must not change its number.
+        let mut events: Vec<Event> = (0..30)
+            .map(|i| Event {
+                project: "b".into(),
+                ..typed(i * 28, 100)
+            })
+            .collect();
+        events.extend([typed(1_000, 100), typed(1_110, 100)]);
+        assert_eq!(last(events), 40);
+    }
+
+    #[test]
+    fn typing_time_reaches_past_the_prompt_streak() {
+        // Five prompts in a row while the agent runs: the 4th and 5th are past
+        // the streak limit and still earn their typing time (37 s each).
+        let events: Vec<Event> = (0..6).map(|i| typed(i * 100, 90)).collect();
+        assert_eq!(run(events)["a"].credited, 5 * 37);
+        // After a stop the streak cap is what it was.
+        let mut events: Vec<Event> = (0..5).map(|i| typed(i * 100, 90)).collect();
+        events.extend([stop(450, "a"), typed(500, 90)]);
+        assert_eq!(last(events), 15);
+    }
+
+    #[test]
+    fn typing_time_never_takes_credit_away_or_counts_twice() {
+        // Old receipts are recomputed with these rules. One that claims more
+        // than the log supports is held, so no log may earn less than before.
+        let mut seed = 5u64;
+        let mut rnd = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for _ in 0..3_000 {
+            let mut t = 0;
+            let events: Vec<Event> = (0..40)
+                .map(|_| {
+                    t += [rnd(20), rnd(130), rnd(400), rnd(2_500)][rnd(4) as usize] as i64;
+                    let kind = match rnd(8) {
+                        0 | 1 => EventKind::AgentStop,
+                        2 => EventKind::HumanEdit,
+                        3 => EventKind::Commit,
+                        _ => EventKind::Prompt(PromptStats {
+                            chars: rnd(500) as u32,
+                            words: 1 + rnd(80) as u32,
+                            generic: rnd(6) == 0,
+                            headless: rnd(9) == 0,
+                            ..Default::default()
+                        }),
+                    };
+                    let project = ["a", "b"][rnd(2) as usize];
+                    let diff = (rnd(2) == 0 && kind == EventKind::HumanEdit).then_some(
+                        crate::event::DiffStat {
+                            added: rnd(9) as u32,
+                            bytes: rnd(300),
+                            ..Default::default()
+                        },
+                    );
+                    Event {
+                        diff,
+                        ..ev(t, project, kind)
+                    }
+                })
+                .collect();
+            let (new, old) = (
+                explain(&events, Rules::default()),
+                explain(&events, flat_15()),
+            );
+            assert_eq!(new.len(), old.len());
+            for (n, o) in new.iter().zip(&old) {
+                assert!(n.earned >= o.earned, "{n:?} was {o:?} in {events:?}");
+            }
+            // Every credited second belongs to one action only.
+            let detail = credit_detail(&events, Rules::default());
+            let mut all: Vec<(i64, i64)> = detail.intervals.into_values().flatten().collect();
+            all.sort();
+            assert!(all.windows(2).all(|w| w[0].1 <= w[1].0), "{all:?}");
+        }
     }
 
     #[test]
@@ -1272,8 +1575,8 @@ mod review_core_pr115 {
     #[test]
     fn busy_reprompt_then_stop_then_read() {
         let t = c(vec![p(0, 8), p(30, 8), s(100), e(150)]);
-        // 15 (busy cap) + 50 reading
-        assert_eq!((t.credited, t.inferred), (65, 50));
+        // 24 (typing 48 characters: 10 s + 48 x 0.3 s) + 50 reading
+        assert_eq!((t.credited, t.inferred), (74, 50));
     }
 
     #[test]
