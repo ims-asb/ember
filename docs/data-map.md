@@ -17,7 +17,7 @@ Not legal advice.
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
-| Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
+| Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 

@@ -10,13 +10,21 @@
   input[type=checkbox] { accent-color: var(--red); }
   input[type=text] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--muted); border-radius: 6px; padding: 6px; }
   small { color: var(--muted); display: block; margin-top: 8px; }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 10px 0 0; padding: 6px 0 0; }
+  legend { padding: 0; font-weight: 700; }
   #status { margin-top: 8px; }
 </style>
-<h3>Ember localhost time</h3>
-<label><input type="checkbox" id="enabled"> Count time on localhost pages</label>
-<label>Project name (optional)
-  <input type="text" id="project" maxlength="100" placeholder="default: your latest project">
+<h3>Ember</h3>
+<label>Project
+  <input type="text" id="project" list="projects" maxlength="100" autocomplete="off">
 </label>
+<datalist id="projects"></datalist>
+<fieldset>
+  <legend>Count time on</legend>
+  <label><input type="checkbox" id="enabled"> localhost</label>
+  <label><input type="checkbox" id="chatgpt"> ChatGPT</label>
+  <label><input type="checkbox" id="claude"> Claude</label>
+</fieldset>
 <div id="status"></div>
-<small>Off until you tick the box. Only a tick goes to the local ember program: no URLs, titles or page text. Nothing is sent to any server by this extension.</small>
+<small>ChatGPT and Claude need a project. Leave it empty and localhost goes to your latest one. No chat text, titles or URLs are read into Ember or saved.</small>
 <script src="popup.js"></script>

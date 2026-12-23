@@ -350,7 +350,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -716,6 +716,25 @@ nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
 "no opinion", so a hook can never block a prompt. The opencode plugin is a
 small JavaScript file you can read; it runs `ember hook opencode` and ignores
 any error. It will not overwrite an `ember.js` plugin that is not Ember's.
+
+## JetBrains Junie CLI
+
+`ember setup junie --write` adds hooks to `~/.junie/config.json` (or
+`$JUNIE_HOME/config.json`) for `SessionStart`, `UserPromptSubmit`, `Stop` and
+`PostToolUse`. The hooks print nothing, because Junie adds hook output to the
+model's context.
+
+Only `SessionStart` and `UserPromptSubmit` name the project (`project_path`), so
+Ember keeps that project name in `junie_project.json` in its data folder and
+uses it for the turn's `Stop` and tool events, for up to 12 hours.
+
+What this does not cover:
+
+- With two Junie sessions open in different projects, turn and tool events go to
+  the project of whichever session was prompted or started last.
+- Junie sends `UserPromptSubmit` from its terminal UI only, so headless runs and
+  ACP clients log no prompts.
+- The Junie plugin inside JetBrains IDEs is not tracked.
 
 ## Editor time (WakaTime plugins)
 

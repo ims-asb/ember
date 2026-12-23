@@ -374,6 +374,7 @@ pub fn installed_tools(home: &Path) -> Vec<&'static str> {
             "windsurf",
             home.join(".codeium").join("windsurf").join("hooks.json"),
         ),
+        ("junie", crate::setup::junie_home(home).join("config.json")),
     ];
     files
         .into_iter()

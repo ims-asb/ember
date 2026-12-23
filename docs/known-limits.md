@@ -34,6 +34,11 @@ not finished. Each line was checked against `main`.
   hashes differently, so the same prompt sent once here and once on a server is not
   seen as a repeat. Repeats on the same computer still are, and late entries are
   still left out of verified time.
+- **Browser ticks from a script.** A tick says someone was on a page and nothing
+  about what they made, and a script can write the same event. Runs of up to an
+  hour count once in the rhythm check, so a script that pauses every hour is not
+  held. Over 30 minutes of ticks that are also over half a receipt's credit get a
+  note for the reviewer.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
@@ -55,7 +60,7 @@ few committed lines are notes: they never hold time. There is no way to clear a 
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
-- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf) are
+- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf, Junie) are
   tested against fixtures and unit tests, not seen working in each real tool.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.

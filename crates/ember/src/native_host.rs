@@ -5,10 +5,13 @@
 //!
 //! Browsers start this program through "native messaging": messages arrive on
 //! stdin and replies leave on stdout, each as a 4-byte length followed by JSON.
-//! The only message is `{"type":"ping"}` (optionally with a `project` name):
-//! "a localhost page is in front of you and you're active". It becomes one
-//! `test_run` event from the tool `browser`, at most once every 25 seconds. No
-//! URL, title or page text can arrive: other fields are ignored, not stored.
+//! `{"type":"ping"}` means "a page the extension counts is in front of you and
+//! you're active". It becomes one `test_run` event, at most once every 25
+//! seconds whatever the page. With no `site` it is a localhost page (tool
+//! `browser`, `project` optional). `"site":"chatgpt"` or `"claude"` is a web
+//! chat (tool `chatgpt-web` or `claude-web`) and must name a `project`.
+//! `{"type":"projects"}` lists recent project names for the popup. No URL,
+//! title or page text can arrive: other fields are ignored, not stored.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -26,6 +29,7 @@ pub const FIREFOX_EXTENSION_ID: &str = "ember@ember.dev";
 const MIN_GAP_SECS: i64 = 25;
 const MAX_MESSAGE: usize = 4096;
 const MAX_PROJECT_BYTES: usize = 100;
+const MAX_PROJECTS: usize = 20;
 
 fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
     let mut len = [0u8; 4];
@@ -58,6 +62,33 @@ fn requested_project(msg: &Value) -> Option<String> {
         .then(|| p.to_string())
 }
 
+/// The tool a ping is logged under. Only these sites exist, so the browser
+/// can't make up a tool name.
+fn tool_for(msg: &Value) -> Result<&'static str, String> {
+    match msg.get("site") {
+        None => Ok("browser"),
+        Some(s) => match s.as_str() {
+            Some("chatgpt") => Ok("chatgpt-web"),
+            Some("claude") => Ok("claude-web"),
+            _ => Err("unknown site".into()),
+        },
+    }
+}
+
+/// Up to `MAX_PROJECTS` project names, most recently used first.
+fn recent_projects<'a>(newest_first: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut names: Vec<&str> = Vec::new();
+    for p in newest_first {
+        if names.len() == MAX_PROJECTS {
+            break;
+        }
+        if !names.contains(&p) {
+            names.push(p);
+        }
+    }
+    names
+}
+
 /// Decide what a message means. `Ok(None)` is a tick to ignore (too soon).
 fn judge(msg: &Value, now: i64, last: Option<i64>) -> Result<bool, String> {
     if msg.get("type").and_then(Value::as_str) != Some("ping") {
@@ -70,7 +101,16 @@ fn last_path() -> Result<PathBuf, String> {
     Ok(store::data_dir()?.join("browser_last"))
 }
 
-fn handle(msg: &Value) -> Result<bool, String> {
+fn handle(msg: &Value) -> Result<Value, String> {
+    if msg.get("type").and_then(Value::as_str) == Some("projects") {
+        let entries = store::load()?;
+        let names = recent_projects(entries.iter().rev().map(|e| e.event.project.as_str()));
+        return Ok(json!({"ok": true, "projects": names}));
+    }
+    Ok(json!({"ok": true, "logged": ping(msg)?}))
+}
+
+fn ping(msg: &Value) -> Result<bool, String> {
     let now = store::now();
     let last = last_path()
         .ok()
@@ -79,8 +119,11 @@ fn handle(msg: &Value) -> Result<bool, String> {
     if !judge(msg, now, last)? {
         return Ok(false);
     }
+    let tool = tool_for(msg)?;
     let project = match requested_project(msg) {
         Some(p) => p,
+        // A chat could be about anything, so it never guesses a project.
+        None if tool != "browser" => return Err("pick a project for AI chats".into()),
         None => store::load()?
             .last()
             .map(|e| e.event.project.clone())
@@ -89,7 +132,7 @@ fn handle(msg: &Value) -> Result<bool, String> {
     store::append(Event {
         ts: now,
         project,
-        tool: "browser".into(),
+        tool: tool.into(),
         kind: EventKind::TestRun,
         diff: None,
     })?;
@@ -107,7 +150,7 @@ pub fn serve() -> Result<(), String> {
             .map_err(|_| "bad message".to_string())
             .and_then(|m| handle(&m))
         {
-            Ok(logged) => json!({"ok": true, "logged": logged}),
+            Ok(reply) => reply,
             Err(e) => json!({"ok": false, "error": e}),
         };
         write_frame(&mut stdout, &reply)?;
@@ -120,7 +163,7 @@ pub fn manifests(home: &std::path::Path, wrapper: &str, mac: bool) -> Vec<(PathB
     let file = format!("{HOST_NAME}.json");
     let chrome = json!({
         "name": HOST_NAME,
-        "description": "Ember localhost time",
+        "description": "Ember browser time",
         "path": wrapper,
         "type": "stdio",
         "allowed_origins": [format!("chrome-extension://{CHROME_EXTENSION_ID}/")],
@@ -128,7 +171,7 @@ pub fn manifests(home: &std::path::Path, wrapper: &str, mac: bool) -> Vec<(PathB
     .to_string();
     let firefox = json!({
         "name": HOST_NAME,
-        "description": "Ember localhost time",
+        "description": "Ember browser time",
         "path": wrapper,
         "type": "stdio",
         "allowed_extensions": [FIREFOX_EXTENSION_ID],
@@ -251,6 +294,31 @@ mod tests {
         assert_eq!(judge(&ping, 1030, Some(1000)), Ok(true));
         assert!(judge(&json!({"type": "x"}), 1, None).is_err());
         assert!(judge(&json!({}), 1, None).is_err());
+    }
+
+    #[test]
+    fn only_known_sites_become_tools() {
+        assert_eq!(tool_for(&json!({})), Ok("browser"));
+        assert_eq!(tool_for(&json!({"site": "chatgpt"})), Ok("chatgpt-web"));
+        assert_eq!(tool_for(&json!({"site": "claude"})), Ok("claude-web"));
+        for bad in [json!("gemini"), json!("Claude"), json!(1), json!(null)] {
+            assert!(tool_for(&json!({ "site": bad })).is_err());
+        }
+        for site in ["chatgpt", "claude"] {
+            let tool = tool_for(&json!({ "site": site })).unwrap();
+            assert!(ember_core::is_known_tool(tool) && ember_core::is_chat_tool(tool));
+        }
+    }
+
+    #[test]
+    fn recent_projects_are_unique_and_capped() {
+        let log = ["b", "a", "b", "c"];
+        assert_eq!(recent_projects(log.into_iter()), ["b", "a", "c"]);
+        let many: Vec<String> = (0..50).map(|i| i.to_string()).collect();
+        assert_eq!(
+            recent_projects(many.iter().map(String::as_str)).len(),
+            MAX_PROJECTS
+        );
     }
 
     #[test]

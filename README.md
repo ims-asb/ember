@@ -26,6 +26,7 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Antigravity | hooks (`ember setup antigravity`) |
 | Factory Droid | hooks (`ember setup droid`) |
 | Windsurf | hooks (`ember setup windsurf`) |
+| JetBrains Junie CLI (not the IDE plugin) | hooks (`ember setup junie`) |
 | git | post-commit hook (`ember setup git`) |
 | Any of these on a server over SSH | `ember remote add HOST` ([docs/remote-servers.md](docs/remote-servers.md)) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
