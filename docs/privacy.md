@@ -75,7 +75,9 @@ day, no text.
 - the chosen project's events (timestamps, kinds, prompt counts, edit sizes as line and byte counts),
 - that project's git commits in the window: hash, time and commit subject line,
 - every other entry in the same stretch of log reduced to hash links, so your
-  other projects stay private and the chain still verifies,
+  other projects stay private and the chain still verifies (time you moved here
+  with `ember move` is the exception: it is sent with its old project's name, and
+  the preview says so before you submit),
 - server seals from your earlier syncs.
 
 `ember receipt --submit` asks you to confirm before it sends (`--yes` skips
