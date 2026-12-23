@@ -82,7 +82,11 @@ type another name. Give the key only to reviewers. Every release is logged.
 
 ## Not finished
 
-- **Kindle needs v0.1.1 or newer.** `ember update` gets the latest release.
+- **Kindle is not in the v0.1.0 release.** The install scripts download the latest
+  release (v0.1.0, tagged Dec 12), and it has no `ember kindle` command. Until a
+  newer release is published, get Kindle with
+  `cargo install --git https://github.com/ims-asb/ember ember`
+  ([install.md](install.md)).
 - **Kindle stays on your computer.** Nothing from it is uploaded, and a receipt does
   not include it. If a program wants a timelapse, you share the video by hand.
 - **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
