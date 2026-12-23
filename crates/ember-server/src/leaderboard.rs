@@ -277,7 +277,7 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
     let page = format!(
         "{head}{HEADER}<h1>Leaderboard</h1>\
          <p class=tabs>{}{}<span class=muted>{when} (UTC)</span></p>{body}\
-         <p class=muted>Synced time, not reviewed, at most {} hours a day.</p>\
+         <p class=muted>Only people who joined are listed. Synced time, not reviewed, at most {} hours a day.</p>\
          <p>Join: <code>ember leaderboard join</code></p>{}",
         tab(Period::Day, "Today"),
         tab(Period::Week, "This week"),

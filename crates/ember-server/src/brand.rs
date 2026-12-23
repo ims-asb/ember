@@ -95,21 +95,27 @@ pub fn short_date(date: &str) -> String {
 /// anything that doesn't ask for HTML get the plain answer as before.
 pub async fn error_pages(req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let wants_page = !path.starts_with("/api/")
-        && !path.starts_with("/.well-known/")
+    let may_be_page = !path.starts_with("/api/") && !path.starts_with("/.well-known/");
+    let wants_page = may_be_page
         && req
             .headers()
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("text/html"));
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
     let status = res.status();
     let is_html = res
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"));
-    if !wants_page || is_html || !(status.is_client_error() || status.is_server_error()) {
+    if is_html || !may_be_page || !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    // The same address answers differently by Accept, so caches must keep both.
+    res.headers_mut()
+        .append(header::VARY, header::HeaderValue::from_static("accept"));
+    if !wants_page {
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -119,7 +125,8 @@ pub async fn error_pages(req: Request, next: Next) -> Response {
     let title = match status {
         // Never put a server fault's details on a page.
         s if s.is_server_error() && s != StatusCode::BAD_GATEWAY => "Something broke on the server",
-        _ if text.is_empty() => "Page not found",
+        StatusCode::NOT_FOUND if text.is_empty() => "Page not found",
+        _ if text.is_empty() => status.canonical_reason().unwrap_or("That didn't work"),
         _ => text,
     };
     let mut chars = title.chars();
@@ -254,9 +261,17 @@ mod tests {
             assert!(body.contains(&format!("<h1>{says}</h1>")), "{uri}: {body}");
             assert_eq!(body.matches("<main>").count(), 1);
         }
+        // A page that exists but not for this method is not "not found".
+        let (code, headers, body) = get_as("/auth/login/device", html).await;
+        assert_eq!(code, StatusCode::METHOD_NOT_ALLOWED);
+        assert!(body.contains("<h1>Method Not Allowed</h1>"), "{body}");
+        assert_eq!(headers["vary"], "accept");
         // Scripts and the API still get plain text.
-        assert_eq!(get_as("/u/nobody", "*/*").await.2, "no such user");
-        let (_, _, body) = get_as("/api/users/nobody", html).await;
+        let (_, headers, body) = get_as("/u/nobody", "*/*").await;
+        assert_eq!(body, "no such user");
+        assert_eq!(headers["vary"], "accept");
+        let (_, headers, body) = get_as("/api/users/nobody", html).await;
+        assert!(!headers.contains_key("vary"));
         assert!(!body.contains("<h1>"), "{body}");
     }
 
