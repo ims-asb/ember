@@ -277,7 +277,8 @@ def main():
     # Every command, flag and setup target in the code is on the command reference.
     ref = open(os.path.join(SITE, "docs", "commands.html"), encoding="utf-8").read()
     for name, (valued, switches, _) in cmds.items():
-        if name in ("hook", "native-host"):
+        # Run by AI tools, the browser and Ember itself, never by a person.
+        if name in ("hook", "native-host", "hand-watch"):
             continue
         if f"ember {name}" not in ref:
             problems.append(f"docs/commands.html: `ember {name}` missing")

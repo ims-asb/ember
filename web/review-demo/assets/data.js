@@ -1,7 +1,7 @@
 // Sample data. Every person, project, repo, receipt id and number below is
 // made up for this demo. The fields mirror what Ember's server stores for a
 // receipt (crates/ember-server/src/card.rs and crates/ember-core/src/receipt.rs
-// on main at 4002e16, rechecked at 41fee64), and the hold and note texts are copied from that code.
+// on main at 4002e16, rechecked at 0a63811), and the hold and note texts are copied from that code.
 //
 // Times are in seconds, like Ember's own JSON.
 window.EMBER_SAMPLE = {

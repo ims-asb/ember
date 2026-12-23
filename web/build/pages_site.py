@@ -140,7 +140,7 @@ def home():
   <h2 id="tools-title">Works with your tools.</h2>
   <div>
    <p class="h-list">Claude Code, Cursor, GitHub Copilot, Gemini CLI, opencode, Qwen Code, Amp, Antigravity, Factory Droid, Windsurf, Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent, Freebuff and git.</p>
-   <p>On <code>main</code>, not released yet: JetBrains Junie CLI, the Cline and Kilo command lines, ChatGPT and Claude web chats, and AI tools on a server you reach over SSH. <a href="whats-new.html">What's new</a>.</p>
+   <p>On <code>main</code>, not released yet: counting code you type by hand, JetBrains Junie CLI, the Cline and Kilo command lines, ChatGPT and Claude web chats, and AI tools on a server you reach over SSH. <a href="whats-new.html">What's new</a>.</p>
    <p>Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0.</p>
   </div>
  </div>
@@ -267,6 +267,7 @@ ON_MAIN = [
         ("AI tools on a server", "If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, with <code>ember remote add</code>. <a href=\"docs/tools/ssh.html\">How</a>.", [150]),
         ("ChatGPT and Claude in the browser", "The browser extension can count time you spend in ChatGPT and Claude web chats, once you tick them and pick a project. It never reads what you or the AI wrote. <a href=\"docs/tools/browser.html\">How</a>.", [145]),
         ("JetBrains Junie", "Junie CLI is tracked with hooks, and <code>ember setup all</code> finds it.", [146]),
+        ("Code you type yourself", "With <code>ember auto on hand-edits</code>, Ember counts code you write by hand between prompts, after you used an AI tool in that repository. It's off until you turn it on, and it never counts what changed while an agent was working. <a href=\"docs/time.html#hand\">How</a>.", [152]),
         ("Cline CLI, Kilo CLI and older Hermes", "Runs from the Cline and Kilo command lines count, and so do older Hermes Agent versions.", [158]),
     ]),
     ("See your time", [
@@ -281,7 +282,7 @@ ON_MAIN = [
         ("A summary on your receipt", "<code>ember receipt --kindle NAME</code> adds the timelapse's times and counts to a receipt, with no pictures. It changes no hours.", [159]),
     ]),
     ("For reviewers and servers", [
-        ("Releasing a hold", "A program reviewer who has looked at a held receipt can release the hold, with a written reason. Some holds, like a broken chain, can never be released.", [151]),
+        ("Releasing a hold", "A program reviewer who has looked at a held receipt can release the hold, with a written reason. The release counts only in that program, and it can be undone. Some holds, like a broken chain, can never be released. <a href=\"docs/organizers.html#release\">How</a>.", [151, 161]),
         ("Reviewer checks and an audit log", "The server can point a reviewer at odd patterns in a receipt, like prompts on a timer, without changing anyone's hours. It also keeps a hash-chained audit log.", [142]),
         ("Getting v0.1.1 ready", "The version number on <code>main</code> is now 0.1.1, and the Nest server setup backs up the database and keeps the old server before it replaces it. v0.1.1 isn't released yet.", [162]),
         ("Backups, accessibility and a deploy checklist", "<code>ember-server backup</code> copies the database safely, server pages work better with screen readers, and there's a checklist for deploying.", [139]),

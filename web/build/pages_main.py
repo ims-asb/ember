@@ -130,6 +130,7 @@ def privacy():
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
 <tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
+<tr><td><code>hand-edits/</code></td><td>Only if you ran <code>ember auto on hand-edits</code>: for each git repository you used an AI tool in lately, its folder, project name and when the AI was last active. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
 <tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
 </tbody></table></div>
 <p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>
@@ -283,11 +284,12 @@ def organizers():
 <ul>
 <li><b>All or nothing.</b> Every hold on the receipt goes, or none.</li>
 <li><b>Some can't be released by anyone:</b> a broken chain, entries out of time order, a rewritten log, seals that fail, wrong clocks, and a log another account also has.</li>
-<li><b>It counts everywhere,</b> on the person's profile and for other programs, not only in yours.</li>
-<li><b>The receipt isn't changed.</b> Its page still lists every hold, under "Held, then released by a reviewer" and the date. It doesn't say why, by whom or by which program.</li>
-<li><b>There is no undo.</b> Your program keeps the reason and your name, and the server's audit log keeps a fingerprint of the reason. A receipt sent before releases existed has to be sent again first.</li>
+<li><b>It counts only in your program:</b> in your list, approvals and totals. The receipt page, the person's profile, the leaderboard and every other program still show it as held.</li>
+<li><b>The receipt isn't changed.</b> Your program's review page still lists every hold, and its text to paste says they were released and when.</li>
+<li><b>You can undo it.</b> The receipt is held in your program again. Hours you already approved stay approved until you decide again.</li>
+<li><b>It's on the record.</b> Your program keeps the reason and your name, and the server's audit log keeps every release and undo with a fingerprint of the reason. A receipt sent before releases existed has to be sent again first.</li>
 </ul>
-<p>In the program pages, a held receipt has a "Release hold" form, or says why it can't be released. The API call is <code>POST /api/programs/&lt;program&gt;/submissions/&lt;id&gt;/release</code> with a <code>reason</code> of up to 1,000 characters and a <code>reviewer</code> name; the person who sent the receipt can't be the reviewer.</p>
+<p>In the program pages, a held receipt has a "Release hold" form, or says why it can't be released, and a released one has "Undo release". The API call is <code>POST /api/programs/&lt;program&gt;/submissions/&lt;id&gt;/release</code> with a <code>reason</code> of up to 1,000 characters and a <code>reviewer</code> name; the person who sent the receipt can't be the reviewer. To undo it, send the same body to <code>.../release/undo</code>.</p>
 
 <h2 id="notes">Notes</h2>
 <p>A note never stops time. It points at something worth a look.</p>

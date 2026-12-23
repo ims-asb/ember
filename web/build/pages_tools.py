@@ -219,7 +219,7 @@ WAKATIME = dict(slug="wakatime", name="WakaTime and Hackatime", kind="other", sh
 <h2 id="fixes">Common fixes</h2>
 <ul>
 <li><b>It says you need to sign in.</b> Run <code>ember login</code> first. The plugin needs your server.</li>
-<li><b>Editor time isn't in my total.</b> That's on purpose. Editor plugins can't show whether you or an AI did the typing, so Ember keeps their time apart. To log a hand edit in Ember's own count, use <code>ember event human_edit</code>.</li>
+<li><b>Editor time isn't in my total.</b> That's on purpose. Editor plugins can't show whether you or an AI did the typing, so Ember keeps their time apart. To count code you type yourself between prompts, use <code>ember auto on hand-edits</code> (<a href="../time.html#hand">how</a>). Don't add its time to your editor plugin's: they overlap.</li>
 </ul>
 ''')
 

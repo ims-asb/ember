@@ -1,5 +1,5 @@
 """How time counts, with the timeline demo."""
-from layout import page
+from layout import page, cmd
 
 EXAMPLES = [
     ("You send a prompt. The AI works for 20 minutes. 2 minutes after it stops, you send a 12-word prompt.",
@@ -26,7 +26,7 @@ def time_page():
 <h2 id="counts">What counts</h2>
 <ul>
 <li><b>A prompt</b> you send to an AI tool.</li>
-<li><b>A hand edit</b>, sized by how many lines changed.</li>
+<li><b>A hand edit</b>, sized by how many lines changed. AI tools don't report code you type yourself, so Ember logs these only <a href="#hand">if you turn it on</a>.</li>
 <li><b>A test or app run</b>, from <code>ember event test_run</code> or the browser extension.</li>
 <li><b>A commit</b>, from the git hook.</li>
 </ul>
@@ -54,6 +54,19 @@ def time_page():
 <li><b>Nothing counts twice.</b> When you switch projects, the new project's time starts from your last action anywhere.</li>
 </ol>
 <p>If the AI never reported that it stopped (say you interrupted it), Ember adds no AI-alone time for that run. It doesn't guess.</p>
+
+<h2 id="hand">Coding by hand between prompts <span class="tag later">newer than v0.1.0</span></h2>
+<p>Twenty minutes of fixing a bug by hand after the agent stops looks like a break, because no AI tool tells Ember about it. To count it, turn it on. It's off until you do.</p>
+{cmd("ember auto on hand-edits")}
+<p>The rules above don't change. After you use an AI tool in a git repository, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
+<p>These aren't counted as yours:</p>
+<ul>
+<li>Anything that changed while an agent was working in that repository, or within 10 seconds of one of its events.</li>
+<li>Anything that changed with a commit, pull, checkout or stash.</li>
+<li>More than 200 lines or 10 files at once.</li>
+<li>Whitespace, moved lines, deleted files, lock files, logs, ignored files and files that aren't text.</li>
+</ul>
+<p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. Turn it off with <code>ember auto off hand-edits</code>.</p>
 
 <h2 id="examples">Worked examples</h2>
 <p>Each of these was run through Ember's own counting code.</p>
@@ -108,7 +121,7 @@ def time_page():
 <p>Days split at your local midnight in <code>report</code> and <code>explain</code>. The website stores them by UTC day.</p>
 <div class="pager"><a href="tools/index.html">← Tools</a><a href="privacy.html">Privacy →</a></div>
 '''
-    toc = [("idea", "The idea"), ("counts", "What counts"), ("doesnt", "What doesn't"), ("rules", "The rules"),
+    toc = [("idea", "The idea"), ("counts", "What counts"), ("doesnt", "What doesn't"), ("rules", "The rules"), ("hand", "Coding by hand"),
            ("examples", "Examples"), ("try", "Try it"), ("yours", "See your own")]
     return page("time.html", "How time counts",
                 "How Ember decides which minutes count: your prompts, edits, tests and commits earn the gap before them; AI-alone time never counts. Rules, worked examples and a drag-and-drop timeline demo.",

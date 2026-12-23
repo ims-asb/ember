@@ -61,6 +61,7 @@
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
 <tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
+<tr><td><code>hand-edits/</code></td><td>Only if you ran <code>ember auto on hand-edits</code>: for each git repository you used an AI tool in lately, its folder, project name and when the AI was last active. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
 <tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
 </tbody></table></div>
 <p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>

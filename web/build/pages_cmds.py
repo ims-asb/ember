@@ -109,8 +109,8 @@ CMDS = [
       ("--yes-delete-USERNAME", "Delete without the typed question, with your username in the flag, like <code>--yes-delete-maya</code>.")]),
 
     # Other sources
-    ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime"],
-     "Shows your Hackatime totals next to Ember's, never added in. <a href=\"tools/wakatime.html#hackatime\">More</a>.",
+    ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime", "ember auto on hand-edits", "ember auto off hand-edits"],
+     "Lists the automatic things and turns each on or off. <code>hackatime</code> shows your Hackatime totals next to Ember's, never added in (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>, newer than v0.1.0).",
      [("--yes", "Turn it on without asking.")]),
     ("wakatime", "Other time sources", ["ember wakatime [status]", "ember wakatime on [--yes]", "ember wakatime off"],
      "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",
