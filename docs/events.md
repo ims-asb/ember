@@ -419,7 +419,8 @@ verified:
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
-timestamp. Later ones, and entries no sync had covered yet, are listed as
+timestamp. A sync covers a receipt's entries only if its own last entry is in the
+receipt, with the same hash. Later ones, and entries no sync had covered yet, are listed as
 unwitnessed and left out of the verified total (`ember receipt --submit` syncs
 first so your newest entries are covered). Codex events get their own softer
 wording ("N Codex events were imported more than 6 hours after they

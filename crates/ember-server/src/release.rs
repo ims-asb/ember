@@ -444,23 +444,25 @@ mod tests {
             v["token"].as_str().unwrap().to_string()
         }
 
-        /// Sync a log and submit it. Returns the submission's id and the reply.
+        /// Sync a log, halfway (where `submit_part` ends) and whole, and submit
+        /// it. Returns the submission's id and the reply.
         async fn submit(&self, token: &str, log: &[Entry]) -> (String, Value) {
-            let (code, v) = self
-                .call(
-                    "POST",
-                    "/api/sync",
-                    token,
-                    json!({"ledger_entries": log.len(), "ledger_head": log.last().unwrap().hash, "days": []}),
-                )
-                .await;
-            assert_eq!(code, StatusCode::OK, "{v}");
+            for part in [&log[..16], log] {
+                let head = &part.last().unwrap().hash;
+                let body = json!({"ledger_entries": part.len(), "ledger_head": head, "days": []});
+                let (code, v) = self.call("POST", "/api/sync", token, body).await;
+                assert_eq!(code, StatusCode::OK, "{v}");
+            }
             self.submit_only(token, log).await
         }
 
         async fn submit_only(&self, token: &str, log: &[Entry]) -> (String, Value) {
             let (from, to) = (now() - 2 * 3_600, now());
-            let r = receipt::build(log, "robot", from, to, vec![]);
+            let mut r = receipt::build(log, "robot", from, to, vec![]);
+            // An uneven log looks fine, so it is held for claiming too much.
+            if receipt::review(&r).flags.is_empty() {
+                r.claimed_secs *= 2;
+            }
             let (code, v) = self.call("POST", "/api/submissions", token, json!(r)).await;
             assert_eq!(code, StatusCode::CREATED, "{v}");
             (v["id"].as_str().unwrap().to_string(), v)
@@ -539,10 +541,19 @@ mod tests {
     /// Half an hour of edits exactly a minute apart, which is held as scripted.
     /// `start` tells two logs apart.
     fn even_log(start: i64) -> Vec<Entry> {
+        log_at(start, |i| i * 60)
+    }
+
+    /// The same edits at a person's pace, so part of it is not held.
+    fn uneven_log(start: i64) -> Vec<Entry> {
+        log_at(start, |i| i * 60 + (i * i * 7) % 53)
+    }
+
+    fn log_at(start: i64, at: impl Fn(i64) -> i64) -> Vec<Entry> {
         let mut log: Vec<Entry> = Vec::new();
         for i in 0..=30 {
             let event = Event {
-                ts: start + i * 60,
+                ts: start + at(i),
                 project: "robot".into(),
                 tool: "cursor".into(),
                 kind: EventKind::HumanEdit,
@@ -731,7 +742,7 @@ mod tests {
     #[tokio::test]
     async fn a_receipt_sent_after_a_release_does_not_count_its_time_again() {
         let r = rig().await;
-        let log = even_log(now() - 3_600);
+        let log = uneven_log(now() - 3_600);
         let (held, _) = r.submit(&r.ada, &log).await;
         let (_, v) = r.release(&r.key, &held, "Mara").await;
         let secs = v["verified_secs"].as_i64().unwrap();
@@ -749,8 +760,8 @@ mod tests {
     }
 
     impl Rig {
-        /// A clean receipt for the first 15 minutes of a log (too few actions
-        /// to be held). Returns its id and what it verifies on its own.
+        /// A clean receipt for the first 15 minutes of an uneven log. Returns
+        /// its id and what it verifies on its own.
         async fn submit_part(&self, log: &[Entry]) -> (String, i64) {
             let before = self.verified().await;
             let part = receipt::build(&log[..16], "robot", now() - 7_200, now(), vec![]);
@@ -775,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn approved_time_stays_reserved_after_its_release_is_undone() {
         let r = rig().await;
-        let log = even_log(now() - 3_600);
+        let log = uneven_log(now() - 3_600);
         let (held, _) = r.submit(&r.ada, &log).await;
         let (_, v) = r.release(&r.key, &held, "Mara").await;
         let secs = v["verified_secs"].as_i64().unwrap();
@@ -827,7 +838,7 @@ mod tests {
     #[tokio::test]
     async fn approved_time_stays_reserved_when_the_log_turns_out_to_be_a_copy() {
         let r = rig().await;
-        let log = even_log(now() - 3_600);
+        let log = uneven_log(now() - 3_600);
         let (held, _) = r.submit(&r.ada, &log).await;
         r.release(&r.key, &held, "Mara").await;
         r.decide(&held, "approve").await;

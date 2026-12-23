@@ -141,6 +141,13 @@ here. It is a note: the totals are right. Receipts submitted in a different
 order, or the same hours under new project names, cannot add up to more than the
 clock had.
 
+## Several short receipts
+
+Some checks need a number of actions, or a whole day. A receipt too short for one is
+judged together with the account's nearest activity from its other receipts, up to a
+day either side and in any project. A hold found that way starts with "Counting this
+account's other receipts from around that time" and can be released like the others.
+
 ## A quick audit
 
 1. Open the page. Is the chain OK, and are there holds or notes?

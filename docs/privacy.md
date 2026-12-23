@@ -162,6 +162,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Private-project flags, linked repo URLs | until you delete the account | |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
+| Hashes of the log entries a program approved time for (`paid_entries`; not your other projects' entries) | kept after you delete the account | only the hashes, with no account id, name, project or time, for the same reason |
 
 Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
 90 days of log, so sync rows older than 400 days can no longer vouch for one. The

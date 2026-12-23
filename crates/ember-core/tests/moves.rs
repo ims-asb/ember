@@ -271,6 +271,40 @@ fn scripted_time_stays_held_when_honest_time_is_mixed_in_by_a_move() {
 }
 
 #[test]
+fn receipts_next_to_each_other_are_compared_by_the_time_they_hold_after_moves() {
+    // Ten edits exactly a minute apart go to a project with an honest hour.
+    let mut log = Vec::new();
+    for i in 0..10 {
+        push(&mut log, vec![edit(T0 + i * 60, "script")]);
+    }
+    for i in 0..60 {
+        let ts = T0 + 4_000 + i * 60 + (i * i * 7) % 53;
+        push(&mut log, vec![edit(ts, "honest")]);
+    }
+    let at = T0 + 8_000;
+    do_move(&mut log, "script", "honest", 0, at, at);
+    let of = |project| receipt::build(&log, project, T0, T0 + 9_000, vec![]);
+    let r = of("honest");
+    assert_eq!(receipt::counted_events(&r).len(), 70);
+    assert_eq!(receipt::counted_events(&of("script")).len(), 0);
+
+    // Alone that is too little to judge. The account's other receipts have
+    // more of the same.
+    assert!(receipt::review(&r).flags.is_empty());
+    let near = |every: &dyn Fn(i64) -> i64| receipt::Nearby {
+        events: (1..=60).map(|i| edit(T0 - every(i), "other")).collect(),
+        verified: vec![],
+    };
+    let holds = receipt::nearby_holds(&r, &near(&|i| i * 60));
+    assert!(
+        holds.iter().any(|h| h.contains("looks scripted")),
+        "{holds:?}"
+    );
+    let holds = receipt::nearby_holds(&r, &near(&|i| i * 60 + (i * i * 7) % 53));
+    assert!(holds.is_empty(), "{holds:?}");
+}
+
+#[test]
 fn an_honest_part_of_a_long_move_is_not_held() {
     // The move covers 20 minutes; this receipt starts near its end.
     let (log, _) = moved();
