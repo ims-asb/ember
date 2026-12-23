@@ -1451,7 +1451,7 @@ fn day_chart(data: &serde_json::Value, days: i64, now: i64) -> String {
         let (credited, alone) = by_date.get(date.as_str()).copied().unwrap_or((0, 0));
         let x = i as f64 * slot + slot * 0.15;
         let bw = slot * 0.7;
-        if (dates.len() - 1 - i) % step == 0 && (days <= 7 || i > 0) {
+        if (dates.len() - 1 - i).is_multiple_of(step) && (days <= 7 || i > 0) {
             // Today's thin bar is at the edge: centred, its label would be cut off.
             let at_edge = days > 7 && i + 1 == dates.len();
             bars.push_str(&format!(
@@ -1650,15 +1650,15 @@ async fn profile_html(
         tab(7),
         tab(30),
         tab(60),
-        total = if rows.is_empty() {
-            String::new()
-        } else {
-            format!(
+        total = match data["verified_secs"].as_i64().unwrap_or(0) {
+            // Someone new: the line under this already says there is no time.
+            0 if rows.is_empty() => String::new(),
+            verified => format!(
                 "<p><strong>{}</strong> in the last {days} days. \
                  <strong>{}</strong> backed by receipts the server checked, all time.</p>",
                 hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
-                hours(data["verified_secs"].as_i64().unwrap_or(0)),
-            )
+                hours(verified),
+            ),
         },
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),

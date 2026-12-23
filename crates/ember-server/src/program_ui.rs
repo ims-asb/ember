@@ -33,7 +33,7 @@ const EXTRA_CSS: &str = "form{margin:.5rem 0}\
     .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}\
     .scroll{overflow-x:auto}.scroll table{min-width:29rem}\
     .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.3rem 0}\
-    @media(max-width:480px){.scroll table{min-width:0;font-size:.8rem}.scroll td,.scroll th{padding-left:7px}.scroll td:first-child{min-width:5rem}}\
+    @media(max-width:480px){.scroll table{min-width:0;font-size:.8rem}.scroll td,.scroll th{padding-left:7px}.scroll th{font-size:.7rem}.scroll td:first-child{min-width:4.4rem}}\
     @media(prefers-color-scheme:dark){.err{color:#ff8a80}.good{color:#6d6}}";
 
 pub fn routes() -> Router<AppState> {
@@ -1006,7 +1006,7 @@ mod tests {
             "verified_secs": 14_400, "flags": [], "notes": [note], "held": false,
         });
         let html = submission_card("afterglow", WEEK, "x", &sub, "");
-        assert!(html.contains("0 held · 1 notes"), "{html}");
+        assert!(html.contains("0 held · 1 note"), "{html}");
         let open = html
             .find(&format!("<p><strong>{}</strong></p>", escape(&note)))
             .unwrap();
@@ -1222,7 +1222,7 @@ mod tests {
         );
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("href='/s/a1'") && html.contains("href='/s/g1'"));
-        assert!(html.contains("0 held · 1 notes"), "{html}");
+        assert!(html.contains("0 held · 1 note"), "{html}");
         assert!(html.contains("<summary>1 note</summary>"));
         assert!(!html.contains("<summary>0 held"));
         assert!(html.contains("Waiting for a decision (2)"));
