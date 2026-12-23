@@ -111,6 +111,17 @@
         n.setAttribute('aria-label', `${KIND[e.kind].name} at ${clock(e.t)}${earned}`);
       }
       for (const n of kept.values()) n.remove();
+      // Markers closer than their own width go on a lower row, so none hides another.
+      const w = track.clientWidth || 1, rows = [];
+      for (const e of [...events].sort((a, b) => a.t - b.t)) {
+        const n = track.querySelector(`[data-id="${e.id}"]`);
+        const size = (n.offsetWidth || 44) + 4;
+        const x = (pct(e.t).replace('%', '') / 100) * w;
+        let r = rows.findIndex((last) => x - last >= size);
+        if (r < 0) { r = rows.length; rows.push(x); } else rows[r] = x;
+        n.style.setProperty('--r', r);
+      }
+      track.style.setProperty('--rows', Math.max(1, rows.length));
       // Keep tab order the same as time order.
       if (!dragging) for (const e of events) track.append(track.querySelector(`[data-id="${e.id}"]`));
 

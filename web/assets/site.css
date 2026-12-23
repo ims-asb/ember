@@ -81,7 +81,8 @@ body{font-family:var(--site-sans)}
   .site-head{position:static}
   .site-bar{flex-wrap:wrap;padding:8px 14px}
   .site-find{order:3;flex-basis:100%;max-width:none;margin-left:0}
-  .site-nav{order:4;flex-basis:100%;margin:0 -8px}
+  .site-nav{order:4;flex-basis:100%;margin:0 -8px;flex-wrap:wrap;overflow:visible}
+  .site-nav a{padding:8px 8px}
   .site-theme{margin-left:auto}
   .site-find kbd{display:none}
 }
