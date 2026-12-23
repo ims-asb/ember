@@ -79,6 +79,16 @@ pub fn blocks(events: &[Event], rules: Rules) -> Vec<Block> {
     merge(placed)
 }
 
+/// Every stretch the AI ran on its own, as the rules saw it: not joined and not
+/// cut where you worked elsewhere, so the lengths add up to
+/// `ProjectTotals::agent_alone`.
+pub fn agent_alone(events: &[Event], rules: Rules) -> Vec<Block> {
+    let mut spans = Vec::new();
+    credit_spans(events, rules, &mut spans, None);
+    spans.retain(|s| s.kind == BlockKind::Agent);
+    spans
+}
+
 /// Credited stretches go first, then the agent's fills what is left.
 fn remove_overlaps(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_by_key(|s| (!s.kind.is_credited(), s.start, s.end));

@@ -140,6 +140,7 @@ $("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signin
 });
 $("sign-out").onclick = async () => { await call("sign_out"); loadSettings(); };
 $("profile").onclick = () => busy($("profile"), $("account-msg"), "", () => call("open_profile").then(() => ""));
+$("why").onclick = async () => { try { await call("open_explain"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
 $("exclude").onclick = async () => { try { await call("exclude_folder"); } catch (e) { $("err").textContent = String(e); $("err").hidden = false; } };
 
 async function refresh() {

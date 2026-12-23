@@ -67,6 +67,12 @@ async fn open_profile() -> Result<(), String> {
     Ok(())
 }
 
+/// Write the "why did this count?" page and open it in the browser.
+#[tauri::command]
+async fn open_explain() -> Result<(), String> {
+    blocking(ember::explain_page::open_week).await.map(|_| ())
+}
+
 /// Pick a folder in the system dialog and stop recording work in it.
 #[tauri::command]
 async fn exclude_folder(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
@@ -107,6 +113,7 @@ fn main() -> std::process::ExitCode {
             sign_in,
             sign_out,
             open_profile,
+            open_explain,
             exclude_folder,
             include_folder
         ])

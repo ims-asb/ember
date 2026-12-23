@@ -41,6 +41,9 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `seals.jsonl`: signed notes the server sends back after a sync.
 - `tokens_on`: an empty marker made by `ember tokens on` (see below).
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
+- `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
+  project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
+  loads nothing from the web. It is written again each time you ask.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
 

@@ -60,6 +60,16 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 | Agent stops, you send a 10-word prompt 4 min later | 1.5 min (60 s + 10 x 3 s) |
 | Agent stops, you edit a file 4 min later | 4 min (inferred) |
 
+## Seeing it for your own time
+
+`ember explain --web` opens a page with your last 7 days: each stretch of time,
+whether it counted, and the rule that decided it. The desktop app has the same page
+under "why did this count?". It is a file on your own computer that only you can
+read, because the server is never sent single actions. `--days N` (up to 31),
+`--date YYYY-MM-DD` and `--project NAME` choose what it covers, and `--out FILE`
+writes it somewhere else without opening it (some Linux browsers can't read
+`~/.ember`). `ember explain` prints one day in the terminal.
+
 ## Missing stop events
 
 If you send a new prompt and the previous run never reported a stop (you

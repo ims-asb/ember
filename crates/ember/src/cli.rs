@@ -9,6 +9,7 @@
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
 //!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
+//!   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
 //!                                 where one day's time went, and the rule behind each action
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
@@ -58,9 +59,9 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, kindle, logread, native_host, preview, setup, store, sync, taskui, tokens, tz, update,
-    wakatime,
+    args, codex, commits, control, device, diffstat, doctor, explain, explain_page, goals,
+    hackatime, hooks, journal, kindle, logread, native_host, preview, setup, store, sync, taskui,
+    tokens, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -71,6 +72,7 @@ const USAGE: &str = "usage:
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
+  ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
@@ -748,6 +750,28 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
         None => ember_core::utc_date(store::now() + offset),
     };
     let project = flag(rest, "--project")?;
+    let days = flag(rest, "--days")?;
+    let out = flag(rest, "--out")?;
+    if rest.contains(&"--web") {
+        let days = match days {
+            None => 7,
+            Some(d) => d
+                .parse()
+                .ok()
+                .filter(|n| (1..=31).contains(n))
+                .ok_or(format!("--days needs a number from 1 to 31, got `{d}`"))?,
+        };
+        let path = explain_page::write(Some(&date), days, project, out.map(Into::into))?;
+        println!("Wrote {}", path.display());
+        if out.is_none() {
+            sync::open_in_browser(&path.to_string_lossy());
+            println!("Opening it in your browser. If it can't read that folder, add `--out why.html` and open that file.");
+        }
+        return Ok(());
+    }
+    if days.is_some() || out.is_some() {
+        return Err("--days and --out go with --web".into());
+    }
     let events: Vec<Event> = store::load()?
         .into_iter()
         .map(|e| e.event)

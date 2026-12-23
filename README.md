@@ -67,7 +67,8 @@ my-game                     1h 12m       24m      2h 03m       41
 ```
 
 `you` is credited time. `inferred` is the part of it that came from reading and
-deciding after the agent stopped. `AI alone` is not credited.
+deciding after the agent stopped. `AI alone` is not credited. `ember explain --web`
+shows each stretch of time, whether it counted, and why.
 
 Each project gets a public page at `/u/<name>/<project>` with its time, a chart,
 its receipts and its repo. Profile and project pages update every 30 seconds.

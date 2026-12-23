@@ -40,8 +40,13 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "explain",
         positional: &[],
-        valued: &[("--date", "YYYY-MM-DD"), ("--project", "NAME")],
-        switches: &["--all"],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--project", "NAME"),
+            ("--days", "N"),
+            ("--out", "FILE"),
+        ],
+        switches: &["--all", "--web"],
     },
     Command {
         name: "verify",
@@ -365,6 +370,7 @@ mod tests {
             &["report", "--days", "7"],
             &["report"],
             &["explain"],
+            &["explain", "--web", "--days", "3", "--out", "why.html"],
             &[
                 "explain",
                 "--date",
