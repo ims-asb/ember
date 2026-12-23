@@ -41,4 +41,8 @@ input{width:100%;font:700 14px Figtree,system-ui,sans-serif;padding:9px 12px;bor
 .row .x{margin-left:auto;font:700 12px Figtree,system-ui,sans-serif;border:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
 h2 .x{float:right;font:700 12px Figtree,system-ui,sans-serif;letter-spacing:0;border:0;padding:0;background:none;color:var(--mute);cursor:pointer;text-decoration:underline}
 .row .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
+.check input{width:16px;height:16px;flex:none}
 #setup{padding-bottom:20px}
+.check{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;flex:none;accent-color:var(--red)}

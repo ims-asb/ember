@@ -146,11 +146,11 @@ impl Prior {
             id: id.into(),
             same_user,
             entry_hashes: r.entries.iter().map(|e| e.hash().to_string()).collect(),
-            hour_patterns: hour_patterns(&project_events(r))
+            hour_patterns: hour_patterns(&crate::receipt::own_events(r))
                 .into_iter()
                 .map(|(_, p)| p)
                 .collect(),
-            spans: spans_of(&project_events(r)),
+            spans: spans_of(&crate::receipt::own_events(r)),
         }
     }
 }
@@ -162,15 +162,6 @@ pub struct Context {
     pub now: Option<i64>,
     /// Earlier submissions to compare against.
     pub prior: Vec<Prior>,
-}
-
-fn project_events(r: &Receipt) -> Vec<Event> {
-    r.entries
-        .iter()
-        .filter_map(|e| e.event())
-        .filter(|e| e.project == r.project)
-        .cloned()
-        .collect()
 }
 
 fn hour_of(ts: i64) -> i64 {
@@ -215,6 +206,9 @@ fn kind_label(k: &EventKind) -> &'static str {
         EventKind::HumanEdit => "human_edit",
         EventKind::TestRun => "test_run",
         EventKind::Commit => "commit",
+        EventKind::MovedOut { .. } | EventKind::MovedIn { .. } | EventKind::MoveUndone { .. } => {
+            "move"
+        }
     }
 }
 
@@ -234,7 +228,7 @@ fn clock(ts: i64) -> String {
 
 /// Analyze a receipt. Pure: same input, same output.
 pub fn analyze(r: &Receipt, ctx: &Context) -> Analysis {
-    let events = project_events(r);
+    let events = crate::receipt::own_events(r);
     let hidden_entries = r.entries.iter().filter(|e| e.event().is_none()).count();
 
     let mut hours: BTreeMap<i64, Vec<&Event>> = BTreeMap::new();

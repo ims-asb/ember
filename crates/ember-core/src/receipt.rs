@@ -18,6 +18,7 @@ use crate::day::credit_by_day;
 use crate::event::{Event, EventKind};
 use crate::intervals;
 use crate::ledger::{verify_segment, Entry, SegmentEntry};
+use crate::moves::{claims, Claim, Filed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
@@ -41,9 +42,13 @@ pub struct CommitStat {
 
 /// The receipt format. Version 2 left the event digest out of redacted entries.
 /// Version 3 adds the time and a "person was acting" flag to redacted entries
-/// (so time in other projects is never counted twice). Receipts are made as
-/// version 3; the server still accepts version 2.
-pub const VERSION: u32 = 3;
+/// (so time in other projects is never counted twice). Version 4 can hold
+/// moves (see `moves`): only a receipt that has some is made as version 4, so
+/// an older server refuses it with a clear message instead of holding it.
+pub const VERSION: u32 = 4;
+
+/// The version of a receipt with no moves in it.
+const VERSION_WITHOUT_MOVES: u32 = 3;
 
 /// The oldest receipt version the server still accepts.
 pub const MIN_VERSION: u32 = 2;
@@ -79,6 +84,41 @@ pub struct Receipt {
     /// computer's syncs. Empty (older receipts) means the default device.
     #[serde(default)]
     pub device: String,
+    /// A summary of a Kindle timelapse, only when the submitter asked for one
+    /// (`ember receipt --kindle NAME`). Numbers and a hash, never pictures. It
+    /// comes from the submitter's computer and never changes any hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timelapse: Option<Timelapse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timelapse {
+    /// First and last picture, unix seconds.
+    pub from: i64,
+    pub to: i64,
+    pub frames: u64,
+    pub active_secs: i64,
+    pub pauses: u64,
+    pub repeated: u64,
+    pub camera_frames: u64,
+    pub looks_frozen: bool,
+    /// Hash of the last line of the timelapse's chain (64 hex digits).
+    pub head: String,
+}
+
+impl Timelapse {
+    /// Whether the numbers could have come from a real session.
+    pub fn is_plausible(&self) -> bool {
+        self.frames > 0
+            && self.from >= 0
+            && self.to >= self.from
+            && (0..=self.to - self.from).contains(&self.active_secs)
+            && self.pauses < self.frames
+            && self.repeated < self.frames
+            && self.camera_frames <= self.frames
+            && self.head.len() == 64
+            && self.head.bytes().all(|b| b.is_ascii_hexdigit())
+    }
 }
 
 impl Receipt {
@@ -113,13 +153,38 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         (Some(s), Some(e)) if s <= e => &ledger[s..=e],
         _ => &[],
     };
+    // Imported history can sit inside the run with older timestamps; only
+    // events inside the window are shown.
+    let inside: Vec<Option<&Event>> = run
+        .iter()
+        .map(|e| Some(&e.event).filter(|e| e.ts >= from && e.ts <= to))
+        .collect();
+    // This project's events, the ones moved out of it included (the rules
+    // need them, and the reviewer sees they went), and the ones moved in.
+    // An undone move changed nothing, so it stays out, and so does the name of
+    // the project it came from.
+    let undone: std::collections::BTreeSet<u64> = inside
+        .iter()
+        .flatten()
+        .filter_map(|e| match e.kind {
+            EventKind::MoveUndone { id } => Some(id),
+            _ => None,
+        })
+        .collect();
+    let mut has_moves = false;
     let entries: Vec<SegmentEntry> = run
         .iter()
-        .map(|e| {
-            // Imported history can sit inside the run with older timestamps;
-            // only this project's events inside the window are shown.
-            let ts = e.event.ts;
-            if e.event.project == project && ts >= from && ts <= to {
+        .zip(inside.iter().zip(claims(&inside)))
+        .map(|(e, (shown, claim))| {
+            let moved_in = claim.and_then(|c| c.to) == Some(project);
+            let own = e.event.project == project || moved_in;
+            let undone = e
+                .event
+                .kind
+                .move_id()
+                .is_some_and(|id| undone.contains(&id));
+            if shown.is_some() && own && !undone {
+                has_moves |= e.event.kind.is_move();
                 SegmentEntry::Full(e.clone())
             } else {
                 SegmentEntry::redact(e)
@@ -127,7 +192,11 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         })
         .collect();
     let mut receipt = Receipt {
-        version: VERSION,
+        version: if has_moves {
+            VERSION
+        } else {
+            VERSION_WITHOUT_MOVES
+        },
         project: project.to_string(),
         from,
         to,
@@ -136,35 +205,206 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         claimed_secs: 0,
         seals: Vec::new(),
         device: String::new(),
+        timelapse: None,
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt
 }
 
-fn all_project_events(r: &Receipt) -> Vec<&Event> {
+/// More moves than this on one receipt are not read (and the receipt is held):
+/// each one is a pass over the log.
+const MAX_MOVES: usize = 500;
+
+/// Which move each entry is under, going by the moves into or out of this
+/// receipt's own project.
+fn claims_on(r: &Receipt) -> Vec<Option<Claim<'_>>> {
+    let too_many = count_moves(r) > MAX_MOVES;
+    let events: Vec<Option<&Event>> = r
+        .entries
+        .iter()
+        .map(|e| {
+            e.event()
+                .filter(|e| e.ts >= r.from && e.ts <= r.to)
+                .filter(|e| !e.kind.is_move() || (e.project == r.project && !too_many))
+        })
+        .collect();
+    claims(&events)
+}
+
+fn count_moves(r: &Receipt) -> usize {
     r.entries
         .iter()
         .filter_map(SegmentEntry::event)
-        .filter(|e| e.project == r.project)
+        .filter(|e| e.kind.is_move())
+        .count()
+}
+
+/// Whether an entry's time is this project's now.
+fn is_own(e: &Event, claim: &Option<Claim<'_>>, project: &str) -> bool {
+    !e.kind.is_move()
+        && match claim {
+            Some(c) => c.to == Some(project),
+            None => e.project == project,
+        }
+}
+
+/// Every entry whose time is this project's now, with its event as logged: the
+/// ones logged here and not moved away, and the ones moved in.
+fn own_entries(r: &Receipt) -> impl Iterator<Item = (&SegmentEntry, &Event)> {
+    r.entries
+        .iter()
+        .zip(claims_on(r))
+        .filter_map(|(entry, claim)| {
+            let e = entry.event().filter(|e| is_own(e, &claim, &r.project))?;
+            Some((entry, e))
+        })
+}
+
+/// The events of [`own_entries`], under this project's name.
+pub(crate) fn own_events(r: &Receipt) -> Vec<Event> {
+    own_entries(r)
+        .map(|(_, e)| Event {
+            project: r.project.clone(),
+            ..e.clone()
+        })
         .collect()
 }
 
 /// The project's events inside the submitted window. Anything outside it is
 /// left out of every total, not just flagged.
 fn project_events(r: &Receipt) -> Vec<Event> {
-    all_project_events(r)
+    let mut events = own_events(r);
+    events.retain(|e| e.ts >= r.from && e.ts <= r.to);
+    events
+}
+
+/// The project's events, and then, when some were moved here, the events from
+/// each project they were logged under on their own. The checks for scripts
+/// run on each of these, so scripted time can't hide among honest time that
+/// was moved in, or the other way round.
+fn event_groups(r: &Receipt) -> Vec<Vec<Event>> {
+    let all = project_events(r);
+    let mut by_source: BTreeMap<&str, Vec<Event>> = BTreeMap::new();
+    for (_, e) in own_entries(r).filter(|(_, e)| e.ts >= r.from && e.ts <= r.to) {
+        let list = by_source.entry(e.project.as_str()).or_default();
+        list.push(e.clone());
+    }
+    let mut groups = vec![all];
+    if by_source.len() > 1 {
+        groups.extend(by_source.into_values());
+    }
+    groups
+}
+
+/// The first thing `check` finds in any of the groups.
+fn any_group<T>(groups: &[Vec<Event>], check: impl Fn(&[Event]) -> Option<T>) -> Option<T> {
+    groups.iter().find_map(|g| check(g))
+}
+
+/// One move as a receipt shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownMove {
+    pub id: u64,
+    /// The project the time came from. `None` for time that left this one.
+    pub from: Option<String>,
+    /// When the move was made.
+    pub at: i64,
+    /// First and last moved event on this receipt.
+    pub first: i64,
+    pub last: i64,
+    /// Credited seconds it brings to (or took from) this receipt.
+    pub secs: i64,
+}
+
+/// The moves into and out of this receipt's project that hold something
+/// inside its window, oldest first. Undone ones hold nothing.
+pub fn moves(r: &Receipt) -> Vec<ShownMove> {
+    let held = claims_on(r);
+    if held.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    // The same credit, but each move's time kept apart.
+    let (events, _) = credit_input(r, true);
+    let totals = credit(&events, Rules::default());
+    let mut out: Vec<ShownMove> = Vec::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        let (id, from, label) = match &e.kind {
+            EventKind::MovedIn { id, from, .. } => (*id, Some(from.clone()), moved_in_label(*id)),
+            EventKind::MovedOut { id, .. } => (*id, None, moved_out_label(&r.project, *id)),
+            _ => continue,
+        };
+        let times = || {
+            held.iter()
+                .zip(&r.entries)
+                .filter(|(c, _)| c.is_some_and(|c| c.id == id && c.to.is_some() == from.is_some()))
+                .filter_map(|(_, e)| e.event().map(|e| e.ts))
+        };
+        if e.project != r.project || out.iter().any(|m| m.id == id) {
+            continue;
+        }
+        if let (Some(first), Some(last)) = (times().min(), times().max()) {
+            out.push(ShownMove {
+                id,
+                from,
+                at: e.ts,
+                first,
+                last,
+                secs: totals.get(&label).map_or(0, |t| t.credited),
+            });
+        }
+    }
+    out
+}
+
+/// Names no real project can have: they hold a NUL.
+fn moved_in_label(id: u64) -> String {
+    format!("\0in{id}")
+}
+
+fn moved_out_label(project: &str, id: u64) -> String {
+    format!("{project}\0out{id}")
+}
+
+/// Every other project this receipt's data names: where shown entries were
+/// logged, and what any shown move, undone or not, says it came from. For
+/// keeping private names private, so it trusts nothing about the moves.
+pub fn other_projects(r: &Receipt) -> std::collections::BTreeSet<&str> {
+    let mut names = std::collections::BTreeSet::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        names.insert(e.project.as_str());
+        if let EventKind::MovedIn { from, .. } = &e.kind {
+            names.insert(from.as_str());
+        }
+    }
+    names.remove(r.project.as_str());
+    names
+}
+
+/// The clock time covered by the credit that was moved in, merged. The server
+/// compares it with what was submitted before.
+pub fn moved_in_intervals(r: &Receipt) -> Vec<(i64, i64)> {
+    let (events, _) = credit_input(r, false);
+    let only: Vec<Filed> = events
         .into_iter()
-        .filter(|e| e.ts >= r.from && e.ts <= r.to)
-        .cloned()
-        .collect()
+        .map(|f| Filed {
+            project: if f.project == r.project && f.event.project != r.project {
+                "\0in".into()
+            } else {
+                f.project.clone()
+            },
+            ..f
+        })
+        .collect();
+    let mut detail = credit_detail(&only, Rules::default());
+    intervals::merge(detail.intervals.remove("\0in").unwrap_or_default())
 }
 
 /// How far a timestamp may fall behind an earlier entry's before it counts as
 /// going backwards (small clock jitter is normal).
 const JITTER: i64 = 120;
 
-/// Entries whose time is earlier than an entry before them. Codex events are
-/// skipped: Ember reads Codex's logs after the fact, so they arrive out of order.
+/// Entries whose time is earlier than an entry before them. Events read after
+/// the fact (Codex's logs, a server over SSH) are skipped: they arrive out of order.
 fn backwards_entries(r: &Receipt) -> usize {
     let mut latest = i64::MIN;
     let mut count = 0;
@@ -184,34 +424,84 @@ fn backwards_entries(r: &Receipt) -> usize {
 /// a person acted in another project. The stand-ins earn nothing for this
 /// project; they only stop time being counted twice (rule 9), the same as
 /// when the whole log is at hand.
-fn credit_input(r: &Receipt) -> (Vec<Event>, String) {
+///
+/// With `apart`, moved-in time is owned by its move instead of the project; the
+/// rules run just the same.
+fn credit_input(r: &Receipt, apart: bool) -> (Vec<Filed>, String) {
     // A project name no real one can have, so the stand-ins stay apart.
     let other = format!("{}\0other", r.project);
     let inside = |ts: i64| ts >= r.from && ts <= r.to;
+    let held = claims_on(r);
+    // What the standing moves from each project say they brought, together.
+    let standing: std::collections::BTreeSet<u64> = held.iter().flatten().map(|c| c.id).collect();
+    let mut counted = std::collections::BTreeSet::new();
+    let mut budgets: BTreeMap<&str, i64> = BTreeMap::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        if let EventKind::MovedIn { id, from, secs, .. } = &e.kind {
+            if e.project == r.project && standing.contains(id) && counted.insert(*id) {
+                let sum = budgets.entry(from).or_default();
+                *sum = sum.saturating_add((*secs).max(0));
+            }
+        }
+    }
     // Walk the entries in ledger order, so events in the same second keep the
     // order the whole log gives them (credit sorts stably by time).
     let mut events = Vec::new();
-    for entry in &r.entries {
-        if let Some(e) = entry.event() {
-            if e.project == r.project && inside(e.ts) {
-                events.push(e.clone());
-            }
+    for (entry, claim) in r.entries.iter().zip(held) {
+        if let Some(e) = entry.event().filter(|e| inside(e.ts) && !e.kind.is_move()) {
+            let mut event = e.clone();
+            let (project, budget) = match claim {
+                None if e.project == r.project => (r.project.clone(), None),
+                None => continue,
+                // Moved in: one stream for everything from that project, so
+                // splitting a move in many can't restart a cap. It can't earn
+                // more than the moves say it did there, because the rest of
+                // the old project (which may have capped it) isn't shown.
+                Some(Claim { id, to: Some(_) }) => {
+                    let budget = budgets.get(e.project.as_str()).copied().unwrap_or(0);
+                    event.project = format!("{}\0in", e.project);
+                    let owner = if apart {
+                        moved_in_label(id)
+                    } else {
+                        r.project.clone()
+                    };
+                    (owner, Some(budget))
+                }
+                // Moved out: still steers the rules here, counts elsewhere.
+                Some(Claim { id, to: None }) => {
+                    event.tool = OTHER_TOOL.into();
+                    (moved_out_label(&r.project, id), None)
+                }
+            };
+            events.push(Filed {
+                event,
+                project,
+                budget,
+            });
         } else if let Some(ts) = entry.human_time().filter(|&ts| inside(ts)) {
-            events.push(Event {
-                ts,
+            events.push(Filed {
+                event: Event {
+                    ts,
+                    project: other.clone(),
+                    tool: OTHER_TOOL.into(),
+                    kind: EventKind::HumanEdit,
+                    diff: None,
+                },
                 project: other.clone(),
-                tool: "other-project".into(),
-                kind: EventKind::HumanEdit,
-                diff: None,
+                budget: None,
             });
         }
     }
     (events, other)
 }
 
+/// The tool name on events that count for some other project, so their time is
+/// left out of this one's per-tool table.
+const OTHER_TOOL: &str = "other-project";
+
 /// Re-run the credit rules on what the receipt shows.
 pub fn recompute(r: &Receipt) -> ProjectTotals {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     credit(&events, Rules::default())
         .remove(&r.project)
         .unwrap_or_default()
@@ -222,7 +512,7 @@ pub fn recompute(r: &Receipt) -> ProjectTotals {
 /// the recomputed credit. The server keeps these so the same real time isn't
 /// counted again under another receipt or project name.
 pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     let mut detail = credit_detail(&events, Rules::default());
     intervals::merge(detail.intervals.remove(&r.project).unwrap_or_default())
 }
@@ -230,9 +520,9 @@ pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
 /// Credited seconds per tool, most time first (ties by name). Tools that
 /// earned nothing are left out. The numbers add up to `recompute(r).credited`.
 pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     let (_, mut by_tool) = credit_with_tools(&events, Rules::default());
-    by_tool.remove("other-project");
+    by_tool.remove(OTHER_TOOL);
     let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows
@@ -270,14 +560,17 @@ pub fn review(r: &Receipt) -> Review {
             false
         }
     };
-    if all_project_events(r)
-        .iter()
-        .any(|e| e.ts < r.from || e.ts > r.to)
-    {
+    if own_events(r).iter().any(|e| e.ts < r.from || e.ts > r.to) {
         flags.push(
             "Some events fall outside the submitted time window (they are not counted).".into(),
         );
     }
+    if count_moves(r) > MAX_MOVES {
+        flags.push(format!(
+            "More than {MAX_MOVES} moves between projects on one receipt: none of them were read."
+        ));
+    }
+    notes.extend(overclaimed_moves(r));
     let backwards = backwards_entries(r);
     if backwards > 0 {
         flags.push(format!(
@@ -299,12 +592,8 @@ pub fn review(r: &Receipt) -> Review {
             t.generic_prompts, t.prompts
         ));
     }
-    let (similar, with_sim) = near_duplicate_prompts(&events);
-    if with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3 {
-        flags.push(format!(
-            "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
-        ));
-    }
+    let groups = event_groups(r);
+    flags.extend(any_group(&groups, repeats_hold));
     let missing = prompts_missing_bag(&events);
     if missing > 0 {
         flags.push(format!(
@@ -319,28 +608,16 @@ pub fn review(r: &Receipt) -> Review {
         }
         _ => {}
     }
-    let (headless, prompts_seen) = headless_prompts(&events);
-    if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
-        flags.push(format!(
-            "{headless} of {prompts_seen} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
+    flags.extend(any_group(&groups, headless_hold));
+    let unmarked = prompts_from_unmarked_tools(&events);
+    if unmarked >= MIN_PROMPTS_FOR_HEADLESS {
+        notes.push(format!(
+            "{unmarked} prompts came from Pi or Hermes logs, which don't record whether a person typed them or a script ran them (like `pi -p` or `hermes chat -q`)."
         ));
     }
-    let (reworded, with_bag) = reworded_prompts(&events);
-    if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
-        flags.push(format!(
-            "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
-        ));
-    }
-    if let Some((n, spread)) = uniform_lengths(&events) {
-        flags.push(format!(
-            "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
-        ));
-    }
-    if let Some((n, of)) = repeated_diffstat(&events) {
-        flags.push(format!(
-            "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
-        ));
-    }
+    flags.extend(any_group(&groups, reworded_hold));
+    flags.extend(any_group(&groups, lengths_hold));
+    flags.extend(any_group(&groups, diffstat_hold));
     if t.credited >= 3_600 && r.commits.is_empty() {
         notes.push("Over an hour of time with no commits in the window.".into());
     }
@@ -356,6 +633,7 @@ pub fn review(r: &Receipt) -> Review {
         notes.push("No hand edits logged.".into());
     }
     flags.extend(hold_flags(r));
+    notes.extend(move_notes(r));
     Review {
         chain_ok,
         recomputed_secs: t.credited,
@@ -433,6 +711,8 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
         match e.kind {
             EventKind::Prompt(_) => f.prompts += 1,
             EventKind::HumanEdit => f.hand_edits += 1,
+            // A chat tick is presence, not a test run.
+            EventKind::TestRun if crate::event::is_chat_tool(&e.tool) => {}
             EventKind::TestRun => {
                 f.test_runs += 1;
                 if e.diff.is_some_and(|d| d.secs > 0 || d.files > 0) {
@@ -446,7 +726,7 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     f.days = days.len();
     f.headless_prompts = headless_prompts(&events).0;
     f.rhythm_checked = f.human_events > REGULAR_GAPS;
-    f.rhythm_found = regular_rhythm(&events).is_some();
+    f.rhythm_found = any_group(&event_groups(r), events_rhythm_hold).is_some();
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -518,6 +798,17 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
 
 /// How many prompts a receipt needs before non-interactive ones are counted.
 const MIN_PROMPTS_FOR_HEADLESS: usize = 10;
+
+/// Tools whose session logs look the same for a typed prompt and a scripted one.
+const UNMARKED_TOOLS: [&str; 2] = ["pi", "hermes"];
+
+fn prompts_from_unmarked_tools(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Prompt(_)))
+        .filter(|e| UNMARKED_TOOLS.contains(&e.tool.as_str()))
+        .count()
+}
 
 /// How many prompts came from non-interactive runs, and how many prompts
 /// there are.
@@ -688,6 +979,233 @@ fn repeated_diffstat(events: &[Event]) -> Option<(usize, usize)> {
     (total >= MIN_EDITS_FOR_DIFFSTATS && most * 10 > total * 4).then_some((most, total))
 }
 
+fn repeats_hold(events: &[Event]) -> Option<String> {
+    let (similar, of) = near_duplicate_prompts(events);
+    (of >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > of * 3).then(|| format!(
+        "{similar} of {of} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
+    ))
+}
+
+fn headless_hold(events: &[Event]) -> Option<String> {
+    let (headless, of) = headless_prompts(events);
+    (of >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > of).then(|| format!(
+        "{headless} of {of} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
+    ))
+}
+
+fn reworded_hold(events: &[Event]) -> Option<String> {
+    let (reworded, of) = reworded_prompts(events);
+    (of >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > of * 5).then(|| format!(
+        "{reworded} of {of} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
+    ))
+}
+
+fn lengths_hold(events: &[Event]) -> Option<String> {
+    uniform_lengths(events).map(|(n, spread)| format!(
+        "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
+    ))
+}
+
+fn diffstat_hold(events: &[Event]) -> Option<String> {
+    repeated_diffstat(events).map(|(n, of)| format!(
+        "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
+    ))
+}
+
+fn rhythm_hold(times: &[i64]) -> Option<String> {
+    regular_rhythm(times).map(|r| match r {
+        Rhythm { events, secs, cycle: 1 } => format!(
+            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
+        ),
+        Rhythm { events, secs, cycle } => format!(
+            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time."
+        ),
+    })
+}
+
+fn events_rhythm_hold(events: &[Event]) -> Option<String> {
+    rhythm_hold(&rhythm_times(events))
+}
+
+fn long_day_hold(date: &str, secs: i64) -> Option<String> {
+    (secs > LONG_DAY_SECS).then(|| {
+        format!(
+            "{date} claims {} hours of credit in one day (over 16). Held out of verified time.",
+            secs / 3_600
+        )
+    })
+}
+
+fn unbroken_hold(secs: i64) -> Option<String> {
+    (secs > UNBROKEN_SECS).then(|| {
+        format!(
+        "{} hours of credited time with no break of 20 minutes or more. Held out of verified time.",
+        secs / 3_600
+    )
+    })
+}
+
+/// How far either side of a receipt the account's other receipts are looked at.
+pub const NEARBY_SECS: i64 = 86_400;
+
+/// The hold for an account that sends more receipts than can be compared.
+pub const TOO_MANY_HOLD: &str = "This account sent too many receipts from around that time to compare them all. Held out of verified time.";
+
+/// How many times a check's usual number of actions it takes to run it across
+/// receipts.
+const NEARBY_SAMPLE: usize = 3;
+
+/// What the account's other receipts show around the time of this one.
+#[derive(Debug, Clone, Default)]
+pub struct Nearby {
+    /// Their events, in any project, without the entries this receipt has.
+    pub events: Vec<Event>,
+    /// The time they already have verified, merged and sorted.
+    pub verified: Vec<(i64, i64)>,
+}
+
+/// The events of `r` that count toward it, for another receipt's [`Nearby`].
+pub fn counted_events(r: &Receipt) -> Vec<(String, Event)> {
+    let mut events: Vec<(String, Event)> = own_entries(r)
+        .map(|(entry, e)| (entry.hash().to_string(), e.clone()))
+        .collect();
+    events.retain(|(_, e)| e.ts >= r.from && e.ts <= r.to);
+    events
+}
+
+/// The holds this receipt gets only when it is seen next to the account's
+/// other receipts. The checks in [`review`] need a number of actions, or a
+/// whole day, so work sent as several short receipts must be judged as if it
+/// had been sent as one.
+///
+/// Each check that this receipt is too short for runs again on its own events
+/// plus the nearest ones from the other receipts. A receipt long enough to be
+/// checked alone is left to [`review`]. Like there, time that was moved in is
+/// also judged apart from the rest.
+pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
+    let groups = event_groups(r);
+    let mut holds = Vec::new();
+    if !nearby.events.is_empty() {
+        type Check = fn(&[Event]) -> Option<String>;
+        type Takes = fn(&Event) -> bool;
+        let checks: [(Takes, usize, Check); 5] = [
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.sim.is_some()),
+                MIN_PROMPTS_FOR_REPEATS,
+                repeats_hold,
+            ),
+            (
+                |e| matches!(e.kind, EventKind::Prompt(_)),
+                MIN_PROMPTS_FOR_HEADLESS,
+                headless_hold,
+            ),
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.bag.is_some()),
+                MIN_PROMPTS_FOR_REWORDS,
+                reworded_hold,
+            ),
+            (
+                |e| matches!(&e.kind, EventKind::Prompt(p) if p.chars > 0),
+                MIN_PROMPTS_FOR_LENGTHS,
+                lengths_hold,
+            ),
+            (
+                |e| matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() > 0),
+                MIN_EDITS_FOR_DIFFSTATS,
+                diffstat_hold,
+            ),
+        ];
+        for (takes, min, check) in checks {
+            holds.extend(any_group(&groups, |own| {
+                let mine: Vec<Event> = own.iter().filter(|e| takes(e)).cloned().collect();
+                if mine.is_empty() || mine.len() >= min {
+                    return None;
+                }
+                let theirs = nearby.events.iter().filter(|e| takes(e)).cloned();
+                let seen = with_nearest(mine, theirs.collect(), min * NEARBY_SAMPLE, |e| e.ts);
+                // Every short receipt is one more chance to look odd by luck, so
+                // these wait for more actions than the checks on one receipt do.
+                if seen.len() < min * NEARBY_SAMPLE {
+                    return None;
+                }
+                check(&seen)
+            }));
+        }
+        // A rhythm needs REGULAR_GAPS spans of up to MAX_CYCLE gaps.
+        holds.extend(any_group(&groups, |own| {
+            let mine = rhythm_times(own);
+            if mine.is_empty() || mine.len() >= REGULAR_GAPS + MAX_CYCLE {
+                return None;
+            }
+            let all: Vec<Event> = own.iter().chain(&nearby.events).cloned().collect();
+            let (first, last) = (mine[0], mine[mine.len() - 1]);
+            let (mine, theirs) = rhythm_times(&all)
+                .into_iter()
+                .partition(|t| (first..=last).contains(t));
+            let mut times = with_nearest(mine, theirs, REGULAR_GAPS * 2, |t| *t);
+            times.sort_unstable();
+            rhythm_hold(&times)
+        }));
+    }
+
+    // Long days and missing breaks, over the time the other receipts have
+    // verified plus what this one would add.
+    let credit = credited_intervals(r);
+    let fresh = intervals::subtract(&credit, &nearby.verified);
+    if !fresh.is_empty() && !nearby.verified.is_empty() {
+        let all = intervals::merge(fresh.iter().chain(&nearby.verified).copied().collect());
+        let (new_days, own_days) = (secs_by_date(&fresh), secs_by_date(&credit));
+        for (date, secs) in secs_by_date(&all) {
+            let alone = own_days.get(&date).copied().unwrap_or(0);
+            if new_days.contains_key(&date) && alone <= LONG_DAY_SECS {
+                holds.extend(long_day_hold(&date, secs));
+            }
+        }
+        let alone = longest_unbroken(&credit).unwrap_or(0);
+        if alone <= UNBROKEN_SECS {
+            let longest = unbroken_stretches(&all)
+                .into_iter()
+                .filter(|(s, e)| fresh.iter().any(|(a, b)| a < e && s < b))
+                .map(|(s, e)| e - s)
+                .max();
+            holds.extend(longest.and_then(unbroken_hold));
+        }
+    }
+    holds
+        .into_iter()
+        .map(|h| format!("Counting this account's other receipts from around that time: {h}"))
+        .collect()
+}
+
+/// `mine` plus the items of `theirs` closest to it in time, up to `target`.
+fn with_nearest<T>(
+    mut mine: Vec<T>,
+    mut theirs: Vec<T>,
+    target: usize,
+    ts: impl Fn(&T) -> i64,
+) -> Vec<T> {
+    let first = mine.iter().map(&ts).min().unwrap_or(0);
+    let last = mine.iter().map(&ts).max().unwrap_or(0);
+    theirs.sort_by_key(|x| (first - ts(x)).max(ts(x) - last).max(0));
+    theirs.truncate(target.saturating_sub(mine.len()));
+    mine.append(&mut theirs);
+    mine
+}
+
+/// Seconds of `intervals` (merged) on each UTC date.
+fn secs_by_date(intervals: &[(i64, i64)]) -> BTreeMap<String, i64> {
+    let mut days = BTreeMap::new();
+    for &(start, end) in intervals {
+        let mut at = start;
+        while at < end {
+            let stop = end.min((at.div_euclid(86_400) + 1) * 86_400);
+            *days.entry(crate::day::utc_date(at)).or_default() += stop - at;
+            at = stop;
+        }
+    }
+    days
+}
+
 /// A day claiming more than this much credit is held.
 const LONG_DAY_SECS: i64 = 16 * 3_600;
 
@@ -705,58 +1223,143 @@ const BREAK_SECS: i64 = 20 * 60;
 fn hold_flags(r: &Receipt) -> Vec<String> {
     let mut flags = Vec::new();
     let events = project_events(r);
-    match regular_rhythm(&events) {
-        Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
-            "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
-        )),
-        Some(Rhythm { events, secs, cycle }) => flags.push(format!(
-            "Activity repeats the same pattern of {cycle} events every {secs} s ({events} events): this looks scripted. Held out of verified time."
-        )),
-        None => {}
-    }
+    flags.extend(any_group(&event_groups(r), events_rhythm_hold));
     let mut per_day: BTreeMap<String, i64> = BTreeMap::new();
     for ((date, _), t) in credit_by_day(&events, Rules::default()) {
         *per_day.entry(date).or_default() += t.credited;
     }
-    for (date, secs) in per_day.into_iter().filter(|(_, s)| *s > LONG_DAY_SECS) {
-        flags.push(format!(
-            "{date} claims {} hours of credit in one day (over 16). Held out of verified time.",
-            secs / 3_600
-        ));
+    for (date, secs) in per_day {
+        flags.extend(long_day_hold(&date, secs));
     }
-    if let Some(secs) = longest_unbroken(&credited_intervals(r)) {
-        if secs > UNBROKEN_SECS {
-            flags.push(format!(
-                "{} hours of credited time with no break of 20 minutes or more. Held out of verified time.",
-                secs / 3_600
-            ));
-        }
-    }
+    flags.extend(longest_unbroken(&credited_intervals(r)).and_then(unbroken_hold));
     flags
 }
 
-/// The longest stretch of credited time (start of its first interval to end of
-/// its last) where no gap between intervals reaches `BREAK_SECS`.
-fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
-    let mut iter = intervals.iter();
-    let &(mut start, mut end) = iter.next()?;
-    let mut best = end - start;
-    for &(s, e) in iter {
-        if s - end >= BREAK_SECS {
-            start = s;
+/// Credited time joined into stretches: a new one starts after a gap of at
+/// least `BREAK_SECS`. Each is the start of its first interval to the end of its last.
+fn unbroken_stretches(intervals: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &(s, e) in intervals {
+        match out.last_mut() {
+            Some(last) if s - last.1 < BREAK_SECS => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
         }
-        end = end.max(e);
-        best = best.max(end - start);
     }
-    Some(best)
+    out
+}
+
+/// The longest of the unbroken stretches, in seconds.
+fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
+    unbroken_stretches(intervals)
+        .into_iter()
+        .map(|(s, e)| e - s)
+        .max()
 }
 
 /// Notes for a reviewer that are not problems on their own.
 fn notes(r: &Receipt) -> Vec<String> {
     let events = project_events(r);
-    few_lines_note(&events, recompute(r).credited)
+    let credited = recompute(r).credited;
+    few_lines_note(&events, credited)
         .into_iter()
+        .chain(browser_tick_note(r, credited))
         .collect()
+}
+
+/// How far over what its entries earn a move's own number may be: the first
+/// action's gap (up to 5 minutes) starts before anything shown here, and an
+/// entry logged late can be missing from the middle.
+const MOVE_SLACK_SECS: i64 = 600;
+
+/// Moves that say they brought clearly more than their entries earn. Only a
+/// move that lies wholly in the window can be judged: a longer one also moved
+/// time this receipt doesn't show. A note, not a hold: the number only limits
+/// what a move can earn, never adds to it, and entries logged late (read from
+/// another tool, or a server) can honestly take some of the time.
+fn overclaimed_moves(r: &Receipt) -> Option<String> {
+    let earned: BTreeMap<u64, i64> = moves(r).into_iter().map(|m| (m.id, m.secs)).collect();
+    let over = r
+        .entries
+        .iter()
+        .filter_map(SegmentEntry::event)
+        .filter(|e| match &e.kind {
+            EventKind::MovedIn {
+                id, start, secs, ..
+            } => {
+                e.project == r.project
+                    && *start >= r.from
+                    && earned.get(id).is_some_and(|got| {
+                        *secs > got.saturating_mul(2).saturating_add(MOVE_SLACK_SECS)
+                    })
+            }
+            _ => false,
+        })
+        .count();
+    (over > 0).then(|| {
+        format!("{over} moves into this project say they brought far more time than their log entries earn. Only what the entries earn is counted.")
+    })
+}
+
+/// Moves listed one by one in the notes; the rest are added up.
+const MOVES_LISTED: usize = 5;
+
+/// A note for each move into or out of this project. The other project isn't
+/// named: these notes are shown on public pages.
+fn move_notes(r: &Receipt) -> Vec<String> {
+    let all = moves(r);
+    let mins = |secs: i64| (secs + 30) / 60;
+    let when = crate::day::utc_minute;
+    let mut out: Vec<String> = all
+        .iter()
+        .take(MOVES_LISTED)
+        .map(|m| {
+            let (n, span) = (mins(m.secs), format!("{} to {}", when(m.first), when(m.last)));
+            match m.from {
+                Some(_) => format!(
+                    "{n} min of this time was logged under another project ({span}) and moved here by the submitter on {}. The log entries are unchanged; that they belong here is the submitter's word.",
+                    when(m.at)
+                ),
+                None => format!(
+                    "{n} min logged in this project ({span}) was moved to another project on {}. It is not counted here.",
+                    when(m.at)
+                ),
+            }
+        })
+        .collect();
+    let rest = all.get(MOVES_LISTED..).unwrap_or_default();
+    if !rest.is_empty() {
+        let sum = |came: bool| {
+            let secs = rest.iter().filter(|m| m.from.is_some() == came);
+            mins(secs.map(|m| m.secs).sum())
+        };
+        out.push(format!(
+            "{} more moves between projects: {} min moved here, {} min moved away.",
+            rest.len(),
+            sum(true),
+            sum(false)
+        ));
+    }
+    out
+}
+
+/// Extension ticks are noted past this much credit, if they are also over half.
+const TICK_NOTE_SECS: i64 = 30 * 60;
+
+/// A note when most of the credit comes from extension ticks, which say someone
+/// was on a page but nothing about what they made.
+fn browser_tick_note(r: &Receipt, credited: i64) -> Option<String> {
+    let ticks: i64 = tool_secs(r)
+        .into_iter()
+        .filter(|(tool, _)| is_tick_tool(tool))
+        .map(|(_, secs)| secs)
+        .sum();
+    (ticks > TICK_NOTE_SECS && ticks > credited / 2).then(|| {
+        format!(
+            "{} min of {} come from browser ticks, which carry no evidence of work. Reviewers should check.",
+            ticks / 60,
+            credited / 60
+        )
+    })
 }
 
 /// Over this many seconds of credit per changed line is implausible...
@@ -812,7 +1415,7 @@ struct Rhythm {
 /// (say two prompts and an edit) that comes round at the same pace.
 const MAX_CYCLE: usize = 4;
 
-/// If the gaps between human events are suspiciously even, says so. "Even"
+/// If the gaps between `times` (see `rhythm_times`) are suspiciously even, says so. "Even"
 /// means at least 20 gaps in a row where either the standard deviation is
 /// under 3 s, or over 80% of them are within 2 s of one value. Gaps under 10 s
 /// don't count as a rhythm: bursts of fast edits are normal for a person.
@@ -821,13 +1424,7 @@ const MAX_CYCLE: usize = 4;
 /// the same test runs on the time across 2, 3 and 4 gaps: a loop shows up as
 /// one value there, while a person's spans of a few events still scatter.
 /// Cycles must take at least a minute, so typing bursts don't count.
-fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
-    let mut times: Vec<i64> = events
-        .iter()
-        .filter(|e| e.kind.is_human())
-        .map(|e| e.ts)
-        .collect();
-    times.sort_unstable();
+fn regular_rhythm(times: &[i64]) -> Option<Rhythm> {
     for cycle in 1..=MAX_CYCLE {
         let spans: Vec<i64> = times.windows(cycle + 1).map(|w| w[cycle] - w[0]).collect();
         let min_secs = if cycle == 1 { 10 } else { 60 };
@@ -840,6 +1437,53 @@ fn regular_rhythm(events: &[Event]) -> Option<Rhythm> {
         }
     }
     None
+}
+
+/// The browser extension ticks on a 30 second timer, so ticks this close
+/// together are one visit, not separate actions.
+const TICK_RUN_GAP: i64 = 90;
+/// Ticks stop after a minute without the person, so an unbroken run longer
+/// than this is not treated as one visit.
+const MAX_TICK_RUN: i64 = 3_600;
+
+/// Whether `tool` is one the browser extension ticks as.
+fn is_tick_tool(tool: &str) -> bool {
+    crate::event::base_tool(tool) == "browser" || crate::event::is_chat_tool(tool)
+}
+
+/// The times of the human events, in order, with each unbroken run of browser
+/// extension ticks up to `MAX_TICK_RUN` long counted once (at its start).
+/// Without this a person on a page for 10 minutes looks like a script. Slower
+/// "ticks" and longer runs stay in.
+fn rhythm_times(events: &[Event]) -> Vec<i64> {
+    let mut human: Vec<&Event> = events.iter().filter(|e| e.kind.is_human()).collect();
+    human.sort_by_key(|e| e.ts);
+    let mut times = Vec::with_capacity(human.len());
+    let mut run: Vec<i64> = Vec::new();
+    let flush = |run: &mut Vec<i64>, times: &mut Vec<i64>| {
+        if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
+            if last - first > MAX_TICK_RUN {
+                times.append(run);
+            } else {
+                times.push(first);
+                run.clear();
+            }
+        }
+    };
+    for e in human {
+        let tick =
+            matches!(e.kind, EventKind::TestRun) && e.diff.is_none() && is_tick_tool(&e.tool);
+        if !tick || run.last().is_some_and(|&t| e.ts - t > TICK_RUN_GAP) {
+            flush(&mut run, &mut times);
+        }
+        if tick {
+            run.push(e.ts);
+        } else {
+            times.push(e.ts);
+        }
+    }
+    flush(&mut run, &mut times);
+    times
 }
 
 /// The usual value of `spans` if they are suspiciously even (see
@@ -938,6 +1582,23 @@ mod tests {
     }
 
     #[test]
+    fn pi_and_hermes_prompts_are_noted_not_held() {
+        let events: Vec<Event> = (0..10)
+            .map(|i| {
+                let mut e = prompt(i * 300, "game", false);
+                e.tool = if i % 2 == 0 { "pi" } else { "hermes" }.into();
+                e
+            })
+            .collect();
+        assert_eq!(prompts_from_unmarked_tools(&events), 10);
+        assert_eq!(prompts_from_unmarked_tools(&session_events()), 0);
+    }
+
+    fn session_events() -> Vec<Event> {
+        vec![prompt(0, "game", false)]
+    }
+
+    #[test]
     fn honest_receipt_passes_and_hides_other_projects() {
         let r = build(&session(), "game", 0, 600, commit());
         let json = serde_json::to_string(&r).unwrap();
@@ -1009,7 +1670,7 @@ mod tests {
         let log = alternating();
         let a = build(&log, "a", 0, 3_600, vec![]);
         let b = build(&log, "b", 0, 3_600, vec![]);
-        assert_eq!(a.version, VERSION);
+        assert_eq!(a.version, VERSION_WITHOUT_MOVES);
         let (secs_a, secs_b) = (recompute(&a).credited, recompute(&b).credited);
         assert!(
             secs_a + secs_b <= 3_600,
@@ -1436,6 +2097,7 @@ mod tests {
             "cline",
             "roo-code",
             "kilo-code",
+            "claude-code@ssh",
         ] {
             let mut events = events.clone();
             events.last_mut().unwrap().tool = tool.into();
@@ -1465,7 +2127,7 @@ mod tests {
     #[test]
     fn only_seals_inside_the_run_are_attached() {
         let mut r = build(&session(), "game", 0, 600, commit());
-        assert_eq!(r.version, VERSION);
+        assert_eq!(r.version, VERSION_WITHOUT_MOVES);
         // The run is entries 0..=6; a seal for N entries ends at entry N-1.
         r.attach_seals(&[seal(3, 20), seal(7, 10), seal(8, 30), seal(0, 5)]);
         let kept: Vec<i64> = r.seals.iter().map(|s| s.entries).collect();
@@ -1765,6 +2427,110 @@ mod tests {
         let last = events.last().unwrap().ts;
         let r = build(&ledger(events), "game", DAY, last + 1, vec![]);
         assert_eq!(recompute(&r).credited, 0);
+    }
+
+    #[test]
+    fn extension_ticks_are_not_a_script_rhythm() {
+        let tick = |ts, tool: &str| {
+            let mut e = ev(ts, "game", EventKind::TestRun);
+            e.tool = tool.into();
+            e
+        };
+        // 20 minutes of one chat: a tick every 30 s.
+        for tool in ["claude-web", "chatgpt-web", "browser"] {
+            let visit: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, tool)).collect();
+            assert_eq!(regular_rhythm(&rhythm_times(&visit)), None, "{tool}");
+        }
+        // A script that uses the tick's name on a slower timer is still seen,
+        let slow: Vec<Event> = (0..40)
+            .map(|i| tick(1000 + i * 100, "claude-web"))
+            .collect();
+        assert!(regular_rhythm(&rhythm_times(&slow)).is_some());
+        // and so is any other tool at 30 s.
+        let other: Vec<Event> = (0..40).map(|i| tick(1000 + i * 30, "cli")).collect();
+        assert!(regular_rhythm(&rhythm_times(&other)).is_some());
+    }
+
+    fn visit(from: i64, secs: i64, tool: &str) -> Vec<Event> {
+        (0..=secs / 30)
+            .map(|i| {
+                let mut e = ev(from + i * 30, "game", EventKind::TestRun);
+                e.tool = tool.into();
+                e
+            })
+            .collect()
+    }
+
+    fn reviewed(events: Vec<Event>) -> Review {
+        let to = events.last().unwrap().ts + 1;
+        review(&build(&ledger(events), "game", 0, to, vec![]))
+    }
+
+    #[test]
+    fn a_tick_run_over_an_hour_is_held() {
+        let held = |r: &Review| {
+            r.flags
+                .iter()
+                .any(|f| f.contains("rhythm") || f.contains("even"))
+        };
+        for mins in [20, 50] {
+            let r = reviewed(visit(1000, mins * 60, "claude-web"));
+            assert!(r.flags.is_empty(), "{mins}: {:?}", r.flags);
+        }
+        for hours in [2, 5] {
+            let r = reviewed(visit(1000, hours * 3600, "claude-web"));
+            assert!(held(&r), "{hours}: {:?}", r.flags);
+        }
+        // Changing the tick's name part way doesn't start a new run.
+        let mut mixed = visit(1000, 2400, "claude-web");
+        mixed.extend(visit(1000 + 2430, 2400, "chatgpt-web"));
+        assert!(held(&reviewed(mixed)));
+    }
+
+    #[test]
+    fn mostly_tick_credit_gets_a_note() {
+        let noted = |r: &Review| r.notes.iter().any(|n| n.contains("browser ticks"));
+        // Runs with breaks between them are not held, but are pointed out.
+        let mut runs = visit(1000, 2400, "claude-web");
+        runs.extend(visit(5000, 2400, "browser"));
+        let r = reviewed(runs);
+        assert!(noted(&r), "{:?}", r.notes);
+        assert!(r.flags.is_empty(), "{:?}", r.flags);
+        // Under half an hour of ticks: nothing to say.
+        assert!(!noted(&reviewed(visit(1000, 1500, "claude-web"))));
+        // Under half of the credit: nothing to say.
+        let mut mostly_work = visit(1000, 2400, "claude-web");
+        mostly_work.extend(visit(5000, 3000, "cli"));
+        assert!(!noted(&reviewed(mostly_work)));
+    }
+
+    /// Ticks read from a server over SSH are ticks like any other.
+    #[test]
+    fn ticks_from_a_server_get_the_same_checks() {
+        for tool in ["claude-web@ssh", "chatgpt-web@ssh", "browser@ssh"] {
+            // Two visits of 40 minutes: noted, and not a script's rhythm.
+            let mut runs = visit(1000, 2400, tool);
+            runs.extend(visit(5000, 2400, tool));
+            let r = reviewed(runs);
+            assert!(
+                r.notes.iter().any(|n| n.contains("browser ticks")),
+                "{tool}: {:?}",
+                r.notes
+            );
+            assert!(r.flags.is_empty(), "{tool}: {:?}", r.flags);
+        }
+        let chat = visit(1000, 60, "claude-web@ssh");
+        let f = card_facts(&build(&ledger(chat), "game", 0, 9_999, vec![]));
+        assert_eq!((f.test_runs, f.human_events), (0, 3));
+    }
+
+    #[test]
+    fn chat_ticks_are_not_counted_as_test_runs() {
+        let mut chat = ev(10, "game", EventKind::TestRun);
+        chat.tool = "claude-web".into();
+        let events = vec![chat, ev(40, "game", EventKind::TestRun)];
+        let f = card_facts(&build(&ledger(events), "game", 0, 60, vec![]));
+        assert_eq!((f.test_runs, f.human_events), (1, 2));
     }
 }
 

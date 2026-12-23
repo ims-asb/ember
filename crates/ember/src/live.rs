@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use ember_core::{blocks, BlockKind, Event, EventKind, Rules};
+use ember_core::{blocks, BlockKind, Event, EventKind, Filing, Rules};
 use serde::Serialize;
 
 use crate::{control, store, sync, tz};
@@ -74,15 +74,16 @@ pub struct Snapshot {
 /// An agent is running when its newest event is a prompt or a tool use and is
 /// less than [`STALE_SECS`] old. Events carry no session id, so two agents in
 /// the same tool and project show as one row.
-pub fn agents(events: &[Event], now: i64) -> Vec<Agent> {
+pub fn agents<E: Filing>(events: &[E], now: i64) -> Vec<Agent> {
     let mut by: BTreeMap<(&str, &str), Vec<&Event>> = BTreeMap::new();
-    for e in events {
+    for filed in events {
+        let e = filed.event();
         if matches!(
             e.kind,
             EventKind::Prompt(_) | EventKind::AgentTool | EventKind::AgentStop
         ) && now - e.ts <= IDLE_SHOWN_SECS
         {
-            by.entry((e.tool.as_str(), e.project.as_str()))
+            by.entry((e.tool.as_str(), filed.owner()))
                 .or_default()
                 .push(e);
         }
@@ -121,8 +122,8 @@ fn date_of(midnight: i64, offset: i64) -> String {
     ember_core::day::utc_date(midnight + offset)
 }
 
-pub fn build(
-    events: &[Event],
+pub fn build<E: Filing + Clone>(
+    events: &[E],
     control: &control::Control,
     signed_in: bool,
     now: i64,
@@ -130,9 +131,9 @@ pub fn build(
 ) -> Snapshot {
     let today = local_midnight(now, offset);
     let first = today - 6 * DAY;
-    let recent: Vec<Event> = events
+    let recent: Vec<E> = events
         .iter()
-        .filter(|e| e.ts >= first - 3600)
+        .filter(|e| e.event().ts >= first - 3600)
         .cloned()
         .collect();
     let all = blocks(&recent, Rules::default());
@@ -177,7 +178,7 @@ pub fn build(
         }
     }
     let mut commits: BTreeMap<String, u32> = BTreeMap::new();
-    for e in events.iter().filter(|e| e.ts >= today) {
+    for e in events.iter().map(E::event).filter(|e| e.ts >= today) {
         if matches!(e.kind, EventKind::Commit) {
             *commits.entry(e.tool.clone()).or_default() += 1;
         }
@@ -218,7 +219,7 @@ pub fn build(
 pub fn snapshot() -> Result<Snapshot, String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
-    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let events = store::load_filed()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     Ok(build(
         &events,
@@ -302,7 +303,7 @@ mod tests {
 
     #[test]
     fn an_empty_log_is_an_empty_snapshot() {
-        let s = build(&[], &control::Control::default(), false, 5 * DAY + 5, 3600);
+        let s = build::<Event>(&[], &control::Control::default(), false, 5 * DAY + 5, 3600);
         assert_eq!((s.you, s.ai), (0, 0));
         assert!(s.agents.is_empty() && s.today.is_empty() && s.tools.is_empty());
     }

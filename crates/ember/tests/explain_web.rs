@@ -41,6 +41,15 @@ fn web_writes_a_private_page_and_checks_its_flags() {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    // Moved time shows under its new project only, and the move is no action.
+    let stretches = html.matches("<li ").count();
+    let moved = ember(&dir, &["move", "--from", "my-game", "--to", "site"]);
+    assert!(moved.status.success(), "{moved:?}");
+    ember(&dir, &["explain", "--web", "--days", "3", "--out", out]);
+    let html = std::fs::read_to_string(&page).unwrap();
+    assert!(html.contains("site &middot;") && !html.contains("my-game"));
+    assert_eq!(html.matches("<li ").count(), stretches);
+
     for bad in [
         &["explain", "--out", out][..],
         &["explain", "--days", "3"],

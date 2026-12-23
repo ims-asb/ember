@@ -129,63 +129,73 @@ pub fn import() -> Result<usize, String> {
     })
 }
 
-/// Hermes adds columns as it goes; a store missing one of these has not been
-/// opened by a version this reader knows, so it is left alone.
+/// The columns every Hermes store has. Newer ones are used when they are there.
 const NEEDED: [(&str, &[&str]); 2] = [
     (
         "sessions",
-        &[
-            "source",
-            "created_source",
-            "cwd",
-            "model_config",
-            "parent_session_id",
-        ],
+        &["source", "cwd", "model_config", "parent_session_id"],
     ),
     (
         "messages",
-        &[
-            "session_id",
-            "role",
-            "content",
-            "tool_calls",
-            "timestamp",
-            "display_kind",
-            "_compressed_summary",
-            "message_uid",
-        ],
+        &["session_id", "role", "content", "tool_calls", "timestamp"],
     ),
 ];
 
-fn known(c: &Connection) -> bool {
-    NEEDED.iter().all(|(table, cols)| {
-        let Ok(mut st) = c.prepare(&format!("PRAGMA table_info({table})")) else {
-            return false;
-        };
-        let Ok(have) = st
-            .query_map([], |r| r.get::<_, String>(1))
-            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<String>>>())
-        else {
-            return false;
-        };
-        cols.iter().all(|col| have.iter().any(|h| h == col))
-    })
+fn columns(c: &Connection, table: &str) -> Vec<String> {
+    let Ok(mut st) = c.prepare(&format!("PRAGMA table_info({table})")) else {
+        return Vec::new();
+    };
+    st.query_map([], |r| r.get::<_, String>(1))
+        .and_then(|rows| rows.collect())
+        .unwrap_or_default()
 }
 
-fn rows(c: &Connection, after: i64) -> rusqlite::Result<Vec<Row>> {
-    // A row copied in when a conversation was compacted keeps its message_uid;
-    // the first one with that uid was read already.
-    let sql = format!(
-        "SELECT m.id, m.session_id, m.role, m.content, m.tool_calls, m.timestamp, m.display_kind,
-            m._compressed_summary, COALESCE(s.created_source, s.source), s.cwd,
+/// The query for new rows, or `None` for a store this reader doesn't know.
+fn query(c: &Connection) -> Option<String> {
+    let [sessions, messages] = NEEDED.map(|(table, needed)| {
+        let have = columns(c, table);
+        needed
+            .iter()
+            .all(|col| have.iter().any(|h| h == col))
+            .then_some(have)
+    });
+    let (sessions, messages) = (sessions?, messages?);
+    let has = |cols: &[String], name: &str| cols.iter().any(|h| h == name);
+    let or_null = |cols: &[String], name: &str, expr: &'static str| {
+        if has(cols, name) {
+            expr
+        } else {
+            "NULL"
+        }
+    };
+    let display = or_null(&messages, "display_kind", "m.display_kind");
+    let summary = or_null(&messages, "_compressed_summary", "m._compressed_summary");
+    let source = if has(&sessions, "created_source") {
+        "COALESCE(s.created_source, s.source)"
+    } else {
+        "s.source"
+    };
+    // A row copied in when a conversation was compacted keeps its message_uid
+    // (older stores: its text and time); the first one was read already.
+    let copy = if has(&messages, "message_uid") {
+        "m.message_uid IS NOT NULL AND (
+            EXISTS (SELECT 1 FROM messages o WHERE o.session_id = m.session_id AND o.id < m.id AND o.message_uid = m.message_uid)
+            OR EXISTS (SELECT 1 FROM messages o WHERE o.session_id = s.parent_session_id AND o.message_uid = m.message_uid))"
+    } else {
+        "EXISTS (SELECT 1 FROM messages o WHERE o.session_id = s.parent_session_id AND o.role = m.role AND o.timestamp = m.timestamp AND o.content IS m.content)"
+    };
+    Some(format!(
+        "SELECT m.id, m.session_id, m.role, m.content, m.tool_calls, m.timestamp, {display},
+            {summary}, {source}, s.cwd,
             s.source = 'subagent' OR instr(COALESCE(s.model_config, ''), '\"_delegate_from\"') > 0,
-            m.message_uid IS NOT NULL AND (
-                EXISTS (SELECT 1 FROM messages o WHERE o.session_id = m.session_id AND o.id < m.id AND o.message_uid = m.message_uid)
-                OR EXISTS (SELECT 1 FROM messages o WHERE o.session_id = s.parent_session_id AND o.message_uid = m.message_uid))
+            {copy}
          FROM messages m JOIN sessions s ON s.id = m.session_id
          WHERE m.id > ?1 ORDER BY m.id LIMIT {BATCH}"
-    );
-    let mut st = c.prepare(&sql)?;
+    ))
+}
+
+fn rows(c: &Connection, sql: &str, after: i64) -> rusqlite::Result<Vec<Row>> {
+    let mut st = c.prepare(sql)?;
     // One odd value (a NULL role, a time kept as text) must not make the rest
     // of the store unreadable, so every column is read as whatever it holds.
     let rows = st.query_map([after], |r| {
@@ -239,9 +249,9 @@ pub(crate) fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<E
     .map_err(|e| e.to_string())?;
     c.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
-    if !known(&c) {
+    let Some(sql) = query(&c) else {
         return Ok(Vec::new());
-    }
+    };
     let mtime = std::fs::metadata(db)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -249,7 +259,7 @@ pub(crate) fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<E
         .map_or(now, |d| d.as_secs() as i64);
     let mut events = Vec::new();
     loop {
-        let batch = rows(&c, st.after).map_err(|e| e.to_string())?;
+        let batch = rows(&c, &sql, st.after).map_err(|e| e.to_string())?;
         for r in &batch {
             feed(r, st, &mut events);
             st.after = st.after.max(r.id);
@@ -418,6 +428,25 @@ mod tests {
         fn path(&self) -> PathBuf {
             self.dir.join("state.db")
         }
+    }
+
+    /// The columns Hermes 0.19.0, the newest on PyPI, really has.
+    #[test]
+    fn a_store_without_the_newer_columns_is_still_read() {
+        let db = Db::new("older");
+        db.c.execute_batch(
+            "ALTER TABLE sessions DROP COLUMN created_source;
+             ALTER TABLE messages DROP COLUMN display_kind;
+             ALTER TABLE messages DROP COLUMN _compressed_summary;
+             ALTER TABLE messages DROP COLUMN message_uid;",
+        )
+        .unwrap();
+        db.session("s1", "cli");
+        db.msg("s1", "user", "add a double jump to the player", None, T0);
+        db.msg("s1", "assistant", "done", None, T0 + 60);
+        let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        db.close();
     }
 
     #[test]

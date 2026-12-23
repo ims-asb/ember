@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ember_core::{Entry, Event};
+use ember_core::{Entry, Event, Filed};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -41,14 +41,17 @@ pub fn data_dir() -> Result<PathBuf, String> {
 /// Create the data folder if needed. On Unix only you can open it (mode 0700).
 pub fn ensure_dir() -> Result<PathBuf, String> {
     let dir = data_dir()?;
+    create_private_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Create a folder that, on Unix, only you can open (mode 0700).
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
-    builder
-        .create(&dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    Ok(dir)
+    builder.create(dir)
 }
 
 /// Write a private file: on Unix only you can read it (mode 0600), even if it
@@ -158,7 +161,23 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
         return Ok(());
     }
     let _lock = Lock::take(dir.join("ledger.lock"))?;
+    write_locked(&dir, events)
+}
 
+/// Append what `make` builds from the whole log, with nothing able to be
+/// logged in between. For entries about the log itself (moves), so `ember
+/// pause` and `ember exclude` don't apply.
+pub fn append_from(
+    make: impl FnOnce(&[Entry]) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let dir = ensure_dir()?;
+    let _lock = Lock::take(dir.join("ledger.lock"))?;
+    let events = make(&load()?)?;
+    write_locked(&dir, events)
+}
+
+/// Add `events` to the end of the log. The caller holds the log's lock.
+fn write_locked(dir: &std::path::Path, events: Vec<Event>) -> Result<(), String> {
     let path = ledger_path()?;
     let mut file = OpenOptions::new()
         .create(true)
@@ -167,7 +186,7 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut last = last_link(&mut file, len, read_head(&dir).as_ref())?;
+    let mut last = last_link(&mut file, len, read_head(dir).as_ref())?;
     let mut text = String::new();
     for event in events {
         let entry = Entry::after(last.as_ref().map(|(s, h)| (*s, h.as_str())), event);
@@ -180,7 +199,7 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     // out of date (its length no longer matches) and the next append rebuilds it.
     if let Some((seq, hash)) = last {
         write_head(
-            &dir,
+            dir,
             &Head {
                 seq,
                 hash,
@@ -263,6 +282,12 @@ pub fn load() -> Result<Vec<Entry>, String> {
     load_path(&ledger_path()?)
 }
 
+/// Load and verify the whole log, with every event under the project its time
+/// belongs to now (see `ember move`). Use this for anything that adds up time.
+pub fn load_filed() -> Result<Vec<Filed>, String> {
+    Ok(ember_core::moves::filed(&load()?))
+}
+
 /// Load and verify the log at `path`, reading it line by line so the file's
 /// text is never held in memory all at once. A missing file is an empty log.
 pub fn load_path(path: &std::path::Path) -> Result<Vec<Entry>, String> {
@@ -279,6 +304,28 @@ pub fn load_path(path: &std::path::Path) -> Result<Vec<Entry>, String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(verifier.finish())
+}
+
+/// The events in the last `bytes` of the log, oldest first, without checking
+/// the chain. For a quick look at what just happened, never for counting time.
+pub fn recent(bytes: u64) -> Result<Vec<Event>, String> {
+    let path = ledger_path()?;
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(bytes)))
+        .map_err(|e| e.to_string())?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).map_err(|e| e.to_string())?;
+    // The first line is usually cut in half and doesn't parse.
+    Ok(String::from_utf8_lossy(&tail)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .map(|e| e.event)
+        .collect())
 }
 
 /// Read only the end of the file to find the last entry, so appends stay fast

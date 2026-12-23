@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::credit::{credit_spans, Rules};
-use crate::event::Event;
+use crate::moves::Filing;
 
 /// Two blocks of the same kind and project this close together become one.
 pub const MERGE_GAP: i64 = 120;
@@ -72,7 +72,7 @@ pub(crate) type Span = Block;
 /// apart, are joined; the joined block keeps the tool of its longest piece.
 /// No block is longer than [`MAX_BLOCK_SECS`]: an agent turn counts at most
 /// its last day, and a join that would pass the limit starts a new block.
-pub fn blocks(events: &[Event], rules: Rules) -> Vec<Block> {
+pub fn blocks<E: Filing>(events: &[E], rules: Rules) -> Vec<Block> {
     let mut spans = Vec::new();
     credit_spans(events, rules, &mut spans, None);
     let placed = remove_overlaps(spans);
@@ -82,7 +82,7 @@ pub fn blocks(events: &[Event], rules: Rules) -> Vec<Block> {
 /// Every stretch the AI ran on its own, as the rules saw it: not joined and not
 /// cut where you worked elsewhere, so the lengths add up to
 /// `ProjectTotals::agent_alone`.
-pub fn agent_alone(events: &[Event], rules: Rules) -> Vec<Block> {
+pub fn agent_alone<E: Filing>(events: &[E], rules: Rules) -> Vec<Block> {
     let mut spans = Vec::new();
     credit_spans(events, rules, &mut spans, None);
     spans.retain(|s| s.kind == BlockKind::Agent);
@@ -158,7 +158,7 @@ fn merge(blocks: Vec<Span>) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{EventKind, PromptStats};
+    use crate::event::{Event, EventKind, PromptStats};
 
     fn ev(ts: i64, project: &str, tool: &str, kind: EventKind) -> Event {
         Event {
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn nothing_in_nothing_out() {
-        assert!(blocks(&[], Rules::default()).is_empty());
+        assert!(blocks::<Event>(&[], Rules::default()).is_empty());
         assert!(blocks(&[edit(10, "a")], Rules::default()).is_empty());
     }
 

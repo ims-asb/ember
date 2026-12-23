@@ -129,6 +129,42 @@ Events are appended to `~/.ember/ledger.jsonl` (or `$EMBER_DIR/ledger.jsonl`).
 Each line links to the previous line's SHA-256 hash, so editing, removing or
 reordering a line is caught by `ember verify`.
 
+## Moving time to another project
+
+`ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]`
+puts time logged under the wrong project under the right one. Without `--date` it
+takes everything logged under `OLD` so far. The logged entries are never touched. A
+move adds two entries at the end of the log, and an undo adds two more:
+
+| Kind | Project | Extra fields |
+| --- | --- | --- |
+| `moved_out` | the old one | `id`, `start`, `end`, `secs` |
+| `moved_in` | the new one | `id`, `from`, `start`, `end`, `secs` |
+| `move_undone` | each of the two | `id` |
+
+- **No new time.** The credit rules run on the project each event was logged under.
+  Only what an event earned is then filed under the new project, so moving can't
+  close a gap or restart a cap.
+- **What it takes:** events logged before the move, under `OLD`, from `start` to `end`,
+  that no other move holds. Time that was moved into a project can't be moved on:
+  undo that move first.
+- **On a receipt** the new project shows the moved entries under their old name,
+  plus `moved_in`, and gets a note. The old project shows them plus `moved_out`,
+  which doesn't say where they went. Everything moved in from
+  one project runs through the rules as one stretch and can earn at most its moves'
+  `secs` added up; its first action earns nothing if what came before it isn't on
+  the receipt. An undone move is left off. Such a
+  receipt is version 4, which older servers refuse.
+- **Submitted time stays put.** `ember move` and `ember move undo` refuse time that is
+  inside the window of a receipt already submitted for the project it would leave.
+  They check `~/.ember/submitted.jsonl` and, when signed in, the server (`GET
+  /api/submitted`); if the server can't be asked, nothing is moved. The server holds
+  a receipt whose moved-in time was already submitted for another project.
+- **Syncing:** the next sync reaches back to the moved days (31 at most) and sends a
+  row of zeros for a project left with nothing on a day. Older days on your profile
+  stay as they were.
+- **Going back:** an Ember older than this feature can't read a log with moves in it.
+
 ## Writing a plugin
 
 Call the agent with a JSON payload on stdin (`ember hook <tool>`), or log a human
@@ -253,6 +289,9 @@ goes with every sync as `device` and in each receipt as `device`.
   from each computer) give 30 verified minutes, not 60. Daily totals are sums,
   so they can't be deduplicated by the clock: they are bounded by the per-date
   caps instead.
+- **A server you reach over SSH** is not a device: your computer reads its log into
+  its own ([remote-servers.md](remote-servers.md)), so there both the daily totals
+  and receipts count the same time once.
 - **Old clients** send no `device`; the server files them under the device
   `"default"`, which also holds everything synced before this change.
 - **Privacy:** an id is never on a public page, API or board. `GET /api/devices`
@@ -347,7 +386,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -380,7 +419,8 @@ verified:
 
 An entry counts toward verified time only if it was **witnessed**: the first
 sync (or seal) that covered it arrived within 6 hours of the entry's own
-timestamp. Later ones, and entries no sync had covered yet, are listed as
+timestamp. A sync covers a receipt's entries only if its own last entry is in the
+receipt, with the same hash. Later ones, and entries no sync had covered yet, are listed as
 unwitnessed and left out of the verified total (`ember receipt --submit` syncs
 first so your newest entries are covered). Codex events get their own softer
 wording ("N Codex events were imported more than 6 hours after they
@@ -388,7 +428,7 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex excepted), before 2020 or in the future. Receipts older than
+up (Codex and the other tools read after the fact, and `@ssh` events, excepted), before 2020 or in the future. Receipts older than
 version 2, or newer than the server knows, are refused.
 
 ### The same time is counted once
@@ -437,7 +477,8 @@ text; the salt stays on your machine, so the numbers can't be turned back into
 words by anyone who only has the receipt. They do reveal one thing, as the SimHash
 does: that two prompts in the same account share words (or are the same prompt).
 Two prompts about the same subject agree in many slots even when reworded. These
-checks are holds, and a held receipt's time is kept out of verified time:
+checks are holds, and a held receipt's time is kept out of verified time. A
+reviewer can release one for their own program only:
 
 - Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
   prompt in 8 or more of 16 slots (about half their content words): one request,
@@ -713,6 +754,25 @@ nothing. Gemini and Copilot hooks answer `{}` on stdout, which both read as
 "no opinion", so a hook can never block a prompt. The opencode plugin is a
 small JavaScript file you can read; it runs `ember hook opencode` and ignores
 any error. It will not overwrite an `ember.js` plugin that is not Ember's.
+
+## JetBrains Junie CLI
+
+`ember setup junie --write` adds hooks to `~/.junie/config.json` (or
+`$JUNIE_HOME/config.json`) for `SessionStart`, `UserPromptSubmit`, `Stop` and
+`PostToolUse`. The hooks print nothing, because Junie adds hook output to the
+model's context.
+
+Only `SessionStart` and `UserPromptSubmit` name the project (`project_path`), so
+Ember keeps that project name in `junie_project.json` in its data folder and
+uses it for the turn's `Stop` and tool events, for up to 12 hours.
+
+What this does not cover:
+
+- With two Junie sessions open in different projects, turn and tool events go to
+  the project of whichever session was prompted or started last.
+- Junie sends `UserPromptSubmit` from its terminal UI only, so headless runs and
+  ACP clients log no prompts.
+- The Junie plugin inside JetBrains IDEs is not tracked.
 
 ## Editor time (WakaTime plugins)
 

@@ -65,11 +65,17 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/recap/{username}?date=YYYY-MM-DD` | no | public page for one week (Monday to Sunday, the user's own dates). `date` is any day in the week, today or up to 400 days back. Without it: last week, or this week when last week is empty |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET | `/api/leaderboard/programs/{slug}?date=YYYY-MM-DD` | no | a program's weekly board: `{program, name, from, to, day_min_secs, entries: [{rank, username, days}]}`. 404 until someone has joined it |
+| GET | `/leaderboard/{slug}?date=YYYY-MM-DD` | no | that board as a page |
+| GET | `/api/leaderboard/programs/{slug}/me` | token | whether you joined it |
+| PUT | `/api/leaderboard/programs/{slug}` | token | `{"joined": true}` joins (you must be on the program's roster), `false` leaves |
 | GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
+| GET | `/api/submitted` | token | the windows this account has receipts for: `{"submitted": [{project, from, to, created_at, device}]}`. Never public |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
 
@@ -195,6 +201,14 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+## README badge
+
+`GET /badge/<name>.svg` is a small badge ("ember | 12h 30m verified") for a README.
+`GET /badge/<name>/<project>.svg` is the same for one project (a private project
+answers 404). The number is time backed by receipts the server checked, never the
+claimed total. Markdown: `[![ember](https://SERVER/badge/NAME.svg)](https://SERVER/u/NAME)`.
+A suspended account has no badge.
 
 ## Day strip and fingerprint card
 

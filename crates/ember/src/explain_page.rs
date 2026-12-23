@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ember_core::{explain as whys_of, utc_date, Block, Event, Reason, Rules, Why};
+use ember_core::{explain as whys_of, utc_date, Block, Filing, Reason, Rules, Why};
 
 use crate::explain::{cap_name, clock, long, sentence, short};
 use crate::{store, sync, tz};
@@ -131,7 +131,7 @@ struct Day {
     caps: BTreeMap<&'static str, (i64, usize)>,
 }
 
-fn day(date: String, events: &[Event], project: Option<&str>, rules: Rules) -> Day {
+fn day<E: Filing>(date: String, events: &[E], project: Option<&str>, rules: Rules) -> Day {
     let wanted = |p: &str| project.is_none_or(|want| want == p);
     // Credit the whole day, then pick the project: switching projects affects
     // what each one earns.
@@ -380,8 +380,8 @@ const JS: &str = include_str!("explain_page.js");
 /// The page for the `days` days up to and including `last` (local
 /// `YYYY-MM-DD`). Each day is cut at local midnight and credited on its own,
 /// like `ember explain` and a sync, so the totals match.
-pub fn render(
-    events: &[Event],
+pub fn render<E: Filing + Clone>(
+    events: &[E],
     last: &str,
     days: i64,
     project: Option<&str>,
@@ -389,11 +389,11 @@ pub fn render(
     rules: Rules,
 ) -> Result<String, String> {
     let end = midnight(last).ok_or(format!("`{last}` is not a date"))?;
-    let mut by_day: BTreeMap<String, Vec<Event>> = (0..days.max(1))
+    let mut by_day: BTreeMap<String, Vec<E>> = (0..days.max(1))
         .map(|i| (utc_date(end - i * DAY), Vec::new()))
         .collect();
     for e in events {
-        if let Some(v) = by_day.get_mut(&utc_date(e.ts + offset)) {
+        if let Some(v) = by_day.get_mut(&utc_date(e.event().ts + offset)) {
             v.push(e.clone());
         }
     }
@@ -450,7 +450,8 @@ pub fn write(
     out: Option<PathBuf>,
 ) -> Result<PathBuf, String> {
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
-    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    // Moved time shows under the project it was moved to.
+    let events = store::load_filed()?;
     let last = last.map_or_else(|| today(offset), String::from);
     let page = render(&events, &last, days, project, offset, Rules::default())?;
     let path = match out {
@@ -471,7 +472,7 @@ pub fn open_week() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_core::{credit, DiffStat, EventKind, PromptStats};
+    use ember_core::{credit, DiffStat, Event, EventKind, Filed, PromptStats};
 
     /// 2026-12-09 00:00 UTC.
     const D9: i64 = 1_796_774_400;
@@ -543,6 +544,58 @@ mod tests {
         assert!(html.contains("10m</b> AI alone"), "{html}");
         assert!(html.contains("A break ("), "{html}");
         assert!(html.contains("not counted"), "{html}");
+    }
+
+    /// The morning's `game` time is moved to `jump`, as `load_filed` gives it.
+    /// The move entries are kept in, to check that they never show.
+    #[test]
+    fn moved_time_shows_under_its_new_project_and_the_move_is_no_action() {
+        let rules = Rules::default();
+        let (start, end) = (D9 + 36_000, D9 + 37_040);
+        let mut log = sample();
+        log.push(ev(
+            57_030,
+            "game",
+            EventKind::MovedOut {
+                id: 8,
+                start,
+                end,
+                secs: 260,
+            },
+        ));
+        log.push(ev(
+            57_060,
+            "jump",
+            EventKind::MovedIn {
+                id: 8,
+                from: "game".into(),
+                start,
+                end,
+                secs: 260,
+            },
+        ));
+        let filed: Vec<Filed> = log
+            .into_iter()
+            .map(|event| Filed {
+                project: if event.ts <= end {
+                    "jump".into()
+                } else {
+                    event.project.clone()
+                },
+                event,
+                budget: None,
+            })
+            .collect();
+        let date = || "2026-12-09".to_string();
+        let before = day(date(), &sample(), None, rules);
+        let after = day(date(), &filed, None, rules);
+        assert_eq!((after.counted, after.ai), (260, 600));
+        assert_eq!((after.counted, after.ai), (before.counted, before.ai));
+        assert_eq!(after.stretches.len(), before.stretches.len());
+        let jump = day(date(), &filed, Some("jump"), rules);
+        assert_eq!((jump.counted, jump.ai), (260, 600));
+        let game = day(date(), &filed, Some("game"), rules);
+        assert_eq!((game.counted, game.ai, game.stretches.len()), (0, 0, 1));
     }
 
     #[test]

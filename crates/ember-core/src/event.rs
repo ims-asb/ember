@@ -59,13 +59,16 @@ impl DiffStat {
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
     "browser",
+    "chatgpt-web",
     "claude-code",
+    "claude-web",
     "cline",
     "codex",
     "copilot",
     "cursor",
     "gemini",
     "git",
+    "hand-edits",
     "kilo-code",
     "opencode",
     "roo-code",
@@ -74,6 +77,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "antigravity",
     "droid",
     "windsurf",
+    "junie",
     "pi",
     "hermes",
     "freebuff",
@@ -81,10 +85,18 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "cli",
 ];
 
+/// AI chat sites the browser extension can count time on.
+pub const CHAT_TOOLS: &[&str] = &["chatgpt-web", "claude-web"];
+
+/// Whether `tool` is one of [`CHAT_TOOLS`], here or on a server over SSH.
+pub fn is_chat_tool(tool: &str) -> bool {
+    CHAT_TOOLS.contains(&base_tool(tool))
+}
+
 /// Tools whose events are read from the tool's own logs after the fact, not
 /// logged live by a hook. Their entries can land in the ledger out of time
 /// order, so the "clock went backwards" hold skips them. The cost: a forger can
-/// label events with one of these names to skip that check. Late entries are
+/// label events with one of these names (or [`SSH_SUFFIX`]) to skip that check. Late entries are
 /// still left out of verified time by the server's witness rule.
 pub const IMPORTED_TOOLS: &[&str] = &[
     "codex",
@@ -96,14 +108,24 @@ pub const IMPORTED_TOOLS: &[&str] = &[
     "kilo-code",
 ];
 
-/// Whether `tool` is one of [`IMPORTED_TOOLS`].
-pub fn is_imported_tool(tool: &str) -> bool {
-    IMPORTED_TOOLS.contains(&tool)
+/// Added to a tool's name when its event was read from a server over SSH
+/// (`ember remote`), like `claude-code@ssh`. No host name is kept.
+pub const SSH_SUFFIX: &str = "@ssh";
+
+/// A tool's name without [`SSH_SUFFIX`].
+pub fn base_tool(tool: &str) -> &str {
+    tool.strip_suffix(SSH_SUFFIX).unwrap_or(tool)
 }
 
-/// Whether `tool` is one of [`KNOWN_TOOLS`].
+/// Whether `tool`'s events are read after the fact: one of [`IMPORTED_TOOLS`],
+/// or any tool on a server read over SSH.
+pub fn is_imported_tool(tool: &str) -> bool {
+    tool.ends_with(SSH_SUFFIX) || IMPORTED_TOOLS.contains(&tool)
+}
+
+/// Whether `tool` is one of [`KNOWN_TOOLS`], here or on a server over SSH.
 pub fn is_known_tool(tool: &str) -> bool {
-    KNOWN_TOOLS.contains(&tool)
+    KNOWN_TOOLS.contains(&base_tool(tool))
 }
 
 /// What happened. Human events earn credit; agent events never do.
@@ -122,6 +144,27 @@ pub enum EventKind {
     TestRun,
     /// The person made a git commit.
     Commit,
+    /// Time logged under this project was moved to another one (see `moves`).
+    /// The entries themselves stay as they were. The new project isn't named.
+    MovedOut {
+        /// The same number on both halves of a move and on its undo.
+        id: u64,
+        /// Events from `start` to `end` (unix seconds, both included).
+        start: i64,
+        end: i64,
+        /// Credited seconds that moved.
+        secs: i64,
+    },
+    /// The other half: time logged under `from` was moved to this project.
+    MovedIn {
+        id: u64,
+        from: String,
+        start: i64,
+        end: i64,
+        secs: i64,
+    },
+    /// Move `id` was undone.
+    MoveUndone { id: u64 },
 }
 
 impl EventKind {
@@ -131,6 +174,22 @@ impl EventKind {
             self,
             EventKind::Prompt(_) | EventKind::HumanEdit | EventKind::TestRun | EventKind::Commit
         )
+    }
+
+    /// The move this belongs to, if it is half of one or half of an undo.
+    pub fn move_id(&self) -> Option<u64> {
+        match self {
+            EventKind::MovedOut { id, .. }
+            | EventKind::MovedIn { id, .. }
+            | EventKind::MoveUndone { id } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether this only records that time changed project. Nothing happened
+    /// then, so it earns nothing and is no sign of presence.
+    pub fn is_move(&self) -> bool {
+        self.move_id().is_some()
     }
 }
 
@@ -725,7 +784,9 @@ mod tests {
     fn only_tools_ember_writes_are_known() {
         let all = [
             "browser",
+            "chatgpt-web",
             "claude-code",
+            "claude-web",
             "cline",
             "codex",
             "copilot",
@@ -740,11 +801,13 @@ mod tests {
             "antigravity",
             "droid",
             "windsurf",
+            "junie",
             "pi",
             "hermes",
             "freebuff",
             "vscode",
             "cli",
+            "hand-edits",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {
@@ -753,6 +816,9 @@ mod tests {
         assert!(!is_known_tool("Claude-Code"));
         assert!(!is_known_tool("<script>"));
         assert!(!is_known_tool(""));
+        assert!(is_known_tool("claude-code@ssh"));
+        assert!(!is_known_tool("@ssh") && !is_known_tool("evil@ssh"));
+        assert!(!is_known_tool("codex@ssh@ssh"), "one suffix only");
     }
 
     #[test]

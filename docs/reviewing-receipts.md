@@ -11,8 +11,9 @@ run of log entries, plus the git commits made in the window. The same data is at
 
 The page has a small table of credited time per tool. Tool names are whatever the
 client wrote, so any the server doesn't know (anything but `claude-code`, `codex`,
-`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
+`copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
+`@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
 
 The page opens with the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
@@ -22,10 +23,14 @@ facts, then text to paste.
   evidence and the non-interactive mark. The server checked the rest: the chain,
   the hours under the rules, matches with earlier syncs, seals, and the time it saw
   within 6 hours.
+- A "Kindle timelapse" block appears only when the submitter added one. It is
+  counts, times and a hash from their computer, not checked, with no pictures.
+  It changes no hours. Ask them for the video if you want to watch it.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).
-- Verified time says "held" when a hold stops it.
+- Verified time says "held" when a hold stops it. On a program's own review page it says
+  "hold released" after a reviewer of that program released it.
 - The text to paste is for the field "Optional - Override Hours Spent
   Justification" in a program's own YSWS Airtable base (it reaches the Unified
   YSWS DB as "Override Hours Spent Justification"). It lists the
@@ -59,7 +64,7 @@ Neither is a verdict.
 | --- | --- |
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
-| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code) are skipped. |
+| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code, and any tool ending in `@ssh`) are skipped. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. |
 | N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. |
@@ -75,6 +80,8 @@ Neither is a verdict.
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
+| N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| More than 500 moves between projects | None of them were read. |
 
 ### Notes
 
@@ -84,13 +91,46 @@ Neither is a verdict.
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
-| No hand edits logged. | 20+ actions and no hand edit in the log. Edits in editors without hooks are not logged, and a person working only through an AI tool in a terminal has none. |
+| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
+| N min of this time was logged under another project and moved here | See "Time moved between projects" below. The other project's name is in the receipt's JSON, unless it is private. |
+| N moves into this project say they brought far more time than their log entries earn | Only what the entries earn is counted. The move's number was made up, or entries logged late took some of the time. Checked only when the whole move is inside the window. |
+| N min logged in this project was moved to another project | Not counted here. |
 | Nothing in this receipt was seen by the server before it was submitted | No sync covered it, so none of it is verified. |
 
-**Holds stop verified time. Notes do not.** A reviewer sees both. There is no way to clear a hold yet. A program reviewer can still approve hours above verified time, with a written reason.
+**Holds stop verified time. Notes do not.** A reviewer sees both. A program reviewer can release some holds, or approve hours above verified time, each with a written reason.
+
+### Releasing a hold
+
+An honest person can trip a hold that is about how the work looks. A reviewer of a
+program the person is in can release it (see [programs.md](programs.md#releasing-a-hold)).
+Then the receipt's time counts as verified in that program, by the same rules as a
+receipt with no holds: only time the server saw within 6 hours, counted once, and never
+more than was claimed.
+
+- It counts only in that program. The receipt page, the person's profile, the
+  leaderboard and every other program still show the receipt as held.
+- The receipt is not changed. The program's review page still lists every hold, and its
+  text to paste says they were released and when.
+- A reviewer of that program can undo it.
+- It is all or nothing: every hold on the receipt goes, or none.
+- These can't be released by anyone: a broken chain, entries out of time order,
+  a rewritten log, seals that fail, wrong clocks, and a log another account also has.
+- If the log later turns out to be shared with another account, the release stops counting.
+
+## Time moved between projects
+
+`ember move` fixes time logged under the wrong project. The log isn't edited: the
+move is an entry of its own, and the receipt shows it as a note. The server checks
+that the moved entries are real, sealed ones and re-runs the rules on them. What it
+can't check is that the work belongs to the new project. If a lot of the time came
+from elsewhere, compare its hours with the commits.
+
+The holds for scripted-looking work look at the time from each project on its own as
+well as together, so moving honest time in doesn't hide a script.
 
 ## Time claimed twice
 
@@ -100,6 +140,13 @@ those minutes are already counted on the earlier receipt and are not counted aga
 here. It is a note: the totals are right. Receipts submitted in a different
 order, or the same hours under new project names, cannot add up to more than the
 clock had.
+
+## Several short receipts
+
+Some checks need a number of actions, or a whole day. A receipt too short for one is
+judged together with the account's nearest activity from its other receipts, up to a
+day either side and in any project. A hold found that way starts with "Counting this
+account's other receipts from around that time" and can be released like the others.
 
 ## A quick audit
 

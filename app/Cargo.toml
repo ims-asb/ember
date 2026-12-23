@@ -2,7 +2,7 @@
 # libraries (webkit2gtk on Linux) that the CLI, server and their CI do not.
 [package]
 name = "ember-app"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Ember desktop app"
@@ -19,3 +19,4 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = "1"
 serde_json = "1"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"

@@ -17,6 +17,8 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Hermes Agent | reads `state.db` in `~/.hermes` (or `$HERMES_HOME`), no setup |
 | Freebuff / Codebuff | reads `~/.config/manicode` chats, no setup |
 | Cline, Roo Code, Kilo Code | reads their task files, no setup (run `ember import` or wait for `report`/`sync`) |
+| Cline CLI | reads `~/.cline/data/sessions`, no setup; one-off scripted runs are not counted |
+| Kilo Code CLI | plugin (`ember setup kilo`) |
 | T3 Code | nothing extra: it runs Claude Code and Codex, which Ember already covers |
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
@@ -26,7 +28,9 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Antigravity | hooks (`ember setup antigravity`) |
 | Factory Droid | hooks (`ember setup droid`) |
 | Windsurf | hooks (`ember setup windsurf`) |
+| JetBrains Junie CLI (not the IDE plugin) | hooks (`ember setup junie`) |
 | git | post-commit hook (`ember setup git`) |
+| Any of these on a server over SSH | `ember remote add HOST` ([docs/remote-servers.md](docs/remote-servers.md)) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
 More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
@@ -47,7 +51,8 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 
 Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
 Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
-(`ember update --check` just looks).
+(`ember update --check` just looks). `ember report` says when there is a new
+version; `ember update --notices off` hides that.
 
 ## Use
 
@@ -77,21 +82,25 @@ Other commands:
 
 | Command | What it does |
 | --- | --- |
+| `ember move --from OLD --to NEW` | puts time logged under the wrong project under the right one; `--date YYYY-MM-DD` with `--start HH:MM` and `--end HH:MM` moves part of it, `ember move list` shows moves, `ember move undo` takes one back. The log is never edited, and time on a submitted receipt stays put |
 | `ember verify` | checks your local log was not edited |
-| `ember auto [on\|off hackatime]` | lists the automatic things and turns each on or off. `ember auto on hackatime` asks first, then reads your daily Hackatime totals on your computer at each sync and sends them (day, project, seconds, your Hackatime user number) to your Ember profile, labelled as reported by your computer and not checked. Never added to an Ember total. `off` deletes them from the server |
+| `ember auto [on\|off hackatime\|hand-edits]` | lists the automatic things and turns each on or off. `ember auto on hand-edits` counts code you write yourself between prompts ([how](docs/how-time-is-counted.md#coding-by-hand-between-prompts)). `ember auto on hackatime` asks first, then reads your daily Hackatime totals on your computer at each sync and sends them (day, project, seconds, your Hackatime user number) to your Ember profile, labelled as reported by your computer and not checked. Never added to an Ember total. `off` deletes them from the server |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
+| `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
+| `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
-| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them |
+| `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them with an estimated cost |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
 | `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
 | `ember login`, `ember sync` | connect to a server (`ember login --server URL --browser` signs in with Hack Club in your browser, no token to copy) and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
+| `ember recap` | last week (or this one so far) day by day and by project; `--date` picks another week. The same view is at `/recap/<name>` on your server |
 | `ember goal` | shows progress; `ember goal set 2` sets 2 hours a day, `--weekly` and `--project NAME` change that, `ember goal clear` removes goals (kept on this computer) |
 | `ember private on\|off` | hide a project's name on your public profile |
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |
@@ -147,3 +156,7 @@ optional daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
 - `GET /api/users/{user}/live` event stream, one `stats` event per update
 - `GET /api/users/{user}/stats` the same numbers as JSON
 - `PUT /api/goals` with a token: `{"daily_secs": 7200, "weekly_secs": 36000}`; 0 turns a goal off
+
+The desktop app reminds you once, in the evening (17:00 to 21:00 on your clock), if a
+streak of two days or more would end at midnight. It is worked out from this computer's
+log alone, stays quiet while tracking is paused, and has an off switch on the setup screen.

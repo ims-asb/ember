@@ -11,9 +11,14 @@ Only actions by you start a stretch of credit:
 | Event | Source |
 | --- | --- |
 | prompt | Claude Code, Cursor, Codex |
-| hand edit | `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
+| hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
+| web chat (ChatGPT or Claude, opt-in) | [browser extension](../extension/README.md), one tick every 30 s while you're active |
+
+A web chat tick is logged as a `test_run` with no evidence, so it follows the
+rules below, does not count as hand work for rule 8, and is not counted as a test
+run on the reviewer card.
 
 Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 [events.md](events.md).
@@ -47,6 +52,8 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     run of unmeasured edits is not.
 11. Time is never counted twice. When you switch projects, the new stretch starts
     from your last action anywhere.
+12. Time moved to another project with `ember move` is worked out under the project
+    it was logged in, then counted for the new one. The total never changes.
 
 ## Examples
 
@@ -59,6 +66,38 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 | Agent stops, you send "continue" 4 min later | 1 min (generic cap) |
 | Agent stops, you send a 10-word prompt 4 min later | 1.5 min (60 s + 10 x 3 s) |
 | Agent stops, you edit a file 4 min later | 4 min (inferred) |
+
+## Coding by hand between prompts
+
+AI tools don't tell Ember about code you type yourself, so 20 minutes of fixing a
+bug by hand after the agent stops looks like a break and earns nothing. To count
+it, run `ember auto on hand-edits`. It is off until you do.
+
+The rules above don't change. This only logs the hand edits they already count.
+After you use an AI tool in a git repository, a small background process looks at
+the repository every 20 to 50 seconds. When code changed, it logs a hand edit with
+the time the file was saved. It ends 30 minutes after an AI tool was last used
+there: coding with no AI around is Hackatime's job.
+
+Not counted as yours:
+
+- Anything that changed while an agent was working in that repository, in any
+  session, or within 10 seconds of one of its events. So typing next to a running
+  agent earns nothing from this.
+- Anything that changed together with a commit, pull, checkout or stash.
+- More than 200 lines or 10 files at once.
+- Whitespace, moved lines, deleted files, a file going back to contents it had
+  before, lock files, logs, ignored files and files that aren't text.
+
+If you interrupt an agent and the tool doesn't report a stop, Ember still thinks it
+is working, so your edits don't count until that session's next stop (or 30 minutes).
+Save often: only the gap before a save counts, up to the usual 2 minutes.
+Running a program or a debugger leaves no trace here. Log that with
+`ember event test_run`.
+
+Editor time from a WakaTime plugin, and Hackatime totals, stay on their own lines and
+are never added to this, so Ember does not count the same minutes twice. They
+overlap: do not add them together.
 
 ## Seeing it for your own time
 

@@ -187,6 +187,7 @@ pub fn router(state: AppState) -> Router {
             post(submit).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/api/submissions/{id}", get(submission_json))
+        .route("/api/submitted", get(submitted))
         .route("/s/{id}", get(submission_html))
         .route("/auth/login", get(login))
         .route("/auth/login/device", post(login_device))
@@ -194,11 +195,14 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
+        .merge(crate::program_board::routes())
+        .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -263,6 +267,11 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             "external",
             Rate::per_minute(300),
             Some(Rate::per_minute(10)),
+        ),
+        "/api/submitted" => (
+            "submitted",
+            Rate::per_minute(60),
+            Some(Rate::per_minute(20)),
         ),
         "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
         "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
@@ -417,7 +426,7 @@ pub(crate) fn suspended_json(username: &str) -> serde_json::Value {
 const SUSPENDED_PAGE: &str = "This account is suspended";
 
 /// The page that stands in for a suspended account's pages: no numbers.
-fn suspended_html(username: &str) -> Response {
+pub(crate) fn suspended_html(username: &str) -> Response {
     Html(format!(
         "{head}{HEADER}<h1>{}</h1><p>{SUSPENDED_PAGE}.</p>\
          <p class=muted>Its time, projects and receipts are hidden.</p></main>",
@@ -788,6 +797,18 @@ async fn devices(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
         .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
     let list = db::list_devices(&conn, user).map_err(internal)?;
     Ok(Json(json!({ "devices": list })).into_response())
+}
+
+/// `GET /api/submitted`: which windows this account already has receipts for,
+/// so `ember move` can leave that time alone. Only for the owner.
+async fn submitted(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let conn = db::lock(&s.conn);
+    let (user, _) = db::user_for_token(&conn, token)
+        .map_err(internal)?
+        .ok_or(err(StatusCode::UNAUTHORIZED, "unknown token"))?;
+    let list = db::submitted_windows(&conn, user).map_err(internal)?;
+    Ok(Json(json!({ "submitted": list })).into_response())
 }
 
 /// `DELETE /api/devices/{prefix}`: retire one computer. Its counted time stays.
@@ -1595,32 +1616,42 @@ async fn profile_html(
     let external = external_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
-    let strip = {
+    let (strip, badges, year) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
-            Some(user) => crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
-            None => String::new(),
+            Some(user) => {
+                let today = local_now(&data).div_euclid(86_400);
+                (
+                    crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+                    crate::badges::earned(&conn, user, today).map_err(internal)?,
+                    crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
+                )
+            }
+            None => Default::default(),
         }
     };
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
     let body = format!(
-        "<h1>{name}</h1>\
+        "<h1>{name}</h1>{badges}\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
          <span id=synced>{synced}</span> Updates as they sync.</p>\
          {live}\
          {chart}{strip}\
          <p><strong>{}</strong> of their own work in the last {days} days. \
-         Time the AI ran alone (grey) is shown but never counted.</p>\
+         Time the AI ran alone (grey) is shown but never counted. \
+         <a href='/recap/{link}'>Weekly recap</a></p>\
          <p class=muted>Logged time comes from their own computer. <strong>{verified}</strong> of it is \
          backed by receipts the server checked.</p>\
          <table><tr><th>Project</th><th>Their time</th><th>AI alone</th><th>Last active</th></tr>{rows}</table>\
-         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+         {editor}{external}{year}<script>{script}</script>{SOURCE_FOOTER}",
         hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
         today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
         synced = synced_text(data["last_sync_at"].as_i64()),
         verified = hours(data["verified_secs"].as_i64().unwrap_or(0)),
         zone = zone,
+        link = ember_core::encode(&username),
         strip = strip,
+        badges = crate::badges::html(&badges),
         live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
         script = crate::live::SCRIPT,
     );
@@ -1639,6 +1670,14 @@ async fn profile_html(
         1,
     );
     Ok(Html(page).into_response())
+}
+
+pub(crate) fn project_json_for(
+    s: &AppState,
+    username: &str,
+    project: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    project_data(s, username, project, 7)
 }
 
 fn project_data(
@@ -1880,8 +1919,7 @@ const EARLIEST_TS: i64 = 1_577_836_800;
 /// More seals than this in one receipt is not a real log.
 const MAX_SEALS: usize = 1_000;
 
-/// When the server first saw each part of a log, from the syncs it recorded
-/// and the seals it signed.
+/// When the server first saw each part of a log, from a set of syncs and seals.
 struct Witnesses {
     /// Entry counts, ascending.
     counts: Vec<i64>,
@@ -1955,7 +1993,9 @@ fn match_points(
 /// - an entry the server had already counted at sync time can't carry a
 ///   timestamp later than that sync, or the clock was faked;
 /// - an entry counts as witnessed only if the first sync that covered it came
-///   within 6 hours of its timestamp. Late ones (and ones no sync covered yet)
+///   within 6 hours of its timestamp. Only a sync whose last entry is in the
+///   receipt, with the same hash, covers anything: an entry count alone doesn't
+///   say which log was synced. Late ones (and ones no sync covered yet)
 ///   are listed as unwitnessed. Codex events get their own softer wording,
 ///   because Ember reads Codex's logs after the fact.
 fn anchor_flags(
@@ -1969,7 +2009,16 @@ fn anchor_flags(
     a.matched = match_points(&by_seq, heads, &mut a.flags);
     match_points(&by_seq, sealed, &mut a.flags);
 
-    let seen = Witnesses::new(&heads.iter().chain(sealed).collect::<Vec<_>>());
+    let points = || heads.iter().chain(sealed);
+    // Every sync tells how long the log was by then; only one that matches
+    // this log vouches for its entries.
+    let counted = Witnesses::new(&points().collect::<Vec<_>>());
+    let matching = |h: &&db::SyncHead| {
+        by_seq
+            .get(&(h.entries - 1))
+            .is_some_and(|e| e.hash() == h.head)
+    };
+    let vouched = Witnesses::new(&points().filter(matching).collect::<Vec<_>>());
     let (mut late, mut codex_late, mut unsynced) = (0, 0, 0);
     for e in entries {
         let Some(ev) = e.event() else { continue };
@@ -1981,19 +2030,23 @@ fn anchor_flags(
             a.flags
                 .push("Some entries are timestamped before 2020.".into());
         }
-        let Some(at) = seen.first_seen(e.seq()) else {
-            unsynced += 1;
-            a.unwitnessed.insert(e.seq());
-            continue;
-        };
-        if ev.ts > at.saturating_add(SLACK) {
+        if counted
+            .first_seen(e.seq())
+            .is_some_and(|at| ev.ts > at.saturating_add(SLACK))
+        {
             a.flags.push(
                 "Some entries are timestamped after the server had already received them: the clock was changed."
                     .into(),
             );
-        } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
+        }
+        let Some(at) = vouched.first_seen(e.seq()) else {
+            unsynced += 1;
             a.unwitnessed.insert(e.seq());
-            if ev.tool == "codex" {
+            continue;
+        };
+        if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
+            a.unwitnessed.insert(e.seq());
+            if ember_core::base_tool(&ev.tool) == "codex" {
                 codex_late += 1;
             } else {
                 late += 1;
@@ -2012,7 +2065,7 @@ fn anchor_flags(
     }
     if unsynced > 0 {
         a.notes.push(format!(
-            "{unsynced} entries had not been synced to the server when this receipt was submitted: they are unwitnessed and not counted as verified time."
+            "{unsynced} entries had not been synced to the server when this receipt was submitted, or no sync in the receipt covers them: they are unwitnessed and not counted as verified time."
         ));
     }
     a.flags.sort();
@@ -2087,8 +2140,83 @@ struct Checked {
     /// The part of them that counts as verified, after leaving out time an
     /// earlier receipt (any project) already has.
     verified_intervals: Vec<(i64, i64)>,
+    /// What a held receipt would count without its holds, before leaving out
+    /// other receipts' time. Empty when it is not held.
+    held_intervals: Vec<(i64, i64)>,
 }
 
+/// The most other receipts (and bytes of them) read to judge a new one. Nobody
+/// honest sends this many in a day or two.
+const MAX_NEARBY: usize = 200;
+const MAX_NEARBY_BYTES: usize = 32 * 1024 * 1024;
+
+/// What else is on file that bears on a new receipt.
+#[derive(Default)]
+struct Around {
+    /// The account's other receipts from around the same time, as stored.
+    receipts: Vec<String>,
+    /// There were more than the server reads.
+    too_many: bool,
+    /// Entries (by number) approved under an account that was deleted.
+    paid: HashSet<u64>,
+}
+
+impl Around {
+    fn load(
+        conn: &rusqlite::Connection,
+        user: i64,
+        r: &Receipt,
+        span: Option<(i64, i64)>,
+    ) -> rusqlite::Result<Around> {
+        let (receipts, too_many) = match span {
+            Some((first, last)) => db::receipts_between(
+                conn,
+                user,
+                first.saturating_sub(receipt::NEARBY_SECS),
+                last.saturating_add(receipt::NEARBY_SECS),
+                MAX_NEARBY,
+                MAX_NEARBY_BYTES,
+            )?,
+            None => (Vec::new(), false),
+        };
+        Ok(Around {
+            receipts,
+            too_many,
+            paid: db::paid_entries(conn, &r.entries)?,
+        })
+    }
+
+    /// The holds `r` gets for what it adds to the account's other receipts.
+    fn holds(&self, r: &Receipt, earlier_verified: &[db::EarlierVerified]) -> Vec<String> {
+        let mut seen: HashSet<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
+        let mut nearby = receipt::Nearby {
+            events: Vec::new(),
+            verified: intervals::merge(
+                earlier_verified
+                    .iter()
+                    .flat_map(|(_, v)| v.iter().copied())
+                    .collect(),
+            ),
+        };
+        for text in &self.receipts {
+            let Ok(other) = serde_json::from_str::<Receipt>(text) else {
+                continue;
+            };
+            for (hash, event) in receipt::counted_events(&other) {
+                if seen.insert(hash) {
+                    nearby.events.push(event);
+                }
+            }
+        }
+        let mut holds = receipt::nearby_holds(r, &nearby);
+        if self.too_many {
+            holds.push(receipt::TOO_MANY_HOLD.into());
+        }
+        holds
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_receipt(
     r: &Receipt,
     user: i64,
@@ -2096,13 +2224,22 @@ fn check_receipt(
     heads: &[db::SyncHead],
     earlier: &[(String, i64, i64)],
     earlier_verified: &[db::EarlierVerified],
+    around: &Around,
     now: i64,
 ) -> Checked {
     let mut review = receipt::review(r);
     let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
-    let anchors = anchor_flags(&r.entries, heads, &valid, now);
+    let mut anchors = anchor_flags(&r.entries, heads, &valid, now);
     let overlap_notes = overlap_notes(&r.project, earlier);
 
+    review.flags.extend(around.holds(r, earlier_verified));
+    let paid = around.paid.len();
+    if paid > 0 {
+        anchors.notes.push(format!(
+            "{paid} entries were in a receipt approved under an account that has since been deleted: they are not counted again."
+        ));
+        anchors.unwitnessed.extend(&around.paid);
+    }
     review.flags.extend(anchors.flags);
     review.flags.append(&mut seal_flags);
     // `review.flags` holds the holds and `review.notes` the notes. For a new
@@ -2141,18 +2278,22 @@ fn check_receipt(
     let mut witnessed = r.clone();
     for e in &mut witnessed.entries {
         if let SegmentEntry::Full(full) = e {
-            if anchors.unwitnessed.contains(&full.seq) {
+            // A move carries no time of its own: the entries it moves are
+            // checked one by one. Dropping it would give their time back to
+            // the project it left.
+            if anchors.unwitnessed.contains(&full.seq) && !full.event.kind.is_move() {
                 *e = SegmentEntry::redact_bare(full);
             }
         }
     }
     let witnessed_secs = receipt::recompute(&witnessed).credited;
-    let verified_intervals = if clean {
-        let fresh = intervals::subtract(&receipt::credited_intervals(&witnessed), &before_all);
+    let seen = receipt::credited_intervals(&witnessed);
+    let (verified_intervals, held_intervals) = if clean {
+        let fresh = intervals::subtract(&seen, &before_all);
         let cap = r.claimed_secs.min(review.recomputed_secs);
-        intervals::trim_to(&fresh, cap)
+        (intervals::trim_to(&fresh, cap), Vec::new())
     } else {
-        Vec::new()
+        (Vec::new(), seen)
     };
     Checked {
         review,
@@ -2164,6 +2305,7 @@ fn check_receipt(
         card: receipt::card_facts(r),
         intervals,
         verified_intervals,
+        held_intervals,
     }
 }
 
@@ -2194,8 +2336,14 @@ async fn submit(
     if r.seals.len() > MAX_SEALS {
         return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
     }
+    if r.timelapse.as_ref().is_some_and(|t| !t.is_plausible()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the receipt's timelapse summary doesn't add up",
+        ));
+    }
     let span = r.event_span();
-    let (user, username, heads, earlier, earlier_verified) = {
+    let (user, username, heads, earlier, earlier_verified, around) = {
         let conn = db::lock(&s.conn);
         let (user, username) = writer(&conn, token)?;
         // Same rule as sync: the server only vouches for time it could have
@@ -2215,7 +2363,8 @@ async fn submit(
             None => Vec::new(),
         };
         let earlier_verified = db::verified_intervals(&conn, user).map_err(internal)?;
-        (user, username, heads, earlier, earlier_verified)
+        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
+        (user, username, heads, earlier, earlier_verified, around)
     };
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
@@ -2228,7 +2377,16 @@ async fn submit(
     let seen_verified = earlier_verified.clone();
     let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
     let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(&rr, user, &key, &heads, &earlier, &earlier_verified, at)
+        check_receipt(
+            &rr,
+            user,
+            &key,
+            &heads,
+            &earlier,
+            &earlier_verified,
+            &around,
+            at,
+        )
     })
     .await
     .map_err(internal)?;
@@ -2246,8 +2404,17 @@ async fn submit(
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
             None => Vec::new(),
         };
-        let key = &s.seal_key;
-        check_receipt(&r, user, key, &my_heads, &earlier, &now_verified, at)
+        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
+        check_receipt(
+            &r,
+            user,
+            &s.seal_key,
+            &my_heads,
+            &earlier,
+            &now_verified,
+            &around,
+            at,
+        )
     };
     let Checked {
         mut review,
@@ -2259,6 +2426,7 @@ async fn submit(
         card,
         intervals,
         mut verified_intervals,
+        held_intervals,
     } = checked;
     // One chain, one account. If another account already presented any entry
     // of this chain (in a receipt or as a synced head), one of them is a copy.
@@ -2296,6 +2464,26 @@ async fn submit(
             }
         }
     }
+    // Time can't be submitted for one project and then again, moved, for
+    // another. `ember move` refuses to; this catches a client that doesn't.
+    let sources: Vec<String> = receipt::moves(&r)
+        .into_iter()
+        .filter_map(|m| m.from)
+        .collect();
+    if !sources.is_empty() {
+        let before =
+            db::submitted_elsewhere(&conn, user, &r.project, &sources).map_err(internal)?;
+        let again = intervals::overlap(&receipt::moved_in_intervals(&r), &before);
+        if again > 0 {
+            review.flags.push(format!(
+                "{} min of the time moved here from another project was already submitted on an earlier receipt.",
+                (again + 59) / 60
+            ));
+            verified_secs = 0;
+            held = true;
+            verified_intervals.clear();
+        }
+    }
     db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
     let review_json = json!({
         "review": review,
@@ -2324,6 +2512,9 @@ async fn submit(
         verified_intervals: Some(&verified_intervals),
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
+    if held {
+        crate::release::remember(&conn, &id, &held_intervals).map_err(internal)?;
+    }
     crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, verified_secs);
     Ok((
         StatusCode::CREATED,
@@ -2369,14 +2560,22 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     // A computer's id never goes on a public page or API.
     receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let private = {
+    let (private, private_source) = {
         let conn = db::lock(&s.conn);
-        db::is_private(&conn, sub.user, &sub.project).map_err(internal)?
+        let mut private_source = false;
+        for from in receipt::other_projects(&receipt) {
+            private_source |= db::is_private(&conn, sub.user, from).map_err(internal)?;
+        }
+        let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
+        (private, private_source)
     };
     // A private project's name, commit subjects and raw events (which carry the
     // name) stay off the public JSON, like the HTML page. The review still shows.
     let (project, receipt_json) = if private {
         (PRIVATE_NAME.to_string(), serde_json::Value::Null)
+    } else if private_source {
+        // Its raw events name a private project that time was moved from.
+        (sub.project.clone(), serde_json::Value::Null)
     } else {
         (sub.project.clone(), json!(receipt))
     };
@@ -2448,6 +2647,34 @@ fn tools_html(receipt: &Receipt) -> String {
         "<h2>Credited time by tool</h2>\
          <p class=muted>Tool names are reported by the client. The server only knows the ones Ember writes itself.</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
+    )
+}
+
+/// The Kindle summary, when the submitter added one. Every value is a number or
+/// checked hex, and none of it changes the hours.
+fn timelapse_html(receipt: &Receipt) -> String {
+    let Some(t) = receipt.timelapse.as_ref().filter(|t| t.is_plausible()) else {
+        return String::new();
+    };
+    let frozen = if t.looks_frozen {
+        "<p class=flags>Most pictures were the same as the one before: the screen may have been frozen or looped.</p>"
+    } else {
+        ""
+    };
+    format!(
+        "<h2>Kindle timelapse (reported by the submitter, not checked)</h2>\
+         <p class=muted>Only this summary was sent. The pictures stay on the submitter's computer, so ask for the video if you want to see it.</p>\
+         <dl><dt>From</dt><dd>{from}</dd><dt>To</dt><dd>{to}</dd><dt>Pictures</dt><dd>{frames} ({cams} with camera)</dd>\
+         <dt>Active time</dt><dd>{active}</dd><dt>Pauses</dt><dd>{pauses}</dd><dt>Repeated pictures</dt><dd>{repeated}</dd>\
+         <dt>Head hash</dt><dd><code>{head}</code></dd></dl>{frozen}",
+        from = ember_core::utc_minute(t.from),
+        to = ember_core::utc_minute(t.to),
+        frames = t.frames,
+        cams = t.camera_frames,
+        active = hours(t.active_secs),
+        pauses = t.pauses,
+        repeated = t.repeated,
+        head = escape(&t.head),
     )
 }
 
@@ -2589,10 +2816,11 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>Submitted by <a href='/u/{user_enc}'>{user}</a>. \
          The server re-ran the credit rules on this log.</p>\
          {card}{strip}\
-         {tools}<h2>Commits (reported by the submitter, not checked)</h2>\
+         {tools}{timelapse}<h2>Commits (reported by the submitter, not checked)</h2>\
          <p class=muted>The server can't see the repository, so it can't tell whether these commits exist.</p>{commits}{SOURCE_FOOTER}",
         head = brand::head("Ember receipt"),
         tools = tools_html(&receipt),
+        timelapse = timelapse_html(&receipt),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -3986,6 +4214,185 @@ mod tests {
         assert!(total > 1_000 && total <= 1_800, "{total}");
     }
 
+    /// Add a move of everything logged under `from` to the end of a log.
+    fn move_all(ledger: &mut Vec<ember_core::Entry>, from: &str, to: &str, at: i64) {
+        let id = ledger.len() as u64;
+        let secs = ember_core::moves::plan(ledger, from, 0, at).secs;
+        for e in ember_core::moves::move_events(id, at, (from, to), (0, at), secs) {
+            let next = ember_core::Entry::next(ledger.last(), e);
+            ledger.push(next);
+        }
+    }
+
+    #[tokio::test]
+    async fn moved_time_is_verified_once_for_its_new_project() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let mut events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        events.extend((40..=50).map(|m| ("right", m * 60)));
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        move_all(&mut ledger, "wrong", "right", base + 3_100);
+        sync_ledger(&app, &token, &ledger).await;
+
+        let r = receipt_for(&ledger, "right", base, base + 3_200);
+        let claimed = r["claimed_secs"].as_i64().unwrap();
+        let v = submit_ok(&app, &token, r).await;
+        assert_eq!(v["held"], json!(false), "{v}");
+        assert!(v["review"]["notes"].to_string().contains("moved here"));
+        assert_eq!(verified_of(&app, "/api/users/luke").await, claimed);
+        // The old project has nothing left to claim.
+        let r = receipt_for(&ledger, "wrong", base, base + 3_200);
+        assert_eq!(r["claimed_secs"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_move_the_server_saw_late_still_takes_its_time_away() {
+        // The log was synced as it was written; the move never was. The old
+        // project must not get the moved time back as "witnessed".
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        move_all(&mut ledger, "wrong", "right", base + 1_300);
+        let v = submit_ok(
+            &app,
+            &token,
+            receipt_for(&ledger, "wrong", base, base + 1_400),
+        )
+        .await;
+        assert_eq!(v["witnessed_secs"], 0, "{v}");
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 0);
+    }
+
+    #[tokio::test]
+    async fn submitted_time_can_not_be_moved_and_submitted_again() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("wrong", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        sync_ledger(&app, &token, &ledger).await;
+        let first = submit_ok(
+            &app,
+            &token,
+            receipt_for(&ledger, "wrong", base, base + 1_300),
+        )
+        .await;
+        assert_eq!(first["held"], json!(false));
+        // The CLI would refuse this move; a changed client might not.
+        move_all(&mut ledger, "wrong", "right", base + 1_400);
+        sync_ledger(&app, &token, &ledger).await;
+        let r = receipt_for(&ledger, "right", base, base + 1_500);
+        let v = submit_ok(&app, &token, r).await;
+        assert_eq!(v["held"], json!(true));
+        let holds = v["review"]["flags"].to_string();
+        assert!(holds.contains("20 min of the time moved here"), "{holds}");
+        assert_eq!(verified_of(&app, "/api/users/luke/projects/right").await, 0);
+        assert_eq!(verified_of(&app, "/api/users/luke").await, 1_200);
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_list_submitted_windows() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=10).map(|m| ("game", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        let mut r = receipt_for(&ledger, "game", base, base + 700);
+        r["device"] = json!("laptop01");
+        submit_ok(&app, &token, r).await;
+        let (code, _) = call(&app, "GET", "/api/submitted", None, json!(null)).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        let (code, body) = call(&app, "GET", "/api/submitted", Some(&token), json!(null)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v = reply(&body);
+        let s = &v["submitted"][0];
+        assert_eq!(s["project"], "game");
+        assert_eq!((&s["from"], &s["to"]), (&json!(base), &json!(base + 700)));
+        assert_eq!(s["device"], "laptop01");
+        let other = signup_token(&app, "ann").await;
+        let (_, body) = call(&app, "GET", "/api/submitted", Some(&other), json!(null)).await;
+        assert_eq!(reply(&body)["submitted"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_private_project_time_was_moved_from_is_never_named() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=20).map(|m| ("hushhush", m * 60)).collect();
+        let (base, mut ledger) = edits_ledger(&events);
+        move_all(&mut ledger, "hushhush", "right", base + 1_300);
+        let r = receipt_for(&ledger, "right", base, base + 1_400);
+        let id = submit_ok(&app, &token, r).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let json_uri = format!("/api/submissions/{id}");
+        let (_, body) = call(&app, "GET", &json_uri, None, json!(null)).await;
+        assert!(body.contains("hushhush"), "public projects are in the data");
+        let (code, _) = call(
+            &app,
+            "PUT",
+            "/api/projects/hushhush/visibility",
+            Some(&token),
+            json!({ "private": true }),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        for uri in [json_uri, format!("/s/{id}")] {
+            let (code, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK);
+            assert!(!body.contains("hushhush"), "{uri}: {body}");
+            assert!(body.contains("moved here"), "{uri} still shows the move");
+        }
+    }
+
+    #[tokio::test]
+    async fn moves_that_hold_nothing_do_not_leak_a_private_name() {
+        // Ember leaves undone moves off a receipt. A client that doesn't, or
+        // one with more moves than the server reads, still names the source.
+        for copies in [1, 501] {
+            let app = app();
+            let token = signup_token(&app, "luke").await;
+            let events: Vec<(&str, i64)> = (0..=10).map(|m| ("right", m * 60)).collect();
+            let (base, mut ledger) = edits_ledger(&events);
+            let at = base + 700;
+            for id in 0..copies {
+                let pair = ("hushhush", "right");
+                let mut both = ember_core::moves::move_events(id, at, pair, (0, at), 0);
+                if copies == 1 {
+                    let undo = ember_core::EventKind::MoveUndone { id };
+                    both.push(ember_core::Event {
+                        kind: undo,
+                        ..both[1].clone()
+                    });
+                }
+                for e in both {
+                    let next = ember_core::Entry::next(ledger.last(), e);
+                    ledger.push(next);
+                }
+            }
+            let mut r = receipt::build(&ledger, "right", base, at, vec![]);
+            r.version = receipt::VERSION;
+            for (shown, e) in r.entries.iter_mut().zip(&ledger) {
+                if e.event.project == "right" {
+                    *shown = SegmentEntry::Full(e.clone());
+                }
+            }
+            assert!(receipt::moves(&r).is_empty());
+            let v = submit_ok(&app, &token, json!(r)).await;
+            let uri = format!("/api/submissions/{}", v["id"].as_str().unwrap());
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert!(body.contains("hushhush"), "named while it is public");
+            let hide = json!({ "private": true });
+            let path = "/api/projects/hushhush/visibility";
+            let (code, _) = call(&app, "PUT", path, Some(&token), hide).await;
+            assert_eq!(code, StatusCode::OK);
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert!(!body.contains("hushhush"), "{copies} moves: {body}");
+        }
+    }
+
     #[tokio::test]
     async fn receipt_versions_outside_the_supported_range_are_refused() {
         let app = app();
@@ -4143,18 +4550,18 @@ mod tests {
         let key = b"test key";
         // Everything seen in time: all of it counts.
         let all = [point(5, r.entries[4].hash(), BASE + 400)];
-        let full = check_receipt(&r, 1, key, &all, &[], &[], BASE + 500);
+        let full = check_receipt(&r, 1, key, &all, &[], &[], &Around::default(), BASE + 500);
         assert_eq!(full.review.flags, Vec::<String>::new());
         assert_eq!(full.verified_secs, r.claimed_secs);
         assert!(full.verified_secs > 0);
         // Only the first three entries were seen: less counts, and nothing is
         // called a problem.
         let some = [point(3, r.entries[2].hash(), BASE + 300)];
-        let part = check_receipt(&r, 1, key, &some, &[], &[], BASE + 500);
+        let part = check_receipt(&r, 1, key, &some, &[], &[], &Around::default(), BASE + 500);
         assert!(part.verified_secs < full.verified_secs);
         assert!(part.review.chain_ok);
         // Nothing seen: a neutral note, and nothing verified.
-        let none = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let none = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(none.verified_secs, 0);
         assert!(none.review.notes.contains(
             &"Nothing in this receipt was seen by the server before it was submitted.".to_string()
@@ -4191,7 +4598,16 @@ mod tests {
         let r = receipt::build(&ledger, "game", BASE, BASE + 3_100, vec![]);
         let head = ledger.last().unwrap().hash.clone();
         let heads = [point(25, &head, BASE + 3_000)];
-        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], BASE + 3_100);
+        let c = check_receipt(
+            &r,
+            1,
+            b"k",
+            &heads,
+            &[],
+            &[],
+            &Around::default(),
+            BASE + 3_100,
+        );
         assert!(
             c.review.flags.iter().any(|f| f.contains("looks scripted")),
             "{:?}",
@@ -4259,7 +4675,7 @@ mod tests {
             ledger.last().unwrap().hash.as_str(),
             t + 60,
         )];
-        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], t + 120);
+        let c = check_receipt(&r, 1, b"k", &heads, &[], &[], &Around::default(), t + 120);
         assert!(c.review.flags.is_empty(), "{:?}", c.review.flags);
         assert!(
             c.review.notes.iter().any(|n| n == "No hand edits logged."),
@@ -4276,7 +4692,7 @@ mod tests {
         let key = b"test key";
         let good = seal::make(key, 1, 5, r.entries[4].hash(), BASE + 400);
         r.seals = vec![good.clone()];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(c.sealed, 1);
         assert_eq!(
             c.review.flags,
@@ -4288,7 +4704,7 @@ mod tests {
         let mut tampered = good.clone();
         tampered.entries = 4;
         r.seals = vec![tampered];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert_eq!(c.sealed, 0);
         assert!(c
             .review
@@ -4299,7 +4715,7 @@ mod tests {
 
         // A genuine seal for a different log than the receipt shows.
         r.seals = vec![seal::make(key, 1, 5, &"e".repeat(64), BASE + 400)];
-        let c = check_receipt(&r, 1, key, &[], &[], &[], BASE + 500);
+        let c = check_receipt(&r, 1, key, &[], &[], &[], &Around::default(), BASE + 500);
         assert!(c.review.flags.iter().any(|f| f.contains("rewritten")));
     }
 
@@ -6746,6 +7162,32 @@ mod tests {
         let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
         assert!(html.contains("Commits (reported by the submitter, not checked)"));
         assert!(html.contains("can't see the repository"));
+    }
+
+    #[tokio::test]
+    async fn a_timelapse_summary_is_shown_as_unchecked_and_bad_ones_are_refused() {
+        let app = app();
+        let token = signup_token(&app, "luke").await;
+        let (mut r, _) = receipt_json();
+        let good = json!({"from": 100, "to": 700, "frames": 61, "active_secs": 600,
+            "pauses": 0, "repeated": 3, "camera_frames": 0, "looks_frozen": false,
+            "head": "a".repeat(64)});
+        for (key, value) in [("head", json!("<script>")), ("active_secs", json!(9000))] {
+            r["timelapse"] = good.clone();
+            r["timelapse"][key] = value;
+            let (code, body) =
+                call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        }
+        r["timelapse"] = good;
+        let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+        assert!(html.contains("Kindle timelapse (reported by the submitter, not checked)"));
+        assert!(html.contains("61 (0 with camera)"));
     }
 
     #[tokio::test]
