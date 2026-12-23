@@ -91,6 +91,7 @@ Other commands:
 | `ember journal` | drafts a devlog from your work, saved locally |
 | `ember export` | prints exactly what a sync would send |
 | `ember login`, `ember sync` | connect to a server (`ember login --server URL --browser` signs in with Hack Club in your browser, no token to copy) and send daily totals, plus session blocks (start and end times, so pages can show when in the day you worked) |
+| `ember recap` | last week (or this one so far) day by day and by project; `--date` picks another week. The same view is at `/recap/<name>` on your server |
 | `ember goal` | shows progress; `ember goal set 2` sets 2 hours a day, `--weekly` and `--project NAME` change that, `ember goal clear` removes goals (kept on this computer) |
 | `ember private on\|off` | hide a project's name on your public profile |
 | `ember link [GITHUB_URL]` | link a project to its GitHub repo, so receipt pages link the commits |

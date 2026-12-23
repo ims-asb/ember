@@ -41,6 +41,7 @@ mod program;
 mod program_ui;
 mod programs;
 mod proxy;
+mod recap;
 mod seal;
 mod trackertracker;
 mod users;
