@@ -68,6 +68,10 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/recap/{username}?date=YYYY-MM-DD` | no | public page for one week (Monday to Sunday, the user's own dates). `date` is any day in the week, today or up to 400 days back. Without it: last week, or this week when last week is empty |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
+| GET | `/api/leaderboard/programs/{slug}?date=YYYY-MM-DD` | no | a program's weekly board: `{program, name, from, to, day_min_secs, entries: [{rank, username, days}]}`. 404 until someone has joined it |
+| GET | `/leaderboard/{slug}?date=YYYY-MM-DD` | no | that board as a page |
+| GET | `/api/leaderboard/programs/{slug}/me` | token | whether you joined it |
+| PUT | `/api/leaderboard/programs/{slug}` | token | `{"joined": true}` joins (you must be on the program's roster), `false` leaves |
 | GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |

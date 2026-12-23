@@ -88,6 +88,7 @@ Other commands:
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
 | `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
+| `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
@@ -154,3 +155,7 @@ optional daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
 - `GET /api/users/{user}/live` event stream, one `stats` event per update
 - `GET /api/users/{user}/stats` the same numbers as JSON
 - `PUT /api/goals` with a token: `{"daily_secs": 7200, "weekly_secs": 36000}`; 0 turns a goal off
+
+The desktop app reminds you once, in the evening (17:00 to 21:00 on your clock), if a
+streak of two days or more would end at midnight. It is worked out from this computer's
+log alone, stays quiet while tracking is paused, and has an off switch on the setup screen.

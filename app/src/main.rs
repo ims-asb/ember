@@ -11,11 +11,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 fn json<T: serde::Serialize>(v: T) -> Result<serde_json::Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
@@ -99,6 +101,32 @@ fn include_folder(path: String) -> Result<bool, String> {
     Ok(ember::appctl::include_folder(&PathBuf::from(path))?.is_some())
 }
 
+#[tauri::command]
+fn reminders_on() -> Result<bool, String> {
+    ember::reminder::is_on()
+}
+
+#[tauri::command]
+fn set_reminders(on: bool) -> Result<(), String> {
+    ember::reminder::set_on(on)
+}
+
+/// Every few minutes, show the streak reminder if one is due. All the rules
+/// (once a day, evenings only, off switch) are in `ember::reminder`.
+fn watch_streak(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        if let Ok(Some(note)) = ember::reminder::take() {
+            let _ = app
+                .notification()
+                .builder()
+                .title(note.title)
+                .body(note.body)
+                .show();
+        }
+        std::thread::sleep(Duration::from_secs(600));
+    });
+}
+
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -123,6 +151,7 @@ fn main() -> std::process::ExitCode {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             snapshot,
             set_paused,
@@ -133,6 +162,8 @@ fn main() -> std::process::ExitCode {
             open_profile,
             exclude_folder,
             include_folder,
+            reminders_on,
+            set_reminders,
             update_notice,
             set_update_notices,
             open_releases
@@ -152,6 +183,7 @@ fn main() -> std::process::ExitCode {
                     _ => {}
                 })
                 .build(app)?;
+            watch_streak(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -121,6 +121,10 @@ available as JSON.
 - Leaderboards are opt-in. Until you join (`PUT /api/leaderboard/me`), you
   are on no board. A board shows your username, rank and credited time, at most
   14 hours per day. It never shows project names. You can leave any time.
+- A program's weekly board is a separate choice (`ember leaderboard join
+  PROGRAM`). Only then does it show, to anyone, your username and the number of
+  days that week you worked on your program project. It shows that you are in
+  the program. It shows no hours or project names. You can leave any time.
 - Three numbers for all public accounts together (hours, hours this week,
   number of accounts) are public at `/.well-known/trackertracker.json`. Your time
   is part of the sum only if you chose to go public (asked at `ember login`, or

@@ -196,7 +196,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "leaderboard",
-        positional: &["[join|leave|status]"],
+        positional: &["[join|leave|status]", "[PROGRAM]"],
         valued: &[],
         switches: &[],
     },
@@ -395,6 +395,7 @@ mod tests {
             &["setup", "cursor"],
             &["setup", "all", "--write"],
             &["leaderboard", "join"],
+            &["leaderboard", "join", "afterglow"],
             &["devices"],
             &["devices", "remove", "abcd1234"],
             &["remote"],

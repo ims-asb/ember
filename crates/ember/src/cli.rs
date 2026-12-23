@@ -46,8 +46,9 @@
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
-//!   ember leaderboard [join|leave|status]
-//!                                 show up on the public daily and weekly boards (off by default)
+//!   ember leaderboard [join|leave|status] [PROGRAM]
+//!                                 show up on the public daily and weekly boards, or with
+//!                                 PROGRAM on that program's weekly board (both off by default)
 //!   ember doctor                  check that tracking works, with a fix for anything that doesn't
 //!   ember import                  read new Codex, Cline, Roo Code and Kilo Code sessions now (report, sync, export
 //!                                 and receipt also do this on their own)
@@ -112,7 +113,7 @@ const USAGE: &str = "usage:
   ember update [--check]
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
-  ember leaderboard [join|leave|status]
+  ember leaderboard [join|leave|status] [PROGRAM]
   ember auto [on|off hackatime|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
@@ -505,7 +506,7 @@ fn unknown_target(target: &str) -> String {
     )
 }
 
-/// `ember leaderboard [join|leave|status]`.
+/// `ember leaderboard [join|leave|status] [PROGRAM]`.
 fn leaderboard(rest: &[&str]) -> Result<(), String> {
     let cfg = sync::load_config()?;
     match rest {
@@ -530,7 +531,31 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
                 println!("not on the boards. `ember leaderboard join` to show up.");
             }
         }
-        _ => return Err("usage: ember leaderboard [join|leave|status]".into()),
+        ["join", program] => {
+            sync::set_program_board(&cfg, program, true)?;
+            println!(
+                "You are on the public board at {}/leaderboard/{program}: your username \
+                 and the days you worked that week. `ember leaderboard leave {program}` to go off.",
+                cfg.server
+            );
+        }
+        ["leave", program] => {
+            sync::set_program_board(&cfg, program, false)?;
+            println!("Off the {program} board.");
+        }
+        ["status", program] => {
+            if sync::program_board_joined(&cfg, program)? {
+                println!(
+                    "on the {program} board ({}/leaderboard/{program}).",
+                    cfg.server
+                );
+            } else {
+                println!(
+                    "not on the {program} board. `ember leaderboard join {program}` to show up."
+                );
+            }
+        }
+        _ => return Err("usage: ember leaderboard [join|leave|status] [PROGRAM]".into()),
     }
     Ok(())
 }
