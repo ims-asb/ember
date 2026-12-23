@@ -228,6 +228,39 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
     Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
 }
 
+/// Junie's home folder: `$JUNIE_HOME`, else `~/.junie`.
+pub fn junie_home(home: &Path) -> PathBuf {
+    match std::env::var_os("JUNIE_HOME").filter(|v| !v.is_empty()) {
+        Some(j) => PathBuf::from(j),
+        None => home.join(".junie"),
+    }
+}
+
+/// Merge Ember's hooks into the text of Junie CLI's `~/.junie/config.json`.
+/// No `matcher` is set: Junie reads it as a regex, and leaving it out matches
+/// every tool and session source.
+pub fn merge_junie_config(existing: Option<&str>, exe: &str) -> Result<String, String> {
+    let mut root = parse_object(existing, "Junie config.json")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("the \"hooks\" entry in Junie config.json is not an object")?;
+    let cmd = hook_cmd(exe, "junie");
+    for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or(format!("Junie hooks.{event} is not a list"))?;
+        let found = list
+            .iter_mut()
+            .fold(false, |found, v| refresh_commands(v, "junie", &cmd) | found);
+        if !found {
+            list.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 10 }] }));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+}
+
 /// Merge Ember's hooks into the text of `~/.factory/settings.json` (Factory
 /// Droid). Same shape as Claude Code's hooks.
 pub fn merge_droid_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
@@ -491,6 +524,7 @@ pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
+        "junie" => junie_home(home).join("config.json"),
         "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
         "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(x) => PathBuf::from(x),
@@ -519,6 +553,7 @@ pub const TOOLS: &[&str] = &[
     "antigravity",
     "droid",
     "windsurf",
+    "junie",
 ];
 
 /// What `ember setup <tool> --remove` would do to a file.
@@ -1241,6 +1276,23 @@ mod tests {
         );
         assert!(amp_plugin(Some(&out), EXE).unwrap().contains(EXE));
         assert!(amp_plugin(Some("export default () => {}"), EXE).is_err());
+    }
+
+    #[test]
+    fn junie_config_merge_keeps_settings_and_removes_cleanly() {
+        let existing = r#"{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
+        let out = merge_junie_config(Some(existing), EXE).unwrap();
+        assert!(out.contains("echo mine") && out.contains("\"model\""));
+        assert!(!out.contains("matcher"));
+        assert_eq!(json_hook_state(&out, "junie", EXE), Install::Current);
+        assert_eq!(merge_junie_config(Some(&out), EXE).unwrap(), out);
+        let moved = merge_junie_config(Some(&out), "/new/ember").unwrap();
+        assert!(!moved.contains(EXE));
+        let Removal::Rewrite(left) = remove_json_hooks(&out, "config.json").unwrap() else {
+            panic!("the user's settings stay");
+        };
+        assert!(left.contains("echo mine") && !left.contains("hook junie"));
+        assert!(merge_junie_config(Some("{ nope"), EXE).is_err());
     }
 
     #[test]
