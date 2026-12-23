@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{freebuff, hermes, hooks, pi, store};
+use crate::{cline_cli, freebuff, hermes, hooks, pi, store};
 
 /// Events more than this far in the future are clock errors or fakes.
 pub const FUTURE_SLACK: i64 = 300;
@@ -215,6 +215,7 @@ pub fn save_state<T: Serialize>(name: &str, state: &T) -> Result<(), String> {
 /// stops the others: each answer is its own `Result`.
 pub fn import_all() -> Vec<(&'static str, Result<usize, String>)> {
     vec![
+        ("Cline CLI", cline_cli::import()),
         ("Pi", pi::import()),
         ("Hermes Agent", hermes::import()),
         ("Freebuff", freebuff::import()),

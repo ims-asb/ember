@@ -315,6 +315,12 @@ pub fn review(r: &Receipt) -> Review {
         _ => {}
     }
     flags.extend(headless_hold(&events));
+    let unmarked = prompts_from_unmarked_tools(&events);
+    if unmarked >= MIN_PROMPTS_FOR_HEADLESS {
+        notes.push(format!(
+            "{unmarked} prompts came from Pi or Hermes logs, which don't record whether a person typed them or a script ran them (like `pi -p` or `hermes chat -q`)."
+        ));
+    }
     flags.extend(reworded_hold(&events));
     flags.extend(lengths_hold(&events));
     flags.extend(diffstat_hold(&events));
@@ -497,6 +503,17 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
 
 /// How many prompts a receipt needs before non-interactive ones are counted.
 const MIN_PROMPTS_FOR_HEADLESS: usize = 10;
+
+/// Tools whose session logs look the same for a typed prompt and a scripted one.
+const UNMARKED_TOOLS: [&str; 2] = ["pi", "hermes"];
+
+fn prompts_from_unmarked_tools(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Prompt(_)))
+        .filter(|e| UNMARKED_TOOLS.contains(&e.tool.as_str()))
+        .count()
+}
 
 /// How many prompts came from non-interactive runs, and how many prompts
 /// there are.
@@ -735,6 +752,10 @@ pub const NEARBY_SECS: i64 = 86_400;
 /// The hold for an account that sends more receipts than can be compared.
 pub const TOO_MANY_HOLD: &str = "This account sent too many receipts from around that time to compare them all. Held out of verified time.";
 
+/// How many times a check's usual number of actions it takes to run it across
+/// receipts.
+const NEARBY_SAMPLE: usize = 3;
+
 /// What the account's other receipts show around the time of this one.
 #[derive(Debug, Clone, Default)]
 pub struct Nearby {
@@ -801,9 +822,12 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
                 continue;
             }
             let theirs = nearby.events.iter().filter(|e| takes(e)).cloned();
-            holds.extend(check(&with_nearest(mine, theirs.collect(), min * 3, |e| {
-                e.ts
-            })));
+            let seen = with_nearest(mine, theirs.collect(), min * NEARBY_SAMPLE, |e| e.ts);
+            // Every short receipt is one more chance to look odd by luck, so
+            // these wait for more actions than the checks on one receipt do.
+            if seen.len() == min * NEARBY_SAMPLE {
+                holds.extend(check(&seen));
+            }
         }
         // A rhythm needs REGULAR_GAPS spans of up to MAX_CYCLE gaps.
         let mine = rhythm_times(&own);
@@ -1174,6 +1198,23 @@ mod tests {
             subject: "Add jump".into(),
             stat: None,
         }]
+    }
+
+    #[test]
+    fn pi_and_hermes_prompts_are_noted_not_held() {
+        let events: Vec<Event> = (0..10)
+            .map(|i| {
+                let mut e = prompt(i * 300, "game", false);
+                e.tool = if i % 2 == 0 { "pi" } else { "hermes" }.into();
+                e
+            })
+            .collect();
+        assert_eq!(prompts_from_unmarked_tools(&events), 10);
+        assert_eq!(prompts_from_unmarked_tools(&session_events()), 0);
+    }
+
+    fn session_events() -> Vec<Event> {
+        vec![prompt(0, "game", false)]
     }
 
     #[test]

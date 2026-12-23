@@ -1080,7 +1080,7 @@ fn too_few_prompts_to_judge_alone_are_judged_with_the_nearest_ones() {
             })
             .collect()
     };
-    let near = nearby([same(1_000), same(5_000)].concat(), vec![]);
+    let near = nearby([same(1_000), same(5_000), same(13_000)].concat(), vec![]);
     let holds = nearby_holds(same(9_000), &near);
     assert!(
         holds.iter().any(|h| h.contains("near-duplicates")),

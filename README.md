@@ -17,6 +17,8 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | Hermes Agent | reads `state.db` in `~/.hermes` (or `$HERMES_HOME`), no setup |
 | Freebuff / Codebuff | reads `~/.config/manicode` chats, no setup |
 | Cline, Roo Code, Kilo Code | reads their task files, no setup (run `ember import` or wait for `report`/`sync`) |
+| Cline CLI | reads `~/.cline/data/sessions`, no setup; one-off scripted runs are not counted |
+| Kilo Code CLI | plugin (`ember setup kilo`) |
 | T3 Code | nothing extra: it runs Claude Code and Codex, which Ember already covers |
 | GitHub Copilot (VS Code, CLI) | hooks (`ember setup copilot`) |
 | Gemini CLI | hooks (`ember setup gemini`) |
