@@ -194,6 +194,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
@@ -1647,6 +1648,14 @@ async fn profile_html(
     Ok(Html(page).into_response())
 }
 
+pub(crate) fn project_json_for(
+    s: &AppState,
+    username: &str,
+    project: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    project_data(s, username, project, 7)
+}
+
 fn project_data(
     s: &AppState,
     username: &str,
@@ -1999,7 +2008,7 @@ fn anchor_flags(
             );
         } else if at.saturating_sub(ev.ts) > WITNESS_WINDOW {
             a.unwitnessed.insert(e.seq());
-            if ev.tool == "codex" {
+            if ember_core::base_tool(&ev.tool) == "codex" {
                 codex_late += 1;
             } else {
                 late += 1;
@@ -2093,6 +2102,9 @@ struct Checked {
     /// The part of them that counts as verified, after leaving out time an
     /// earlier receipt (any project) already has.
     verified_intervals: Vec<(i64, i64)>,
+    /// What a held receipt would count without its holds, before leaving out
+    /// other receipts' time. Empty when it is not held.
+    held_intervals: Vec<(i64, i64)>,
 }
 
 fn check_receipt(
@@ -2153,12 +2165,13 @@ fn check_receipt(
         }
     }
     let witnessed_secs = receipt::recompute(&witnessed).credited;
-    let verified_intervals = if clean {
-        let fresh = intervals::subtract(&receipt::credited_intervals(&witnessed), &before_all);
+    let seen = receipt::credited_intervals(&witnessed);
+    let (verified_intervals, held_intervals) = if clean {
+        let fresh = intervals::subtract(&seen, &before_all);
         let cap = r.claimed_secs.min(review.recomputed_secs);
-        intervals::trim_to(&fresh, cap)
+        (intervals::trim_to(&fresh, cap), Vec::new())
     } else {
-        Vec::new()
+        (Vec::new(), seen)
     };
     Checked {
         review,
@@ -2170,6 +2183,7 @@ fn check_receipt(
         card: receipt::card_facts(r),
         intervals,
         verified_intervals,
+        held_intervals,
     }
 }
 
@@ -2265,6 +2279,7 @@ async fn submit(
         card,
         intervals,
         mut verified_intervals,
+        held_intervals,
     } = checked;
     // One chain, one account. If another account already presented any entry
     // of this chain (in a receipt or as a synced head), one of them is a copy.
@@ -2330,6 +2345,9 @@ async fn submit(
         verified_intervals: Some(&verified_intervals),
     };
     db::save_submission(&conn, &new, now()).map_err(internal)?;
+    if held {
+        crate::release::remember(&conn, &id, &held_intervals).map_err(internal)?;
+    }
     crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, verified_secs);
     Ok((
         StatusCode::CREATED,
@@ -2394,6 +2412,7 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "created_at": sub.created_at,
         "review": review["review"],
         "held": db::review_held(&review),
+        "released_at": crate::release::released_at(&review),
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
         "card": crate::card::public_card(&review, private),
@@ -2482,8 +2501,9 @@ pub(crate) fn review_list<'a>(review: &'a serde_json::Value, key: &str) -> Vec<&
 }
 
 /// The receipt page's held and notes block, from a stored review's inner
-/// `review` object. Labels and facts only.
-pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
+/// `review` object. Labels and facts only. `released_at` is when a reviewer
+/// released the holds: they still show, with the date.
+pub(crate) fn holds_and_notes_html(r: &serde_json::Value, released_at: Option<i64>) -> String {
     let holds = review_list(r, "flags");
     let notes = review_list(r, "notes");
     let list = |items: &[&str]| -> String {
@@ -2494,10 +2514,14 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     };
     let mut out = String::new();
     if !holds.is_empty() {
-        out += &format!(
-            "<p><strong>Held</strong></p><ul class=flags>{}</ul>",
-            list(&holds)
-        );
+        let heading = match released_at {
+            Some(at) => format!(
+                "<strong>Held, then released by a reviewer on {}</strong> (UTC)",
+                ember_core::utc_date(at)
+            ),
+            None => "<strong>Held</strong>".to_string(),
+        };
+        out += &format!("<p>{heading}</p><ul class=flags>{}</ul>", list(&holds));
     }
     match (holds.is_empty(), notes.is_empty()) {
         (true, true) => out += "<p class=ok>No holds. No notes.</p>",
@@ -3266,21 +3290,21 @@ mod tests {
     #[test]
     fn holds_and_notes_are_shown_apart() {
         let both = json!({"flags": ["<b>hold</b>"], "notes": ["a note"]});
-        let html = holds_and_notes_html(&both);
+        let html = holds_and_notes_html(&both, None);
         assert_eq!(
             html,
             "<p><strong>Held</strong></p><ul class=flags><li>&lt;b&gt;hold&lt;/b&gt;</li></ul>\
              <p><strong>Notes</strong></p><ul><li>a note</li></ul>"
         );
-        let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}));
+        let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}), None);
         assert!(holds.contains("Held") && !holds.contains("Notes") && !holds.contains("No holds"));
         let many = format!("{} 300 min of credit.", receipt::MANY_HOURS_NOTE);
-        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}));
+        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}), None);
         assert!(
             html.contains(&format!("<li><strong>{many}</strong></li><li>x</li>")),
             "{html}"
         );
-        let old = holds_and_notes_html(&json!({"flags": []}));
+        let old = holds_and_notes_html(&json!({"flags": []}), None);
         assert_eq!(old, "<p class=ok>No holds. No notes.</p>");
     }
 

@@ -163,8 +163,8 @@ fn project_events(r: &Receipt) -> Vec<Event> {
 /// going backwards (small clock jitter is normal).
 const JITTER: i64 = 120;
 
-/// Entries whose time is earlier than an entry before them. Codex events are
-/// skipped: Ember reads Codex's logs after the fact, so they arrive out of order.
+/// Entries whose time is earlier than an entry before them. Events read after
+/// the fact (Codex's logs, a server over SSH) are skipped: they arrive out of order.
 fn backwards_entries(r: &Receipt) -> usize {
     let mut latest = i64::MIN;
     let mut count = 0;
@@ -870,7 +870,7 @@ const MAX_TICK_RUN: i64 = 3_600;
 
 /// Whether `tool` is one the browser extension ticks as.
 fn is_tick_tool(tool: &str) -> bool {
-    tool == "browser" || crate::event::is_chat_tool(tool)
+    crate::event::base_tool(tool) == "browser" || crate::event::is_chat_tool(tool)
 }
 
 /// The times of the human events, in order, with each unbroken run of browser
@@ -1502,6 +1502,7 @@ mod tests {
             "cline",
             "roo-code",
             "kilo-code",
+            "claude-code@ssh",
         ] {
             let mut events = events.clone();
             events.last_mut().unwrap().tool = tool.into();
@@ -1906,6 +1907,26 @@ mod tests {
         let mut mostly_work = visit(1000, 2400, "claude-web");
         mostly_work.extend(visit(5000, 3000, "cli"));
         assert!(!noted(&reviewed(mostly_work)));
+    }
+
+    /// Ticks read from a server over SSH are ticks like any other.
+    #[test]
+    fn ticks_from_a_server_get_the_same_checks() {
+        for tool in ["claude-web@ssh", "chatgpt-web@ssh", "browser@ssh"] {
+            // Two visits of 40 minutes: noted, and not a script's rhythm.
+            let mut runs = visit(1000, 2400, tool);
+            runs.extend(visit(5000, 2400, tool));
+            let r = reviewed(runs);
+            assert!(
+                r.notes.iter().any(|n| n.contains("browser ticks")),
+                "{tool}: {:?}",
+                r.notes
+            );
+            assert!(r.flags.is_empty(), "{tool}: {:?}", r.flags);
+        }
+        let chat = visit(1000, 60, "claude-web@ssh");
+        let f = card_facts(&build(&ledger(chat), "game", 0, 9_999, vec![]));
+        assert_eq!((f.test_runs, f.human_events), (0, 3));
     }
 
     #[test]

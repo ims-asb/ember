@@ -24,6 +24,7 @@
 mod api;
 mod auth;
 mod backup;
+mod badge;
 mod blocks;
 mod blue;
 mod brand;
@@ -42,6 +43,7 @@ mod program_ui;
 mod programs;
 mod proxy;
 mod recap;
+mod release;
 mod seal;
 mod trackertracker;
 mod users;

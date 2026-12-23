@@ -253,6 +253,9 @@ goes with every sync as `device` and in each receipt as `device`.
   from each computer) give 30 verified minutes, not 60. Daily totals are sums,
   so they can't be deduplicated by the clock: they are bounded by the per-date
   caps instead.
+- **A server you reach over SSH** is not a device: your computer reads its log into
+  its own ([remote-servers.md](remote-servers.md)), so there both the daily totals
+  and receipts count the same time once.
 - **Old clients** send no `device`; the server files them under the device
   `"default"`, which also holds everything synced before this change.
 - **Privacy:** an id is never on a public page, API or board. `GET /api/devices`
@@ -388,7 +391,7 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex excepted), before 2020 or in the future. Receipts older than
+up (Codex and the other tools read after the fact, and `@ssh` events, excepted), before 2020 or in the future. Receipts older than
 version 2, or newer than the server knows, are refused.
 
 ### The same time is counted once
@@ -437,7 +440,8 @@ text; the salt stays on your machine, so the numbers can't be turned back into
 words by anyone who only has the receipt. They do reveal one thing, as the SimHash
 does: that two prompts in the same account share words (or are the same prompt).
 Two prompts about the same subject agree in many slots even when reworded. These
-checks are holds, and a held receipt's time is kept out of verified time:
+checks are holds, and a held receipt's time is kept out of verified time unless a
+program reviewer releases it:
 
 - Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
   prompt in 8 or more of 16 slots (about half their content words): one request,
@@ -545,7 +549,7 @@ convictions, so it derives the level from a user's receipts:
 
 | Level | When |
 |---|---|
-| green 2 | a receipt with no holds that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| green 2 | a receipt with no holds (or whose holds a reviewer released) that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
 | red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
 | blue 0 | everything else: no receipts yet, held receipts, or receipts with no holds that nothing sealed |
 
