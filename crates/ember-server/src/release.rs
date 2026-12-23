@@ -86,26 +86,39 @@ fn parse(text: &str) -> Stretches {
     serde_json::from_str(text).unwrap_or_default()
 }
 
-/// One release that counts now.
+/// A receipt's last release in a program.
 struct Release {
     submission: String,
     project: String,
     win_to: i64,
     at: i64,
     stretches: Stretches,
+    /// Whether it counts now: not undone, and the holds may still be released.
+    active: bool,
 }
 
-/// The releases of one person's receipts that count now in one program.
+/// One program's releases of one person's receipts: those that count now, and
+/// those that no longer do but whose receipt still has approved hours. The time
+/// of the second kind stays reserved, so another receipt can't be approved for
+/// it too, until a reviewer rejects the first.
 pub struct Releases(Vec<Release>);
 
 impl Releases {
     pub fn load(conn: &Connection, slug: &str, user: i64) -> rusqlite::Result<Releases> {
         let mut stmt = conn.prepare(
-            "SELECT h.submission_id, s.project, s.win_to, h.at, h.intervals, s.review
+            "SELECT h.submission_id, s.project, s.win_to, h.at, h.intervals, s.review,
+                    NOT EXISTS (SELECT 1 FROM hold_releases u
+                                WHERE u.program = h.program
+                                  AND u.submission_id = h.submission_id AND u.id > h.id),
+                    COALESCE((SELECT a.decision = 'approved' AND a.approved_secs > 0
+                              FROM approvals a
+                              WHERE a.program = h.program AND a.submission_id = h.submission_id
+                              ORDER BY a.id DESC LIMIT 1), 0)
              FROM hold_releases h JOIN submissions s ON s.id = h.submission_id
-             WHERE h.program = ?1 AND h.user_id = ?2 AND h.action = 'release'
+             WHERE h.program = ?1 AND h.user_id = ?2
                AND h.id = (SELECT MAX(b.id) FROM hold_releases b
-                           WHERE b.program = h.program AND b.submission_id = h.submission_id)
+                           WHERE b.program = h.program AND b.submission_id = h.submission_id
+                             AND b.action = 'release')
              ORDER BY h.id",
         )?;
         let rows = stmt.query_map(params![slug, user], |r| {
@@ -115,23 +128,26 @@ impl Releases {
                 win_to: r.get(2)?,
                 at: r.get(3)?,
                 stretches: parse(&r.get::<_, String>(4)?),
+                active: r.get(6)?,
             };
-            Ok((release, r.get::<_, String>(5)?))
+            Ok((release, r.get::<_, String>(5)?, r.get::<_, bool>(7)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (release, review) = row?;
+            let (mut release, review, approved) = row?;
             // A log found to be a copy since then has a hold nobody may
             // release, so the release no longer counts.
-            if can_release(&serde_json::from_str(&review).unwrap_or_default()) {
+            release.active &= can_release(&serde_json::from_str(&review).unwrap_or_default());
+            if release.active || approved {
                 out.push(release);
             }
         }
         Ok(Releases(out))
     }
 
+    /// The release that counts now for a receipt.
     fn of(&self, id: &str) -> Option<&Release> {
-        self.0.iter().find(|r| r.submission == id)
+        self.0.iter().find(|r| r.active && r.submission == id)
     }
 
     fn union<'a>(&'a self, keep: impl Fn(&Release) -> bool + 'a) -> Stretches {
@@ -140,8 +156,8 @@ impl Releases {
     }
 
     /// A receipt's verified seconds in this program. A released one has what
-    /// its release counted. Any other has its own, less time a release already
-    /// counted, so two receipts are never approved for the same hour.
+    /// its release counted. Any other has its own, less time a release counted
+    /// or still reserves, so two receipts are never approved for the same hour.
     pub fn verified(&self, conn: &Connection, id: &str) -> rusqlite::Result<i64> {
         if let Some(r) = self.of(id) {
             return Ok(intervals::total(&r.stretches));
@@ -155,9 +171,10 @@ impl Releases {
             .optional()?
             .unwrap_or_default();
         Ok(match text {
-            Some(t) if secs > 0 && !self.0.is_empty() => {
-                intervals::total(&intervals::subtract(&parse(&t), &self.union(|_| true)))
-            }
+            Some(t) if secs > 0 && !self.0.is_empty() => intervals::total(&intervals::subtract(
+                &parse(&t),
+                &self.union(|r| r.submission != id),
+            )),
             _ => secs,
         })
     }
@@ -175,7 +192,8 @@ impl Releases {
         if self.0.is_empty() {
             return Ok(0);
         }
-        let mine = self.union(|r| r.project == project && (from..=to).contains(&r.win_to));
+        let mine =
+            self.union(|r| r.active && r.project == project && (from..=to).contains(&r.win_to));
         Ok(intervals::total(&intervals::subtract(
             &mine,
             &counted_everywhere(conn, user)?,
@@ -304,16 +322,22 @@ pub fn release(conn: &Connection, act: &Act) -> Result<i64, (StatusCode, String)
             "this receipt was sent before holds could be released: ask for it to be submitted again",
         );
     };
-    // The same rules as a receipt with no holds: time another receipt (or an
-    // earlier release here) has is not counted twice, and never more than was
+    // Time this receipt still has approved from an undone release is its own:
+    // it gets that back first, so the new release covers all the approval does.
+    let own = releases.union(|r| r.submission == act.id);
+    // The same rules as a receipt with no holds: time another receipt (or
+    // another release here) has is not counted twice, and never more than was
     // claimed.
     let mut others = counted_everywhere(conn, act.user).map_err(internal)?;
-    others.extend(releases.union(|_| true));
+    others.extend(releases.union(|r| r.submission != act.id));
+    others.extend(own.iter().copied());
     let supported = stored["review"]["recomputed_secs"].as_i64().unwrap_or(0);
-    let counted = intervals::trim_to(
+    let mut counted = intervals::trim_to(
         &intervals::subtract(&intervals::merge(kept), &intervals::merge(others)),
-        claimed.min(supported),
+        claimed.min(supported) - intervals::total(&own),
     );
+    counted.extend(own);
+    let counted = intervals::merge(counted);
     act.save(conn, Some(&counted)).map_err(internal)?;
     Ok(intervals::total(&counted))
 }
@@ -711,16 +735,8 @@ mod tests {
         let (held, _) = r.submit(&r.ada, &log).await;
         let (_, v) = r.release(&r.key, &held, "Mara").await;
         let secs = v["verified_secs"].as_i64().unwrap();
-        // The first 15 minutes alone are too few actions to be held.
-        let part = receipt::build(&log[..16], "robot", now() - 7_200, now(), vec![]);
-        let (code, v) = r
-            .call("POST", "/api/submissions", &r.ada, json!(part))
-            .await;
-        assert_eq!(code, StatusCode::CREATED, "{v}");
-        assert_eq!(v["held"], false, "{v}");
-        let clean = v["id"].as_str().unwrap();
-        let own = r.verified().await;
-        assert!(own > 0, "it counts on the profile");
+        let (clean, own) = r.submit_part(&log).await;
+        let clean = clean.as_str();
         assert_eq!(r.row("afterglow", &r.key, clean).await["verified_secs"], 0);
         assert_eq!(r.week("afterglow", &r.key).await, secs, "each hour once");
         // Once the release is undone, the later receipt has its time back.
@@ -730,6 +746,99 @@ mod tests {
             own
         );
         assert_eq!(r.week("afterglow", &r.key).await, own);
+    }
+
+    impl Rig {
+        /// A clean receipt for the first 15 minutes of a log (too few actions
+        /// to be held). Returns its id and what it verifies on its own.
+        async fn submit_part(&self, log: &[Entry]) -> (String, i64) {
+            let before = self.verified().await;
+            let part = receipt::build(&log[..16], "robot", now() - 7_200, now(), vec![]);
+            let (code, v) = self
+                .call("POST", "/api/submissions", &self.ada, json!(part))
+                .await;
+            assert_eq!(code, StatusCode::CREATED, "{v}");
+            assert_eq!(v["held"], false, "{v}");
+            let own = self.verified().await - before;
+            assert!(own > 0, "it counts on the profile");
+            (v["id"].as_str().unwrap().to_string(), own)
+        }
+
+        /// Approve (with the default time) or reject, in `afterglow`.
+        async fn decide(&self, id: &str, decision: &str) -> (StatusCode, Value) {
+            let body = json!({"decision": decision, "note": "ok", "reviewer": "Mara"});
+            let uri = format!("/api/programs/afterglow/submissions/{id}/review");
+            self.call("POST", &uri, &self.key, body).await
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_time_stays_reserved_after_its_release_is_undone() {
+        let r = rig().await;
+        let log = even_log(now() - 3_600);
+        let (held, _) = r.submit(&r.ada, &log).await;
+        let (_, v) = r.release(&r.key, &held, "Mara").await;
+        let secs = v["verified_secs"].as_i64().unwrap();
+        let (code, v) = r.decide(&held, "approve").await;
+        assert_eq!(
+            (code, &v["approved_secs"]),
+            (StatusCode::CREATED, &json!(secs))
+        );
+        r.act("afterglow", &r.key, &held, "release/undo").await;
+        assert_eq!(r.row("afterglow", &r.key, &held).await["verified_secs"], 0);
+
+        // The same time on a clean receipt has nothing left to approve.
+        let (clean, own) = r.submit_part(&log).await;
+        assert_eq!(r.row("afterglow", &r.key, &clean).await["verified_secs"], 0);
+        let (code, v) = r.decide(&clean, "approve").await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+        // Nor on another held receipt that is released.
+        let (twin, _) = r.submit_only(&r.ada, &log).await;
+        let (_, v) = r.release(&r.key, &twin, "Mara").await;
+        assert_eq!(v["verified_secs"], 0, "{v}");
+        r.act("afterglow", &r.key, &twin, "release/undo").await;
+
+        // Released again, the first receipt covers its whole approval, so the
+        // clean one still has nothing.
+        let (_, v) = r.release(&r.key, &held, "Mara").await;
+        assert_eq!(v["verified_secs"], secs);
+        assert_eq!(r.row("afterglow", &r.key, &clean).await["verified_secs"], 0);
+        r.act("afterglow", &r.key, &held, "release/undo").await;
+
+        // Rejecting the first gives the time back.
+        let (code, _) = r.decide(&held, "reject").await;
+        assert_eq!(code, StatusCode::CREATED);
+        let (code, v) = r.decide(&clean, "approve").await;
+        assert_eq!(
+            (code, &v["approved_secs"]),
+            (StatusCode::CREATED, &json!(own))
+        );
+        // A new release now gets only what the clean receipt doesn't have.
+        let (_, v) = r.release(&r.key, &held, "Mara").await;
+        assert_eq!(v["verified_secs"], secs - own);
+        let (_, v) = r.decide(&held, "approve").await;
+        assert_eq!(v["approved_secs"], secs - own);
+        assert_eq!(
+            r.row("afterglow", &r.key, &clean).await["verified_secs"],
+            own
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_time_stays_reserved_when_the_log_turns_out_to_be_a_copy() {
+        let r = rig().await;
+        let log = even_log(now() - 3_600);
+        let (held, _) = r.submit(&r.ada, &log).await;
+        r.release(&r.key, &held, "Mara").await;
+        r.decide(&held, "approve").await;
+        db::flag_submission(&db::lock(&r.conn), &held, "this looks copied").unwrap();
+        let (clean, own) = r.submit_part(&log).await;
+        assert_eq!(r.row("afterglow", &r.key, &clean).await["verified_secs"], 0);
+        r.decide(&held, "reject").await;
+        assert_eq!(
+            r.row("afterglow", &r.key, &clean).await["verified_secs"],
+            own
+        );
     }
 
     #[tokio::test]
