@@ -57,6 +57,10 @@ few committed lines are notes: they never hold time. There is no way to clear a 
 - The server's cost and speed numbers come from a load test whose write-up is in an
   open pull request (#22), not in `main`. No running server is confirmed yet, so
   there is no production number.
+- Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
+  It was tested on a virtual screen with no window manager, not on a real desktop.
+  The app list is not part of the hash chain, so a reviewer cannot tell from the
+  log whether a session was limited to one app.
 - Kindle has only been tested on Linux. The macOS and Windows screenshot paths come
   from reading the code, not from a run.
 

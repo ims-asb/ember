@@ -227,6 +227,14 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   private files. Close anything private before you record, and stop recording
   (or delete the folder) if something private showed up. Deleting
   `~/.ember/kindle/` removes every frame.
+- To record less, use `--app blender,kicad`. Kindle then pictures only the window
+  of an app you named, only while it is in front, and matches the app by its
+  window class or program name, never by window title. Depending on your desktop,
+  something on top of that window (a pop-up, a notification) can show in the
+  picture or appear as a black patch. This works on Linux with X11 only. On
+  macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
+  whole screen. A session started with `--app` stays limited to those apps.
+  `--app` limits the screen pictures only: `--camera` still sees the room.
 - If a program asks for a timelapse as proof, you share the video yourself. Ember
   does not do it for you.
 - `ember kindle verify` detects a frame that was changed, removed from the middle

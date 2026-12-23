@@ -15,10 +15,11 @@ use std::process::Command;
 
 use ember_core::lapse::{self, Frame};
 
+use crate::kindle_app;
 use crate::store;
 
 const HELP: &str =
-    "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE]
+    "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE] [--app NAMES]
 ember kindle review [--name N]
 ember kindle pause|resume [--name N]
 ember kindle verify [--name N] [--every SECS]
@@ -411,6 +412,38 @@ fn pause_cmd(args: &[&str], on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The apps a session is limited to, if it was recorded with `--app`.
+fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
+    match fs::read_to_string(dir.join("apps")) {
+        Ok(t) => kindle_app::parse_apps(t.trim()).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Unreadable must not mean "capture the whole screen".
+        Err(e) => Err(format!("cannot read this session's app list: {e}")),
+    }
+}
+
+/// Which apps to record. A session with frames keeps what it started with, so
+/// carrying on without `--app` can't widen it to the whole screen.
+fn apps_for(args: &[&str], dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let asked = flag(args, "--app")?
+        .map(kindle_app::parse_apps)
+        .transpose()?;
+    if read_frames(dir)?.is_empty() {
+        return Ok(asked);
+    }
+    let saved = saved_apps(dir)?;
+    match asked {
+        Some(a) if Some(&a) != saved.as_ref() => Err(match saved {
+            Some(s) => format!(
+                "this session records only {}; use the same --app or a new --name",
+                s.join(",")
+            ),
+            None => "this session records the whole screen; use a new --name for --app".into(),
+        }),
+        _ => Ok(saved),
+    }
+}
+
 fn record_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
     // Low-CPU mode takes a picture less often unless you say otherwise.
@@ -430,6 +463,10 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
         .map(|_| number(args, "--count", 1))
         .transpose()?;
     let camera = flag(args, "--camera")?;
+    let apps = apps_for(args, &dir)?;
+    if apps.is_some() {
+        kindle_app::check_supported()?;
+    }
     private_dirs(&dir.join("frames"))?;
     if let Some(device) = camera {
         // Fail now, not on every frame, if this computer can't use that setting.
@@ -442,15 +479,31 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     }
     let lock = Lock::take(&dir, every)?;
     fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
+    match &apps {
+        Some(a) => {
+            fs::write(dir.join("apps"), a.join(",")).map_err(|e| e.to_string())?;
+            println!(
+                "Only the window of {} is captured, and only while it is in front. Something on top of it, like a pop-up, may show up in the picture or as a black patch.",
+                a.join(", ")
+            );
+        }
+        None => {
+            let _ = fs::remove_file(dir.join("apps"));
+        }
+    }
     println!(
         "Kindle is recording to {} every {every}s. Press Ctrl+C to stop.",
         dir.display()
     );
     let low = args.contains(&"--low-cpu");
-    let mut grab = |p: &Path| grab_screen_with(p, low);
+    let mut grab = |p: &Path| match &apps {
+        Some(a) => kindle_app::grab(a, p, low),
+        None => grab_screen_with(p, low),
+    };
     let mut grab_cam = |p: &Path| grab_camera(p, camera.unwrap_or("default"), low);
     let mut n = 0;
     let mut announced = false;
+    let mut waiting = false;
     while count.is_none_or(|c| n < c) {
         lock.touch();
         if is_paused(&dir)? {
@@ -466,7 +519,19 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
             announced = false;
         }
         let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
-        capture_frame(&dir, store::now(), &mut grab, cam)?;
+        match capture_frame(&dir, store::now(), &mut grab, cam) {
+            Ok(_) => {}
+            Err(e) if e == kindle_app::SKIPPED => {
+                if !waiting {
+                    println!("Waiting for the chosen app to be in front.");
+                    waiting = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        waiting = false;
         n += 1;
         if count.is_none_or(|c| n < c) {
             // Wait in one-second steps so a pause takes effect quickly.
@@ -541,7 +606,21 @@ fn receipt_cmd(args: &[&str]) -> Result<(), String> {
 }
 
 /// The ffmpeg command line for stitching, kept separate so it can be tested.
-pub fn stitch_args(dir: &Path, fps: i64, frames: usize, low_cpu: bool, out: &Path) -> Vec<String> {
+pub fn stitch_args(
+    dir: &Path,
+    fps: i64,
+    frames: usize,
+    low_cpu: bool,
+    fit: bool,
+    out: &Path,
+) -> Vec<String> {
+    // A window can be resized while recording, so fit every picture into one
+    // size instead of stretching it.
+    let filter = if fit {
+        "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2"
+    } else {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    };
     let mut v = vec![
         "-y".into(),
         "-loglevel".into(),
@@ -554,7 +633,7 @@ pub fn stitch_args(dir: &Path, fps: i64, frames: usize, low_cpu: bool, out: &Pat
             .to_string_lossy()
             .into_owned(),
         "-vf".into(),
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+        filter.into(),
         "-pix_fmt".into(),
         "yuv420p".into(),
         // Only the frames in the log, never a stray file after the last one.
@@ -584,7 +663,8 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
         );
     }
     let low = args.contains(&"--low-cpu");
-    let ff_args = stitch_args(&dir, fps, report.frames, low, &out);
+    let fit = saved_apps(&dir)?.is_some();
+    let ff_args = stitch_args(&dir, fps, report.frames, low, fit, &out);
     let (prog, ff_args) = if low && cfg!(unix) {
         low_priority("ffmpeg", &ff_args)
     } else {
@@ -778,7 +858,7 @@ mod tests {
 
     #[test]
     fn stitch_reads_numbered_frames() {
-        let a = stitch_args(Path::new("/d"), 12, 7, false, Path::new("/o.mp4"));
+        let a = stitch_args(Path::new("/d"), 12, 7, false, false, Path::new("/o.mp4"));
         assert!(a.contains(&"12".to_string()) && a.iter().any(|s| s.ends_with("%06d.png")));
         let i = a.iter().position(|s| s == "-frames:v").unwrap();
         assert_eq!(a[i + 1], "7");
@@ -854,11 +934,11 @@ mod tests {
         let (c, a) = low_priority("scrot", &["-o".to_string(), "x.png".to_string()]);
         assert_eq!(c, "nice");
         assert_eq!(a, ["-n", "19", "scrot", "-o", "x.png"]);
-        let v = stitch_args(Path::new("/d"), 12, 7, true, Path::new("/o.mp4"));
+        let v = stitch_args(Path::new("/d"), 12, 7, true, false, Path::new("/o.mp4"));
         let i = v.iter().position(|s| s == "-threads").unwrap();
         assert_eq!(v[i + 1], "1");
         assert_eq!(v.last().unwrap(), "/o.mp4");
-        let plain = stitch_args(Path::new("/d"), 12, 7, false, Path::new("/o.mp4"));
+        let plain = stitch_args(Path::new("/d"), 12, 7, false, false, Path::new("/o.mp4"));
         assert!(!plain.contains(&"-threads".to_string()));
     }
 
@@ -920,5 +1000,21 @@ mod tests {
         let r = report_for(&d, 10).unwrap();
         let page = crate::kindle_review::render("t", &read_frames(&d).unwrap(), &r, 10);
         assert!(page.contains("frames/000001.png"));
+    }
+
+    #[test]
+    fn a_session_keeps_the_apps_it_started_with() {
+        let d = temp("apps");
+        assert_eq!(
+            apps_for(&["--app", "Blender"], &d).unwrap().unwrap(),
+            ["blender"]
+        );
+        fake(2, &d, 10);
+        fs::write(d.join("apps"), "blender").unwrap();
+        // Carrying on without --app stays limited to the app.
+        assert_eq!(apps_for(&[], &d).unwrap().unwrap(), ["blender"]);
+        assert!(apps_for(&["--app", "firefox"], &d).is_err());
+        fs::remove_file(d.join("apps")).unwrap();
+        assert!(apps_for(&["--app", "blender"], &d).is_err());
     }
 }
