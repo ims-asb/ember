@@ -23,6 +23,10 @@ not finished. Each line was checked against `main`.
   words, prompts all of one length), which hold the time rather than
   cap it. A script that changes both its words and its length each time gets past
   them. `rt03_...` stays ignored on purpose for the 5-word case.
+- **Many project names, one receipt.** The caps run on each project a stretch was
+  logged under. Someone who logs under ten made-up names gets each cap ten times, and
+  `ember move` can then bring it all onto one receipt with no hold (143 min instead of
+  37 in one test). Every move is a note the reviewer sees.
 - **A made-up Kindle timelapse.** `ember kindle verify` catches a frame that was
   edited, removed or reordered. But the hashes use no secret key and nothing is
   sent to a server, so someone can build a whole new chain from their own pictures.

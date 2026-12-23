@@ -236,6 +236,32 @@ fn project_events(r: &Receipt) -> Vec<Event> {
     events
 }
 
+/// The project's events, and then, when some were moved here, the events from
+/// each project they were logged under on their own. The checks for scripts
+/// run on each of these, so scripted time can't hide among honest time that
+/// was moved in, or the other way round.
+fn event_groups(r: &Receipt) -> Vec<Vec<Event>> {
+    let all = project_events(r);
+    let mut by_source: BTreeMap<&str, Vec<Event>> = BTreeMap::new();
+    for (entry, claim) in r.entries.iter().zip(claims_on(r)) {
+        let Some(e) = entry.event() else { continue };
+        if is_own(e, &claim, &r.project) && e.ts >= r.from && e.ts <= r.to {
+            let list = by_source.entry(e.project.as_str()).or_default();
+            list.push(e.clone());
+        }
+    }
+    let mut groups = vec![all];
+    if by_source.len() > 1 {
+        groups.extend(by_source.into_values());
+    }
+    groups
+}
+
+/// The first thing `check` finds in any of the groups.
+fn any_group<T>(groups: &[Vec<Event>], check: impl Fn(&[Event]) -> Option<T>) -> Option<T> {
+    groups.iter().find_map(|g| check(g))
+}
+
 /// One move as a receipt shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownMove {
@@ -505,7 +531,7 @@ pub fn review(r: &Receipt) -> Review {
             "More than {MAX_MOVES} moves between projects on one receipt: none of them were read."
         ));
     }
-    flags.extend(overclaimed_moves(r));
+    notes.extend(overclaimed_moves(r));
     let backwards = backwards_entries(r);
     if backwards > 0 {
         flags.push(format!(
@@ -527,8 +553,13 @@ pub fn review(r: &Receipt) -> Review {
             t.generic_prompts, t.prompts
         ));
     }
-    let (similar, with_sim) = near_duplicate_prompts(&events);
-    if with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3 {
+    let groups = event_groups(r);
+    let repeats = |g: &[Event]| {
+        let (similar, with_sim) = near_duplicate_prompts(g);
+        (with_sim >= MIN_PROMPTS_FOR_REPEATS && similar * 10 > with_sim * 3)
+            .then_some((similar, with_sim))
+    };
+    if let Some((similar, with_sim)) = any_group(&groups, repeats) {
         flags.push(format!(
             "{similar} of {with_sim} prompts are near-duplicates of another prompt in this receipt (same words, within {NEAR_BITS} bits): the same prompt was probably sent over and over."
         ));
@@ -547,24 +578,31 @@ pub fn review(r: &Receipt) -> Review {
         }
         _ => {}
     }
-    let (headless, prompts_seen) = headless_prompts(&events);
-    if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
+    let scripted_runs = |g: &[Event]| {
+        let (headless, seen) = headless_prompts(g);
+        (seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > seen).then_some((headless, seen))
+    };
+    if let Some((headless, prompts_seen)) = any_group(&groups, scripted_runs) {
         flags.push(format!(
             "{headless} of {prompts_seen} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
         ));
     }
-    let (reworded, with_bag) = reworded_prompts(&events);
-    if with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5 {
+    let rewords = |g: &[Event]| {
+        let (reworded, with_bag) = reworded_prompts(g);
+        (with_bag >= MIN_PROMPTS_FOR_REWORDS && reworded * 10 > with_bag * 5)
+            .then_some((reworded, with_bag))
+    };
+    if let Some((reworded, with_bag)) = any_group(&groups, rewords) {
         flags.push(format!(
             "{reworded} of {with_bag} prompts reuse about half of one prompt's subject words in new wordings: the same request was probably reworded and sent over and over. Held out of verified time."
         ));
     }
-    if let Some((n, spread)) = uniform_lengths(&events) {
+    if let Some((n, spread)) = any_group(&groups, uniform_lengths) {
         flags.push(format!(
             "{n} prompts are all of similar length (within {spread}% of the average): hand-written prompts vary far more. Held out of verified time."
         ));
     }
-    if let Some((n, of)) = repeated_diffstat(&events) {
+    if let Some((n, of)) = any_group(&groups, repeated_diffstat) {
         flags.push(format!(
             "{n} of {of} edits report the same diffstat down to the byte: real edits don't repeat exactly. Held out of verified time."
         ));
@@ -675,7 +713,7 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     f.days = days.len();
     f.headless_prompts = headless_prompts(&events).0;
     f.rhythm_checked = f.human_events > REGULAR_GAPS;
-    f.rhythm_found = regular_rhythm(&events).is_some();
+    f.rhythm_found = any_group(&event_groups(r), regular_rhythm).is_some();
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -934,7 +972,7 @@ const BREAK_SECS: i64 = 20 * 60;
 fn hold_flags(r: &Receipt) -> Vec<String> {
     let mut flags = Vec::new();
     let events = project_events(r);
-    match regular_rhythm(&events) {
+    match any_group(&event_groups(r), regular_rhythm) {
         Some(Rhythm { events, secs, cycle: 1 }) => flags.push(format!(
             "Activity is unusually regular ({events} events about {secs} s apart): this looks scripted. Held out of verified time."
         )),
@@ -995,7 +1033,9 @@ const MOVE_SLACK_SECS: i64 = 600;
 
 /// Moves that say they brought clearly more than their entries earn. Only a
 /// move that lies wholly in the window can be judged: a longer one also moved
-/// time this receipt doesn't show.
+/// time this receipt doesn't show. A note, not a hold: the number only limits
+/// what a move can earn, never adds to it, and entries logged late (read from
+/// another tool, or a server) can honestly take some of the time.
 fn overclaimed_moves(r: &Receipt) -> Option<String> {
     let earned: BTreeMap<u64, i64> = moves(r).into_iter().map(|m| (m.id, m.secs)).collect();
     let over = r
@@ -1016,7 +1056,7 @@ fn overclaimed_moves(r: &Receipt) -> Option<String> {
         })
         .count();
     (over > 0).then(|| {
-        format!("{over} moves into this project say they brought far more time than their log entries earn. Held out of verified time.")
+        format!("{over} moves into this project say they brought far more time than their log entries earn. Only what the entries earn is counted.")
     })
 }
 

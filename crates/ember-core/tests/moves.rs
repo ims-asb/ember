@@ -235,11 +235,38 @@ fn splitting_moves_and_lying_about_them_restarts_no_cap() {
         assert!(r.claimed_secs <= plain, "{} > {plain}", r.claimed_secs);
         let shown: i64 = receipt::moves(&r).iter().map(|m| m.secs).sum();
         assert_eq!(shown, r.claimed_secs, "the notes add up to the total");
-        let held = receipt::review(&r)
-            .flags
+        let noted = receipt::review(&r)
+            .notes
             .iter()
-            .any(|f| f.contains("far more time than their log entries earn"));
-        assert_eq!(held, whole, "a move that starts earlier can't be judged");
+            .any(|n| n.contains("far more time than their log entries earn"));
+        assert_eq!(noted, whole, "a move that starts earlier can't be judged");
+    }
+}
+
+#[test]
+fn scripted_time_stays_held_when_honest_time_is_mixed_in_by_a_move() {
+    // Tess's case: 61 edits exactly a minute apart, and half an honest hour.
+    // Whichever of the two is moved, the receipt is held.
+    let held = |log: &[Entry], project: &str| {
+        let r = receipt::build(log, project, T0, T0 + 9_000, vec![]);
+        let looks = |f: &String| f.contains("looks scripted");
+        let found = receipt::review(&r).flags.iter().any(looks);
+        assert_eq!(receipt::card_facts(&r).rhythm_found, found);
+        found
+    };
+    let mut log = Vec::new();
+    for i in 0..=60 {
+        push(&mut log, vec![edit(T0 + i * 60, "script")]);
+    }
+    for i in 0..=30 {
+        let ts = T0 + 4_000 + i * 60 + (i * i * 7) % 53;
+        push(&mut log, vec![edit(ts, "honest")]);
+    }
+    assert!(held(&log, "script") && !held(&log, "honest"));
+    for (from, to) in [("honest", "script"), ("script", "honest")] {
+        let mut log = log.clone();
+        do_move(&mut log, from, to, 0, T0 + 8_000, T0 + 8_000);
+        assert!(held(&log, to), "{from} moved to {to}");
     }
 }
 
@@ -249,8 +276,8 @@ fn an_honest_part_of_a_long_move_is_not_held() {
     let (log, _) = moved();
     for from in [T0, T0 + 600, T0 + 1_100] {
         let r = receipt::build(&log, "right", from, T0 + 6_000, vec![]);
-        let flags = receipt::review(&r).flags;
-        assert!(!flags.iter().any(|f| f.contains("far more")), "{flags:?}");
+        let notes = receipt::review(&r).notes;
+        assert!(!notes.iter().any(|n| n.contains("far more")), "{notes:?}");
     }
 }
 
