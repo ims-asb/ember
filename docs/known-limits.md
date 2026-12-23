@@ -20,6 +20,9 @@ not finished. Each line was checked against `main`.
   leaves out changes made while a known agent works. Small edits by a tool with no
   Ember hook or log reader look like typing. A script that writes new lines of code
   every minute does too, the same as in the point above.
+  So does a program that keeps rewriting a text file in the repository (a JSON
+  database, test snapshots) while you are away, for up to 30 minutes after the last
+  AI event. Put such files in `.gitignore`.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
