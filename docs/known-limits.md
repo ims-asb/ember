@@ -16,6 +16,8 @@ not finished. Each line was checked against `main`.
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
+  so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
