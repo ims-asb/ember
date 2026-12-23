@@ -208,6 +208,8 @@ def main():
     args = ap.parse_args()
     ember = str(Path(args.ember).resolve())
     out = Path(args.logs).resolve()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     out.mkdir(parents=True, exist_ok=True)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -221,6 +223,11 @@ def main():
                 status, detail = check(name, ember, f"http://127.0.0.1:{port}", out)
                 results.append((name, status, detail))
                 print(f"{name:12} {status:14} {detail}", flush=True)
+                if status == "BROKEN":
+                    # CI artifacts aren't always reachable, so show why here.
+                    tail = (out / f"{name}.log").read_text(encoding="utf-8", errors="replace")
+                    lines = [l[:300] for l in tail.splitlines() if not l.startswith("    at ")]
+                    print("\n".join(f"    | {l}" for l in lines[:80]), flush=True)
         finally:
             mock.terminate()
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
