@@ -146,3 +146,7 @@ optional daily and weekly goals, and a Monday to Sunday week of 24-hour strips.
 - `GET /api/users/{user}/live` event stream, one `stats` event per update
 - `GET /api/users/{user}/stats` the same numbers as JSON
 - `PUT /api/goals` with a token: `{"daily_secs": 7200, "weekly_secs": 36000}`; 0 turns a goal off
+
+The desktop app reminds you once, in the evening (17:00 to 21:00 on your clock), if a
+streak of two days or more would end at midnight. It is worked out from this computer's
+log alone, stays quiet while tracking is paused, and has an off switch on the setup screen.

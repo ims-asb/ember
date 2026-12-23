@@ -29,6 +29,7 @@ pub mod pi;
 pub mod preview;
 #[cfg(test)]
 pub mod reader_fixtures;
+pub mod reminder;
 pub mod setup;
 pub mod store;
 pub mod sync;
