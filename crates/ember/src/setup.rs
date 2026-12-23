@@ -17,8 +17,24 @@ fn portable(exe: &str) -> String {
     exe.replace('\\', "/")
 }
 
-fn hook_cmd(exe: &str, tool: &str) -> String {
+fn quoted_cmd(exe: &str, tool: &str) -> String {
     format!("\"{}\" hook {tool}", portable(exe))
+}
+
+/// PowerShell reads a quoted path as a string, not a program, unless `&` says
+/// to run it.
+fn powershell_cmd(exe: &str, tool: &str) -> String {
+    format!("& {}", quoted_cmd(exe, tool))
+}
+
+/// The command written for `tool`. On Windows Gemini CLI and Qwen Code run
+/// hooks with PowerShell; the others take the quoted path as it is.
+fn hook_cmd(exe: &str, tool: &str) -> String {
+    if cfg!(windows) && matches!(tool, "gemini" | "qwen") {
+        powershell_cmd(exe, tool)
+    } else {
+        quoted_cmd(exe, tool)
+    }
 }
 
 /// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
@@ -26,6 +42,8 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
 fn is_ember_command(command: &str, tool: &str) -> bool {
     let suffix = format!("\" hook {tool}");
     command
+        .strip_prefix("& ")
+        .unwrap_or(command)
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix(suffix.as_str()))
         .is_some_and(|path| !path.is_empty() && !path.contains('"'))
@@ -52,6 +70,30 @@ fn refresh_commands(v: &mut Value, tool: &str, cmd: &str) -> bool {
             refresh_commands(item, tool, cmd) | found
         }),
         _ => false,
+    }
+}
+
+/// Set `key` on every Ember hook entry for `tool`.
+fn set_on_ember_entries(v: &mut Value, tool: &str, key: &str, value: &str) {
+    match v {
+        Value::Object(map) => {
+            let ours = map
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_ember_command(c, tool));
+            if ours {
+                map.insert(key.into(), value.into());
+            }
+            for child in map.values_mut() {
+                set_on_ember_entries(child, tool, key, value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                set_on_ember_entries(item, tool, key, value);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -173,7 +215,14 @@ pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, 
             list.push(json!({ "type": "command", "command": cmd, "timeoutSec": 10 }));
         }
     }
-    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+    // Copilot CLI runs `powershell` on Windows, where the quoted path alone
+    // does nothing; VS Code reads the same field.
+    let mut root = Value::Object(root);
+    if cfg!(windows) {
+        let ps = powershell_cmd(exe, "copilot");
+        set_on_ember_entries(&mut root, "copilot", "powershell", &ps);
+    }
+    Ok(serde_json::to_string_pretty(&root).expect("json") + "\n")
 }
 
 /// Merge Ember's hooks into the text of `~/.gemini/settings.json`.
@@ -225,7 +274,11 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
             }));
         }
     }
-    Ok(serde_json::to_string_pretty(&Value::Object(root)).expect("json") + "\n")
+    let mut root = Value::Object(root);
+    if cfg!(windows) {
+        set_on_ember_entries(&mut root, "qwen", "shell", "powershell");
+    }
+    Ok(serde_json::to_string_pretty(&root).expect("json") + "\n")
 }
 
 /// Merge Ember's hooks into the text of `~/.factory/settings.json` (Factory
@@ -1055,6 +1108,11 @@ mod tests {
         assert!(is_ember_command("\"/a b/ember\" hook cursor", "cursor"));
         assert!(!is_ember_command("\"/a/ember\" hook cursor", "claude-code"));
         assert!(!is_ember_command("ember hook cursor", "cursor"));
+        assert!(is_ember_command(
+            "& \"C:/a b/ember.exe\" hook gemini",
+            "gemini"
+        ));
+        assert!(!is_ember_command("& ember hook gemini", "gemini"));
     }
 
     #[test]
@@ -1264,7 +1322,7 @@ mod tests {
         assert_eq!(v["hooks"]["AfterAgent"].as_array().unwrap().len(), 2);
         assert_eq!(
             v["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
-            "\"/usr/local/bin/ember\" hook gemini"
+            hook_cmd(EXE, "gemini")
         );
         assert_eq!(v["hooks"]["AfterTool"][0]["matcher"], "*");
         assert_eq!(merge_gemini_settings(Some(&out), EXE).unwrap(), out);

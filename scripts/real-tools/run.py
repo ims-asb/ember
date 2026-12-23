@@ -44,7 +44,8 @@ def codex(home, url):
           'model = "mock-model"\nmodel_provider = "mock"\napproval_policy = "never"\n'
           'sandbox_mode = "danger-full-access"\n[model_providers.mock]\n'
           f'name = "mock"\nbase_url = "{url}/v1"\nenv_key = "MOCK_KEY"\nwire_api = "responses"\n')
-    return {"MOCK_KEY": "mock"}, ["codex", "exec", "--skip-git-repo-check", PROMPT]
+    # Codex on Windows finds its home from the system, not from USERPROFILE.
+    return {"MOCK_KEY": "mock", "CODEX_HOME": str(home / ".codex")}, ["codex", "exec", "--skip-git-repo-check", PROMPT]
 
 
 def gemini(home, url):
@@ -95,7 +96,9 @@ def cline(home, url):
 
 
 def hermes(home, url):
-    write(home / ".hermes" / "config.yaml",
+    # Hermes keeps its home under LOCALAPPDATA on Windows.
+    folder = home / "AppData" / "Local" / "hermes" if os.name == "nt" else home / ".hermes"
+    write(folder / "config.yaml",
           f"model:\n  default: mock-model\n  provider: custom\n  base_url: {url}/v1\n  api_key: mock\n")
     env = {"OPENAI_API_KEY": "mock", "OPENAI_BASE_URL": f"{url}/v1"}
     return env, ["hermes", "chat", "-q", PROMPT, "--yolo"]
