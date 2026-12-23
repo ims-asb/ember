@@ -309,7 +309,7 @@ mod tests {
         for name in ["ada", "bob", "eve"] {
             let (code, text) =
                 call(&app, "POST", "/api/signup", None, json!({"username": name})).await;
-            assert_eq!(code, StatusCode::OK, "{text}");
+            assert_eq!(code, StatusCode::CREATED, "{text}");
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             tokens.push(v["token"].as_str().unwrap().to_string());
         }
