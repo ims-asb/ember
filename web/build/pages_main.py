@@ -60,6 +60,7 @@ def start():
 {cmd("ember report")}
 <p>It shows, per project, the time credited to <b>you</b>, how much of that was <b>inferred</b> (reading what the AI did), the time the <b>AI ran alone</b> (never counted), and how many prompts you sent. Want to see why each minute counted or didn't?</p>
 {cmd("ember explain")}
+<p><code>ember explain --web</code> draws the last week as a timeline in your browser. <span class="tag later">newer than v0.1.0</span> There's also a <a href="app.html">desktop app</a>, from the next release.</p>
 <p>For a whole week, day by day and by project, there's <code>ember recap</code> <span class="tag later">newer than v0.1.0</span>.</p>
 <p>To check Ember is listening right now:</p>
 {cmd("ember status")}
@@ -129,6 +130,10 @@ def privacy():
 <tr><td><code>config.json</code></td><td>Your server address and sign-in token, after <code>ember login</code>.</td></tr>
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
+<tr><td><code>explain.html</code></td><td>The page <code>ember explain --web</code> writes: times, project names, tools and the rule behind each stretch. It loads nothing from the web.</td></tr>
+<tr><td><code>submitted.jsonl</code></td><td>The project, time span and device of each receipt you sent, so <code>ember move</code> leaves that time alone.</td></tr>
+<tr><td><code>reminder.json</code></td><td>Whether the desktop app's streak reminder is off, and the day it last reminded you.</td></tr>
+<tr><td><code>remotes.json</code></td><td>Servers you added with <code>ember remote add</code>.</td></tr>
 <tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
 <tr><td><code>hand-edits/</code></td><td>Only if you ran <code>ember auto on hand-edits</code>: for each git repository you used an AI tool in lately, its folder, project name and when the AI was last active. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
 <tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
@@ -153,7 +158,7 @@ def privacy():
 <ul>
 <li>that project's events in the window (times, kinds, word counts, edit sizes);</li>
 <li>that project's git commits in the window: hash, time and <b>subject line</b> (text you wrote, so read it first), and lines and files changed;</li>
-<li>your other projects' events, shrunk to fingerprints only, so the chain still checks out but nothing about them shows;</li>
+<li>your other projects' events, shrunk to fingerprints only, so the chain still checks out but nothing about them shows. The exception is time you moved here with <code>ember move</code>: those events are sent in full, <b>with the name of the project they were logged under</b>. The preview names it before you say yes. <span class="tag later">newer than v0.1.0</span></li>
 <li>the seals from your earlier syncs.</li>
 </ul>
 <p>Receipts are public to anyone with the link.</p>
@@ -174,6 +179,9 @@ def privacy():
 <ul>
 <li><code>ember private on</code> shows a project as "Private project" on your profile. Its hours still count. A receipt's data still includes the project's name.</li>
 <li>The public boards are off until you run <code>ember leaderboard join</code>. They show your username, rank and time, never project names.</li>
+<li>A program's weekly board is a separate choice: <code>ember leaderboard join PROGRAM</code>. It shows anyone your username and how many days that week you worked on your program project, so <b>it shows that you are in the program</b>. It shows no hours or project names. <code>ember leaderboard leave PROGRAM</code> takes you off. <span class="tag later">newer than v0.1.0</span></li>
+<li>Your profile shows badges for days built, longest streak and verified public projects, never for hours. <span class="tag later">newer than v0.1.0</span></li>
+<li>If you moved time into a receipt's project from a private project, the receipt's public data leaves out the raw events. <span class="tag later">newer than v0.1.0</span></li>
 <li>A reviewer reading your receipt sees the project name, hours, prompt counts, commit subjects, and holds and notes.</li>
 <li>Your profile also draws a year of days, darker on days with more logged time. It uses the same daily totals the profile already shows. Verified time per day isn't public, so it isn't drawn. <span class="tag later">newer than v0.1.0</span></li>
 <li>The weekly recap at <code>/recap/your-name</code> regroups that same logged time by day and project for one week. Private projects are added together with no name. <span class="tag later">newer than v0.1.0</span></li>
@@ -187,7 +195,7 @@ def privacy():
 <h2 id="delete">Delete your data</h2>
 <p><b>On the server:</b></p>
 {cmd("ember account delete")}
-<p>It asks you to type your username to be sure. Then the server deletes your account and everything tied to it, receipts too, and Ember forgets your sign-in on this computer. A program's record of hours it already approved for you is kept, with your user number but not your name. Your log on your computer stays, so <code>ember report</code> still works.</p>
+<p>It asks you to type your username to be sure. Then the server deletes your account and everything tied to it, receipts too, and Ember forgets your sign-in on this computer. A program's record of hours it already approved for you is kept, with your user number but not your name. The server also keeps fingerprints (hashes) of the log entries a program approved time for, with no account, name, project or time, so the same hours can't be paid twice. Your log on your computer stays, so <code>ember report</code> still works.</p>
 <p><b>On your computer:</b> delete the <code>~/.ember</code> folder. Or run the uninstaller with <code>--purge</code> (see <a href="index.html#uninstall">Removing Ember</a>).</p>
 <p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
 
@@ -219,12 +227,15 @@ HOLDS = [
     ("The edits claim over 8 times as many lines as the commits", "Edits add up to 400+ lines, but the commits show far fewer. Check a commit hash against the repo."),
     ("N of M prompts were marked as non-interactive runs", "Most prompts came from runs like <code>claude -p</code> or <code>codex exec</code>, with no person typing."),
     ("Entry N differs from the one this account synced earlier", "The log was rewritten after a sync. Serious."),
-    ("Entries timestamped after the server received them, or in the future", "The computer's clock was changed."),
+    ("Entries timestamped after the server received them, in the future, or before 2020", "The computer's clock was changed."),
     ("Seals that fail their check", "A sync proof was forged or belongs to another account."),
     ("Activity is unusually regular, or repeats the same pattern every N s", "Events on an even beat, or a short loop. Looks like a script."),
     ("A day claims over 16 hours", "Honest marathons can trip this. Ask."),
     ("Over 6 hours with no break of 20 minutes", "People stop to eat and rest."),
     ("Another account synced this same log first", "One account is a copy. The copy is held; if nobody was first, both are."),
+    ("N min of the time moved here from another project was already submitted on an earlier receipt", "The same time was sent twice under two project names. Serious. Newer than v0.1.0."),
+    ("More than 500 moves between projects on one receipt", "None of the moves were read. Newer than v0.1.0."),
+    ("This account sent too many receipts from around that time to compare them all", "Too many to check against each other. Newer than v0.1.0."),
 ]
 
 NOTES = [
@@ -236,6 +247,14 @@ NOTES = [
     ("N min credited for X changed lines", "Over 10 minutes per changed line, across an hour or more."),
     ("Entries first seen late, or not synced yet", "Not verified, because the server didn't see them in time."),
     ("Overlaps an earlier submission", "Those minutes are already counted on the other receipt, so they count once."),
+    ("N min overlap an earlier receipt for another project", "Counted once, on the earlier receipt."),
+    ("N min of this time was logged under another project and moved here", "The submitter used <code>ember move</code>. That it belongs here is their word. Newer than v0.1.0."),
+    ("N min logged in this project was moved to another project", "Not counted here. Newer than v0.1.0."),
+    ("N moves into this project say they brought far more time than their log entries earn", "Only what the entries earn is counted. Newer than v0.1.0."),
+    ("N min of N come from browser ticks", "Most of the time is the browser extension saying a page was in use, which shows nothing about what was made."),
+    ("N prompts came from Pi or Hermes logs", "Those tools don't record whether a person or a script typed the prompt."),
+    ("Codex events imported more than 6 hours later", "Ember reads Codex's logs after the fact. They aren't verified; judge whether the delay is normal."),
+    ("N entries were in a receipt approved under an account that has since been deleted", "Those are not counted again. Newer than v0.1.0."),
     ("Nothing in this receipt was seen by the server before it was submitted", "No sync covered it, so none of it is verified."),
 ]
 
@@ -286,7 +305,7 @@ def organizers():
 <li><b>Some can't be released by anyone:</b> a broken chain, entries out of time order, a rewritten log, seals that fail, wrong clocks, and a log another account also has.</li>
 <li><b>It counts only in your program:</b> in your list, approvals and totals. The receipt page, the person's profile, the leaderboard and every other program still show it as held.</li>
 <li><b>The receipt isn't changed.</b> Your program's review page still lists every hold, and its text to paste says they were released and when.</li>
-<li><b>You can undo it.</b> The receipt is held in your program again. Hours you already approved stay approved until you decide again.</li>
+<li><b>You can undo it.</b> The receipt is held in your program again. Hours you already approved stay approved until you decide again. Until you reject them, that time stays reserved in your program, so it can't be approved again on another receipt.</li>
 <li><b>It's on the record.</b> Your program keeps the reason and your name, and the server's audit log keeps every release and undo with a fingerprint of the reason. A receipt sent before releases existed has to be sent again first.</li>
 </ul>
 <p>In the program pages, a held receipt has a "Release hold" form, or says why it can't be released, and a released one has "Undo release". The API call is <code>POST /api/programs/&lt;program&gt;/submissions/&lt;id&gt;/release</code> with a <code>reason</code> of up to 1,000 characters and a <code>reviewer</code> name; the person who sent the receipt can't be the reviewer. To undo it, send the same body to <code>.../release/undo</code>.</p>
@@ -296,6 +315,9 @@ def organizers():
 <div class="scroll"><table class="stack"><thead><tr><th>Note</th><th>What it means</th></tr></thead><tbody>{notes}</tbody></table></div>
 <p>Each real minute counts once across all of a person's receipts and projects, so sending the same hours twice, or under a new project name, can't add up to more than the clock had.</p>
 <p>Tool names on a receipt are whatever the person's computer wrote. A name Ember doesn't know is marked "unknown tool, reported by the client". Treat that as a question to ask.</p>
+
+<h2 id="board">A public board for your program <span class="tag later">newer than v0.1.0</span></h2>
+<p>People on your roster can choose to appear on <code>/leaderboard/your-program</code> with <code>ember leaderboard join your-program</code>. It ranks days worked that week, not hours, and shows only usernames. A day counts with 10 minutes or more of the person's own time on their program project. Nobody is on it unless they join, and the page doesn't exist until somebody has.</p>
 
 <h2 id="run">Run your own program on a server</h2>
 <p>If you run an Ember server, it can also hold your roster and add up hours. These commands run on the server machine:</p>
@@ -364,6 +386,8 @@ FAQ = [
          "<p>Run <code>ember explain</code>. It lists each break and each rule that capped an action. The usual reasons: you stepped away for more than 2 minutes while working, or more than 5 minutes after the AI stopped, or you sent short prompts like \"continue\" (1 minute max each).</p>"),
         ("Why does a day look different on the website?",
          "<p>The website stores time per UTC day. <code>ember report</code> and <code>ember explain</code> use your local time.</p>"),
+        ("My time is under the wrong project",
+         "<p><code>ember move --from OLD --to NEW</code> puts it under the right one, and <code>ember move undo</code> takes that back. It works on time that isn't on a submitted receipt yet. <a href=\"time.html#move\">How</a>. <span class=\"tag later\">newer than v0.1.0</span></p>"),
         ("Can I add time Ember missed?",
          "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or point a WakaTime plugin at your server (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
     ]),
