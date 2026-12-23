@@ -200,6 +200,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program_ui::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
+        .merge(crate::program_board::routes())
         .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
@@ -1597,19 +1598,23 @@ async fn profile_html(
     let external = external_html(&data, days);
     let name = escape(&username);
     let chart = day_chart(&data, days.clamp(1, 60), local_now(&data));
-    let (strip, year) = {
+    let (strip, badges, year) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
-            Some(user) => (
-                crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
-                crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
-            ),
+            Some(user) => {
+                let today = local_now(&data).div_euclid(86_400);
+                (
+                    crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+                    crate::badges::earned(&conn, user, today).map_err(internal)?,
+                    crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
+                )
+            }
             None => Default::default(),
         }
     };
     let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
     let body = format!(
-        "<h1>{name}</h1>\
+        "<h1>{name}</h1>{badges}\
          <p class=today id=today>{today}</p><p class=muted>of their own work today ({zone}). \
          <span id=synced>{synced}</span> Updates as they sync.</p>\
          {live}\
@@ -1628,6 +1633,7 @@ async fn profile_html(
         zone = zone,
         link = ember_core::encode(&username),
         strip = strip,
+        badges = crate::badges::html(&badges),
         live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
         script = crate::live::SCRIPT,
     );

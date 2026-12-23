@@ -123,6 +123,31 @@ fn span(period: Period, day: i64) -> (String, String) {
     )
 }
 
+/// The Monday-to-Sunday week that holds `date` (this week when `None`), as
+/// its first and last date. Refuses the same dates the site-wide board does.
+pub(crate) fn week_of(date: Option<&str>) -> Result<(String, String), (StatusCode, String)> {
+    Ok(span(Period::Week, day_asked(date)?))
+}
+
+/// `date` as days since 1970, or today. Not the future, not over 400 days back.
+fn day_asked(date: Option<&str>) -> Result<i64, (StatusCode, String)> {
+    let today = now().div_euclid(86_400);
+    let day = match date {
+        None => today,
+        Some(d) => parse_day(d).ok_or(err(
+            StatusCode::BAD_REQUEST,
+            "date must be a real YYYY-MM-DD",
+        ))?,
+    };
+    if day > today || day < today - MAX_AGE_DAYS {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "date must be today or up to 400 days back",
+        ));
+    }
+    Ok(day)
+}
+
 /// Everyone who joined, ranked by credited time between `from` and `to`
 /// (inclusive dates). Equal time shares a rank (1, 2, 2, 4).
 fn rank(
@@ -179,20 +204,7 @@ fn build(s: &AppState, q: &BoardQuery) -> Result<Board, (StatusCode, String)> {
         Some("week") => Period::Week,
         Some(_) => return Err(err(StatusCode::BAD_REQUEST, "period must be day or week")),
     };
-    let today = now().div_euclid(86_400);
-    let day = match &q.date {
-        None => today,
-        Some(d) => parse_day(d).ok_or(err(
-            StatusCode::BAD_REQUEST,
-            "date must be a real YYYY-MM-DD",
-        ))?,
-    };
-    if day > today || day < today - MAX_AGE_DAYS {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "date must be today or up to 400 days back",
-        ));
-    }
+    let day = day_asked(q.date.as_deref())?;
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let (from, to) = span(period, day);
     let conn = db::lock(&s.conn);
