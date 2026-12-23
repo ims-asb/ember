@@ -57,7 +57,7 @@ pub fn load(dir: &Path) -> Result<State, String> {
 }
 
 fn save(dir: &Path, state: &State) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let text = serde_json::to_string(state).expect("json");
     store::write_private(&path(dir), &text)
 }
@@ -201,6 +201,19 @@ mod tests {
         assert_eq!(note(&done, &on, at(TODAY, 18), 0), None);
         assert_eq!(note(&work(TODAY - 1, 20), &on, at(TODAY, 18), 0), None);
         assert_eq!(note(&[], &on, at(TODAY, 18), 0), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_by_saving_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ember-reminder-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".ember");
+        save(&dir, &State::default()).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
