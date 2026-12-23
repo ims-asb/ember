@@ -350,7 +350,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and

@@ -37,7 +37,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off hackatime] [--yes]
+//!   ember auto [on|off hackatime|hand-edits] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -62,9 +62,9 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, kindle, logread, native_host, preview, remote, setup, store, sync, taskui, tokens, tz,
-    update, wakatime,
+    args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, handedits,
+    hooks, journal, kindle, logread, native_host, preview, remote, setup, store, sync, taskui,
+    tokens, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -106,7 +106,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status]
-  ember auto [on|off hackatime] [--yes]
+  ember auto [on|off hackatime|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -241,6 +241,9 @@ pub fn run() -> ExitCode {
         ["import"] => result(import_cmd()),
         ["leaderboard", rest @ ..] => result(leaderboard(rest)),
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
+        ["auto", "on", "hand-edits"] => result(handedits::set(true)),
+        ["auto", "off", "hand-edits"] => result(handedits::set(false)),
+        ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
         ["setup", "all", rest @ ..] if rest.contains(&"--remove") => {
@@ -325,8 +328,9 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event)?;
+        store::append(event.clone())?;
         sync::maybe_auto_sync();
+        handedits::after_hook(&input, &event);
     }
     Ok(())
 }
@@ -1792,6 +1796,7 @@ fn status() -> Result<(), String> {
         "{}",
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
+    println!("{}", handedits::status_line(&dir, c.hand_edits));
     import_quietly();
     for line in remote::status_lines() {
         println!("Server over SSH: {line}");
