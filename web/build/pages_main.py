@@ -232,6 +232,7 @@ HOLDS = [
     ("Activity is unusually regular, or repeats the same pattern every N s", "Events on an even beat, or a short loop. Looks like a script."),
     ("A day claims over 16 hours", "Honest marathons can trip this. Ask."),
     ("Over 6 hours with no break of 20 minutes", "People stop to eat and rest."),
+    ("N minutes of typing time in one day come from receipts with prompts but no edit, test or commit", "Several receipts of nothing but prompts. It can be a script hopping between folders, or a day of steering AIs. Ask what was made. Newer than v0.1.0."),
     ("Another account synced this same log first", "One account is a copy. The copy is held; if nobody was first, both are."),
     ("N min of the time moved here from another project was already submitted on an earlier receipt", "The same time was sent twice under two project names. Serious. Newer than v0.1.0."),
     ("More than 500 moves between projects on one receipt", "None of the moves were read. Newer than v0.1.0."),

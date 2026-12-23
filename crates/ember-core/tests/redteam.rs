@@ -1059,7 +1059,11 @@ fn control_interactive_prompts_are_not_flagged_as_headless() {
 // ---- several receipts from one account, judged together ----
 
 fn nearby(events: Vec<Event>, verified: Vec<(i64, i64)>) -> receipt::Nearby {
-    receipt::Nearby { events, verified }
+    receipt::Nearby {
+        events,
+        verified,
+        ..Default::default()
+    }
 }
 fn nearby_holds(events: Vec<Event>, near: &receipt::Nearby) -> Vec<String> {
     let (from, to) = (events[0].ts, events[events.len() - 1].ts);
@@ -1158,30 +1162,39 @@ fn busy_loop(wall: i64, seed: u64, chars: (u64, u64), gap: (u64, u64)) -> Vec<Ev
     events
 }
 
-/// RT-27: the loop rule 6 is there for. It earns more a prompt than the flat
-/// 15 seconds did, so this pins how much: never over a minute a prompt, and
-/// never the whole clock at an ordinary pace.
+/// RT-27: the loop rule 6 is there for. Whatever it sends and however often the
+/// agent stops, with no hand work it gains at most the 10 minute allowance on
+/// what a flat 15 seconds gave it.
 #[test]
-fn rt27_a_busy_prompt_loop_earns_at_most_a_minute_a_prompt() {
+fn rt27_a_prompt_loop_gains_at_most_the_typing_allowance() {
+    let allowance = Rules::default().typing_allowance;
+    let secs = |events: &[Event], rules| credit(events, rules).get("p").map_or(0, |t| t.credited);
     for (name, chars, gap) in [
         ("short prompts", (20, 60), (60, 119)),
         ("medium prompts", (60, 140), (60, 119)),
         ("long prompts", (160, 900), (60, 119)),
         ("long prompts, slow", (160, 900), (121, 600)),
+        ("long prompts, fast", (160, 900), (15, 25)),
     ] {
-        let events = busy_loop(4 * H, 27, chars, gap);
-        let n = events.len() as i64;
-        let new = credit(&events, Rules::default())["p"].credited;
-        let old = credit(&events, flat_15())
-            .get("p")
-            .map_or(0, |t| t.credited);
-        println!(
-            "{name}: {n} prompts in 4 h, was {}m, now {}m",
-            old / 60,
-            new / 60
-        );
-        assert!(new <= n * 60, "{name}: {new} s from {n} prompts");
-        assert!(new < 4 * H * 3 / 4, "{name}: {}m of 240m", new / 60);
+        for stop_every in [0, 2, 3, 6, 20] {
+            let mut events = busy_loop(4 * H, 27, chars, gap);
+            if stop_every > 0 {
+                let stops: Vec<Event> = events
+                    .windows(2)
+                    .skip(1)
+                    .step_by(stop_every)
+                    .map(|w| ev(w[1].ts - 3, "p", EventKind::AgentStop))
+                    .collect();
+                events.extend(stops);
+            }
+            let (new, old) = (secs(&events, Rules::default()), secs(&events, flat_15()));
+            println!(
+                "{name}, a stop every {stop_every}: was {}m, now {}m of 240m",
+                old / 60,
+                new / 60
+            );
+            assert!(new >= old && new <= old + allowance, "{name}: {old} {new}");
+        }
     }
 }
 
@@ -1198,10 +1211,12 @@ fn rt28_a_script_cannot_train_its_typing_pace_past_the_bounds() {
     let earned = |training: i64| {
         let mut events: Vec<Event> = (0..200).map(|i| prompt(i * training)).collect();
         events.push(prompt(199 * training + 119));
-        ember_core::explain(&events, Rules::default())
-            .last()
-            .unwrap()
-            .earned
+        // Without the allowance, so this is about the pace alone.
+        let rules = Rules {
+            typing_allowance: 100_000,
+            ..Rules::default()
+        };
+        ember_core::explain(&events, rules).last().unwrap().earned
     };
     let untrained = earned(119);
     let best = (1..=120).map(earned).max().unwrap();
@@ -1221,4 +1236,105 @@ fn rt29_a_simple_busy_loop_is_held() {
     // Seven hours without a pause is held too, whatever the prompts say.
     let events = busy_loop(8 * H, 29, (160, 900), (60, 119));
     assert_held(events, 8 * H, "no breaks", "no break of 20 minutes");
+}
+
+/// RT-30: an edit now and then fills the allowance again, but only once an hour,
+/// so faking one every ten prompts isn't worth much more than one an hour.
+#[test]
+fn rt30_faked_edits_fill_the_typing_allowance_once_an_hour() {
+    let mut rng = Rng(30);
+    let mut events = busy_loop(4 * H, 30, (160, 900), (60, 119));
+    let edits: Vec<Event> = events
+        .iter()
+        .step_by(10)
+        .map(|e| random_edit(e.ts + 20, "p", &mut rng))
+        .collect();
+    events.extend(edits);
+    let secs = |rules| credit(&events, rules)["p"].credited;
+    let (new, old) = (secs(Rules::default()), secs(flat_15()));
+    println!(
+        "an edit every 10 prompts: was {}m, now {}m",
+        old / 60,
+        new / 60
+    );
+    assert!(new <= old + 4 * Rules::default().typing_allowance);
+}
+
+/// RT-31: a new folder every 14 prompts gets a new allowance each time. The
+/// totals on the submitter's own computer still show it, but from the fourth
+/// receipt of the day on they are held.
+#[test]
+fn rt31_hopping_between_folders_is_held_across_receipts() {
+    let mut events = busy_loop(4 * H, 31, (160, 900), (60, 119));
+    for (i, e) in events.iter_mut().enumerate() {
+        e.project = format!("p{}", i / 14);
+    }
+    let total = |rules| -> i64 { credit(&events, rules).values().map(|t| t.credited).sum() };
+    println!(
+        "a new folder every 14 prompts: was {}m, now {}m",
+        total(flat_15()) / 60,
+        total(Rules::default()) / 60
+    );
+    let receipts = |split: &dyn Fn(usize) -> String| -> Vec<Vec<String>> {
+        let (mut near, mut out) = (receipt::Nearby::default(), Vec::new());
+        for part in events.chunks(14).enumerate() {
+            let project = split(part.0);
+            let own: Vec<Event> = part
+                .1
+                .iter()
+                .map(|e| Event {
+                    project: project.clone(),
+                    ..e.clone()
+                })
+                .collect();
+            let (from, to) = (own[0].ts, own[own.len() - 1].ts);
+            let r = receipt::build(&chain(own.clone()), &project, from, to, vec![]);
+            out.push(receipt::nearby_holds(&r, &near));
+            near.typing.extend(receipt::typing_only(&r));
+            near.events.extend(own);
+        }
+        out
+    };
+    let typing = |holds: &[String]| holds.iter().any(|h| h.contains("typing time"));
+    // The same when it is one folder sent as many short receipts.
+    for split in [&(|i| format!("p{i}")) as &dyn Fn(usize) -> String, &|_| {
+        "p".to_string()
+    }] {
+        let holds = receipts(split);
+        assert!(holds.len() >= 10);
+        assert!(!holds[..3].iter().any(|h| typing(h)), "{holds:?}");
+        assert!(holds[4..].iter().all(|h| typing(h)), "{holds:?}");
+        assert!(holds
+            .iter()
+            .flatten()
+            .filter(|h| h.contains("typing time"))
+            .all(|h| ember_core::holds::releasable(h)));
+    }
+}
+
+/// The honest side of RT-31: three projects in a day with nothing but prompts,
+/// or any number of them with a little hand work, are not held.
+#[test]
+fn control_a_day_of_prompting_in_a_few_projects_is_not_held() {
+    let mut rng = Rng(32);
+    let mut near = receipt::Nearby::default();
+    for i in 0..8 {
+        let mut own = busy_loop(H, 32 + i, (60, 300), (60, 400));
+        for e in &mut own {
+            e.ts += i as i64 * H;
+        }
+        if i >= 3 {
+            let at = own[own.len() / 2].ts + 5;
+            own.push(random_edit(at, "p", &mut rng));
+            own.sort_by_key(|e| e.ts);
+        }
+        let (from, to) = (own[0].ts, own[own.len() - 1].ts);
+        let r = receipt::build(&chain(own), "p", from, to, vec![]);
+        let holds = receipt::nearby_holds(&r, &near);
+        assert!(
+            !holds.iter().any(|h| h.contains("typing time")),
+            "{holds:?}"
+        );
+        near.typing.extend(receipt::typing_only(&r));
+    }
 }

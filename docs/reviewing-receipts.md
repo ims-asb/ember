@@ -80,6 +80,7 @@ Neither is a verdict.
 | Activity is unusually regular, or repeats the same pattern every N s | Events on an even beat, or a loop of 2 to 4 actions. Looks scripted. |
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
+| N minutes of typing time in one day come from receipts with prompts but no edit, test or commit | Several receipts of nothing but prompts typed while the AI ran. A script can hop between folders this way; so can an honest day of steering AIs in many projects. Look at what was made. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
 | N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
 | More than 500 moves between projects | None of them were read. |

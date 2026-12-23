@@ -13,6 +13,9 @@
     busyFloor: 15,
     typingBase: 10,
     typingWindow: 1800,
+    typingAllowance: 600,
+    typingRefillGap: 3600,
+    typingBreak: 14400,
     typingStartMs: 300,
     typingFastestMs: 120,
     typingSlowestMs: 480,
@@ -73,7 +76,7 @@
     const sameDiff = (a, b) => a && b && a.added === b.added && a.removed === b.removed && a.bytes === b.bytes && (a.files || 0) === (b.files || 0) && (a.secs || 0) === (b.secs || 0);
 
     for (const e of sorted) {
-      const s = (states[e.project] ||= { lastHuman: null, agentStarted: null, lastStop: null, lastWasPrompt: false, lastCommit: null, streak: 0, lastEditDiff: null, blind: 0, typingMs: R.typingStartMs });
+      const s = (states[e.project] ||= { lastHuman: null, agentStarted: null, lastStop: null, lastWasPrompt: false, lastCommit: null, streak: 0, lastEditDiff: null, blind: 0, typingMs: R.typingStartMs, typingUsed: 0, typingSince: null, worked: false });
       const t = (totals[e.project] ||= { credited: 0, inferred: 0, agentAlone: 0, prompts: 0, generic: 0 });
 
       if (e.kind === 'stop') {
@@ -121,12 +124,20 @@
       }
 
       // Rule 6: how long this prompt took to type, and what it says about your pace.
-      let typing = null;
+      let typing = null, plain = 0, waited = false, spent = false;
       if (e.kind === 'prompt' && s.lastHuman !== null) {
         const since = e.ts - clampFrom(s.lastHuman);
+        if ((s.worked && s.typingSince !== null && e.ts - s.typingSince >= R.typingRefillGap) || e.ts - s.lastHuman >= R.typingBreak) {
+          s.typingUsed = 0; s.typingSince = null;
+        }
+        waited = since > R.heartbeatGap;
+        if (!waited) plain = Math.min(Math.max(since, 0), R.busyFloor);
+        const most = plain + Math.max(R.typingAllowance - s.typingUsed, 0);
         const chars = Math.min(e.chars, e.words * R.maxCharsPerWord);
         if (!e.generic && !e.headless && e.chars * R.pasteMs <= since * 1000) {
           typing = Math.min(R.typingBase + Math.floor((chars * s.typingMs) / 1000), R.busyCap);
+          spent = Math.min(typing, since) > most;
+          typing = Math.min(typing, most);
           if (chars >= R.minCharsForPace && since <= R.heartbeatGap) {
             const seen = Math.floor((Math.max(since - R.typingBase, 0) * 1000) / chars);
             if (seen <= R.typingSlowestMs) {
@@ -135,7 +146,7 @@
             }
           }
         }
-        if (s.agentStarted !== null && since > R.heartbeatGap && since <= R.typingWindow && typing !== null) {
+        if (s.agentStarted !== null && waited && since <= R.typingWindow && typing > 0) {
           earned = typing; reason = 'busy';
         }
       }
@@ -146,21 +157,28 @@
       if (e.kind === 'prompt') {
         t.prompts += 1;
         let streakCap = R.streakCap;
-        if (s.agentStarted !== null) {
+        const inStreak = s.streak >= R.streakLen, busy = s.agentStarted !== null;
+        if (busy) {
           const most = Math.max(typing ?? 0, R.busyFloor);
           if (s.lastWasPrompt) capAt(most, 'busy');
           streakCap = Math.max(streakCap, most);
         }
-        if (s.streak >= R.streakLen) capAt(streakCap, 'streak');
+        if (inStreak) capAt(streakCap, 'streak');
         s.streak += 1;
         if (e.generic) { t.generic += 1; capAt(R.genericCap, 'generic'); }
+        if (busy && (inStreak || waited || s.lastWasPrompt)) {
+          const extra = Math.max(earned - plain, 0);
+          if (extra > 0 && s.typingSince === null) { s.typingSince = e.ts; s.worked = false; }
+          s.typingUsed += extra;
+          if (spent && reason === 'busy') reason = 'typingspent';
+        }
         s.agentStarted = e.ts;
       } else {
         let token = false;
         if (e.kind === 'edit') token = !e.diff || lines(e.diff) < R.streakResetLines || sameDiff(s.lastEditDiff, e.diff);
         else if (e.kind === 'test') token = !(e.diff && ((e.diff.secs || 0) > 0 || (e.diff.files || 0) > 0));
         else if (e.kind === 'commit') token = !!(e.diff && lines(e.diff) === 0 && (e.diff.files || 0) === 0);
-        if (!token) s.streak = 0;
+        if (!token) { s.streak = 0; s.worked = true; }
       }
       if (e.kind === 'edit' && e.diff) s.lastEditDiff = e.diff;
 

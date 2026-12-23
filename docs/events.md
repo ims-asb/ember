@@ -109,8 +109,10 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
    typing pace, at least 15 seconds and at most 1 minute. The pace is learned from
    the character counts and gaps of this project's earlier prompts, never from keys
    (see [how time is counted](how-time-is-counted.md#typing-while-the-agent-runs)).
-   It earns that even when your last action was up to 30 minutes ago. A prompt after an agent stop, an edit or a test
-   run keeps full credit.
+   It earns that even when your last action was up to 30 minutes ago. What this adds
+   comes out of 10 minutes per project, filled up again by an edit, test or commit
+   (once an hour at most) or by a 4 hour break. A prompt after an agent stop, an edit
+   or a test run keeps full credit.
 7. At most one commit per project per 5 minutes earns credit. Later ones earn 0.
 8. After 3 prompts in a row with no edit, test or commit between them, each
    further prompt can claim at most 15 seconds, or its typing time if the agent
@@ -398,7 +400,7 @@ know is shown as "unknown tool, reported by the client". Names are escaped and
 cut to 40 characters, at most 20 rows. `GET /api/submissions/<id>` has the same
 numbers as `tools: [{tool, secs, known}]`.
 
-Three holds help spot scripts. Like other holds, they keep the receipt's time
+Four holds help spot scripts. Like other holds, they keep the receipt's time
 out of verified time (an honest marathon can trip one; nothing is rejected
 automatically):
 
@@ -412,6 +414,8 @@ automatically):
   don't count.
 - One UTC day claiming more than 16 hours of credit.
 - More than 6 hours of credited time with no break of 20 minutes or more.
+- More than 30 minutes of typing time (rule 6) on one UTC date from the account's
+  receipts that show no edit, test or commit.
 
 One note is shown to the reviewer but does not stop the hours counting as
 verified:

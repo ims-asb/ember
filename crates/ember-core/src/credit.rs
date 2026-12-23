@@ -25,7 +25,12 @@
 //!    was over [`Rules::heartbeat_gap`] ago but within [`Rules::typing_window`]: the
 //!    wait was not work we can see, typing the prompt was. Generic prompts, prompts
 //!    no person typed and pasted ones get no estimate, only the floor, and nothing
-//!    after a long gap. Prompts after an agent stop, an edit or a test keep full
+//!    after a long gap. What typing time adds on top of that floor comes out of
+//!    an allowance of [`Rules::typing_allowance`] a project. Hand work (rule 8 says
+//!    what counts) fills it up again, at most once in [`Rules::typing_refill_gap`],
+//!    and so does a break of [`Rules::typing_break`]; until then busy prompts are
+//!    back to the floor. Someone steering an AI does hand work now and then, a loop
+//!    of prompts never does. Prompts after an agent stop, an edit or a test keep full
 //!    credit.
 //! 7. At most one commit per project per [`Rules::commit_gap`] earns credit. Later
 //!    ones still count as presence but earn 0.
@@ -82,6 +87,14 @@ pub struct Rules {
     /// last action was at most this long ago. Later than that, the run's end was
     /// probably missed.
     pub typing_window: i64,
+    /// Seconds of typing time a project can earn beyond what the gap and
+    /// `busy_prompt_floor` give, until some hand work (the kind that starts the
+    /// prompt streak again) or a break of `typing_break` fills it up again.
+    /// This is what bounds a script that only sends prompts.
+    pub typing_allowance: i64,
+    /// Hand work fills it at most once in this many seconds.
+    pub typing_refill_gap: i64,
+    pub typing_break: i64,
     /// The typing pace a project starts with, in milliseconds a character (300 is
     /// 40 words a minute). Each prompt whose gap looks like typing moves it: a
     /// quarter of the way when you were faster, an eighth when you were slower,
@@ -130,6 +143,9 @@ impl Default for Rules {
             busy_prompt_floor: 15,
             typing_base: 10,
             typing_window: 1_800,
+            typing_allowance: 600,
+            typing_refill_gap: 3_600,
+            typing_break: 4 * 3_600,
             typing_start_ms: 300,
             typing_fastest_ms: 120,
             typing_slowest_ms: 480,
@@ -180,6 +196,12 @@ struct ProjectState {
     budget: Option<i64>,
     /// The typing pace learned so far, in milliseconds a character.
     typing_ms: Option<i64>,
+    /// Seconds used of [`Rules::typing_allowance`].
+    typing_used: i64,
+    /// When the allowance now in use was first used.
+    typing_since: Option<i64>,
+    /// Whether there was hand work since then.
+    worked: bool,
 }
 
 /// Characters a word that count as typed. Longer "words" are links, paths and
@@ -232,6 +254,39 @@ impl ProjectState {
     }
 }
 
+/// Whether `e` is hand work: an edit, test or commit that isn't a token one. A
+/// token one is an edit with no diffstat, too small to count or repeating
+/// `last_edit`, the diffstat before it, a test run with no duration and no
+/// changed files, or a commit that reports nothing changed.
+fn is_hand_work(e: &Event, last_edit: Option<crate::event::DiffStat>, rules: &Rules) -> bool {
+    match e.kind {
+        EventKind::HumanEdit => e
+            .diff
+            .is_some_and(|d| d.lines() >= rules.streak_reset_lines && last_edit != Some(d)),
+        EventKind::TestRun => e.diff.is_some_and(|d| d.secs > 0 || d.files > 0),
+        EventKind::Commit => e.diff.is_none_or(|d| d.lines() > 0 || d.files > 0),
+        _ => false,
+    }
+}
+
+/// The typing time (rule 6) each prompt in `events` earned from its project's
+/// allowance, as (time, seconds). Nothing when any of the events is hand work.
+pub(crate) fn typing_without_work<E: Filing>(events: &[E], rules: Rules) -> Vec<(i64, i64)> {
+    if events.iter().any(|f| is_hand_work(f.event(), None, &rules)) {
+        return Vec::new();
+    }
+    let none = Rules {
+        typing_allowance: 0,
+        ..rules
+    };
+    explain(events, rules)
+        .iter()
+        .zip(explain(events, none))
+        .map(|(with, without)| (with.ts, with.earned - without.earned))
+        .filter(|(_, secs)| *secs > 0)
+        .collect()
+}
+
 /// Credit a set of events. They do not need to be sorted.
 pub fn credit<E: Filing>(events: &[E], rules: Rules) -> BTreeMap<String, ProjectTotals> {
     credit_with_tools(events, rules).0
@@ -264,6 +319,8 @@ pub enum Reason {
     Generic,
     /// Rule 6: a prompt sent while the AI was still busy earned its typing time.
     Busy,
+    /// Rule 6: the same, but the project's typing allowance is used up.
+    TypingSpent,
     /// Rule 8: one prompt after another with no hand work between.
     Streak,
     /// Rule 9: an edit that changed nothing. It is ignored.
@@ -451,19 +508,36 @@ pub(crate) fn credit_spans<E: Filing>(
         // How long this prompt took to type, and what it says about your pace.
         // Only earlier prompts set the pace it is judged by.
         let mut typing = None;
+        // What it earns with no typing time at all, whether the gap is too long
+        // to count, and whether the allowance (not the typing) set the limit.
+        let (mut plain, mut waited, mut spent) = (0, false, false);
         if let (EventKind::Prompt(p), Some(prev)) = (&e.kind, state.last_human) {
             let gap = e.ts.saturating_sub(clamp_from(prev, last_human_anywhere));
+            let refill = state.worked
+                && state
+                    .typing_since
+                    .is_some_and(|t| e.ts.saturating_sub(t) >= rules.typing_refill_gap);
+            if refill || e.ts.saturating_sub(prev) >= rules.typing_break {
+                state.typing_used = 0;
+                state.typing_since = None;
+            }
+            waited = gap > rules.heartbeat_gap;
+            if !waited {
+                plain = gap.clamp(0, rules.busy_prompt_floor);
+            }
+            let most = plain + (rules.typing_allowance - state.typing_used).max(0);
             typing = state.typing_time(p, gap, &rules);
+            spent = typing.is_some_and(|secs| secs.min(gap) > most);
+            typing = typing.map(|secs| secs.min(most));
             state.learn_typing(p, gap, &rules);
             // Rule 6: too long since your last action to count the whole gap, but
             // the agent was running and you did type this.
-            if state.agent_started.is_some()
-                && gap > rules.heartbeat_gap
-                && gap <= rules.typing_window
-            {
+            if state.agent_started.is_some() && waited && gap <= rules.typing_window {
                 if let Some(secs) = typing {
-                    earned = secs;
-                    reason = Reason::Busy;
+                    if secs > 0 {
+                        earned = secs;
+                        reason = Reason::Busy;
+                    }
                 }
             }
         }
@@ -488,7 +562,9 @@ pub(crate) fn credit_spans<E: Filing>(
         if let EventKind::Prompt(stats) = &e.kind {
             total.prompts += 1;
             let mut streak_cap = rules.prompt_streak_cap;
-            if state.agent_started.is_some() {
+            let streak = state.prompt_streak >= rules.prompt_streak_len;
+            let busy = state.agent_started.is_some();
+            if busy {
                 // Rule 6: capped at its typing time, floor included.
                 let typing = typing.unwrap_or(0).max(rules.busy_prompt_floor);
                 if state.last_was_prompt {
@@ -496,7 +572,7 @@ pub(crate) fn credit_spans<E: Filing>(
                 }
                 streak_cap = streak_cap.max(typing);
             }
-            if state.prompt_streak >= rules.prompt_streak_len {
+            if streak {
                 cap_at(&mut earned, streak_cap, Reason::Streak); // Rule 8
             }
             state.prompt_streak = state.prompt_streak.saturating_add(1);
@@ -504,28 +580,25 @@ pub(crate) fn credit_spans<E: Filing>(
                 total.generic_prompts += 1;
                 cap_at(&mut earned, rules.generic_cap, Reason::Generic); // Rule 5
             }
+            if busy && (streak || waited || state.last_was_prompt) {
+                let extra = (earned - plain).max(0);
+                if extra > 0 && state.typing_since.is_none() {
+                    state.typing_since = Some(e.ts);
+                    state.worked = false;
+                }
+                state.typing_used += extra;
+            } else {
+                spent = false;
+            }
             // A new prompt while the agent still "runs" means its stop was never seen
             // (for example you interrupted it). We don't know how long it really ran,
             // so that run adds no agent-alone time rather than a guess.
             state.agent_started = Some(e.ts);
         }
 
-        if !matches!(e.kind, EventKind::Prompt(_)) {
-            // An edit, test or commit is hand work, unless it is a token one:
-            // an edit with no diffstat, too small to count or repeating the
-            // last diffstat, a test run with no duration and no changed
-            // files, or a commit that reports nothing changed.
-            let token = match e.kind {
-                EventKind::HumanEdit => e.diff.is_none_or(|d| {
-                    d.lines() < rules.streak_reset_lines || state.last_edit_diff == Some(d)
-                }),
-                EventKind::TestRun => !e.diff.is_some_and(|d| d.secs > 0 || d.files > 0),
-                EventKind::Commit => e.diff.is_some_and(|d| d.lines() == 0 && d.files == 0),
-                _ => false,
-            };
-            if !token {
-                state.prompt_streak = 0;
-            }
+        if is_hand_work(e, state.last_edit_diff, &rules) {
+            state.prompt_streak = 0;
+            state.worked = true;
         }
         if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some() {
             state.last_edit_diff = e.diff;
@@ -551,6 +624,10 @@ pub(crate) fn credit_spans<E: Filing>(
             } else {
                 state.last_credited_commit = Some(e.ts);
             }
+        }
+
+        if spent && reason == Reason::Busy {
+            reason = Reason::TypingSpent;
         }
 
         if let Some(left) = &mut state.budget {
@@ -1106,7 +1183,12 @@ mod tests {
         let learned = |gap: i64| {
             let mut events: Vec<Event> = (0..30).map(|i| typed(i * gap, 100)).collect();
             events.push(typed(29 * gap + 110, 100));
-            last(events)
+            // Pace only: the allowance has its own test.
+            let rules = Rules {
+                typing_allowance: 100_000,
+                ..Rules::default()
+            };
+            explain(&events, rules).last().unwrap().earned
         };
         assert_eq!(learned(40), 40, "at the starting pace nothing moves");
         assert!((26..=30).contains(&learned(28)), "fast: {}", learned(28));
@@ -1140,6 +1222,58 @@ mod tests {
         let mut events: Vec<Event> = (0..5).map(|i| typed(i * 100, 90)).collect();
         events.extend([stop(450, "a"), typed(500, 90)]);
         assert_eq!(last(events), 15);
+    }
+
+    #[test]
+    fn typing_time_runs_out_without_hand_work() {
+        // 160 characters earn 58 s, 43 of them on top of the floor. 13 such
+        // prompts leave 41 of the 600 s, and after the 14th it is the floor.
+        let prompts = |from: i64, n: i64| (0..n).map(move |i| typed(from + i * 100, 160));
+        let earned = |events: &[Event]| -> Vec<i64> {
+            explain(events, Rules::default())
+                .iter()
+                .filter(|w| w.action == "prompt")
+                .map(|w| w.earned)
+                .collect()
+        };
+        let mut events: Vec<Event> = prompts(0, 40).collect();
+        let whys = explain(&events, Rules::default());
+        assert_eq!(whys[1].reason, Reason::Busy);
+        assert_eq!(whys[39].reason, Reason::TypingSpent);
+        let e = earned(&events);
+        assert!(e[1..14].iter().all(|s| *s >= 56), "{e:?}");
+        assert!(e[16..].iter().all(|s| *s == 15), "{e:?}");
+        let extra: i64 = e[1..].iter().map(|s| s - 15).sum();
+        assert_eq!(extra, 600);
+        // Nothing after a long gap either.
+        events.push(typed(3_900 + 300, 160));
+        assert_eq!(last(events.clone()), 0);
+        events.pop();
+
+        // A commit fills it up, but not twice within the hour.
+        let more = |at: i64| {
+            let mut v = events.clone();
+            v.push(ev(at, "a", EventKind::Commit));
+            v.extend(prompts(at + 10, 3));
+            *earned(&v).last().unwrap()
+        };
+        assert!(more(4_000) >= 56);
+        let mut soon: Vec<Event> = prompts(0, 20).collect();
+        soon.push(ev(1_950, "a", EventKind::Commit));
+        soon.extend(prompts(1_960, 6));
+        assert_eq!(*earned(&soon).last().unwrap(), 15);
+        // The work still counts once the hour is over.
+        soon.extend(prompts(3_700, 2));
+        assert!(*earned(&soon).last().unwrap() >= 56);
+
+        // A token edit doesn't fill it. A long break does.
+        let mut v = events.clone();
+        v.push(edit(4_000, "a"));
+        v.extend(prompts(4_010, 3));
+        assert_eq!(*earned(&v).last().unwrap(), 15);
+        let mut v = events.clone();
+        v.extend(prompts(3_900 + 4 * 3_600, 2));
+        assert!(*earned(&v).last().unwrap() >= 56);
     }
 
     #[test]

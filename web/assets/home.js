@@ -59,6 +59,7 @@
       break: (w) => `${dur(w.gap)} had passed, which is a break, so it counts from here`,
       generic: () => 'a short, general prompt like "continue" can claim 1 minute at most',
       busy: () => 'it was sent while the AI was still busy, so it counts the time it takes to type, 1 minute at most',
+      typingspent: () => 'it was sent while the AI was still busy, but typing time is used up for now, so 15 seconds at most (an edit, test or commit fills it up again)',
       streak: () => 'it is the 4th prompt in a row with no edit, test or commit between, so 15 seconds at most',
       commitsoon: () => 'another commit came less than 5 minutes before, so only one counts',
       empty: () => 'it changed nothing',

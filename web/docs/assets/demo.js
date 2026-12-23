@@ -59,6 +59,7 @@
       break: (w, e, stopped) => stopped ? `${fmt(w.gap)} after the AI finished. That's over 5 minutes, so it's a break.` : `${fmt(w.gap)} since your last action. That's over 2 minutes, so it's a break.`,
       generic: () => 'A short, general prompt like "continue". It can claim 1 minute at most.',
       busy: (w) => `Sent while the AI was still busy, so it counts the time it takes to type: about ${fmt(w.earned)} for this one, 1 minute at most.`,
+      typingspent: () => 'Sent while the AI was still busy, but the 10 minutes of typing time are used up. An edit, test or commit fills them up again, once an hour at most.',
       streak: () => 'The 4th prompt in a row with no edit, test or commit in between. 15 seconds at most.',
       empty: () => 'This edit changed 0 lines, so it is ignored.',
       blind: () => 'One of many edits in a row with no size. 15 seconds at most.',
