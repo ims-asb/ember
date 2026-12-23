@@ -195,6 +195,13 @@ Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
 
+## Update notice (on by default)
+
+At most once a day, `ember report` (only in a terminal) and the desktop app ask
+`api.github.com` for Ember's latest release, to say when a newer version is out.
+Nothing about you or your work is in the request; GitHub sees your IP address.
+Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+
 ## Token stats (opt-in, local only)
 
 Off by default. `ember tokens on` lets `ember tokens` read the token counts that
