@@ -129,6 +129,40 @@ Events are appended to `~/.ember/ledger.jsonl` (or `$EMBER_DIR/ledger.jsonl`).
 Each line links to the previous line's SHA-256 hash, so editing, removing or
 reordering a line is caught by `ember verify`.
 
+## Moving time to another project
+
+`ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]`
+puts time logged under the wrong project under the right one. Without `--date` it
+takes everything logged under `OLD` so far. The logged entries are never touched. A
+move adds two entries at the end of the log, and an undo adds two more:
+
+| Kind | Project | Extra fields |
+| --- | --- | --- |
+| `moved_out` | the old one | `id`, `start`, `end`, `secs` |
+| `moved_in` | the new one | `id`, `from`, `start`, `end`, `secs` |
+| `move_undone` | each of the two | `id` |
+
+- **No new time.** The credit rules run on the project each event was logged under.
+  Only what an event earned is then filed under the new project, so moving can't
+  close a gap or restart a cap.
+- **What it takes:** events logged before the move, under `OLD`, from `start` to `end`,
+  that no other move holds. Time that was moved into a project can't be moved on:
+  undo that move first.
+- **On a receipt** the new project shows the moved entries under their old name,
+  plus `moved_in`, and gets a note. The old project shows them plus `moved_out`,
+  which doesn't say where they went. The moved part can earn at most `secs`, and its
+  first action earns nothing if what came before it isn't on the receipt. Such a
+  receipt is version 4, which older servers refuse.
+- **Submitted time stays put.** `ember move` and `ember move undo` refuse time that is
+  inside the window of a receipt already submitted for the project it would leave.
+  They check `~/.ember/submitted.jsonl` and, when signed in, the server (`GET
+  /api/submitted`); if the server can't be asked, nothing is moved. The server holds
+  a receipt whose moved-in time was already submitted for another project.
+- **Syncing:** the next sync reaches back to the moved days (31 at most) and sends a
+  row of zeros for a project left with nothing on a day. Older days on your profile
+  stay as they were.
+- **Going back:** an Ember older than this feature can't read a log with moves in it.
+
 ## Writing a plugin
 
 Call the agent with a JSON payload on stdin (`ember hook <tool>`), or log a human

@@ -75,6 +75,8 @@ Neither is a verdict.
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
+| N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| More than 500 moves between projects | None of them were read. |
 
 ### Notes
 
@@ -88,9 +90,19 @@ Neither is a verdict.
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
+| N min of this time was logged under another project and moved here | See "Time moved between projects" below. The other project's name is in the receipt's JSON, unless it is private. |
+| N min logged in this project was moved to another project | Not counted here. |
 | Nothing in this receipt was seen by the server before it was submitted | No sync covered it, so none of it is verified. |
 
 **Holds stop verified time. Notes do not.** A reviewer sees both. There is no way to clear a hold yet. A program reviewer can still approve hours above verified time, with a written reason.
+
+## Time moved between projects
+
+`ember move` fixes time logged under the wrong project. The log isn't edited: the
+move is an entry of its own, and the receipt shows it as a note. The server checks
+that the moved entries are real, sealed ones and re-runs the rules on them. What it
+can't check is that the work belongs to the new project. If a lot of the time came
+from elsewhere, compare its hours with the commits.
 
 ## Time claimed twice
 

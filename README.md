@@ -76,6 +76,7 @@ Other commands:
 
 | Command | What it does |
 | --- | --- |
+| `ember move --from OLD --to NEW` | puts time logged under the wrong project under the right one; `--date YYYY-MM-DD` with `--start HH:MM` and `--end HH:MM` moves part of it, `ember move list` shows moves, `ember move undo` takes one back. The log is never edited, and time on a submitted receipt stays put |
 | `ember verify` | checks your local log was not edited |
 | `ember auto [on\|off hackatime]` | lists the automatic things and turns each on or off. `ember auto on hackatime` asks first, then reads your daily Hackatime totals on your computer at each sync and sends them (day, project, seconds, your Hackatime user number) to your Ember profile, labelled as reported by your computer and not checked. Never added to an Ember total. `off` deletes them from the server |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |

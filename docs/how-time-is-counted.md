@@ -47,6 +47,8 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     run of unmeasured edits is not.
 11. Time is never counted twice. When you switch projects, the new stretch starts
     from your last action anywhere.
+12. Time moved to another project with `ember move` is worked out under the project
+    it was logged in, then counted for the new one. The total never changes.
 
 ## Examples
 

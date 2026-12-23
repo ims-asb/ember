@@ -12,6 +12,8 @@ Not legal advice.
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
 | Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
+| Submitted receipts | `~/.ember/submitted.jsonl` | Project, window, time and device id of each receipt sent from here, so `ember move` leaves that time alone. |
+| Move waiting to sync | `~/.ember/resend_from` | How far back the next sync has to reach. |
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
@@ -43,7 +45,8 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
 - Same project, git commits in the window: hash, time, subject line.
-- Other projects in that stretch: hash links only (no names, kinds or counts).
+- Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
+- Events you moved away from the chosen project, without the new project's name.
 - Seals from earlier syncs.
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
