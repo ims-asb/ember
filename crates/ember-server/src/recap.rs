@@ -3,8 +3,9 @@
 
 //! `/recap/{username}`: one Monday-to-Sunday week on the user's own dates.
 //!
-//! Privacy: it only regroups what the profile already makes public (time per
-//! day and per project, verified time). Private projects are added together
+//! Privacy: it only regroups what the profile already makes public (logged time per
+//! day and per project). Verified time for a week is not public, so it is not
+//! shown. Private projects are added together
 //! under [`PRIVATE_NAME`] and have no link.
 
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use serde::Deserialize;
 use crate::api::{self, escape, hours, internal, now, ApiResult, AppState, PRIVATE_NAME};
 use crate::brand::{self, HEADER};
 use crate::db;
-use crate::graphics::{day_start, local_day};
+use crate::graphics::local_day;
 
 const DAY: i64 = 86_400;
 /// How far back `date=` may reach, in days.
@@ -58,7 +59,6 @@ struct Week {
     days: [(i64, i64); 7],
     /// Name and your own time, most first.
     projects: Vec<(String, i64)>,
-    verified: i64,
 }
 
 impl Week {
@@ -67,7 +67,7 @@ impl Week {
     }
 }
 
-fn load(conn: &Connection, user: i64, monday: i64, offset: i32) -> rusqlite::Result<Week> {
+fn load(conn: &Connection, user: i64, monday: i64) -> rusqlite::Result<Week> {
     let (from, to) = (date(monday), date(monday + 6));
     let by_date: BTreeMap<String, (i64, i64)> = db::daily(conn, user, &from)?
         .into_iter()
@@ -94,11 +94,6 @@ fn load(conn: &Connection, user: i64, monday: i64, offset: i32) -> rusqlite::Res
     week.projects = projects.into_iter().filter(|p| p.1 > 0).collect();
     week.projects
         .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let (start, end) = (day_start(monday, offset), day_start(monday + 7, offset));
-    week.verified = db::verified_stretches(conn, user, start)?
-        .into_iter()
-        .map(|(a, b)| (b.min(end) - a.max(start)).max(0))
-        .sum();
     Ok(week)
 }
 
@@ -152,12 +147,10 @@ fn body(username: &str, week: &Week, before: i64, monday: i64, today: i64, offse
         "<p>Nothing synced for this week.</p>".to_string()
     } else {
         format!(
-            "<p>{active} active {}. <strong>{}</strong> verified by receipts. \
-             The AI ran alone for {} (not counted).</p>\
+            "<p>{active} active {}. The AI ran alone for {} (not counted).</p>\
              <table class=recap aria-label='Time per day'>{days}</table>\
              <h2>Projects</h2><table><tr><th>Project</th><th>Their time</th></tr>{projects}</table>",
             if active == 1 { "day" } else { "days" },
-            hours(week.verified),
             hours(alone),
         )
     };
@@ -204,7 +197,7 @@ fn render(
     }
     let offset = db::user_offset(conn, user).map_err(internal)?;
     let today = local_day(at, offset);
-    let load = |monday| load(conn, user, monday, offset).map_err(internal);
+    let load = |monday| load(conn, user, monday).map_err(internal);
     let monday = match asked {
         Some(d) if d > today || d < today - MAX_AGE_DAYS => {
             return Err(api::err(
