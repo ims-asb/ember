@@ -29,6 +29,11 @@ not finished. Each line was checked against `main`.
   It also cannot tell if the last frames were cut off the end, unless you compare
   the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
+- **Splitting work over a server to dodge checks.** Events read over SSH (`@ssh`) skip
+  the "clock went backwards" hold, as Codex's do, and each computer salts its prompt
+  hashes differently, so the same prompt sent once here and once on a server is not
+  seen as a repeat. Repeats on the same computer still are, and late entries are
+  still left out of verified time.
 - **Browser ticks from a script.** A tick says someone was on a page and nothing
   about what they made, and a script can write the same event. Runs of up to an
   hour count once in the rhythm check, so a script that pauses every hour is not

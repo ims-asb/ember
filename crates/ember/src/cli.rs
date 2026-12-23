@@ -24,6 +24,8 @@
 //!   ember devices [remove ID_PREFIX]
 //!                                 list the computers this account syncs from, or
 //!                                 retire one (its counted time stays)
+//!   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
+//!                                 count the AI agents you run on a server over SSH
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
@@ -59,8 +61,8 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     args, codex, commits, control, device, diffstat, doctor, explain, goals, hackatime, hooks,
-    journal, kindle, logread, native_host, preview, setup, store, sync, taskui, tokens, tz, update,
-    wakatime,
+    journal, kindle, logread, native_host, preview, remote, setup, store, sync, taskui, tokens, tz,
+    update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -79,6 +81,7 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
+  ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -209,6 +212,7 @@ pub fn run() -> ExitCode {
         ["login", rest @ ..] => result(login(rest)),
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["devices", rest @ ..] => result(device::run(rest)),
+        ["remote", rest @ ..] => result(remote::run(rest)),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
@@ -992,6 +996,12 @@ fn import_taskui() -> Result<usize, String> {
 
 /// Import before reading the log, without letting a reader problem stop the command.
 fn import_quietly() {
+    import_local();
+    remote::pull_quietly();
+}
+
+/// The part of [`import_quietly`] that reads this computer's own files.
+pub(crate) fn import_local() {
     if let Err(e) = import_codex() {
         eprintln!("ember: couldn't read Codex sessions: {e}");
     }
@@ -1189,10 +1199,13 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|e| e.hash.clone())
         .unwrap_or_else(|| ember_core::ledger::GENESIS.to_string());
     let count = entries.len();
+    let reader = remote::Reader::load()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let since = window_start(store::now(), days, offset);
     let events: Vec<Event> = entries
         .into_iter()
+        // Counted by the computer that read them over SSH.
+        .filter(|e| !reader.was_sent(e.seq))
         .map(|e| e.event)
         .filter(|e| e.ts >= since)
         .collect();
@@ -1274,6 +1287,7 @@ fn ask_for_token() -> Result<String, String> {
 }
 
 fn login(rest: &[&str]) -> Result<(), String> {
+    remote::check_may_sync()?;
     let server = flag(rest, "--server")?.ok_or(
         "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
          (the Ember site shows the address; tracking works without signing in)",
@@ -1418,7 +1432,8 @@ fn origin_repo(dir: &std::path::Path) -> Result<String, String> {
     ))
 }
 
-fn run_sync(rest: &[&str]) -> Result<(), String> {
+pub(crate) fn run_sync(rest: &[&str]) -> Result<(), String> {
+    remote::check_may_sync()?;
     let quiet = rest.contains(&"--quiet");
     if !quiet {
         sync::print_revoked_hint();
@@ -1738,6 +1753,9 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     import_quietly();
+    for line in remote::status_lines() {
+        println!("Server over SSH: {line}");
+    }
     let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
     match events.last() {
         None => println!("Events logged: 0"),

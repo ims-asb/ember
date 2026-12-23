@@ -80,6 +80,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "remote",
+        positional: &["[list|add|remove|pull|watch|release]", "[HOST]"],
+        valued: &[("--reader", "ID"), ("--after", "N")],
+        switches: &["--setup", "--claim"],
+    },
+    Command {
         name: "link",
         positional: &["[GITHUB_URL]"],
         valued: &[("--project", "NAME")],
@@ -362,6 +368,10 @@ mod tests {
             &["leaderboard", "join"],
             &["devices"],
             &["devices", "remove", "abcd1234"],
+            &["remote"],
+            &["remote", "add", "me@devbox", "--setup"],
+            &["remote", "pull"],
+            &["remote", "send", "--reader", "ab", "--after", "3"],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],
