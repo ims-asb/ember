@@ -17,8 +17,8 @@ account or money are marked **(Luke)**. Details are in [hosting.md](hosting.md).
 - [ ] **(Luke)** `EMBER_HC_CLIENT_ID` and `EMBER_HC_CLIENT_SECRET` are set from a Hack Club Auth app whose redirect URI is `<EMBER_PUBLIC_URL>/auth/callback`.
 - [ ] `EMBER_TRUSTED_PROXY` is the proxy's own address only (see hosting.md step 9). Start-up log says `X-Forwarded-For from trusted proxies`.
 - [ ] **(Luke)** The domain points at the server (Nest Domains tab, port 8787).
-- [ ] Take a backup first: `sudo -u ember env EMBER_DB=/var/lib/ember/ember.db ember-server backup /var/lib/ember/backups/pre-deploy-$(date +%F).db`
-- [ ] Redeploy: rerun `deploy/nest/setup.sh`, or the Update steps in hosting.md.
+- [ ] Redeploy: rerun `deploy/nest/setup.sh` with your public address (hosting.md, Fast path).
+      It prints `backup: <file>`, `healthz: ok` and `running: <commit>`.
 
 ## Check it works
 
@@ -39,6 +39,14 @@ account or money are marked **(Luke)**. Details are in [hosting.md](hosting.md).
 
 ## If it goes wrong
 
-1. `systemctl stop ember`.
-2. Restore the pre-deploy backup (hosting.md, Restore a backup).
-3. Reinstall the previous `ember-server` binary and `systemctl start ember`.
+Put the old server back. The database stays, so nothing people synced is lost:
+
+```
+install -m 755 /usr/local/bin/ember-server.previous /usr/local/bin/ember-server
+systemctl restart ember
+```
+
+Only if the data itself is wrong: restore the `ember-predeploy-*.db` backup
+(hosting.md, Restore a backup). Anything synced after that backup is gone until
+each computer runs `ember sync` again, and receipts, reviews and approvals made
+after it are gone for good.
