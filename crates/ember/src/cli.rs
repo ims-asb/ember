@@ -4,7 +4,7 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
@@ -28,7 +28,7 @@
 //!                                 count the AI agents you run on a server over SSH
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -69,7 +69,7 @@ use std::process::ExitCode;
 use ember_core::{credit, DiffStat, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
@@ -83,7 +83,7 @@ const USAGE: &str = "usage:
   ember devices [remove ID_PREFIX]
   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
@@ -307,6 +307,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_gemini(&input, store::now())?
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
+        "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
             hooks::from_qwen(&input, store::now())?
@@ -339,6 +340,7 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("copilot", &[".copilot"]),
     ("gemini", &[".gemini"]),
     ("opencode", &[".config", "opencode"]),
+    ("kilo", &[".config", "kilo"]),
     ("qwen", &[".qwen"]),
     ("droid", &[".factory"]),
     ("windsurf", &[".codeium", "windsurf"]),
@@ -425,7 +427,7 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match tool {
-        "opencode" | "amp" => Ok(setup::remove_plugin(&text)),
+        "opencode" | "kilo" | "amp" => Ok(setup::remove_plugin(&text)),
         "git" => Ok(setup::remove_post_commit(&text)),
         _ => setup::remove_json_hooks(&text, name).map_err(|e| format!("{} {e}", path.display())),
     }
@@ -570,6 +572,12 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
+        }
+        "kilo" => {
+            let path = setup::hook_file_under(&setup::home()?, "kilo");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::kilo_plugin(old.as_deref(), &exe)?;
+            (path, new, "Restart Kilo Code to pick it up.")
         }
         "qwen" => {
             let path = setup::home()?.join(".qwen").join("settings.json");

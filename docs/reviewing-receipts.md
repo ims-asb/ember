@@ -87,6 +87,7 @@ Neither is a verdict.
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
 | No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |

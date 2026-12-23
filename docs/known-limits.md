@@ -25,6 +25,8 @@ not finished. Each line was checked against `main`.
   AI event. Put such files in `.gitignore`.
   The watcher never connects to servers you added over SSH, so an agent on a server
   that edits a folder shared with this computer can look like you too.
+- **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
+  so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
@@ -75,8 +77,10 @@ type another name. Give the key only to reviewers. Every release is logged.
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
-- The tool hooks (Cursor, Copilot, Gemini, opencode, Qwen, Amp, Antigravity, Droid, Windsurf, Junie) are
-  tested against fixtures and unit tests, not seen working in each real tool.
+- Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
+  Hermes and the git hook are run for real against a fake model
+  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS
+  Code extensions need a sign-in or a screen, so they are only tested against fixtures.
 - It has not been run on a real Windows laptop or an old machine.
 - Hack Club sign-in has not been shown against the real Hack Club Auth.
 - The server's cost and speed numbers come from a load test whose write-up is in an
