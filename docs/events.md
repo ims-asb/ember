@@ -150,8 +150,10 @@ move adds two entries at the end of the log, and an undo adds two more:
   undo that move first.
 - **On a receipt** the new project shows the moved entries under their old name,
   plus `moved_in`, and gets a note. The old project shows them plus `moved_out`,
-  which doesn't say where they went. The moved part can earn at most `secs`, and its
-  first action earns nothing if what came before it isn't on the receipt. Such a
+  which doesn't say where they went. Everything moved in from
+  one project runs through the rules as one stretch and can earn at most its moves'
+  `secs` added up; its first action earns nothing if what came before it isn't on
+  the receipt. An undone move is left off. Such a
   receipt is version 4, which older servers refuse.
 - **Submitted time stays put.** `ember move` and `ember move undo` refuse time that is
   inside the window of a receipt already submitted for the project it would leave.

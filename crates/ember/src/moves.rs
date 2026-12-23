@@ -175,7 +175,7 @@ fn make(rest: &[&str]) -> Result<(), String> {
     let mut done = (0, 0, 0);
     store::append_from(|entries| {
         let plan = moves::plan(entries, from, start, end);
-        let Some(first) = plan.times.iter().min() else {
+        let (Some(&first), Some(&last)) = (plan.times.iter().min(), plan.times.iter().max()) else {
             return Err(nothing_to_move(entries, from));
         };
         if let Some(r) = on_receipt(&receipts, from, &plan.times, 0) {
@@ -188,12 +188,12 @@ fn make(rest: &[&str]) -> Result<(), String> {
         }
         known = entries.iter().any(|e| e.event.project == to);
         let id = entries.len() as u64;
-        done = (id, plan.secs, *first);
+        done = (id, plan.secs, first);
         Ok(moves::move_events(
             id,
             now,
             (from, to),
-            (start, end),
+            (first, last),
             plan.secs,
         ))
     })?;
@@ -241,11 +241,7 @@ fn list() -> Result<(), String> {
 }
 
 fn line(m: &Move, offset: i64) -> String {
-    let span = if m.start == 0 {
-        format!("everything up to {}", local(m.end, offset))
-    } else {
-        format!("{} to {}", local(m.start, offset), local(m.end, offset))
-    };
+    let span = format!("{} to {}", local(m.start, offset), local(m.end, offset));
     format!(
         "{:>6}  {} from `{}` to `{}`, {span}, made {}{}",
         m.id,

@@ -126,13 +126,29 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         .collect();
     // This project's events, the ones moved out of it included (the rules
     // need them, and the reviewer sees they went), and the ones moved in.
+    // An undone move changed nothing, so it stays out, and so does the name of
+    // the project it came from.
+    let undone: std::collections::BTreeSet<u64> = inside
+        .iter()
+        .flatten()
+        .filter_map(|e| match e.kind {
+            EventKind::MoveUndone { id } => Some(id),
+            _ => None,
+        })
+        .collect();
     let mut has_moves = false;
     let entries: Vec<SegmentEntry> = run
         .iter()
         .zip(inside.iter().zip(claims(&inside)))
         .map(|(e, (shown, claim))| {
             let moved_in = claim.and_then(|c| c.to) == Some(project);
-            if shown.is_some() && (e.event.project == project || moved_in) {
+            let own = e.event.project == project || moved_in;
+            let undone = e
+                .event
+                .kind
+                .move_id()
+                .is_some_and(|id| undone.contains(&id));
+            if shown.is_some() && own && !undone {
                 has_moves |= e.event.kind.is_move();
                 SegmentEntry::Full(e.clone())
             } else {
@@ -242,26 +258,13 @@ pub fn moves(r: &Receipt) -> Vec<ShownMove> {
     if held.iter().all(Option::is_none) {
         return Vec::new();
     }
-    let (events, _) = credit_input(r);
     // The same credit, but each move's time kept apart.
-    let apart: Vec<Filed> = events
-        .into_iter()
-        .map(|f| Filed {
-            project: if f.project == r.project {
-                f.event.project.clone()
-            } else {
-                f.project.clone()
-            },
-            ..f
-        })
-        .collect();
-    let totals = credit(&apart, Rules::default());
+    let (events, _) = credit_input(r, true);
+    let totals = credit(&events, Rules::default());
     let mut out: Vec<ShownMove> = Vec::new();
     for e in r.entries.iter().filter_map(SegmentEntry::event) {
         let (id, from, label) = match &e.kind {
-            EventKind::MovedIn { id, from, .. } => {
-                (*id, Some(from.clone()), moved_in_label(from, *id))
-            }
+            EventKind::MovedIn { id, from, .. } => (*id, Some(from.clone()), moved_in_label(*id)),
             EventKind::MovedOut { id, .. } => (*id, None, moved_out_label(&r.project, *id)),
             _ => continue,
         };
@@ -289,18 +292,33 @@ pub fn moves(r: &Receipt) -> Vec<ShownMove> {
 }
 
 /// Names no real project can have: they hold a NUL.
-fn moved_in_label(from: &str, id: u64) -> String {
-    format!("{from}\0move{id}")
+fn moved_in_label(id: u64) -> String {
+    format!("\0in{id}")
 }
 
 fn moved_out_label(project: &str, id: u64) -> String {
     format!("{project}\0out{id}")
 }
 
+/// Every other project this receipt's data names: where shown entries were
+/// logged, and what any shown move, undone or not, says it came from. For
+/// keeping private names private, so it trusts nothing about the moves.
+pub fn other_projects(r: &Receipt) -> std::collections::BTreeSet<&str> {
+    let mut names = std::collections::BTreeSet::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        names.insert(e.project.as_str());
+        if let EventKind::MovedIn { from, .. } = &e.kind {
+            names.insert(from.as_str());
+        }
+    }
+    names.remove(r.project.as_str());
+    names
+}
+
 /// The clock time covered by the credit that was moved in, merged. The server
 /// compares it with what was submitted before.
 pub fn moved_in_intervals(r: &Receipt) -> Vec<(i64, i64)> {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     let only: Vec<Filed> = events
         .into_iter()
         .map(|f| Filed {
@@ -341,35 +359,48 @@ fn backwards_entries(r: &Receipt) -> usize {
 /// a person acted in another project. The stand-ins earn nothing for this
 /// project; they only stop time being counted twice (rule 9), the same as
 /// when the whole log is at hand.
-fn credit_input(r: &Receipt) -> (Vec<Filed>, String) {
+///
+/// With `apart`, moved-in time is owned by its move instead of the project; the
+/// rules run just the same.
+fn credit_input(r: &Receipt, apart: bool) -> (Vec<Filed>, String) {
     // A project name no real one can have, so the stand-ins stay apart.
     let other = format!("{}\0other", r.project);
     let inside = |ts: i64| ts >= r.from && ts <= r.to;
-    let secs: BTreeMap<u64, i64> = r
-        .entries
-        .iter()
-        .filter_map(SegmentEntry::event)
-        .filter_map(|e| match e.kind {
-            EventKind::MovedIn { id, secs, .. } if e.project == r.project => Some((id, secs)),
-            _ => None,
-        })
-        .collect();
+    let held = claims_on(r);
+    // What the standing moves from each project say they brought, together.
+    let standing: std::collections::BTreeSet<u64> = held.iter().flatten().map(|c| c.id).collect();
+    let mut counted = std::collections::BTreeSet::new();
+    let mut budgets: BTreeMap<&str, i64> = BTreeMap::new();
+    for e in r.entries.iter().filter_map(SegmentEntry::event) {
+        if let EventKind::MovedIn { id, from, secs, .. } = &e.kind {
+            if e.project == r.project && standing.contains(id) && counted.insert(*id) {
+                let sum = budgets.entry(from).or_default();
+                *sum = sum.saturating_add((*secs).max(0));
+            }
+        }
+    }
     // Walk the entries in ledger order, so events in the same second keep the
     // order the whole log gives them (credit sorts stably by time).
     let mut events = Vec::new();
-    for (entry, claim) in r.entries.iter().zip(claims_on(r)) {
+    for (entry, claim) in r.entries.iter().zip(held) {
         if let Some(e) = entry.event().filter(|e| inside(e.ts) && !e.kind.is_move()) {
             let mut event = e.clone();
             let (project, budget) = match claim {
                 None if e.project == r.project => (r.project.clone(), None),
                 None => continue,
-                // Moved in: its own stream under the rules, because the rest
-                // of the old project isn't shown. It can't earn more than the
-                // move says it did there.
+                // Moved in: one stream for everything from that project, so
+                // splitting a move in many can't restart a cap. It can't earn
+                // more than the moves say it did there, because the rest of
+                // the old project (which may have capped it) isn't shown.
                 Some(Claim { id, to: Some(_) }) => {
-                    event.project = moved_in_label(&e.project, id);
-                    let budget = secs.get(&id).copied().unwrap_or(0);
-                    (r.project.clone(), Some(budget))
+                    let budget = budgets.get(e.project.as_str()).copied().unwrap_or(0);
+                    event.project = format!("{}\0in", e.project);
+                    let owner = if apart {
+                        moved_in_label(id)
+                    } else {
+                        r.project.clone()
+                    };
+                    (owner, Some(budget))
                 }
                 // Moved out: still steers the rules here, counts elsewhere.
                 Some(Claim { id, to: None }) => {
@@ -405,7 +436,7 @@ const OTHER_TOOL: &str = "other-project";
 
 /// Re-run the credit rules on what the receipt shows.
 pub fn recompute(r: &Receipt) -> ProjectTotals {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     credit(&events, Rules::default())
         .remove(&r.project)
         .unwrap_or_default()
@@ -416,7 +447,7 @@ pub fn recompute(r: &Receipt) -> ProjectTotals {
 /// the recomputed credit. The server keeps these so the same real time isn't
 /// counted again under another receipt or project name.
 pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     let mut detail = credit_detail(&events, Rules::default());
     intervals::merge(detail.intervals.remove(&r.project).unwrap_or_default())
 }
@@ -424,7 +455,7 @@ pub fn credited_intervals(r: &Receipt) -> Vec<(i64, i64)> {
 /// Credited seconds per tool, most time first (ties by name). Tools that
 /// earned nothing are left out. The numbers add up to `recompute(r).credited`.
 pub fn tool_secs(r: &Receipt) -> Vec<(String, i64)> {
-    let (events, _) = credit_input(r);
+    let (events, _) = credit_input(r, false);
     let (_, mut by_tool) = credit_with_tools(&events, Rules::default());
     by_tool.remove(OTHER_TOOL);
     let mut rows: Vec<(String, i64)> = by_tool.into_iter().collect();
@@ -474,6 +505,7 @@ pub fn review(r: &Receipt) -> Review {
             "More than {MAX_MOVES} moves between projects on one receipt: none of them were read."
         ));
     }
+    flags.extend(overclaimed_moves(r));
     let backwards = backwards_entries(r);
     if backwards > 0 {
         flags.push(format!(
@@ -954,6 +986,38 @@ fn notes(r: &Receipt) -> Vec<String> {
     few_lines_note(&events, recompute(r).credited)
         .into_iter()
         .collect()
+}
+
+/// How far over what its entries earn a move's own number may be: the first
+/// action's gap (up to 5 minutes) starts before anything shown here, and an
+/// entry logged late can be missing from the middle.
+const MOVE_SLACK_SECS: i64 = 600;
+
+/// Moves that say they brought clearly more than their entries earn. Only a
+/// move that lies wholly in the window can be judged: a longer one also moved
+/// time this receipt doesn't show.
+fn overclaimed_moves(r: &Receipt) -> Option<String> {
+    let earned: BTreeMap<u64, i64> = moves(r).into_iter().map(|m| (m.id, m.secs)).collect();
+    let over = r
+        .entries
+        .iter()
+        .filter_map(SegmentEntry::event)
+        .filter(|e| match &e.kind {
+            EventKind::MovedIn {
+                id, start, secs, ..
+            } => {
+                e.project == r.project
+                    && *start >= r.from
+                    && earned.get(id).is_some_and(|got| {
+                        *secs > got.saturating_mul(2).saturating_add(MOVE_SLACK_SECS)
+                    })
+            }
+            _ => false,
+        })
+        .count();
+    (over > 0).then(|| {
+        format!("{over} moves into this project say they brought far more time than their log entries earn. Held out of verified time.")
+    })
 }
 
 /// Moves listed one by one in the notes; the rest are added up.

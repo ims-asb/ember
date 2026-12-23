@@ -76,6 +76,7 @@ Neither is a verdict.
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
 | N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| N moves into this project say they brought far more time than their log entries earn | The number on the move was made up. Checked only when the whole move is inside the window. |
 | More than 500 moves between projects | None of them were read. |
 
 ### Notes

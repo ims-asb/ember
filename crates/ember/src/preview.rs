@@ -18,15 +18,12 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
     ));
     out.push_str(&format!("  Claimed:  {claimed}\n"));
     let moves = ember_core::receipt::moves(r);
-    let mut named: Vec<&str> = Vec::new();
+    let named = ember_core::receipt::other_projects(r);
     for m in &moves {
         let time = crate::cli::duration(m.secs);
         match &m.from {
             Some(from) => {
                 out.push_str(&format!("  Moved in: {time} logged under `{from}`\n"));
-                if !named.contains(&from.as_str()) {
-                    named.push(from);
-                }
             }
             None => out.push_str(&format!(
                 "  Moved out: {time}, not claimed here (the other project isn't named)\n"

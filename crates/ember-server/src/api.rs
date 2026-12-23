@@ -2413,8 +2413,8 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     let (private, private_source) = {
         let conn = db::lock(&s.conn);
         let mut private_source = false;
-        for from in receipt::moves(&receipt).into_iter().filter_map(|m| m.from) {
-            private_source |= db::is_private(&conn, sub.user, &from).map_err(internal)?;
+        for from in receipt::other_projects(&receipt) {
+            private_source |= db::is_private(&conn, sub.user, from).map_err(internal)?;
         }
         let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
         (private, private_source)
@@ -4165,6 +4165,52 @@ mod tests {
             assert_eq!(code, StatusCode::OK);
             assert!(!body.contains("hushhush"), "{uri}: {body}");
             assert!(body.contains("moved here"), "{uri} still shows the move");
+        }
+    }
+
+    #[tokio::test]
+    async fn moves_that_hold_nothing_do_not_leak_a_private_name() {
+        // Ember leaves undone moves off a receipt. A client that doesn't, or
+        // one with more moves than the server reads, still names the source.
+        for copies in [1, 501] {
+            let app = app();
+            let token = signup_token(&app, "luke").await;
+            let events: Vec<(&str, i64)> = (0..=10).map(|m| ("right", m * 60)).collect();
+            let (base, mut ledger) = edits_ledger(&events);
+            let at = base + 700;
+            for id in 0..copies {
+                let pair = ("hushhush", "right");
+                let mut both = ember_core::moves::move_events(id, at, pair, (0, at), 0);
+                if copies == 1 {
+                    let undo = ember_core::EventKind::MoveUndone { id };
+                    both.push(ember_core::Event {
+                        kind: undo,
+                        ..both[1].clone()
+                    });
+                }
+                for e in both {
+                    let next = ember_core::Entry::next(ledger.last(), e);
+                    ledger.push(next);
+                }
+            }
+            let mut r = receipt::build(&ledger, "right", base, at, vec![]);
+            r.version = receipt::VERSION;
+            for (shown, e) in r.entries.iter_mut().zip(&ledger) {
+                if e.event.project == "right" {
+                    *shown = SegmentEntry::Full(e.clone());
+                }
+            }
+            assert!(receipt::moves(&r).is_empty());
+            let v = submit_ok(&app, &token, json!(r)).await;
+            let uri = format!("/api/submissions/{}", v["id"].as_str().unwrap());
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert!(body.contains("hushhush"), "named while it is public");
+            let hide = json!({ "private": true });
+            let path = "/api/projects/hushhush/visibility";
+            let (code, _) = call(&app, "PUT", path, Some(&token), hide).await;
+            assert_eq!(code, StatusCode::OK);
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            assert!(!body.contains("hushhush"), "{copies} moves: {body}");
         }
     }
 

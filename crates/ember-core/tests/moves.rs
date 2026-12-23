@@ -201,6 +201,60 @@ fn a_move_can_not_restart_a_cap() {
 }
 
 #[test]
+fn splitting_moves_and_lying_about_them_restarts_no_cap() {
+    // Rex's probe: 110 edits nobody measured, moved in ten pieces, each
+    // claiming a million seconds.
+    let mut edits = Vec::new();
+    let mut ts = T0;
+    for i in 0..110i64 {
+        ts += 60 + (i * i * 7) % 55;
+        edits.push(ts);
+    }
+    let end = ts + 60;
+    let log_as = |project: &str| {
+        let mut log = Vec::new();
+        for &ts in &edits {
+            push(&mut log, vec![ev(ts, project, EventKind::HumanEdit)]);
+        }
+        log
+    };
+    let plain = receipt::build(&log_as("right"), "right", T0, end, vec![]).claimed_secs;
+
+    for whole in [true, false] {
+        let mut log = log_as("wrong");
+        for (n, part) in edits.chunks(11).enumerate() {
+            let start = if whole { part[0] } else { 0 };
+            let id = 110 + 2 * n as u64;
+            let range = (start, part[10]);
+            push(
+                &mut log,
+                move_events(id, end, ("wrong", "right"), range, 1_000_000),
+            );
+        }
+        let r = receipt::build(&log, "right", T0, end, vec![]);
+        assert!(r.claimed_secs <= plain, "{} > {plain}", r.claimed_secs);
+        let shown: i64 = receipt::moves(&r).iter().map(|m| m.secs).sum();
+        assert_eq!(shown, r.claimed_secs, "the notes add up to the total");
+        let held = receipt::review(&r)
+            .flags
+            .iter()
+            .any(|f| f.contains("far more time than their log entries earn"));
+        assert_eq!(held, whole, "a move that starts earlier can't be judged");
+    }
+}
+
+#[test]
+fn an_honest_part_of_a_long_move_is_not_held() {
+    // The move covers 20 minutes; this receipt starts near its end.
+    let (log, _) = moved();
+    for from in [T0, T0 + 600, T0 + 1_100] {
+        let r = receipt::build(&log, "right", from, T0 + 6_000, vec![]);
+        let flags = receipt::review(&r).flags;
+        assert!(!flags.iter().any(|f| f.contains("far more")), "{flags:?}");
+    }
+}
+
+#[test]
 fn receipts_on_both_sides_never_add_up_to_more() {
     for seed in 1..=300 {
         let mut rng = Rng(seed * 104_729);
@@ -327,6 +381,7 @@ fn an_undone_move_leaves_the_receipts_as_they_were() {
         assert!(receipt::moves(&r).is_empty());
         assert_eq!(receipt::review(&r).notes, receipt::review(&was).notes);
         assert_eq!(receipt::review(&r).events, receipt::review(&was).events);
+        assert!(receipt::other_projects(&r).is_empty(), "nothing is named");
     }
     assert!(held_times(&log, id).is_empty());
     assert!(list(&log)[0].undone);

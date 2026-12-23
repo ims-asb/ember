@@ -154,13 +154,20 @@ impl EventKind {
         )
     }
 
+    /// The move this belongs to, if it is half of one or half of an undo.
+    pub fn move_id(&self) -> Option<u64> {
+        match self {
+            EventKind::MovedOut { id, .. }
+            | EventKind::MovedIn { id, .. }
+            | EventKind::MoveUndone { id } => Some(*id),
+            _ => None,
+        }
+    }
+
     /// Whether this only records that time changed project. Nothing happened
     /// then, so it earns nothing and is no sign of presence.
     pub fn is_move(&self) -> bool {
-        matches!(
-            self,
-            EventKind::MovedOut { .. } | EventKind::MovedIn { .. } | EventKind::MoveUndone { .. }
-        )
+        self.move_id().is_some()
     }
 }
 
