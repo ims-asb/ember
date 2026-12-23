@@ -91,8 +91,12 @@ type another name. Give the key only to reviewers. Every release is logged.
   newer release is published, get Kindle with
   `cargo install --git https://github.com/ims-asb/ember ember`
   ([install.md](install.md)).
-- **Kindle stays on your computer.** Nothing from it is uploaded, and a receipt does
-  not include it. If a program wants a timelapse, you share the video by hand.
+- **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
+  summary (counts, times and a hash) to a receipt, never pictures or video. The
+  server cannot check that summary, and it changes no hours. If a program wants to
+  see the timelapse, you share the video by hand. A server older than this
+  feature drops the summary without saying so, and a receipt still needs tracked
+  AI or editor time, so a timelapse alone cannot make one.
 - **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
   and Windows). Run the same checks by hand before a pull request:
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
