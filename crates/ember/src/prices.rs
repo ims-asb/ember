@@ -134,6 +134,7 @@ pub fn cost(model: &str, reply: Reply) -> Option<u64> {
                 | "claude-opus-5-6"
                 | "claude-opus-5-5"
                 | "claude-opus-5"
+                | "claude-opus-4-8"
         );
         let all = if model == "claude-haiku-5-5" && prompt > 100_000 {
             10
@@ -196,6 +197,16 @@ mod tests {
             ),
             Some(want * 2)
         );
+    }
+
+    #[test]
+    fn fast_mode_on_opus_4_8_is_double() {
+        let fast = Reply {
+            fast: true,
+            ..io(M, M)
+        };
+        // $10 in, $50 out per million.
+        assert_eq!(cost("claude-opus-4-8", fast), Some(60 * USD));
     }
 
     #[test]

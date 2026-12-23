@@ -458,7 +458,7 @@ fn claim_lookup(dir: &Path, now: i64) -> bool {
     if last.is_some_and(|t| (0..NOTICE_EVERY).contains(&(now - t))) {
         return false;
     }
-    std::fs::create_dir_all(dir)
+    store::create_private_dir(dir)
         .and_then(|_| std::fs::write(path, now.to_string()))
         .is_ok()
 }
@@ -545,7 +545,7 @@ pub fn app_notice() -> Option<String> {
 fn remember(latest: &str) {
     if let Ok(dir) = store::data_dir() {
         let text = serde_json::json!({ "checked_at": store::now(), "latest": latest });
-        let _ = std::fs::create_dir_all(&dir)
+        let _ = store::create_private_dir(&dir)
             .and_then(|_| std::fs::write(dir.join("update_check.json"), text.to_string()));
     }
 }
@@ -920,6 +920,18 @@ mod tests {
         // A clock set back doesn't silence it for good.
         assert!(claim_lookup(&dir, 500));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_for_the_lookup_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("mode");
+        let dir = root.join(".ember");
+        assert!(claim_lookup(&dir, 1_000_000));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
