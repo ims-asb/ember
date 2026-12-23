@@ -350,7 +350,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -440,8 +440,8 @@ text; the salt stays on your machine, so the numbers can't be turned back into
 words by anyone who only has the receipt. They do reveal one thing, as the SimHash
 does: that two prompts in the same account share words (or are the same prompt).
 Two prompts about the same subject agree in many slots even when reworded. These
-checks are holds, and a held receipt's time is kept out of verified time unless a
-program reviewer releases it:
+checks are holds, and a held receipt's time is kept out of verified time. A
+reviewer can release one for their own program only:
 
 - Over half of a receipt's prompts (at least 10 with a `bag`) agree with one
   prompt in 8 or more of 16 slots (about half their content words): one request,
@@ -549,7 +549,7 @@ convictions, so it derives the level from a user's receipts:
 
 | Level | When |
 |---|---|
-| green 2 | a receipt with no holds (or whose holds a reviewer released) that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
+| green 2 | a receipt with no holds that the server's own seals back (it has `verified_secs` above zero and at least one valid seal) |
 | red 1 | any receipt whose log chain is broken (the log was edited or has gaps) |
 | blue 0 | everything else: no receipts yet, held receipts, or receipts with no holds that nothing sealed |
 

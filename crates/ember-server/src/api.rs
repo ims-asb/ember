@@ -2418,7 +2418,6 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "created_at": sub.created_at,
         "review": review["review"],
         "held": db::review_held(&review),
-        "released_at": crate::release::released_at(&review),
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
         "card": crate::card::public_card(&review, private),
@@ -2535,9 +2534,8 @@ pub(crate) fn review_list<'a>(review: &'a serde_json::Value, key: &str) -> Vec<&
 }
 
 /// The receipt page's held and notes block, from a stored review's inner
-/// `review` object. Labels and facts only. `released_at` is when a reviewer
-/// released the holds: they still show, with the date.
-pub(crate) fn holds_and_notes_html(r: &serde_json::Value, released_at: Option<i64>) -> String {
+/// `review` object. Labels and facts only.
+pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     let holds = review_list(r, "flags");
     let notes = review_list(r, "notes");
     let list = |items: &[&str]| -> String {
@@ -2548,14 +2546,10 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value, released_at: Option<i6
     };
     let mut out = String::new();
     if !holds.is_empty() {
-        let heading = match released_at {
-            Some(at) => format!(
-                "<strong>Held, then released by a reviewer on {}</strong> (UTC)",
-                ember_core::utc_date(at)
-            ),
-            None => "<strong>Held</strong>".to_string(),
-        };
-        out += &format!("<p>{heading}</p><ul class=flags>{}</ul>", list(&holds));
+        out += &format!(
+            "<p><strong>Held</strong></p><ul class=flags>{}</ul>",
+            list(&holds)
+        );
     }
     match (holds.is_empty(), notes.is_empty()) {
         (true, true) => out += "<p class=ok>No holds. No notes.</p>",
@@ -3325,21 +3319,21 @@ mod tests {
     #[test]
     fn holds_and_notes_are_shown_apart() {
         let both = json!({"flags": ["<b>hold</b>"], "notes": ["a note"]});
-        let html = holds_and_notes_html(&both, None);
+        let html = holds_and_notes_html(&both);
         assert_eq!(
             html,
             "<p><strong>Held</strong></p><ul class=flags><li>&lt;b&gt;hold&lt;/b&gt;</li></ul>\
              <p><strong>Notes</strong></p><ul><li>a note</li></ul>"
         );
-        let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}), None);
+        let holds = holds_and_notes_html(&json!({"flags": ["h"], "notes": []}));
         assert!(holds.contains("Held") && !holds.contains("Notes") && !holds.contains("No holds"));
         let many = format!("{} 300 min of credit.", receipt::MANY_HOURS_NOTE);
-        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}), None);
+        let html = holds_and_notes_html(&json!({"flags": [], "notes": [many, "x"]}));
         assert!(
             html.contains(&format!("<li><strong>{many}</strong></li><li>x</li>")),
             "{html}"
         );
-        let old = holds_and_notes_html(&json!({"flags": []}), None);
+        let old = holds_and_notes_html(&json!({"flags": []}));
         assert_eq!(old, "<p class=ok>No holds. No notes.</p>");
     }
 

@@ -16,6 +16,15 @@ not finished. Each line was checked against `main`.
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
+  leaves out changes made while a known agent works. Small edits by a tool with no
+  Ember hook or log reader look like typing. A script that writes new lines of code
+  every minute does too, the same as in the point above.
+  So does a program that keeps rewriting a text file in the repository (a JSON
+  database, test snapshots) while you are away, for up to 30 minutes after the last
+  AI event. Put such files in `.gitignore`.
+  The watcher never connects to servers you added over SSH, so an agent on a server
+  that edits a folder shared with this computer can look like you too.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
@@ -62,7 +71,8 @@ reason. Holds about the log, the clock or a copied log can't be released.
 
 A program key says which program is asking, not which person: the reviewer types their
 name. Ember refuses the receipt owner's own username, but someone who holds the key could
-type another name. Give the key only to reviewers. Every release is logged.
+type another name. Give the key only to reviewers. A release counts only in the program
+that made it, can be undone, and is logged both times.
 
 ## Not proven yet
 

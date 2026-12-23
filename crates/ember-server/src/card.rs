@@ -127,7 +127,7 @@ impl Input<'_> {
         crate::release::released_at(self.stored)
     }
 
-    /// Its holds, when a reviewer released them.
+    /// Its holds, when a reviewer of the program looking at it released them.
     fn released_holds(&self) -> Vec<&str> {
         match self.released_at() {
             Some(_) => review_list(self.review(), "flags"),
@@ -305,7 +305,7 @@ pub fn paste_text(i: &Input) -> Option<String> {
         (Some(at), holds) if !holds.is_empty() => {
             let word = if holds.len() == 1 { "hold" } else { "holds" };
             let mut s = format!(
-                "{} {word}, released by a reviewer on {} (UTC):",
+                "{} {word}, released by a reviewer of this program on {} (UTC):",
                 holds.len(),
                 ember_core::utc_date(at)
             );
@@ -388,7 +388,7 @@ pub fn card_html(i: &Input) -> String {
          <p>It proves the log was not changed after the fact and that the hours \
          follow the rules. It cannot prove the person was at the keyboard or that \
          they wrote the prompts themselves.</p>",
-        holds_and_notes_html(i.review(), i.released_at()),
+        holds_and_notes_html(i.review()),
         rows_html(&rows(i)),
         paste_html(i),
     )
