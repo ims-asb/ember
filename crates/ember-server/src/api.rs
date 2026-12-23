@@ -194,6 +194,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
@@ -1642,6 +1643,14 @@ async fn profile_html(
         1,
     );
     Ok(Html(page).into_response())
+}
+
+pub(crate) fn project_json_for(
+    s: &AppState,
+    username: &str,
+    project: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    project_data(s, username, project, 7)
 }
 
 fn project_data(
