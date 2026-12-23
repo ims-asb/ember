@@ -38,9 +38,9 @@ jobs:
 
   build:
     needs: [mac-tests, installers]
-    # Both are skipped when there is no tag, which must not skip this. If one
-    # fails, this is skipped, and `publish` with it.
-    if: ${{ !failure() && !cancelled() }}
+    # Both are skipped when there is no tag, which must not skip this. On a tag, if
+    # one fails, is cancelled or is skipped, this is skipped, and `publish` with it.
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/v') || (needs.mac-tests.result == 'success' && needs.installers.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -91,9 +91,8 @@ jobs:
           lipo -archs dist/ember-macos-x86_64 | grep -w x86_64
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ember-macos-x86_64
-          path: dist/ember-macos-x86_64
+        # In this order for the test in update.rs that checks the published names.
+        with: { path: dist/ember-macos-x86_64, name: ember-macos-x86_64 }
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
