@@ -56,6 +56,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
              source   TEXT NOT NULL,
              PRIMARY KEY (hash, user_id, source)
          );
+         -- Log hashes from receipts a program approved, kept when their account
+         -- is deleted so signing up again can't get the same hours approved
+         -- twice. No account id, name, project or time.
+         CREATE TABLE IF NOT EXISTS paid_entries (hash TEXT PRIMARY KEY) WITHOUT ROWID;
          -- Each computer an account syncs from, by the random id its CLI made.
          -- Ids are shown only to the account's owner, never on public pages.
          CREATE TABLE IF NOT EXISTS devices (
@@ -609,7 +613,10 @@ pub fn save_sync(
              SELECT user_id, project, date, SUM(credited_secs), SUM(inferred_secs),
                     SUM(agent_alone_secs), SUM(prompts), SUM(generic_prompts)
              FROM device_days WHERE user_id = ?1 AND project = ?2 AND date = ?3
-             GROUP BY user_id, project, date",
+             GROUP BY user_id, project, date
+             -- A row of zeros says the day was emptied (its time was moved to
+             -- another project), so the project isn't listed for it.
+             HAVING SUM(credited_secs) + SUM(agent_alone_secs) + SUM(prompts) > 0",
             params![user, project, date],
         )?;
     }
@@ -875,6 +882,68 @@ pub fn verified_intervals(conn: &Connection, user: i64) -> rusqlite::Result<Vec<
         out.push((project, parse_intervals(text).unwrap_or_default()));
     }
     Ok(out)
+}
+
+/// A submitted receipt, for `ember move`: whose time it holds, and when.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct SubmittedWindow {
+    pub project: String,
+    pub from: i64,
+    pub to: i64,
+    pub created_at: i64,
+    /// The computer whose log it came from.
+    pub device: String,
+}
+
+/// The window of every receipt this account submitted. Only for the owner.
+pub fn submitted_windows(conn: &Connection, user: i64) -> rusqlite::Result<Vec<SubmittedWindow>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, win_from, win_to, created_at,
+                COALESCE(json_extract(receipt, '$.device'), '')
+         FROM submissions WHERE user_id = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![user], |r| {
+        Ok(SubmittedWindow {
+            project: r.get(0)?,
+            from: r.get(1)?,
+            to: r.get(2)?,
+            created_at: r.get(3)?,
+            device: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The clock time credited on this user's earlier receipts for projects other
+/// than `project`, held or not, merged. Receipts from before stretches were
+/// kept give their whole span, if they are for one of `sources`.
+pub fn submitted_elsewhere(
+    conn: &Connection,
+    user: i64,
+    project: &str,
+    sources: &[String],
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT project, intervals, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND project <> ?2",
+    )?;
+    let rows = stmt.query_map(params![user, project], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            (r.get::<_, i64>(2)?, r.get::<_, i64>(3)?),
+        ))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (from, text, span) = row?;
+        match parse_intervals(text) {
+            Some(v) => all.extend(v),
+            None if sources.contains(&from) => all.push(span),
+            None => {}
+        }
+    }
+    Ok(ember_core::intervals::merge(all))
 }
 
 /// Earlier submissions from this user (any project) whose event times overlap
@@ -1422,14 +1491,42 @@ fn scrub_admin_log(conn: &Connection, user: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Note the entries of every receipt that some program's latest decision
+/// approves time for. Only the entries that counted for it: a receipt also
+/// carries the hashes of other projects' entries, which nobody approved.
+fn keep_paid_entries(conn: &Connection, user: i64) -> rusqlite::Result<()> {
+    let mut paid = conn.prepare(
+        "SELECT s.receipt FROM submissions s
+         WHERE s.user_id = ?1 AND EXISTS (
+             SELECT 1 FROM approvals a
+             WHERE a.submission_id = s.id AND a.decision = 'approved' AND a.approved_secs > 0
+               AND a.id = (SELECT MAX(b.id) FROM approvals b
+                           WHERE b.program = a.program AND b.submission_id = a.submission_id))",
+    )?;
+    let mut keep = conn.prepare("INSERT OR IGNORE INTO paid_entries (hash) VALUES (?1)")?;
+    let mut rows = paid.query(params![user])?;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        let Ok(receipt) = serde_json::from_str::<ember_core::receipt::Receipt>(&text) else {
+            continue;
+        };
+        for (hash, _) in ember_core::receipt::counted_events(&receipt) {
+            keep.execute(params![hash])?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete an account and every row tied to it, in one transaction. Tables are
 /// found by their `user_id` column, so a table added later is covered too
-/// (except `KEPT_ON_DELETE`).
+/// (except `KEPT_ON_DELETE`). Hashes of approved log entries move to
+/// `paid_entries`, which says nothing about whose they were.
 /// Returns how many rows went (the user row included).
 pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
     let tables = user_tables(&tx)?;
     scrub_admin_log(&tx, user)?;
+    keep_paid_entries(&tx, user)?;
     let mut gone = 0;
     for table in tables {
         if KEPT_ON_DELETE.contains(&table.as_str()) {
@@ -2580,6 +2677,51 @@ pub fn claim_conflicts(
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// Which of these entries (by number) were in a receipt approved under an
+/// account that was deleted since.
+pub fn paid_entries(
+    conn: &Connection,
+    entries: &[ember_core::SegmentEntry],
+) -> rusqlite::Result<std::collections::HashSet<u64>> {
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM paid_entries WHERE hash = ?1")?;
+    let mut found = std::collections::HashSet::new();
+    for e in entries.iter().filter(|e| e.event().is_some()) {
+        if stmt.exists(params![e.hash()])? {
+            found.insert(e.seq());
+        }
+    }
+    Ok(found)
+}
+
+/// This account's stored receipts with activity between `from` and `to`,
+/// newest first, up to `max` of them and `max_bytes` in all. The flag says
+/// whether some were left out.
+pub fn receipts_between(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+    max: usize,
+    max_bytes: usize,
+) -> rusqlite::Result<(Vec<String>, bool)> {
+    let mut stmt = conn.prepare(
+        "SELECT receipt FROM submissions
+         WHERE user_id = ?1 AND last_ts > 0 AND first_ts <= ?3 AND ?2 <= last_ts
+         ORDER BY created_at DESC, id",
+    )?;
+    let mut rows = stmt.query(params![user, from, to])?;
+    let (mut out, mut bytes) = (Vec::new(), 0);
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        bytes += text.len();
+        if out.len() == max || bytes > max_bytes {
+            return Ok((out, true));
+        }
+        out.push(text);
+    }
+    Ok((out, false))
 }
 
 /// Whether a stored review's time is held: its `held` value, or for a review

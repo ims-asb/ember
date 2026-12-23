@@ -40,8 +40,13 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "explain",
         positional: &[],
-        valued: &[("--date", "YYYY-MM-DD"), ("--project", "NAME")],
-        switches: &["--all"],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--project", "NAME"),
+            ("--days", "N"),
+            ("--out", "FILE"),
+        ],
+        switches: &["--all", "--web"],
     },
     Command {
         name: "recap",
@@ -125,6 +130,18 @@ const COMMANDS: &[Command] = &[
         name: "private",
         positional: &["<on|off>"],
         valued: &[("--project", "NAME")],
+        switches: &[],
+    },
+    Command {
+        name: "move",
+        positional: &["[list|undo]", "[NUMBER]"],
+        valued: &[
+            ("--from", "OLD"),
+            ("--to", "NEW"),
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+        ],
         switches: &[],
     },
     Command {
@@ -394,6 +411,7 @@ mod tests {
             &["report", "--days", "7"],
             &["report"],
             &["explain"],
+            &["explain", "--web", "--days", "3", "--out", "why.html"],
             &[
                 "explain",
                 "--date",

@@ -144,6 +144,27 @@ pub enum EventKind {
     TestRun,
     /// The person made a git commit.
     Commit,
+    /// Time logged under this project was moved to another one (see `moves`).
+    /// The entries themselves stay as they were. The new project isn't named.
+    MovedOut {
+        /// The same number on both halves of a move and on its undo.
+        id: u64,
+        /// Events from `start` to `end` (unix seconds, both included).
+        start: i64,
+        end: i64,
+        /// Credited seconds that moved.
+        secs: i64,
+    },
+    /// The other half: time logged under `from` was moved to this project.
+    MovedIn {
+        id: u64,
+        from: String,
+        start: i64,
+        end: i64,
+        secs: i64,
+    },
+    /// Move `id` was undone.
+    MoveUndone { id: u64 },
 }
 
 impl EventKind {
@@ -153,6 +174,22 @@ impl EventKind {
             self,
             EventKind::Prompt(_) | EventKind::HumanEdit | EventKind::TestRun | EventKind::Commit
         )
+    }
+
+    /// The move this belongs to, if it is half of one or half of an undo.
+    pub fn move_id(&self) -> Option<u64> {
+        match self {
+            EventKind::MovedOut { id, .. }
+            | EventKind::MovedIn { id, .. }
+            | EventKind::MoveUndone { id } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether this only records that time changed project. Nothing happened
+    /// then, so it earns nothing and is no sign of presence.
+    pub fn is_move(&self) -> bool {
+        self.move_id().is_some()
     }
 }
 

@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ember_core::{Entry, Event};
+use ember_core::{Entry, Event, Filed};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -178,7 +178,23 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
         return Ok(());
     }
     let _lock = Lock::take(dir.join("ledger.lock"))?;
+    write_locked(&dir, events)
+}
 
+/// Append what `make` builds from the whole log, with nothing able to be
+/// logged in between. For entries about the log itself (moves), so `ember
+/// pause` and `ember exclude` don't apply.
+pub fn append_from(
+    make: impl FnOnce(&[Entry]) -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let dir = ensure_dir()?;
+    let _lock = Lock::take(dir.join("ledger.lock"))?;
+    let events = make(&load()?)?;
+    write_locked(&dir, events)
+}
+
+/// Add `events` to the end of the log. The caller holds the log's lock.
+fn write_locked(dir: &std::path::Path, events: Vec<Event>) -> Result<(), String> {
     let path = ledger_path()?;
     let mut file = OpenOptions::new()
         .create(true)
@@ -187,7 +203,7 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut last = last_link(&mut file, len, read_head(&dir).as_ref())?;
+    let mut last = last_link(&mut file, len, read_head(dir).as_ref())?;
     let mut text = String::new();
     for event in events {
         let entry = Entry::after(last.as_ref().map(|(s, h)| (*s, h.as_str())), event);
@@ -200,7 +216,7 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     // out of date (its length no longer matches) and the next append rebuilds it.
     if let Some((seq, hash)) = last {
         write_head(
-            &dir,
+            dir,
             &Head {
                 seq,
                 hash,
@@ -281,6 +297,12 @@ pub fn locked<T>(name: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T,
 /// Load and verify the whole log.
 pub fn load() -> Result<Vec<Entry>, String> {
     load_path(&ledger_path()?)
+}
+
+/// Load and verify the whole log, with every event under the project its time
+/// belongs to now (see `ember move`). Use this for anything that adds up time.
+pub fn load_filed() -> Result<Vec<Filed>, String> {
+    Ok(ember_core::moves::filed(&load()?))
 }
 
 /// Load and verify the log at `path`, reading it line by line so the file's

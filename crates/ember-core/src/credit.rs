@@ -43,10 +43,13 @@
 //!     unbroken run of unmeasured edits is not.
 //! 11. Time is never counted twice: when you switch projects, the new project's
 //!     stretch starts from your last action anywhere.
+//! 12. Time moved to another project (`ember move`) is worked out under the
+//!     project it was logged in, then counted for the one it was moved to.
 
 use std::collections::BTreeMap;
 
 use crate::event::{Event, EventKind};
+use crate::moves::Filing;
 
 /// Tunable limits, in seconds.
 #[derive(Debug, Clone, Copy)]
@@ -138,18 +141,20 @@ struct ProjectState {
     last_edit_diff: Option<crate::event::DiffStat>,
     /// Edits in a row with no diffstat since any other human event.
     blind_edits: u32,
+    /// Seconds it may still earn, when a move limits it.
+    budget: Option<i64>,
 }
 
 /// Credit a set of events. They do not need to be sorted.
-pub fn credit(events: &[Event], rules: Rules) -> BTreeMap<String, ProjectTotals> {
+pub fn credit<E: Filing>(events: &[E], rules: Rules) -> BTreeMap<String, ProjectTotals> {
     credit_with_tools(events, rules).0
 }
 
 /// Like [`credit`], and also says how much credited time each tool earned
 /// (summed over every project in `events`). The time goes to the tool of the
 /// event that ended the gap, and the parts add up to the projects' total.
-pub fn credit_with_tools(
-    events: &[Event],
+pub fn credit_with_tools<E: Filing>(
+    events: &[E],
     rules: Rules,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
     credit_spans(events, rules, &mut Vec::new(), None)
@@ -200,7 +205,7 @@ pub struct Why {
 /// Every human action in `events` with what it earned and the rule that
 /// decided it, in time order. The earned seconds add up to [`credit`]'s
 /// totals. Nothing here leaves the computer: it is for `ember explain`.
-pub fn explain(events: &[Event], rules: Rules) -> Vec<Why> {
+pub fn explain<E: Filing>(events: &[E], rules: Rules) -> Vec<Why> {
     let mut whys = Vec::new();
     credit_spans(events, rules, &mut Vec::new(), Some(&mut whys));
     whys
@@ -213,30 +218,46 @@ fn action_name(kind: &EventKind) -> &'static str {
         EventKind::TestRun => "test",
         EventKind::Commit => "commit",
         EventKind::AgentStop | EventKind::AgentTool => "agent",
+        EventKind::MovedOut { .. } | EventKind::MovedIn { .. } | EventKind::MoveUndone { .. } => {
+            "move"
+        }
     }
 }
 
 /// [`credit_with_tools`] that also pushes every stretch of time it counted
 /// (or saw the agent run alone) into `spans`, for `blocks`.
-pub(crate) fn credit_spans(
-    events: &[Event],
+pub(crate) fn credit_spans<E: Filing>(
+    events: &[E],
     rules: Rules,
     spans: &mut Vec<crate::blocks::Span>,
     mut whys: Option<&mut Vec<Why>>,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
     use crate::blocks::{BlockKind, Span};
     let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| e.ts);
+    // Move entries say where time belongs; nothing happened at their own time.
+    let mut sorted: Vec<&E> = events
+        .iter()
+        .filter(|f| !f.event().kind.is_move())
+        .collect();
+    sorted.sort_by_key(|f| f.event().ts);
 
     let mut states: BTreeMap<&str, ProjectState> = BTreeMap::new();
     let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
     // Last human action in any project: credit never reaches back past it (rule 9).
     let mut last_human_anywhere: Option<i64> = None;
 
-    for e in sorted {
-        let state = states.entry(e.project.as_str()).or_default();
-        let total = totals.entry(e.project.clone()).or_default();
+    for filed in sorted {
+        let e: &Event = filed.event();
+        // The rules follow the project it was logged under; what it earns
+        // goes to its owner.
+        let state = states
+            .entry(e.project.as_str())
+            .or_insert_with(|| ProjectState {
+                budget: filed.budget(),
+                ..Default::default()
+            });
+        let owner = filed.owner();
+        let total = totals.entry(owner.to_string()).or_default();
 
         match &e.kind {
             EventKind::AgentStop => {
@@ -254,7 +275,7 @@ pub(crate) fn credit_spans(
                         spans.push(Span {
                             start: from,
                             end: e.ts,
-                            project: e.project.clone(),
+                            project: owner.to_string(),
                             tool: e.tool.clone(),
                             kind: BlockKind::Agent,
                         });
@@ -281,7 +302,7 @@ pub(crate) fn credit_spans(
             if let Some(w) = whys.as_deref_mut() {
                 w.push(Why {
                     ts: e.ts,
-                    project: e.project.clone(),
+                    project: owner.to_string(),
                     tool: e.tool.clone(),
                     action: "edit",
                     earned: 0,
@@ -418,6 +439,11 @@ pub(crate) fn credit_spans(
             }
         }
 
+        if let Some(left) = &mut state.budget {
+            earned = earned.min((*left).max(0));
+            *left = left.saturating_sub(earned);
+        }
+
         total.credited = total.credited.saturating_add(earned);
         if earned > 0 {
             let tool = by_tool.entry(e.tool.clone()).or_default();
@@ -425,7 +451,7 @@ pub(crate) fn credit_spans(
             spans.push(Span {
                 start: e.ts.saturating_sub(earned),
                 end: e.ts,
-                project: e.project.clone(),
+                project: owner.to_string(),
                 tool: e.tool.clone(),
                 kind: if inferred {
                     BlockKind::Inferred
@@ -440,7 +466,7 @@ pub(crate) fn credit_spans(
         if let Some(w) = whys.as_deref_mut() {
             w.push(Why {
                 ts: e.ts,
-                project: e.project.clone(),
+                project: owner.to_string(),
                 tool: e.tool.clone(),
                 action: if crate::event::is_chat_tool(&e.tool) {
                     "chat"
@@ -475,7 +501,7 @@ pub struct Detail {
 /// Like [`credit_with_tools`], and also says which stretches of the clock the
 /// credit covers, so the same real time can be counted once across receipts.
 /// These are the credited (not agent-alone) spans that `blocks` also uses.
-pub fn credit_detail(events: &[Event], rules: Rules) -> Detail {
+pub fn credit_detail<E: Filing>(events: &[E], rules: Rules) -> Detail {
     let mut spans = Vec::new();
     let (totals, by_tool) = credit_spans(events, rules, &mut spans, None);
     let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();

@@ -45,6 +45,9 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   events from then are left out. Never uploaded. On such a server,
   `remote_reader.json` holds a hash standing for the computer that reads it.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
+- `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
+  project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
+  loads nothing from the web. It is written again each time you ask.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
 
@@ -79,7 +82,9 @@ day, no text.
 - the chosen project's events (timestamps, kinds, prompt counts, edit sizes as line and byte counts),
 - that project's git commits in the window: hash, time and commit subject line,
 - every other entry in the same stretch of log reduced to hash links, so your
-  other projects stay private and the chain still verifies,
+  other projects stay private and the chain still verifies (time you moved here
+  with `ember move` is the exception: it is sent with its old project's name, and
+  the preview says so before you submit),
 - server seals from your earlier syncs.
 
 `ember receipt --submit` asks you to confirm before it sends (`--yes` skips
@@ -164,6 +169,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Private-project flags, linked repo URLs | until you delete the account | |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
+| Hashes of the log entries a program approved time for (`paid_entries`; not your other projects' entries) | kept after you delete the account | only the hashes, with no account id, name, project or time, for the same reason |
 
 Syncs are pruned at most once an hour when someone syncs. Receipts cover at most
 90 days of log, so sync rows older than 400 days can no longer vouch for one. The
