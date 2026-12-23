@@ -256,6 +256,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
         ("copilot", "Copilot"),
         ("gemini", "Gemini CLI"),
         ("opencode", "opencode"),
+        ("kilo", "Kilo Code CLI"),
         ("qwen", "Qwen Code"),
         ("amp", "Amp"),
         ("antigravity", "Antigravity"),
@@ -271,7 +272,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             &format!("ember setup {tool} --write"),
             &path,
             |text| match tool {
-                "opencode" | "amp" => setup::opencode_state(text, &env.exe),
+                "opencode" | "kilo" | "amp" => setup::opencode_state(text, &env.exe),
                 _ => setup::json_hook_state(text, tool, &env.exe),
             },
         ));
@@ -351,7 +352,7 @@ fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
         Check::bad(
             label,
             "no tool is hooked up yet, so nothing is being logged",
-            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf, junie), \
+            "run `ember setup claude-code --write` (or cursor, copilot, gemini, opencode, kilo, qwen, amp, antigravity, droid, windsurf, junie), \
              or just use Codex",
         )
         .essential()

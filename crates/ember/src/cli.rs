@@ -4,12 +4,14 @@
 //! `ember`: the local agent and command line.
 //!
 //! Commands:
-//!   ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
+//!   ember hook <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie>  read an AI tool hook event from stdin and log it
 //!   ember event <kind> [--project NAME] [--tool NAME]
 //!                                 log a human event (human_edit, test_run, commit)
 //!   ember report [--days N]       credited time per project
 //!   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
 //!                                 where one day's time went, and the rule behind each action
+//!   ember recap [--date YYYY-MM-DD]
+//!                                 one week, by day and by project
 //!   ember verify                  check the local log has not been edited
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
@@ -28,7 +30,7 @@
 //!                                 count the AI agents you run on a server over SSH
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -48,7 +50,7 @@
 //!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
@@ -69,7 +71,7 @@ use std::process::ExitCode;
 use ember_core::{credit, DiffStat, Event, EventKind, Rules};
 
 const USAGE: &str = "usage:
-  ember hook <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie>
+  ember hook <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie>
   ember event <human_edit|test_run|commit> [--project NAME] [--tool NAME] [--secs N]
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
@@ -83,10 +85,10 @@ const USAGE: &str = "usage:
   ember devices [remove ID_PREFIX]
   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--out FILE] [--submit [--yes]]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
   ember tokens <on|off>
   ember tokens [--days N]
   ember token rotate
@@ -206,6 +208,7 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["recap", rest @ ..] => result(recap_cmd(rest)),
         ["verify"] => result(verify()),
         ["journal", rest @ ..] => result(write_journal(rest)),
         ["export", rest @ ..] => result(export(rest)),
@@ -304,6 +307,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
             hooks::from_gemini(&input, store::now())?
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
+        "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
             hooks::from_qwen(&input, store::now())?
@@ -335,6 +339,7 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("copilot", &[".copilot"]),
     ("gemini", &[".gemini"]),
     ("opencode", &[".config", "opencode"]),
+    ("kilo", &[".config", "kilo"]),
     ("qwen", &[".qwen"]),
     ("droid", &[".factory"]),
     ("windsurf", &[".codeium", "windsurf"]),
@@ -421,7 +426,7 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match tool {
-        "opencode" | "amp" => Ok(setup::remove_plugin(&text)),
+        "opencode" | "kilo" | "amp" => Ok(setup::remove_plugin(&text)),
         "git" => Ok(setup::remove_post_commit(&text)),
         _ => setup::remove_json_hooks(&text, name).map_err(|e| format!("{} {e}", path.display())),
     }
@@ -566,6 +571,12 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
+        }
+        "kilo" => {
+            let path = setup::hook_file_under(&setup::home()?, "kilo");
+            let old = std::fs::read_to_string(&path).ok();
+            let new = setup::kilo_plugin(old.as_deref(), &exe)?;
+            (path, new, "Restart Kilo Code to pick it up.")
         }
         "qwen" => {
             let path = setup::home()?.join(".qwen").join("settings.json");
@@ -800,6 +811,27 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
             rest.contains(&"--all"),
             &rules
         )
+    );
+    Ok(())
+}
+
+/// `ember recap`: a week from the local log.
+fn recap_cmd(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let asked = match flag(rest, "--date")? {
+        Some(d) => Some(
+            ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+                .filter(|t| ember_core::utc_date(*t) == d)
+                .ok_or(format!("--date needs YYYY-MM-DD, got `{d}`"))?
+                .div_euclid(86_400),
+        ),
+        None => None,
+    };
+    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    print!(
+        "{}",
+        crate::recap::render(&events, asked, store::now(), offset)
     );
     Ok(())
 }
@@ -1043,6 +1075,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let hours = hours_flag(rest, 24)?;
     let submit = rest.contains(&"--submit");
     let yes = rest.contains(&"--yes");
+    // Read it first, so a missing or failed timelapse stops before any sync.
+    let timelapse = flag(rest, "--kindle")?.map(kindle::summary).transpose()?;
     if submit {
         // Fail before doing anything if nobody can answer the question.
         check_can_confirm(yes, std::io::stdin().is_terminal())?;
@@ -1067,6 +1101,12 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let mut receipt = ember_core::receipt::build(&ledger, &project, from, to, commits);
     receipt.attach_seals(&sync::load_seals(&store::data_dir()?));
     receipt.device = device::current().unwrap_or_default();
+    if let Some(t) = &timelapse {
+        if t.to < receipt.from || t.from > receipt.to {
+            eprintln!("ember: note: that timelapse was recorded outside this receipt's window");
+        }
+    }
+    receipt.timelapse = timelapse;
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours"

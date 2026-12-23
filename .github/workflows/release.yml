@@ -14,8 +14,33 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Tags are never cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # A release starts only after these pass: a pull request doesn't run the full
+  # tests or the install on a Mac, and CI on main cancels older runs.
+  mac-tests:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo test --workspace --locked
+
+  installers:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/installers.yml
+
   build:
+    needs: [mac-tests, installers]
+    # Both are skipped when there is no tag, which must not skip this. On a tag, if
+    # one fails, is cancelled or is skipped, this is skipped, and `publish` with it.
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/v') || (needs.mac-tests.result == 'success' && needs.installers.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -23,8 +48,8 @@ jobs:
           # musl gives one static binary that runs on old and new distros alike.
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: ember-linux-x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: ember-linux-arm64 }
+          # Also builds the Intel Mac binary: macOS runners are scarce, so one job does both.
           - { os: macos-latest, target: aarch64-apple-darwin, name: ember-macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: ember-macos-x86_64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: ember-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,7 +70,6 @@ jobs:
           cp "$src" "dist/${{ matrix.name }}"
           ls -l dist
       - name: Smoke test
-        if: "!contains(matrix.target, 'x86_64-apple')"
         shell: bash
         env:
           EMBER_DIR: ${{ runner.temp }}/ember-smoke
@@ -58,6 +82,17 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.name }}
+      - name: Intel Mac binary
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked -p ember --target x86_64-apple-darwin
+          cp target/x86_64-apple-darwin/release/ember dist/ember-macos-x86_64
+          lipo -archs dist/ember-macos-x86_64 | grep -w x86_64
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        # In this order for the test in update.rs that checks the published names.
+        with: { path: dist/ember-macos-x86_64, name: ember-macos-x86_64 }
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

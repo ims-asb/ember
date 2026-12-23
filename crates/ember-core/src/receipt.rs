@@ -79,6 +79,41 @@ pub struct Receipt {
     /// computer's syncs. Empty (older receipts) means the default device.
     #[serde(default)]
     pub device: String,
+    /// A summary of a Kindle timelapse, only when the submitter asked for one
+    /// (`ember receipt --kindle NAME`). Numbers and a hash, never pictures. It
+    /// comes from the submitter's computer and never changes any hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timelapse: Option<Timelapse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timelapse {
+    /// First and last picture, unix seconds.
+    pub from: i64,
+    pub to: i64,
+    pub frames: u64,
+    pub active_secs: i64,
+    pub pauses: u64,
+    pub repeated: u64,
+    pub camera_frames: u64,
+    pub looks_frozen: bool,
+    /// Hash of the last line of the timelapse's chain (64 hex digits).
+    pub head: String,
+}
+
+impl Timelapse {
+    /// Whether the numbers could have come from a real session.
+    pub fn is_plausible(&self) -> bool {
+        self.frames > 0
+            && self.from >= 0
+            && self.to >= self.from
+            && (0..=self.to - self.from).contains(&self.active_secs)
+            && self.pauses < self.frames
+            && self.repeated < self.frames
+            && self.camera_frames <= self.frames
+            && self.head.len() == 64
+            && self.head.bytes().all(|b| b.is_ascii_hexdigit())
+    }
 }
 
 impl Receipt {
@@ -136,6 +171,7 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         claimed_secs: 0,
         seals: Vec::new(),
         device: String::new(),
+        timelapse: None,
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt
@@ -323,6 +359,12 @@ pub fn review(r: &Receipt) -> Review {
     if prompts_seen >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > prompts_seen {
         flags.push(format!(
             "{headless} of {prompts_seen} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
+        ));
+    }
+    let unmarked = prompts_from_unmarked_tools(&events);
+    if unmarked >= MIN_PROMPTS_FOR_HEADLESS {
+        notes.push(format!(
+            "{unmarked} prompts came from Pi or Hermes logs, which don't record whether a person typed them or a script ran them (like `pi -p` or `hermes chat -q`)."
         ));
     }
     let (reworded, with_bag) = reworded_prompts(&events);
@@ -520,6 +562,17 @@ fn near_duplicate_prompts(events: &[Event]) -> (usize, usize) {
 
 /// How many prompts a receipt needs before non-interactive ones are counted.
 const MIN_PROMPTS_FOR_HEADLESS: usize = 10;
+
+/// Tools whose session logs look the same for a typed prompt and a scripted one.
+const UNMARKED_TOOLS: [&str; 2] = ["pi", "hermes"];
+
+fn prompts_from_unmarked_tools(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Prompt(_)))
+        .filter(|e| UNMARKED_TOOLS.contains(&e.tool.as_str()))
+        .count()
+}
 
 /// How many prompts came from non-interactive runs, and how many prompts
 /// there are.
@@ -1001,6 +1054,23 @@ mod tests {
             subject: "Add jump".into(),
             stat: None,
         }]
+    }
+
+    #[test]
+    fn pi_and_hermes_prompts_are_noted_not_held() {
+        let events: Vec<Event> = (0..10)
+            .map(|i| {
+                let mut e = prompt(i * 300, "game", false);
+                e.tool = if i % 2 == 0 { "pi" } else { "hermes" }.into();
+                e
+            })
+            .collect();
+        assert_eq!(prompts_from_unmarked_tools(&events), 10);
+        assert_eq!(prompts_from_unmarked_tools(&session_events()), 0);
+    }
+
+    fn session_events() -> Vec<Event> {
+        vec![prompt(0, "game", false)]
     }
 
     #[test]

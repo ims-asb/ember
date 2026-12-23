@@ -42,6 +42,7 @@ mod program;
 mod program_ui;
 mod programs;
 mod proxy;
+mod recap;
 mod release;
 mod seal;
 mod trackertracker;
