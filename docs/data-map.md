@@ -16,6 +16,7 @@ Not legal advice.
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
 | Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
+| Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
 | Progress and timers | `codex.json`, `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |

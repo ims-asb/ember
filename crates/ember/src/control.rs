@@ -41,6 +41,9 @@ pub struct Control {
     /// asked, and acts as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hackatime: Option<bool>,
+    /// Watch for code you change yourself between prompts (`handedits`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hand_edits: bool,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -75,6 +78,13 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
 pub fn set_hackatime(dir: &Path, on: bool) -> Result<(), String> {
     let mut c = load(dir)?;
     c.hackatime = Some(on);
+    save(dir, &c)
+}
+
+/// Turn watching for hand edits on or off.
+pub fn set_hand_edits(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.hand_edits = on;
     save(dir, &c)
 }
 

@@ -16,6 +16,7 @@ pub mod explain;
 pub mod freebuff;
 pub mod goals;
 pub mod hackatime;
+pub mod handedits;
 pub mod headless;
 pub mod hermes;
 pub mod hooks;

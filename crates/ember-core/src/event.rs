@@ -66,6 +66,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "cursor",
     "gemini",
     "git",
+    "hand-edits",
     "kilo-code",
     "opencode",
     "roo-code",
@@ -745,6 +746,7 @@ mod tests {
             "freebuff",
             "vscode",
             "cli",
+            "hand-edits",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {

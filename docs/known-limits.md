@@ -16,6 +16,10 @@ not finished. Each line was checked against `main`.
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
+  leaves out changes made while a known agent works. Small edits by a tool with no
+  Ember hook or log reader look like typing. A script that writes new lines of code
+  every minute does too, the same as in the point above.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
   that name nothing ("continue"). A five-word paraphrase ("continue with the next
   one") is not generic under that rule. Repeats and reworded loops are caught by
