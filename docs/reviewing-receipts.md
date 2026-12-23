@@ -14,7 +14,8 @@ client wrote, so any the server doesn't know (anything but `claude-code`, `codex
 `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
 
-The page opens with the **reviewer card**: the holds and notes, then one list of
+The page opens with the verified time, what was claimed, and a strip of the last day.
+Under that is the **reviewer card**: the holds and notes, then one list of
 facts, then text to paste.
 
 - Rows marked "reported by the submitter", "from the submitter's git" or "from the

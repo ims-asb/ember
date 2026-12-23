@@ -25,15 +25,15 @@ const COOKIE: &str = "ember_review";
 /// How long a sign-in lasts.
 const SESSION_SECS: i64 = 8 * 3600;
 
-const EXTRA_CSS: &str = "form{margin:.5rem 0}label{display:block;margin:.4rem 0 .1rem}\
-    input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--muted);padding:.4rem;max-width:100%;box-sizing:border-box}\
-    button{max-width:100%}\
-    input[type=text],input[type=password],input[type=url],input[type=number],input[type=date],select,textarea{width:100%}\
-    input,select,textarea{border-radius:6px}\
-    button{min-height:44px;padding:.4rem 1rem}.card{border:1px solid var(--line);border-radius:8px;padding:.6rem .8rem;margin:.8rem 0}\
-    .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}.row{display:flex;gap:.5rem;flex-wrap:wrap}\
-    .scroll{overflow-x:auto}.scroll table{min-width:34rem}\
+const EXTRA_CSS: &str = "form{margin:.5rem 0}\
+    button{min-height:44px;margin-top:.4rem}.quiet{background:none;color:var(--fg);border:2px solid var(--fg)}.quiet:hover{background:var(--track)}\
+    .card{border-top:2px solid var(--fg);padding:1rem 0 1.4rem}.card h4{font-size:1.05rem;margin:0 0 .3rem}summary{cursor:pointer;font-weight:600}\
+    .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:0 14px}.pair label{white-space:nowrap}\
+    @media(max-width:480px){.pair{grid-template-columns:minmax(0,1fr)}}\
+    .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}\
+    .scroll{overflow-x:auto}.scroll table{min-width:29rem}\
     .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.3rem 0}\
+    @media(max-width:480px){.scroll table{min-width:0;font-size:.8rem}.scroll td,.scroll th{padding-left:7px}.scroll td:first-child{min-width:5rem}}\
     @media(prefers-color-scheme:dark){.err{color:#ff8a80}.good{color:#6d6}}";
 
 pub fn routes() -> Router<AppState> {
@@ -318,9 +318,14 @@ fn head_nav(slug: &str, week: &Week, sess: &Session, here: &str) -> String {
     format!(
         "<h1>{name}</h1>\
          <p class=muted>Week {start} to {end} (Monday to Sunday, UTC). Signed in as {who}.</p>\
-         <p><a href='/p/{slug}?week={prev}'>&larr; Previous week</a> · \
-         <a href='/p/{slug}?week={next}'>Next week &rarr;</a></p>\
-         <p>{queue} · {totals} · <a href='/p/{slug}/logout'>Sign out</a></p>",
+         <p class=tabs>{queue}{totals}<a href='/p/{slug}/logout'>Sign out</a></p>\
+         <p class=tabs><a href='{path}?week={prev}'>&larr; Previous week</a>\
+         <a href='{path}?week={next}'>Next week &rarr;</a></p>",
+        path = if here == "totals" {
+            format!("/p/{slug}/totals")
+        } else {
+            format!("/p/{slug}")
+        },
         name = escape(&week_title(here)),
         end = week.end_date(),
         who = escape(&sess.reviewer),
@@ -335,7 +340,7 @@ fn head_nav(slug: &str, week: &Week, sess: &Session, here: &str) -> String {
 
 fn nav_link(href: &str, label: &str, current: bool) -> String {
     if current {
-        format!("<strong>{label}</strong>")
+        format!("<b aria-current=page>{label}</b>")
     } else {
         format!("<a href='{href}'>{label}</a>")
     }
@@ -347,6 +352,12 @@ fn week_title(here: &str) -> String {
     } else {
         "Review queue".into()
     }
+}
+
+/// `1 note`, `2 notes`, `1 held`, `2 held`.
+fn counted(n: usize, word: &str) -> String {
+    let s = if n == 1 || word == "held" { "" } else { "s" };
+    format!("{n} {word}{s}")
 }
 
 fn count(v: &Value) -> usize {
@@ -380,8 +391,8 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
             String::new()
         } else {
             format!(
-                "<details><summary>{} {label}</summary><ul>{items}</ul></details>",
-                count(&sub[key])
+                "<details><summary>{}</summary><ul>{items}</ul></details>",
+                counted(count(&sub[key]), label)
             )
         }
     };
@@ -394,7 +405,7 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         .filter(|n| n.starts_with(ember_core::receipt::MANY_HOURS_NOTE))
         .map(|n| format!("<p><strong>{}</strong></p>", escape(n)))
         .collect();
-    let flags = obvious + &block("flags", "held") + &block("notes", "notes") + card;
+    let flags = obvious + &block("flags", "held") + &block("notes", "note") + card;
     let action = format!(
         "/p/{}/review/{}",
         escape(&ember_core::encode(slug)),
@@ -416,22 +427,22 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         None => String::new(),
     };
     format!(
-        "<div class=card><p><strong>{user}</strong> on {project} · \
-         <a href='/s/{eid}'>receipt</a></p>\
-         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} held · {nnotes} notes</p>\
+        "<div class=card><h4>{user}: <a href='/s/{eid}'>{project}</a></h4>\
+         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} held · {nnotes}</p>\
          {flags}{decided}\
          <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=approve>\
-         <label for=h-{eid}>Approved hours</label>\
-         <input id=h-{eid} name=approved_hours type=number step=any min=0 value='{field}'>\
-         <label for=o-{eid}>Reason, only if more than verified</label>\
-         <input id=o-{eid} name=override_reason type=text maxlength=500>\
+         <div class=pair><div><label for=h-{eid}>Approved hours</label>\
+         <input id=h-{eid} name=approved_hours type=number step=any min=0 value='{field}'></div>\
+         <div><label for=o-{eid}>Reason, if more than verified</label>\
+         <input id=o-{eid} name=override_reason type=text maxlength=500></div></div>\
          <label for=n-{eid}>Note</label>\
          <textarea id=n-{eid} name=note rows=2 maxlength=1000 required></textarea>\
          <p><button type=submit>Approve</button></p></form>\
+         <details><summary>Reject instead</summary>\
          <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=reject>\
          <label for=r-{eid}>Why reject</label>\
          <textarea id=r-{eid} name=note rows=2 maxlength=1000 required></textarea>\
-         <p><button type=submit>Reject</button></p></form></div>",
+         <p><button type=submit class=quiet>Reject</button></p></form></details></div>",
         user = escape(sub["username"].as_str().unwrap_or("")),
         project = escape(sub["project"].as_str().unwrap_or("")),
         eid = escape(&ember_core::encode(id)),
@@ -439,7 +450,7 @@ fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) 
         supported = hours(sub["supported_secs"].as_i64().unwrap_or(0)),
         verified_h = hours(verified),
         nflags = count(&sub["flags"]),
-        nnotes = count(&sub["notes"]),
+        nnotes = counted(count(&sub["notes"]), "note"),
         field = hours_field(verified),
     )
 }
@@ -451,8 +462,7 @@ fn hardware_form(slug: &str, week: &Week, csrf: &str, people: &[String]) -> Stri
         .collect();
     format!(
         "<h2>Add hardware hours</h2>\
-         <p class=muted>For work Ember can't see, like soldering or CAD. These are kept apart \
-         and labelled \"manual (hardware)\". An https link as evidence is required.</p>\
+         <p class=muted>For work Ember can't see, like soldering or CAD.</p>\
          <form method=post action='/p/{slug}/hardware'>\
          <input type=hidden name=csrf value='{csrf}'>\
          <label for=hu>Member</label><select id=hu name=username required>{options}</select>\
@@ -823,7 +833,7 @@ fn totals_row(label: &str, v: &Value) -> String {
 
 const TOTALS_HEAD: &str =
     "<div class=scroll><table><tr><th></th><th>Credited</th><th>Verified</th>\
-    <th>Approved</th><th>Manual (hardware)</th><th>Approved total</th></tr>";
+    <th>Approved</th><th>Manual</th><th>Total</th></tr>";
 
 async fn totals_page(
     State(s): State<AppState>,
@@ -859,9 +869,9 @@ async fn totals_page(
     };
     let mut body = head_nav(&slug, &week, &sess, "totals");
     body.push_str(
-        "<p class=muted>Credited is what Ember counted. Verified is backed by a receipt. \
-         Approved is what a reviewer signed off. Manual (hardware) hours are entered by hand \
-         and never mixed into the others.</p>",
+        "<p class=muted>Credited: counted by Ember. Verified: backed by a receipt. \
+         Approved: signed off by a reviewer. Manual (hardware): added by hand. \
+         Total: approved plus manual.</p>",
     );
     body.push_str("<h2>Teams</h2>");
     body.push_str(TOTALS_HEAD);
@@ -872,9 +882,14 @@ async fn totals_page(
     for t in data["teams"].as_array().into_iter().flatten() {
         let avg = &t["average_per_crew"];
         body.push_str(&format!(
-            "<p class=muted>{}: {} active crews. Average per crew: approved total {}, credited {}.</p>",
+            "<p class=muted>{}: {} active {}. Average per crew: total {}, credited {}.</p>",
             escape(t["team"].as_str().unwrap_or("")),
             t["active_crews"].as_i64().unwrap_or(0),
+            if t["active_crews"] == 1 {
+                "crew"
+            } else {
+                "crews"
+            },
             hours(avg["approved_total_secs"].as_f64().unwrap_or(0.0).round() as i64),
             hours(avg["credited_secs"].as_f64().unwrap_or(0.0).round() as i64),
         ));
@@ -1208,7 +1223,7 @@ mod tests {
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("href='/s/a1'") && html.contains("href='/s/g1'"));
         assert!(html.contains("0 held · 1 notes"), "{html}");
-        assert!(html.contains("<summary>1 notes</summary>"));
+        assert!(html.contains("<summary>1 note</summary>"));
         assert!(!html.contains("<summary>0 held"));
         assert!(html.contains("Waiting for a decision (2)"));
         // Approved hours are prefilled with the verified time.

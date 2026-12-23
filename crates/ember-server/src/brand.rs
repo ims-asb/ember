@@ -3,15 +3,18 @@
 //! the tab icon. Pages add their own rules after [`head`].
 
 use axum::{
-    http::header,
+    extract::Request,
+    http::{header, StatusCode},
+    middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
 
-use crate::api::AppState;
+use crate::api::{escape, AppState};
 
-/// The header on every page: the logo and the lowercase name, linking home.
+/// The header on every page: the logo and the lowercase name, linking home,
+/// and the leaderboard.
 /// It opens `<main>`; every page closes it (the source footer does, or the
 /// page adds `</main>` itself) so screen readers get a main landmark.
 pub const HEADER: &str = "<header class=site><a href='/' aria-label='ember, home'>\
@@ -20,7 +23,8 @@ pub const HEADER: &str = "<header class=site><a href='/' aria-label='ember, home
     <rect x=10 y=12 width=56 height=20 rx=5 fill='#ff8c37'/>\
     <rect x=72 y=12 width=18 height=20 rx=5 fill='#ff8c37'/>\
     <rect x=10 y=40 width=62 height=20 rx=5 fill='#ec3750'/>\
-    <rect x=10 y=68 width=80 height=20 rx=5 fill='#ff8c37'/></svg>ember</a></header><main>";
+    <rect x=10 y=68 width=80 height=20 rx=5 fill='#ff8c37'/></svg>ember</a>\
+    <nav><a href='/leaderboard'>Leaderboard</a></nav></header><main>";
 
 /// The style every page starts from. The tokens are `site/index.html`'s.
 pub const CSS: &str = "\
@@ -30,23 +34,110 @@ pub const CSS: &str = "\
 @media(prefers-color-scheme:dark){:root{--fg:#fff6eb;--bg:#17171d;--line:#3a3a42;--muted:#b5aea4;--track:#26262e}}\
 *{box-sizing:border-box}\
 body{font:16px/1.5 var(--sans);max-width:640px;margin:0 auto;padding:0 16px 2rem;color:var(--fg);background:var(--bg)}\
-h1{font-weight:800;letter-spacing:-.03em;line-height:1.05;margin:1.5rem 0 .8rem;overflow-wrap:anywhere}\
-h2{font-weight:800;letter-spacing:-.02em}\
-a{color:inherit}\
+h1{font-weight:800;font-size:2.1rem;letter-spacing:-.03em;line-height:1.05;margin:1.6rem 0 .5rem;overflow-wrap:anywhere}\
+h2{font-weight:800;font-size:1.35rem;letter-spacing:-.02em;line-height:1.2;margin:2.2rem 0 .5rem}\
+h3{font-weight:800;font-size:1.05rem;margin:1.5rem 0 .4rem}\
+p{margin:.5rem 0}\
+a{color:inherit;text-underline-offset:.15em}\
 :focus-visible{outline:3px solid #338eda;outline-offset:3px}\
 code,pre{font:700 .88em ui-monospace,SFMono-Regular,Menlo,monospace}\
-code{background:var(--cream);color:#17171d;border:1px solid var(--line);border-radius:4px;padding:1px 6px}\
-header.site{padding:16px 0 12px;border-bottom:2px solid var(--fg)}\
-header.site a{display:inline-flex;align-items:center;gap:8px;font-weight:800;font-size:26px;letter-spacing:-.04em;text-decoration:none}\
-header.site svg{width:26px;height:26px}\
+code,pre{background:var(--track);border-radius:4px}code{padding:2px 6px;-webkit-box-decoration-break:clone;box-decoration-break:clone}\
+pre{white-space:pre-wrap;word-break:break-all;padding:12px;border-radius:6px}\
+header.site{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0 12px;border-bottom:2px solid var(--fg)}\
+header.site>a{display:inline-flex;align-items:center;gap:8px;font-weight:800;font-size:26px;letter-spacing:-.04em;text-decoration:none}\
+header.site svg{width:26px;height:26px;margin:0}\
+header.site nav a{font-weight:700;text-decoration:none}header.site nav a:hover{text-decoration:underline}\
+footer{margin-top:2.5rem}\
 .btn,button{display:inline-block;font:700 16px var(--sans);background:var(--red);color:#fff;border:0;border-radius:6px;padding:10px 18px;text-decoration:none;cursor:pointer}\
 .btn:hover,button:hover{background:#d92d46}\
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}\
-td+td,th+th{white-space:nowrap}\
-.today{font-size:2.5rem;font-weight:800;letter-spacing:-.03em;margin:.5rem 0 0}.muted{color:var(--muted);font-size:.9rem}\
-svg{max-width:100%}svg.chart,figure svg{width:100%;height:auto}svg.chart{margin:1rem 0}.lbl{font-size:12px;fill:var(--muted)}.bar{fill:var(--bar)}.alone{fill:var(--track)}\
-ul.list{padding-left:1.2rem}ul.list li{margin:.3rem 0;overflow-wrap:anywhere}\
-header.site svg{margin:0}";
+label{display:block;font-weight:600;margin:.8rem 0 .25rem}\
+input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:2px solid var(--fg);border-radius:6px;padding:.5rem .6rem;width:100%}\
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}\
+td,th{text-align:left;padding:8px 0 8px 14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}\
+td:first-child,th:first-child{padding-left:0}\
+th{font-size:.9rem;font-weight:600;color:var(--muted)}\
+td+td,th+th{white-space:nowrap;text-align:right}\
+dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin:1rem 0}\
+dt,dd{margin:0;padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}dt{color:var(--muted);padding-right:16px}\
+.today{font-size:3rem;font-weight:800;letter-spacing:-.04em;line-height:1;margin:1.2rem 0 .3rem}.muted{color:var(--muted);font-size:.9rem}\
+.tabs{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px}.tabs b,.tabs a{padding:4px 0}.tabs b{border-bottom:3px solid var(--bar)}\
+svg{max-width:100%}svg.chart,figure svg{display:block;width:100%;height:auto}svg.chart{margin:1rem 0}.lbl{font-size:14px;fill:var(--muted)}.bar{fill:var(--bar)}.alone{fill:#338eda}\
+.daystrip{margin:1.5rem 0}.axis{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-top:4px}\
+.key{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:.9rem;margin:.3rem 0}.key i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px}\
+ul{padding-left:1.2rem;margin:.5rem 0}li{margin:.3rem 0;overflow-wrap:anywhere}\
+@media(max-width:480px){.lbl{font-size:20px}td,th{padding-left:10px}}";
+
+/// `2026-12-23` as `Dec 23`, with the year when it isn't this one. Anything
+/// that isn't a date comes back as it is (not escaped).
+pub fn short_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = date.split('-').collect();
+    let [year, month, day] = parts[..] else {
+        return date.to_string();
+    };
+    let (Ok(m), Ok(d)) = (month.parse::<usize>(), day.parse::<u32>()) else {
+        return date.to_string();
+    };
+    let Some(name) = m.checked_sub(1).and_then(|m| MONTHS.get(m)) else {
+        return date.to_string();
+    };
+    if ember_core::utc_date(crate::api::now()).starts_with(year) {
+        format!("{name} {d}")
+    } else {
+        format!("{name} {d}, {year}")
+    }
+}
+
+/// Someone looking at a page in a browser gets errors as a page too, not a
+/// line of plain text (or, for an unknown address, nothing). The API and
+/// anything that doesn't ask for HTML get the plain answer as before.
+pub async fn error_pages(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let wants_page = !path.starts_with("/api/")
+        && !path.starts_with("/.well-known/")
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"));
+    let res = next.run(req).await;
+    let status = res.status();
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    if !wants_page || is_html || !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let text = axum::body::to_bytes(body, 4096).await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let text = text.trim();
+    let title = match status {
+        // Never put a server fault's details on a page.
+        s if s.is_server_error() && s != StatusCode::BAD_GATEWAY => "Something broke on the server",
+        _ if text.is_empty() => "Page not found",
+        _ => text,
+    };
+    let mut chars = title.chars();
+    let title = chars.next().map_or(String::new(), |c| {
+        c.to_uppercase().chain(chars).collect::<String>()
+    });
+    let title = escape(&title);
+    let page = format!(
+        "{}{HEADER}<h1>{title}</h1><p><a href='/'>Go to the home page</a></p></main>",
+        head(&title)
+    );
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    Response::from_parts(parts, axum::body::Body::from(page))
+}
 
 /// Everything up to and including the shared style, for a page called
 /// `title` (already escaped). The page's own `<style>` and body follow.
@@ -137,6 +228,76 @@ mod tests {
                 assert!(!html.contains(old), "{uri}: {old}");
             }
         }
+    }
+
+    async fn get_as(uri: &str, accept: &str) -> (StatusCode, axum::http::HeaderMap, String) {
+        let app = crate::api::router(AppState::new(db::open(":memory:").unwrap(), true));
+        let req = Request::builder()
+            .uri(uri)
+            .header("accept", accept)
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_browser_gets_errors_as_a_page() {
+        let html = "text/html,application/xhtml+xml,*/*;q=0.8";
+        for (uri, says) in [("/u/nobody", "No such user"), ("/nope", "Page not found")] {
+            let (code, headers, body) = get_as(uri, html).await;
+            assert_eq!(code, StatusCode::NOT_FOUND);
+            assert!(headers["content-type"].to_str().unwrap().contains("html"));
+            assert!(headers.contains_key("content-security-policy"), "{uri}");
+            assert!(body.contains(&format!("<h1>{says}</h1>")), "{uri}: {body}");
+            assert_eq!(body.matches("<main>").count(), 1);
+        }
+        // Scripts and the API still get plain text.
+        assert_eq!(get_as("/u/nobody", "*/*").await.2, "no such user");
+        let (_, _, body) = get_as("/api/users/nobody", html).await;
+        assert!(!body.contains("<h1>"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_error_page_escapes_the_message_and_hides_server_faults() {
+        let app = Router::new()
+            .route(
+                "/bad",
+                axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "<script>x") }),
+            )
+            .route(
+                "/broken",
+                axum::routing::get(|| async {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "server error: /srv/db")
+                }),
+            )
+            .layer(axum::middleware::from_fn(error_pages));
+        let ask = |uri: &str| {
+            let req = Request::builder()
+                .uri(uri)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(req)
+        };
+        let body = ask("/bad").await.unwrap().into_body();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(!body.contains("<script>"), "{body}");
+        let body = ask("/broken").await.unwrap().into_body();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(!body.contains("/srv/db"), "{body}");
+        assert!(body.contains("Something broke on the server"));
+    }
+
+    #[test]
+    fn short_dates_name_another_year() {
+        let this_year = ember_core::utc_date(crate::api::now())[..4].to_string();
+        assert_eq!(short_date(&format!("{this_year}-03-07")), "Mar 7");
+        assert_eq!(short_date("2020-12-23"), "Dec 23, 2020");
+        assert_eq!(short_date("junk"), "junk");
+        assert_eq!(short_date("2020-13-01"), "2020-13-01");
     }
 
     #[tokio::test]
