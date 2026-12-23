@@ -26,12 +26,12 @@ def desktop_app():
 
 <h2 id="use">What's in it</h2>
 <ul>
-<li>Today's time, split into yours and the AI's alone.</li>
-<li>The agents running right now.</li>
-<li>Today hour by hour, the week, and time by tool.</li>
+<li>Today's time and the day hour by hour, split into yours and the AI's alone.</li>
 <li><b>Why did this count?</b> opens your week as a timeline in your browser, like <code>ember explain --web</code>.</li>
-<li>Pause, and leave a folder out.</li>
-<li><b>Setup:</b> connect your AI tools with one button, sign in with Hack Club (you type your program's server address), and see your excluded folders.</li>
+<li>The agents running right now.</li>
+<li>The last 7 days, and time by tool today.</li>
+<li>Pause.</li>
+<li><b>Setup:</b> connect your AI tools with one button, sign in with Hack Club (you type your program's server address), and leave folders out with <b>exclude a folder</b>.</li>
 </ul>
 <p>Closing the window keeps Ember in the tray. Quit really quits.</p>
 
