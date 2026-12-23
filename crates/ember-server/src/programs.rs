@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::api::{bearer, now, AppState};
 use crate::db;
+use crate::release;
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
 
@@ -54,6 +55,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/programs/{slug}/submissions/{id}/review",
             post(review_submission),
+        )
+        .route(
+            "/api/programs/{slug}/submissions/{id}/release",
+            post(release_submission),
         )
         .route(
             "/api/programs/{slug}/manual-hours",
@@ -690,6 +695,10 @@ pub(crate) fn queue(
                     .cloned()
                     .unwrap_or_else(|| json!([])),
                 "held": crate::db::review_held(&review),
+                "can_release": release::can_release(&review),
+                "released_at": release::released_at(&review),
+                // Who and why, only when this program did it.
+                "release": release::latest(conn, slug, &sub.id).map_err(internal)?,
                 "card": crate::card::public_card(
                     &review,
                     crate::db::is_private(conn, m.user, project).map_err(internal)?,
@@ -785,34 +794,8 @@ pub(crate) fn decide(
             ))
         }
     };
-    let sub = conn
-        .query_row(
-            "SELECT user_id, project, win_to, verified_secs FROM submissions WHERE id = ?1",
-            params![id],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
-    let (user, project, win_to, verified) = sub;
-    let member = members(conn, slug)
-        .map_err(internal)?
-        .into_iter()
-        .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
-        .ok_or(fail(
-            StatusCode::NOT_FOUND,
-            "that submission is not for a roster member's linked project",
-        ))?;
-    if member.suspended {
-        return Err(fail(StatusCode::CONFLICT, "that account is suspended"));
-    }
+    let (member, win_to, verified) = roster_submission(conn, slug, id)?;
+    let user = member.user;
     let week = Week::of_ts(win_to);
 
     let (approved_secs, override_reason) = if approve {
@@ -882,6 +865,101 @@ pub(crate) fn decide(
             "note": note,
             "reviewer": reviewer,
             "at": at,
+    }))
+}
+
+/// A submission this program may act on: one from a roster member, for their
+/// linked project, whose account is not suspended. Returns the member, the end
+/// of the receipt's window and its verified seconds.
+fn roster_submission(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> Result<(Member, i64, i64), (StatusCode, Json<Value>)> {
+    let sub = conn
+        .query_row(
+            "SELECT user_id, project, win_to, verified_secs FROM submissions WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
+    let (user, project, win_to, verified) = sub;
+    let member = members(conn, slug)
+        .map_err(internal)?
+        .into_iter()
+        .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
+        .ok_or(fail(
+            StatusCode::NOT_FOUND,
+            "that submission is not for a roster member's linked project",
+        ))?;
+    if member.suspended {
+        return Err(fail(StatusCode::CONFLICT, "that account is suspended"));
+    }
+    Ok((member, win_to, verified))
+}
+
+// ---- releasing a hold --------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct ReleaseBody {
+    pub(crate) reason: String,
+    pub(crate) reviewer: String,
+}
+
+async fn release_submission(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+    Json(body): Json<ReleaseBody>,
+) -> Reply {
+    let conn = db::lock(&s.conn);
+    authorize(&conn, &headers, &slug)?;
+    let v = release_hold(&conn, &slug, &id, &body)?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// Release a held receipt. The JSON API and the review pages both come through
+/// here.
+pub(crate) fn release_hold(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+    body: &ReleaseBody,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let reason = text(&body.reason, 1_000, "reason")?;
+    let reviewer = text(&body.reviewer, 60, "reviewer")?;
+    let (member, _, _) = roster_submission(conn, slug, id)?;
+    // A program key says which program is asking, not who: the name is typed in.
+    // This stops the owner signing as themselves; the log shows the rest.
+    if reviewer
+        .trim_start_matches('@')
+        .trim()
+        .eq_ignore_ascii_case(&member.username)
+    {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "you can't release a hold on your own receipt: ask another reviewer",
+        ));
+    }
+    let at = now();
+    let verified = release::release(conn, slug, id, &reason, &reviewer, at)
+        .map_err(|(code, msg)| fail(code, msg))?;
+    Ok(json!({
+        "submission": id,
+        "username": member.username,
+        "verified_secs": verified,
+        "reason": reason,
+        "reviewer": reviewer,
+        "at": at,
     }))
 }
 

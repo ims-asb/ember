@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod credit;
 pub mod day;
 pub mod event;
+pub mod holds;
 pub mod intervals;
 pub mod lapse;
 pub mod ledger;

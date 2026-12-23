@@ -49,7 +49,13 @@ verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
 Generic prompts, no commits, the AI running alone, no hand edits and many hours over
-few committed lines are notes: they never hold time. There is no way to clear a hold yet.
+few committed lines are notes: they never hold time. A reviewer of
+a program the person is in can release a hold about how the work looks, with a written
+reason. Holds about the log, the clock or a copied log can't be released.
+
+A program key says which program is asking, not which person: the reviewer types their
+name. Ember refuses the receipt owner's own username, but someone who holds the key could
+type another name. Give the key only to reviewers. Every release is logged.
 
 ## Not proven yet
 
