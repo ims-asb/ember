@@ -1,0 +1,46 @@
+name: Website
+
+# Publishes web/ to GitHub Pages. Needs Settings > Pages > Source set to
+# "GitHub Actions" once.
+on:
+  push:
+    branches: [main]
+    paths: [web/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a publish half way through.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Check the site
+        run: |
+          python3 web/build/build.py
+          git diff --exit-code -- web
+          python3 web/build/check.py
+      - name: Collect the public files
+        run: |
+          cp -r web "$RUNNER_TEMP/site"
+          rm -r "$RUNNER_TEMP/site/build"
+          find "$RUNNER_TEMP/site" -name README.md -delete
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
