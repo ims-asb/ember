@@ -81,6 +81,8 @@ Neither is a verdict.
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
+| N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| More than 500 moves between projects | None of them were read. |
 
 ### Notes
 
@@ -95,6 +97,9 @@ Neither is a verdict.
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
 | Overlaps an earlier submission, or N min overlap an earlier receipt for another project | Counted once (see below). |
+| N min of this time was logged under another project and moved here | See "Time moved between projects" below. The other project's name is in the receipt's JSON, unless it is private. |
+| N moves into this project say they brought far more time than their log entries earn | Only what the entries earn is counted. The move's number was made up, or entries logged late took some of the time. Checked only when the whole move is inside the window. |
+| N min logged in this project was moved to another project | Not counted here. |
 | Nothing in this receipt was seen by the server before it was submitted | No sync covered it, so none of it is verified. |
 
 **Holds stop verified time. Notes do not.** A reviewer sees both. A program reviewer can release some holds, or approve hours above verified time, each with a written reason.
@@ -117,6 +122,17 @@ more than was claimed.
   a rewritten log, seals that fail, wrong clocks, and a log another account also has.
 - If the log later turns out to be shared with another account, the release stops counting.
 
+## Time moved between projects
+
+`ember move` fixes time logged under the wrong project. The log isn't edited: the
+move is an entry of its own, and the receipt shows it as a note. The server checks
+that the moved entries are real, sealed ones and re-runs the rules on them. What it
+can't check is that the work belongs to the new project. If a lot of the time came
+from elsewhere, compare its hours with the commits.
+
+The holds for scripted-looking work look at the time from each project on its own as
+well as together, so moving honest time in doesn't hide a script.
+
 ## Time claimed twice
 
 Verified time counts each real minute once across all of the account's receipts and
@@ -125,6 +141,13 @@ those minutes are already counted on the earlier receipt and are not counted aga
 here. It is a note: the totals are right. Receipts submitted in a different
 order, or the same hours under new project names, cannot add up to more than the
 clock had.
+
+## Several short receipts
+
+Some checks need a number of actions, or a whole day. A receipt too short for one is
+judged together with the account's nearest activity from its other receipts, up to a
+day either side and in any project. A hold found that way starts with "Counting this
+account's other receipts from around that time" and can be released like the others.
 
 ## A quick audit
 

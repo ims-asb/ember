@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ember_core::{blocks, BlockKind, Event, Rules};
+use ember_core::{blocks, BlockKind, Filing, Rules};
 use serde::{Deserialize, Serialize};
 
 use crate::{control, store, tz};
@@ -77,7 +77,7 @@ pub fn set_on(on: bool) -> Result<(), String> {
 }
 
 /// Seconds of your own time per local day.
-fn own_secs_by_day(events: &[Event], offset: i64) -> BTreeMap<i64, i64> {
+fn own_secs_by_day<E: Filing>(events: &[E], offset: i64) -> BTreeMap<i64, i64> {
     let mut days = BTreeMap::new();
     for b in blocks(events, Rules::default()) {
         if b.kind == BlockKind::Agent {
@@ -101,7 +101,7 @@ fn in_window(now: i64, offset: i64) -> bool {
 }
 
 /// The reminder to show at `now`, if any.
-pub fn note(events: &[Event], state: &State, now: i64, offset: i64) -> Option<Note> {
+pub fn note<E: Filing>(events: &[E], state: &State, now: i64, offset: i64) -> Option<Note> {
     let today = (now + offset).div_euclid(DAY);
     if state.off || state.last_day == Some(today) || !in_window(now, offset) {
         return None;
@@ -135,7 +135,7 @@ pub fn take() -> Result<Option<Note>, String> {
     if state.off || !in_window(now, offset) || control::load(&dir)?.paused {
         return Ok(None);
     }
-    let events: Vec<Event> = store::load()?.into_iter().map(|e| e.event).collect();
+    let events = store::load_filed()?;
     let found = note(&events, &state, now, offset);
     if found.is_some() {
         state.last_day = Some((now + offset).div_euclid(DAY));
@@ -147,7 +147,7 @@ pub fn take() -> Result<Option<Note>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_core::EventKind;
+    use ember_core::{moves, Entry, Event, EventKind};
 
     const TODAY: i64 = 20_000;
 
@@ -200,7 +200,36 @@ mod tests {
         done.extend(work(TODAY, 15));
         assert_eq!(note(&done, &on, at(TODAY, 18), 0), None);
         assert_eq!(note(&work(TODAY - 1, 20), &on, at(TODAY, 18), 0), None);
-        assert_eq!(note(&[], &on, at(TODAY, 18), 0), None);
+        assert_eq!(note::<Event>(&[], &on, at(TODAY, 18), 0), None);
+    }
+
+    #[test]
+    fn moved_time_counts_toward_the_streak_once() {
+        let mut log: Vec<Entry> = Vec::new();
+        for e in three_days() {
+            log.push(Entry::next(log.last(), e));
+        }
+        let before = own_secs_by_day(&moves::filed(&log), 0);
+        assert_eq!(before.len(), 3);
+        // Yesterday and half of the day before go to another project, tonight.
+        let (from, to) = (at(TODAY - 2, 12) + 600, at(TODAY, 0));
+        let secs = moves::plan(&log, "p", from, to).secs;
+        let id = log.len() as u64;
+        let now = at(TODAY, 18);
+        for e in moves::move_events(id, now, ("p", "q"), (from, to), secs) {
+            log.push(Entry::next(log.last(), e));
+        }
+        let filed = moves::filed(&log);
+        assert!(filed.iter().any(|f| f.project == "q"));
+        // The same time, once. Where a day is split between two projects, the
+        // uncounted seconds between the two parts are no longer joined in.
+        for (day, secs) in own_secs_by_day(&filed, 0) {
+            assert!((before[&day] - 60..=before[&day]).contains(&secs), "{day}");
+        }
+        let n = note(&filed, &State::default(), now, 0).unwrap();
+        assert_eq!(n.title, "3-day streak");
+        // Making the move is not work: today still has nothing.
+        assert!(n.body.starts_with("0 of 10 minutes today."), "{}", n.body);
     }
 
     #[cfg(unix)]

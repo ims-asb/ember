@@ -46,6 +46,10 @@ nothing runs there, leave `ember remote watch` open. Time first synced more than
 - If you release a server and sign in on it later, it leaves out the entries your
   laptop already read.
 
+**Time filed under the wrong project?** Run `ember move` on the laptop. It covers
+the server's time too. A server that is read this way refuses `ember move`, and moves
+in its log are not read.
+
 ## What keeps it honest
 
 - The server's log is hash-chained too. Each read has to continue from the exact

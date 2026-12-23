@@ -17,6 +17,7 @@ pub mod intervals;
 pub mod lapse;
 pub mod ledger;
 pub mod link;
+pub mod moves;
 pub mod receipt;
 pub mod report;
 
@@ -29,3 +30,4 @@ pub use event::{
 };
 pub use ledger::{verify, verify_segment, Entry, SegmentEntry, Verifier, VerifyError};
 pub use link::{encode, github_https, valid_repo_url};
+pub use moves::{Filed, Filing};

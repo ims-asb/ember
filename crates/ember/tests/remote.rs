@@ -6,6 +6,7 @@
 //! way the login shell on a server would.
 #![cfg(unix)]
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -314,4 +315,95 @@ fn an_unreachable_server_never_stops_a_report() {
     assert_eq!(err(&w.ember("laptop", &["report"])), "");
     let list = w.ok("laptop", &["remote"]);
     assert!(list.contains("problem: couldn't connect"), "{list}");
+}
+
+/// Credited seconds per project, as a sync would send them.
+fn by_project(w: &World, who: &str) -> BTreeMap<String, i64> {
+    let v: Value = serde_json::from_str(&w.ok(who, &["export"])).unwrap();
+    let mut out = BTreeMap::new();
+    for d in v["days"].as_array().unwrap() {
+        let project = d["project"].as_str().unwrap().to_string();
+        *out.entry(project).or_default() += d["credited_secs"].as_i64().unwrap();
+    }
+    out.retain(|_, secs| *secs > 0);
+    out
+}
+
+fn secs(rows: &[(&str, i64)]) -> BTreeMap<String, i64> {
+    rows.iter().map(|(p, s)| (p.to_string(), *s)).collect()
+}
+
+#[test]
+fn a_move_in_the_servers_log_does_not_touch_time_here() {
+    let w = World::new("server-move");
+    let t = now() - 6_000;
+    w.ok("laptop", &["remote", "add", "devbox"]);
+    w.log("laptop", &ten_minutes(t, "wrong"));
+    w.log("server", &ten_minutes(t + 1_500, "wrong"));
+    for args in [
+        &["move", "--from", "wrong", "--to", "right"][..],
+        &["move", "undo"],
+    ] {
+        let why = w.fails("server", args);
+        assert!(why.contains("on that computer"), "{why}");
+    }
+    // One gets into the server's log anyway.
+    let (from, to) = (("wrong", "right"), (t, t + 5_000));
+    let id = w.entries("server").len() as u64;
+    let made = ember_core::moves::move_events(id, now(), from, to, 600);
+    w.log("server", &made);
+    assert_eq!(by_project(&w, "laptop"), secs(&[("wrong", 1_200)]));
+    assert!(!w.entries("laptop").iter().any(|e| e.event.kind.is_move()));
+
+    // Moved on the laptop, both computers' time goes, and none is made.
+    w.ok("laptop", &["move", "--from", "wrong", "--to", "right"]);
+    assert_eq!(by_project(&w, "laptop"), secs(&[("right", 1_200)]));
+
+    // An undo in the server's log doesn't undo the laptop's move.
+    let own = w.entries("laptop");
+    let own = ember_core::moves::list(&own).remove(0);
+    w.log("server", &ember_core::moves::undo_events(&own, now()));
+    w.forget_last_try();
+    assert_eq!(by_project(&w, "laptop"), secs(&[("right", 1_200)]));
+}
+
+#[test]
+fn a_released_server_leaves_out_time_the_laptop_counted_moved_or_not() {
+    let w = World::new("released-move");
+    let t = now() - 6_000;
+    w.ok("laptop", &["remote", "add", "devbox"]);
+    w.log("server", &ten_minutes(t, "wrong"));
+    w.ok("laptop", &["remote", "remove", "devbox"]);
+    assert_eq!(w.credited("laptop"), 600);
+    w.ok("server", &["move", "--from", "wrong", "--to", "right"]);
+    // Logged after the move, so the entries on both sides of it are checked.
+    w.log("server", &ten_minutes(t + 1_500, "right"));
+    assert_eq!(by_project(&w, "server"), secs(&[("right", 600)]));
+}
+
+#[test]
+fn server_time_read_after_a_move_does_not_hold_the_receipt() {
+    let w = World::new("late-move");
+    let t = now() - 9_000;
+    w.ok("laptop", &["remote", "add", "devbox"]);
+    for i in 0..5 {
+        w.log("laptop", &ten_minutes(t + i * 601, "wrong"));
+    }
+    // The server can't be reached while the time is moved.
+    std::fs::write(w.0.join("down"), "").unwrap();
+    w.ok("laptop", &["move", "--from", "wrong", "--to", "game"]);
+    std::fs::remove_file(w.0.join("down")).unwrap();
+    // It was busy in the same minutes, on something else.
+    let busy: Vec<Event> = (0..300)
+        .map(|i| test_run(t + 2 + i * 10 + (i * i) % 5, "infra"))
+        .collect();
+    w.log("server", &busy);
+    w.forget_last_try();
+    let days = by_project(&w, "laptop");
+    assert!(days.values().sum::<i64>() <= 3_010, "{days:?}");
+    let text = w.ok("laptop", &["receipt", "--project", "game", "--hours", "48"]);
+    let r: ember_core::receipt::Receipt = serde_json::from_str(&text).unwrap();
+    let review = ember_core::receipt::review(&r);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    assert_eq!(review.recomputed_secs, days["game"]);
 }

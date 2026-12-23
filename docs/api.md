@@ -75,6 +75,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/.well-known/trackertracker.json` | no | three totals for all public (opted-in) accounts together, for the tracker race board: `{trackertracker: 1, hours_total, hours_week, users, updated_at}`. See below |
 | GET, PUT | `/api/leaderboard/me` | token | `{"joined": true}` joins, `false` leaves. Nobody is on a board until they join |
 | POST | `/api/submissions` | token | submit a receipt, returns `{id, url, review}` |
+| GET | `/api/submitted` | token | the windows this account has receipts for: `{"submitted": [{project, from, to, created_at, device}]}`. Never public |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
 

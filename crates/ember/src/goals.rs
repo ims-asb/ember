@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use ember_core::{credit, Event, Rules};
+use ember_core::{credit, Filing, Rules};
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -123,11 +123,11 @@ pub fn period_start(period: Period, now: i64, offset_secs: i64) -> i64 {
 }
 
 /// Credited seconds towards a goal, from `events` (any period).
-pub fn progress(goal: &Goal, events: &[Event], now: i64, offset_secs: i64) -> i64 {
+pub fn progress<E: Filing + Clone>(goal: &Goal, events: &[E], now: i64, offset_secs: i64) -> i64 {
     let since = period_start(goal.period, now, offset_secs);
-    let recent: Vec<Event> = events
+    let recent: Vec<E> = events
         .iter()
-        .filter(|e| e.ts >= since && e.ts <= now)
+        .filter(|e| (since..=now).contains(&e.event().ts))
         .cloned()
         .collect();
     let totals = credit(&recent, Rules::default());
@@ -154,7 +154,7 @@ pub fn describe(goal: &Goal, done: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_core::EventKind;
+    use ember_core::{Event, EventKind};
 
     fn temp() -> std::path::PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};

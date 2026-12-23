@@ -69,6 +69,12 @@ async fn open_profile() -> Result<(), String> {
     Ok(())
 }
 
+/// Write the "why did this count?" page and open it in the browser.
+#[tauri::command]
+async fn open_explain() -> Result<(), String> {
+    blocking(ember::explain_page::open_week).await.map(|_| ())
+}
+
 /// The newer version's number, if there is one and notices are on.
 #[tauri::command]
 async fn update_notice() -> Result<Option<String>, String> {
@@ -160,6 +166,7 @@ fn main() -> std::process::ExitCode {
             sign_in,
             sign_out,
             open_profile,
+            open_explain,
             exclude_folder,
             include_folder,
             reminders_on,

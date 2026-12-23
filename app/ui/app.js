@@ -50,6 +50,15 @@ function toolRow(t, parts, max) {
   return wrap;
 }
 
+// A failed action stays on screen for a while: the next refresh, at most
+// 3 seconds later, would wipe it before it could be read.
+let errUntil = 0;
+function fail(e) {
+  $("err").textContent = String(e);
+  $("err").hidden = false;
+  errUntil = Date.now() + 10000;
+}
+
 function render(s) {
   const h = Math.floor(s.you / 3600), m = Math.floor((s.you % 3600) / 60);
   $("total").replaceChildren(
@@ -108,7 +117,7 @@ function render(s) {
   p.onclick = async () => { await call("set_paused", { paused: !s.paused }); refresh(); };
   lastOk = true;
   $("app").hidden = inSetup;
-  $("err").hidden = true;
+  if (Date.now() > errUntil) $("err").hidden = true;
 }
 
 const tauri = window.__TAURI__ && window.__TAURI__.core;
@@ -172,7 +181,7 @@ async function busy(btn, msgEl, working, f) {
 
 $("remind").onchange = async () => {
   try { await call("set_reminders", { on: $("remind").checked }); }
-  catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
+  catch (e) { fail(e); }
 };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
 $("back").onclick = () => { show("main"); refresh(); };
@@ -195,6 +204,7 @@ $("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () =
   await call("exclude_folder");
   await loadSettings();
 });
+$("why").onclick = async () => { try { await call("open_explain"); } catch (e) { fail(e); } };
 
 async function refresh() {
   if (inSetup) return;
