@@ -13,7 +13,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -40,15 +40,17 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Temp {
-        // The clock alone isn't enough: two tests can start in the same tick.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // The tests run in parallel, and macOS clocks only tick in
+        // microseconds, so the time alone can give two tests one folder (and
+        // one server database). The counter keeps every folder its own.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
         let dir =
-            std::env::temp_dir().join(format!("ember-e2e-{}-{nanos}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("ember-e2e-{}-{n}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Temp(dir)
     }
@@ -117,6 +119,18 @@ fn get_json(base: &str, path: &str) -> Value {
 }
 
 fn start_server(dir: &Path) -> (Server, String) {
+    // A free port can be taken again before our server binds it, and then the
+    // connect below would reach another test's server. Ours exits when it
+    // can't bind, so if it has, try another port.
+    for _ in 0..5 {
+        if let Some(started) = try_start_server(dir) {
+            return started;
+        }
+    }
+    panic!("the server did not start");
+}
+
+fn try_start_server(dir: &Path) -> Option<(Server, String)> {
     let port = free_port();
     let mut cmd = Command::new(server_binary());
     cmd.env("EMBER_DB", dir.join("server.db"))
@@ -127,11 +141,19 @@ fn start_server(dir: &Path) -> (Server, String) {
     for v in PROXY_VARS {
         cmd.env_remove(v);
     }
-    let server = Server(cmd.spawn().expect("server starts"));
+    let mut server = Server(cmd.spawn().expect("server starts"));
     let base = format!("http://127.0.0.1:{port}");
     for _ in 0..100 {
+        if server.0.try_wait().ok().flatten().is_some() {
+            return None;
+        }
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return (server, base);
+            // Listening, and still running: it is ours.
+            std::thread::sleep(Duration::from_millis(50));
+            if server.0.try_wait().ok().flatten().is_none() {
+                return Some((server, base));
+            }
+            return None;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
