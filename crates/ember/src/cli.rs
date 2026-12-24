@@ -311,7 +311,8 @@ fn run_hook(tool: &str) -> Result<(), String> {
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
-            claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?
+            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            earlier.pop()
         }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
@@ -352,6 +353,14 @@ fn run_hook(tool: &str) -> Result<(), String> {
     };
     if let Some(event) = event {
         earlier.push(event.clone());
+        // A stop that is only found out later is logged after what came in
+        // between. Going back past that would look like a changed clock.
+        if earlier.iter().any(|e| e.ts < store::now()) {
+            let last = store::last_ts().unwrap_or(i64::MIN);
+            for e in &mut earlier {
+                e.ts = e.ts.max(last);
+            }
+        }
         store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);

@@ -113,7 +113,10 @@ writes it somewhere else without opening it (some Linux browsers can't read
 
 If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
-guess.
+guess. This is what happens when a tool is killed or crashes, because it sends nothing.
+
+How close all of this gets to the truth is measured, misses included, in
+[scripts/accuracy](../scripts/accuracy/README.md). Anyone can rerun it.
 
 ## Claude Code: what is you and what is not
 
@@ -127,11 +130,13 @@ Claude Code runs its prompt hook for more than what you type, so Ember sorts the
   the agent is not running, so the wait is not AI alone time. Your answer follows
   the same rules as a prompt sent after the agent stops: 60 s plus 3 s per word of
   the answer at most, and rule 8. An answer within 2 seconds came from a program
-  and is ignored. Approving a command ("allow this?") earns nothing.
-- **Stopped:** pressing Esc, or a turn that fails with an error, ends the run, so your
-  next prompt counts as one sent after the agent stopped.
+  and is ignored.
+- **Waiting for "allow this?":** the wait is not AI alone time either. Allowing a
+  command earns nothing.
+- **Stopped:** pressing Esc, closing the terminal, or a turn that fails with an error,
+  ends the run, so your next prompt counts as one sent after the agent stopped.
 
-Questions, plans and Esc need Claude Code 2.1.335 or newer. After updating Claude
+Questions, plans, permissions, Esc and closing the terminal need Claude Code 2.1.335 or newer. After updating Claude
 Code, run `ember setup claude-code --write` once (`ember doctor` tells you when).
 
 ## Other AI tools: what is you and what is not
@@ -149,6 +154,10 @@ running the real program with a fake model.
 | Cline CLI | Subagents | Counted | Not recorded: the run ends at its last activity |
 | Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
 | Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
+
+Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. The
+wait for "allow this?" is left out of AI alone time in Qwen only. In the other tools
+it still counts as the AI working.
 
 Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
 `ember setup <tool> --write` once after updating. `ember doctor` says when that is

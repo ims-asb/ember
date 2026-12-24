@@ -155,12 +155,13 @@ pub fn claude_has_turn_hooks(home: &Path) -> bool {
 }
 
 /// Hooks that say when Claude stopped without a normal `Stop`: it asked you
-/// something, you interrupted it, or the turn failed. `PermissionRequest`
+/// something, you interrupted it, the turn failed, or you closed it. `PermissionRequest`
 /// matches `*` because naming `ExitPlanMode` changes how `/plan` works.
 const CLAUDE_TURN_HOOKS: &[(&str, bool)] = &[
     ("PermissionRequest", true),
     ("Interrupt", false),
     ("StopFailure", false),
+    ("SessionEnd", false),
 ];
 
 /// Whether Ember is in the text of `~/.claude/settings.json` but not on all of
@@ -178,7 +179,8 @@ pub fn claude_turn_hooks_missing(text: &str) -> bool {
 }
 
 /// Whether Ember is in the text of this tool's hooks file, but was set up
-/// before it listened to `Notification` (how these say they asked you something).
+/// before it listened to `Notification` (how these say they asked you something)
+/// and `SessionEnd` (you closed them).
 pub fn notification_hook_missing(text: &str, tool: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return false;
@@ -188,7 +190,10 @@ pub fn notification_hook_missing(text: &str, tool: &str) -> bool {
         collect_commands(v, &mut commands);
         commands.iter().any(|c| is_ember_command(c, tool))
     };
-    has(&v) && !has(&v["hooks"]["Notification"])
+    has(&v)
+        && !["Notification", "SessionEnd"]
+            .iter()
+            .all(|event| has(&v["hooks"][*event]))
 }
 
 /// Merge Ember's hooks into the text of `~/.claude/settings.json`.
@@ -268,7 +273,13 @@ pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, 
         .ok_or("the \"hooks\" entry in the Copilot hooks file is not an object")?;
     let cmd = hook_cmd(exe, "copilot");
     // PascalCase names make Copilot send `hook_event_name` in each payload.
-    for event in ["UserPromptSubmit", "Stop", "PostToolUse", "Notification"] {
+    for event in [
+        "UserPromptSubmit",
+        "Stop",
+        "PostToolUse",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -298,7 +309,13 @@ pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Gemini CLI settings is not an object")?;
     let cmd = hook_cmd(exe, "gemini");
-    for event in ["BeforeAgent", "AfterAgent", "AfterTool", "Notification"] {
+    for event in [
+        "BeforeAgent",
+        "AfterAgent",
+        "AfterTool",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -324,7 +341,13 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Qwen Code settings is not an object")?;
     let cmd = hook_cmd(exe, "qwen");
-    for event in ["UserPromptSubmit", "Stop", "PostToolUse", "Notification"] {
+    for event in [
+        "UserPromptSubmit",
+        "Stop",
+        "PostToolUse",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -1012,7 +1035,13 @@ mod tests {
         let new = merge_claude_settings(Some(&old), EXE, true).unwrap();
         assert!(!claude_turn_hooks_missing(&new));
         let v: Value = serde_json::from_str(&new).unwrap();
-        for event in ["Stop", "PermissionRequest", "Interrupt", "StopFailure"] {
+        for event in [
+            "Stop",
+            "PermissionRequest",
+            "Interrupt",
+            "StopFailure",
+            "SessionEnd",
+        ] {
             assert_eq!(v["hooks"][event].as_array().unwrap().len(), 1, "{event}");
         }
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");

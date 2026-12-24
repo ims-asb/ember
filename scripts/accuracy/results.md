@@ -1,0 +1,126 @@
+<!-- Made by scripts/accuracy/run.py. Don't edit by hand. -->
+# Accuracy results
+
+How to read and rerun this: [README.md](README.md). Minutes, except the last tables.
+
+## Your time, one situation at a time
+
+| Situation | Tool | True | v0.1.1 | this version |
+| --- | --- | --- | --- | --- |
+| Ordinary turns | claude-code | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| Ordinary turns | codex | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| Ordinary turns | copilot | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| Ordinary turns | opencode | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| The AI asks you something | claude-code | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | codex | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | copilot | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | gemini | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | qwen | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | opencode | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | kilo | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| The AI asks you something | cline | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
+| You interrupt it | claude-code | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
+| You interrupt it | codex | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
+| You interrupt it | copilot | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
+| You interrupt it | gemini | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
+| You interrupt it | qwen | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
+| You interrupt it | opencode | 6.7 | 6.3 (-5%) | 6.3 (-5%) |
+| A background job finishes | claude-code | 4.5 | 4.2 (-6%) | 3.4 (-25%) |
+| A background job finishes | copilot | 4.5 | 4.3 (-5%) | 3.4 (-25%) |
+| A background job finishes | kilo | 4.5 | 3.7 (-19%) | 3.4 (-25%) |
+| It starts subagents | copilot | 4.7 | 4.8 (+2%) | 3.4 (-27%) |
+| It starts subagents | opencode | 4.7 | 4.8 (+2%) | 3.4 (-27%) |
+| It starts subagents | kilo | 4.7 | 4.8 (+2%) | 3.4 (-27%) |
+| It waits for you to allow a command | claude-code | 4.7 | 3.4 (-27%) | 3.4 (-27%) |
+| It waits for you to allow a command | qwen | 4.7 | 3.4 (-27%) | 3.4 (-27%) |
+| You close the terminal while it works | claude-code | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
+| You close the terminal while it works | copilot | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
+| You close the terminal while it works | gemini | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
+| You close the terminal while it works | qwen | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
+| Two agents in one project | claude-code | 7.7 | 3.4 (-55%) | 3.4 (-55%) |
+| You type ahead while it works | claude-code | 11.3 | 5.7 (-50%) | 5.7 (-50%) |
+| It crashes or is killed | claude-code | 3.3 | 1.8 (-45%) | 1.8 (-45%) |
+| You read for 8 minutes at a time | claude-code | 25.0 | 0.0 (-100%) | 0.0 (-100%) |
+| You code by hand for 20 minutes | claude-code | 23.5 | 2.0 (-91%) | 2.0 (-91%) |
+
+## AI alone, one situation at a time
+
+| Situation | Tool | True | v0.1.1 | this version |
+| --- | --- | --- | --- | --- |
+| Ordinary turns | claude-code | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| Ordinary turns | codex | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| Ordinary turns | copilot | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| Ordinary turns | opencode | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| The AI asks you something | claude-code | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | codex | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | copilot | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | gemini | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | qwen | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | opencode | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | kilo | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| The AI asks you something | cline | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
+| You interrupt it | claude-code | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
+| You interrupt it | codex | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
+| You interrupt it | copilot | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
+| You interrupt it | gemini | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
+| You interrupt it | qwen | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
+| You interrupt it | opencode | 16.0 | 16.0 (+0%) | 16.0 (+0%) |
+| A background job finishes | claude-code | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
+| A background job finishes | copilot | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
+| A background job finishes | kilo | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
+| It starts subagents | copilot | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
+| It starts subagents | opencode | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
+| It starts subagents | kilo | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
+| It waits for you to allow a command | claude-code | 17.5 | 32.0 (+83%) | 17.5 (+0%) |
+| It waits for you to allow a command | qwen | 17.5 | 32.0 (+83%) | 17.5 (+0%) |
+| You close the terminal while it works | claude-code | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
+| You close the terminal while it works | copilot | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
+| You close the terminal while it works | gemini | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
+| You close the terminal while it works | qwen | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
+| Two agents in one project | claude-code | 23.8 | 22.1 (-7%) | 23.1 (-3%) |
+| You type ahead while it works | claude-code | 14.0 | 1.3 (-90%) | 8.3 (-40%) |
+| It crashes or is killed | claude-code | 7.7 | 6.0 (-22%) | 6.0 (-22%) |
+| You read for 8 minutes at a time | claude-code | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| You code by hand for 20 minutes | claude-code | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+
+## 60 mixed sessions
+
+Average miss: how far a session's number is from the truth, as a share of the truth, whichever way it is off. Total: all sessions added up, against the truth.
+
+**Your time**
+
+| Tool | Version | Average miss | Worst session | Total |
+| --- | --- | --- | --- | --- |
+| claude-code | v0.1.1 | 41% | 72% | -42% |
+| claude-code | this version | 36% | 70% | -37% |
+| codex | v0.1.1 | 34% | 67% | -35% |
+| codex | this version | 28% | 67% | -28% |
+| copilot | v0.1.1 | 39% | 76% | -38% |
+| copilot | this version | 30% | 71% | -33% |
+| opencode | v0.1.1 | 28% | 55% | -28% |
+| opencode | this version | 30% | 52% | -30% |
+| gemini | v0.1.1 | 46% | 75% | -49% |
+| gemini | this version | 25% | 57% | -27% |
+| qwen | v0.1.1 | 39% | 70% | -39% |
+| qwen | this version | 31% | 56% | -30% |
+| all | v0.1.1 | 38% | 76% | -39% |
+| all | this version | 30% | 71% | -31% |
+
+**AI alone**
+
+| Tool | Version | Average miss | Worst session | Total |
+| --- | --- | --- | --- | --- |
+| claude-code | v0.1.1 | 19% | 51% | +18% |
+| claude-code | this version | 0% | 0% | +0% |
+| codex | v0.1.1 | 5% | 15% | -2% |
+| codex | this version | 0% | 0% | +0% |
+| copilot | v0.1.1 | 22% | 31% | -15% |
+| copilot | this version | 2% | 16% | -2% |
+| opencode | v0.1.1 | 15% | 41% | -7% |
+| opencode | this version | 0% | 0% | +0% |
+| gemini | v0.1.1 | 15% | 30% | -8% |
+| gemini | this version | 0% | 1% | -1% |
+| qwen | v0.1.1 | 21% | 38% | +20% |
+| qwen | this version | 0% | 0% | +0% |
+| all | v0.1.1 | 16% | 51% | +2% |
+| all | this version | 0% | 16% | -0% |

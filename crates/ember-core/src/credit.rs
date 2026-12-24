@@ -90,6 +90,23 @@ pub struct Rules {
     pub blind_edit_cap: i64,
 }
 
+impl ProjectState {
+    /// Where the part of a turn that the agent spends alone begins now, for a
+    /// turn that began at `start`: after your last action and the last wait.
+    fn alone_since(&self, start: i64) -> i64 {
+        start
+            .max(self.last_human.unwrap_or(start))
+            .max(self.alone_from.unwrap_or(start))
+    }
+
+    /// Forget the turn that was running.
+    fn forget_turn(&mut self) {
+        self.resumed = None;
+        self.alone.clear();
+        self.alone_from = None;
+    }
+}
+
 impl Default for Rules {
     fn default() -> Self {
         Rules {
@@ -131,6 +148,14 @@ struct ProjectState {
     last_human: Option<i64>,
     agent_started: Option<i64>,
     last_stop: Option<i64>,
+    /// When the agent went on by itself after its last stop (a background job
+    /// finished, for one). Only AI-alone time uses this, never credit.
+    resumed: Option<i64>,
+    /// Parts of the running turn already known to be the agent alone, and
+    /// where the next part begins. A turn has more than one part when the
+    /// agent had to wait for you in between.
+    alone: Vec<(i64, i64)>,
+    alone_from: Option<i64>,
     /// Whether the last human event was a prompt.
     last_was_prompt: bool,
     /// When the last commit that was allowed to earn credit happened.
@@ -264,25 +289,31 @@ pub(crate) fn credit_spans<E: Filing>(
 
         match &e.kind {
             EventKind::AgentStop => {
-                if let Some(start) = state.agent_started.take() {
+                let started = state.agent_started.take();
+                if let Some(start) = started.or(state.resumed) {
                     // Count only the stretch after your last action as agent-alone,
                     // and at most the last day of it: a turn left waiting overnight
                     // must not make a block longer than the server takes.
-                    let from = start
-                        .max(state.last_human.unwrap_or(start))
-                        .max(e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS));
-                    total.agent_alone = total
-                        .agent_alone
-                        .saturating_add(e.ts.saturating_sub(from).max(0));
-                    if e.ts > from {
+                    let since = state.alone_since(start);
+                    state.alone.push((since, e.ts));
+                    let earliest = e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS);
+                    for (from, to) in state.alone.drain(..) {
+                        let from = from.max(earliest);
+                        if to <= from {
+                            continue;
+                        }
+                        total.agent_alone = total.agent_alone.saturating_add(to - from);
                         spans.push(Span {
                             start: from,
-                            end: e.ts,
+                            end: to,
                             project: owner.to_string(),
                             tool: e.tool.clone(),
                             kind: BlockKind::Agent,
                         });
                     }
+                }
+                state.forget_turn();
+                if started.is_some() {
                     state.last_stop = Some(e.ts);
                 } else if state
                     .last_stop
@@ -296,7 +327,21 @@ pub(crate) fn credit_spans<E: Filing>(
                 // so it unlocks no reading credit (rule 3).
                 continue;
             }
-            EventKind::AgentTool => continue,
+            EventKind::AgentTool => {
+                // `secs` is how long the agent waited for you to allow it.
+                let waited = e.diff.map_or(0, |d| i64::from(d.secs));
+                match state.agent_started.or(state.resumed) {
+                    Some(start) if waited > 0 => {
+                        let since = state.alone_since(start);
+                        state.alone.push((since, e.ts.saturating_sub(waited)));
+                        state.alone_from = Some(e.ts);
+                    }
+                    Some(_) => {}
+                    None if state.last_stop.is_some() => state.resumed = Some(e.ts),
+                    None => {}
+                }
+                continue;
+            }
             _ => {}
         }
 
@@ -398,6 +443,7 @@ pub(crate) fn credit_spans<E: Filing>(
             // (for example you interrupted it). We don't know how long it really ran,
             // so that run adds no agent-alone time rather than a guess.
             state.agent_started = Some(e.ts);
+            state.forget_turn();
         }
 
         if !matches!(e.kind, EventKind::Prompt(_)) {
@@ -783,6 +829,36 @@ mod tests {
             edit(60 + 3660, "a"),
         ]);
         assert_eq!(t["a"].credited, 120);
+    }
+
+    #[test]
+    fn agent_waits_and_work_after_a_stop_only_change_agent_alone() {
+        let waited = |ts, secs| Event {
+            diff: Some(crate::event::DiffStat {
+                secs,
+                ..Default::default()
+            }),
+            ..ev(ts, "a", EventKind::AgentTool)
+        };
+        let mut events = vec![
+            prompt(0, "a"),
+            waited(500, 300),
+            ev(600, "a", EventKind::AgentStop),
+            // Something it started has finished, and it goes on.
+            ev(1000, "a", EventKind::AgentTool),
+            ev(1200, "a", EventKind::AgentStop),
+            prompt(1250, "a"),
+        ];
+        let t = credit(&events, Rules::default())["a"];
+        assert_eq!((t.credited, t.agent_alone), (50, 200 + 100 + 200));
+        // A made-up wait can't make the number negative.
+        events[1] = waited(500, u32::MAX);
+        let t = credit(&events, Rules::default())["a"];
+        assert_eq!((t.credited, t.agent_alone), (50, 100 + 200));
+        // Without a stop, nothing says how long it went on.
+        events.truncate(4);
+        events.push(prompt(1250, "a"));
+        assert_eq!(credit(&events, Rules::default())["a"].agent_alone, 100);
     }
 
     #[test]

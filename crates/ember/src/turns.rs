@@ -12,9 +12,13 @@
 //! - None of the three runs its stop hook when you interrupt it. Qwen says it
 //!   is waiting for you, which will do. The other two only write it in their
 //!   own session file, so it is looked up there at your next prompt.
+//! - While Qwen waits for you to allow a command, it isn't working, so the wait
+//!   is left out of its time. The other two don't say how long the command
+//!   itself ran, so there the wait can't be told apart.
+//! - Closing one while it works ends its run too.
 //!
 //! What has to be known between hooks is one small file a session in
-//! `tool-sessions/`: two times, never any text.
+//! `tool-sessions/`: three times, never any text.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -40,6 +44,8 @@ struct Turn {
     running: Option<i64>,
     /// When it asked you something you haven't answered yet.
     asked: Option<i64>,
+    /// When it asked to be allowed to do something, if it still waits.
+    permission: Option<i64>,
 }
 
 /// Map one hook payload of `tool` to the events it stands for, using what
@@ -63,8 +69,9 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
             .collect());
     }
     let answered = question_tool(tool, &v);
-    // Runs after every tool call, so the common case reads no notes.
-    if matches!(&plain, Some(e) if matches!(e.kind, EventKind::AgentTool)) && !answered {
+    // Runs after every tool call. Only Qwen has anything to look up then.
+    let tool_ran = matches!(&plain, Some(e) if matches!(e.kind, EventKind::AgentTool)) && !answered;
+    if tool_ran && tool != "qwen" {
         return Ok(plain.into_iter().collect());
     }
 
@@ -77,6 +84,16 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
     let file = session_notes::file(dir, FOLDER, id);
     let mut turn: Turn = session_notes::load(&file);
     let mut out = Vec::new();
+    if tool_ran {
+        out.extend(plain);
+        if let Some(asked) = turn.permission.take() {
+            if let Some(secs) = session_notes::permission_wait(asked, &v, now) {
+                out[0].diff.get_or_insert_default().secs = secs;
+            }
+            session_notes::save(&file, &turn);
+        }
+        return Ok(out);
+    }
     match plain {
         Some(e) if matches!(e.kind, EventKind::Prompt(_)) => {
             session_notes::forget_old(dir, FOLDER);
@@ -90,11 +107,12 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
             }
             turn = Turn {
                 running: Some(now),
-                asked: None,
+                ..Turn::default()
             };
             out.push(e);
         }
         Some(e) if matches!(e.kind, EventKind::AgentStop) => {
+            out.extend(unanswered(&turn, &e));
             turn = Turn::default();
             out.push(e);
         }
@@ -109,28 +127,59 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
             }
             out.push(e);
         }
+        None if v.get("hook_event_name").and_then(Value::as_str) == Some("SessionEnd") => {
+            let Some(since) = turn.running else {
+                return Ok(out);
+            };
+            let stop = crate::logread::event(
+                interrupted(tool, &v, id, since, now).unwrap_or(now),
+                tool,
+                Some(v.get("cwd").and_then(Value::as_str).unwrap_or(".")),
+                EventKind::AgentStop,
+            );
+            out.extend(unanswered(&turn, &stop));
+            turn = Turn::default();
+            out.push(stop);
+        }
         None if v.get("hook_event_name").and_then(Value::as_str) == Some("Notification") => {
             let asks = asks_you(tool, &v);
             // Qwen also says this right after a normal stop.
             let idle = tool == "qwen" && kind_of(&v) == "idle_prompt" && turn.running.is_some();
             if !asks && !idle {
+                if tool == "qwen" && kind_of(&v) == "permission_prompt" {
+                    turn.permission.get_or_insert(now);
+                    session_notes::save(&file, &turn);
+                }
                 return Ok(out);
             }
-            turn = Turn {
-                running: None,
-                asked: asks.then_some(now),
-            };
-            out.push(crate::logread::event(
+            let stop = crate::logread::event(
                 now,
                 tool,
                 Some(v.get("cwd").and_then(Value::as_str).unwrap_or(".")),
                 EventKind::AgentStop,
-            ));
+            );
+            out.extend(unanswered(&turn, &stop));
+            turn = Turn {
+                asked: asks.then_some(now),
+                ..Turn::default()
+            };
+            out.push(stop);
         }
         None => return Ok(out),
     }
     session_notes::save(&file, &turn);
     Ok(out)
+}
+
+/// The wait for a permission you never gave, for a turn that ends with `stop`.
+fn unanswered(turn: &Turn, stop: &Event) -> Option<Event> {
+    let secs = session_notes::waiting(stop.ts.saturating_sub(turn.permission?))?;
+    let mut wait = Event {
+        kind: EventKind::AgentTool,
+        ..stop.clone()
+    };
+    wait.diff.get_or_insert_default().secs = secs;
+    Some(wait)
 }
 
 /// A Copilot hook run by a subagent, or a prompt Copilot sent itself.
@@ -343,6 +392,43 @@ mod tests {
         assert_eq!(c.hook(30, "Stop", json!({})), [EventKind::AgentStop]);
         let note = "<system_notification>\nAgent \"hi\" has finished\n</system_notification>";
         assert_eq!(c.say(40, note), [EventKind::AgentTool]);
+    }
+
+    #[test]
+    fn qwen_waiting_for_you_to_allow_a_command_is_not_ai_time() {
+        let mut c = Chat::new("qwen", "allow");
+        let asks = json!({"notification_type": "permission_prompt",
+            "message": "Qwen Code needs your permission to use run_shell_command"});
+        c.say(0, "run the tests");
+        assert_eq!(c.hook(100, "Notification", asks.clone()), []);
+        let ran = json!({"tool_name": "run_shell_command", "duration_ms": 50_400});
+        assert_eq!(c.hook(750, "PostToolUse", ran), [EventKind::AgentTool]);
+        // Refused, which ends the turn.
+        c.hook(900, "Notification", asks);
+        c.hook(
+            1_200,
+            "Notification",
+            json!({"notification_type": "idle_prompt"}),
+        );
+        let t = credit(&c.log, Rules::default())["game"];
+        assert_eq!((t.credited, t.agent_alone), (0, 100 + 50 + 150));
+    }
+
+    #[test]
+    fn closing_one_while_it_works_ends_the_run() {
+        for tool in ["copilot", "gemini", "qwen"] {
+            let mut c = Chat::new(tool, "closed");
+            c.say(0, "tidy the menu code");
+            let end = json!({"reason": "other"});
+            assert_eq!(
+                c.hook(200, "SessionEnd", end.clone()),
+                [EventKind::AgentStop],
+                "{tool}"
+            );
+            assert_eq!(c.hook(201, "SessionEnd", end), [], "{tool}");
+            c.say(240, "leave the menu, fix the score");
+            assert_eq!(c.active(), 40, "{tool}");
+        }
     }
 
     #[test]

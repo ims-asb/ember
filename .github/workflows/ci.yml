@@ -43,6 +43,18 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # Plays sessions with a known true time through v0.1.1 and this commit, and fails if
+  # the numbers are not the ones in scripts/accuracy/results.md.
+  accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: git fetch --depth 1 origin tag v0.1.1
+      - run: python3 scripts/accuracy/run.py --check
+
   # The desktop app is its own workspace (app/) because it needs system web
   # libraries. This only lints it; release.yml builds the installers for all three.
   app:

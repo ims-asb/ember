@@ -9,7 +9,10 @@
 //!   prompt or a `/loop` firing. Those are the agent working, not you.
 //! - When Claude asks you a question or shows a plan, the agent is waiting, so
 //!   its run ends there. Your answer is something you did, and starts it again.
-//! - An interrupted turn, or one that ended in an error, has stopped.
+//! - While Claude waits for you to allow a command, it isn't working. That wait
+//!   is left out of its time. Allowing a command earns nothing.
+//! - An interrupted turn, or one that ended in an error, has stopped. So has one
+//!   that was still running when you closed the terminal.
 //! - Claude can move to another folder during a turn. The turn still ends in
 //!   the project it was started in.
 //!
@@ -43,6 +46,10 @@ struct Session {
     project: Option<String>,
     /// When Claude asked you something you haven't answered yet.
     asked: Option<i64>,
+    /// When Claude asked to be allowed to do something, if it still waits.
+    permission: Option<i64>,
+    /// Whether Claude is working, as far as the hooks say.
+    running: bool,
     /// Salted hashes of the prompts the session is set to send itself.
     scheduled: Vec<String>,
 }
@@ -109,7 +116,7 @@ fn answer(v: &Value) -> Option<PromptStats> {
     Some(hooks::answer_stats(store::live_prompt_stats(&text)))
 }
 
-/// Map one Claude Code hook payload to an event, using what earlier hooks of
+/// Map one Claude Code hook payload to the events it stands for, using what earlier hooks of
 /// the same session left in `dir`. `start` is the folder the session was
 /// started in (`CLAUDE_PROJECT_DIR`).
 pub fn from_hook(
@@ -117,28 +124,42 @@ pub fn from_hook(
     now: i64,
     dir: &Path,
     start: Option<&Path>,
-) -> Result<Option<Event>, String> {
+) -> Result<Vec<Event>, String> {
     let v: Value = serde_json::from_str(input).map_err(|e| format!("bad hook input: {e}"))?;
     let name = v
         .get("hook_event_name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    // Runs after every tool call, so the common case reads no notes.
     let answered = name == "PostToolUse" && waits_for_you(&v);
-    if name == "PostToolUse" && !answered {
-        let mut event = hooks::from_claude_code(input, now)?;
-        if let Some(e) = &mut event {
-            e.project = project(&v, start);
-        }
-        return Ok(event);
-    }
-
     let file = session_file(dir, &v);
     let mut session = file
         .as_deref()
         .map(session_notes::load::<Session>)
         .unwrap_or_default();
+    if name == "PostToolUse" && !answered {
+        let mut event = hooks::from_claude_code(input, now)?;
+        if let Some(e) = &mut event {
+            e.project = project(&v, start);
+            // Runs after every tool call, so the notes are only written when
+            // there was something to wait for.
+            if let Some(asked) = session.permission.take() {
+                if let Some(secs) = session_notes::permission_wait(asked, &v, now) {
+                    e.diff.get_or_insert_default().secs = secs;
+                    if let Some(p) = &session.project {
+                        e.project.clone_from(p);
+                    }
+                }
+                if let Some(file) = &file {
+                    session_notes::save(file, &session);
+                }
+            }
+        }
+        return Ok(event.into_iter().collect());
+    }
+
     let here = project(&v, start);
+    // A turn that ends while it waits for you stopped working at the question.
+    let mut waited = None;
     let (project, kind) = match name {
         "UserPromptSubmit" => {
             let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
@@ -147,15 +168,28 @@ pub fn from_hook(
             let scheduled = !session.scheduled.is_empty()
                 && text_hash(dir, text).is_some_and(|h| session.scheduled.contains(&h));
             if automatic || scheduled {
-                return Ok(Some(event(now, here, EventKind::AgentTool)));
+                if let Some(file) = file.filter(|_| !session.running) {
+                    session.running = true;
+                    session_notes::save(&file, &session);
+                }
+                return Ok(vec![event(now, here, EventKind::AgentTool)]);
             }
             session_notes::forget_old(dir, FOLDER);
             session.project = Some(here.clone());
             session.asked = None;
+            session.permission = None;
+            session.running = true;
             (here, EventKind::Prompt(store::live_prompt_stats(typed)))
         }
-        "Stop" | "StopFailure" | "Interrupt" => {
+        // Closing the terminal while Claude works runs no other hook.
+        "SessionEnd" if !session.running => return Ok(vec![]),
+        "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => {
             session.asked = None;
+            session.running = false;
+            waited = session
+                .permission
+                .take()
+                .and_then(|t| session_notes::waiting(now.saturating_sub(t)));
             if let Some(crons) = v.get("session_crons").and_then(Value::as_array) {
                 session.scheduled = crons
                     .iter()
@@ -170,12 +204,21 @@ pub fn from_hook(
         }
         "PermissionRequest" if waits_for_you(&v) => {
             session.asked = Some(now);
+            session.running = false;
             (
                 session.project.clone().unwrap_or(here),
                 EventKind::AgentStop,
             )
         }
+        "PermissionRequest" => {
+            session.permission.get_or_insert(now);
+            if let Some(file) = &file {
+                session_notes::save(file, &session);
+            }
+            return Ok(vec![]);
+        }
         "PostToolUse" => {
+            session.running = true;
             let waited = session
                 .asked
                 .take()
@@ -188,12 +231,19 @@ pub fn from_hook(
                 None => (here, EventKind::AgentTool),
             }
         }
-        _ => return Ok(None),
+        _ => return Ok(vec![]),
     };
     if let Some(file) = &file {
         session_notes::save(file, &session);
     }
-    Ok(Some(event(now, project, kind)))
+    let mut out = Vec::new();
+    if let Some(secs) = waited {
+        let mut wait = event(now, project.clone(), EventKind::AgentTool);
+        wait.diff.get_or_insert_default().secs = secs;
+        out.push(wait);
+    }
+    out.push(event(now, project, kind));
+    Ok(out)
 }
 
 fn event(ts: i64, project: String, kind: EventKind) -> Event {
@@ -240,9 +290,9 @@ mod tests {
             o.insert("hook_event_name".into(), name.into());
             o.entry("session_id").or_insert("s1".into());
             o.entry("cwd").or_insert("/tmp/nowhere/game".into());
-            let e = from_hook(&fields.to_string(), ts, &self.dir, None).unwrap()?;
-            self.log.push(e.clone());
-            Some(e.kind)
+            let new = from_hook(&fields.to_string(), ts, &self.dir, None).unwrap();
+            self.log.extend(new.clone());
+            new.last().map(|e| e.kind.clone())
         }
 
         fn say(&mut self, ts: i64, text: &str) -> Option<EventKind> {
@@ -418,6 +468,57 @@ mod tests {
             let t = c.totals();
             assert_eq!((t.credited, t.agent_alone), (50, 300), "{name}");
         }
+    }
+
+    #[test]
+    fn waiting_for_you_to_allow_a_command_is_not_ai_time() {
+        let mut c = Chat::new("allow");
+        let bash = |ms: i64| json!({"tool_name": "Bash", "duration_ms": ms});
+        c.say(0, "run the tests and fix what fails");
+        c.hook(100, "PermissionRequest", bash(0));
+        // Allowed after 600 s; it ran for 50 s.
+        c.hook(750, "PostToolUse", bash(50_400));
+        // The next command needed no permission.
+        c.hook(800, "PostToolUse", bash(9_000));
+        // This one was refused, which ended the turn.
+        c.hook(900, "PermissionRequest", bash(0));
+        c.hook(1_200, "Interrupt", json!({}));
+        let t = c.totals();
+        assert_eq!((t.credited, t.agent_alone), (0, 100 + 50 + 150));
+        // Waiting earns nothing, and what you do next is counted as before.
+        c.say(1_240, "use the other test runner instead");
+        assert_eq!(c.totals().credited, 40);
+    }
+
+    #[test]
+    fn closing_the_terminal_ends_the_turn() {
+        let mut c = Chat::new("closed");
+        c.say(0, "add a settings page to the game");
+        let end = json!({"reason": "other"});
+        assert_eq!(
+            c.hook(300, "SessionEnd", end.clone()),
+            Some(EventKind::AgentStop)
+        );
+        assert_eq!(c.hook(301, "SessionEnd", end.clone()), None);
+        let again = json!({"prompt": "no, put it in the pause menu", "session_id": "s2"});
+        c.hook(350, "UserPromptSubmit", again);
+        let t = c.totals();
+        assert_eq!((t.credited, t.agent_alone), (50, 300));
+        // Closing it when nothing runs says nothing.
+        let mut c = Chat::new("closed-idle");
+        c.say(0, "add a settings page to the game");
+        c.stop(100);
+        assert_eq!(c.hook(5_000, "SessionEnd", end), None);
+    }
+
+    #[test]
+    fn work_after_a_background_job_is_ai_time() {
+        let mut c = Chat::new("resumed");
+        c.say(0, "run the long build in the background please");
+        c.stop(10);
+        c.say(290, DONE);
+        c.stop(350);
+        assert_eq!(c.totals().agent_alone, 10 + 60);
     }
 
     #[test]

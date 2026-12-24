@@ -345,6 +345,12 @@ pub fn recent(bytes: u64) -> Result<Vec<Event>, String> {
         .collect())
 }
 
+/// When the newest entry in the log happened.
+pub fn last_ts() -> Option<i64> {
+    let mut file = fs::File::open(ledger_path().ok()?).ok()?;
+    Some(last_entry(&mut file).ok()??.event.ts)
+}
+
 /// Read only the end of the file to find the last entry, so appends stay fast
 /// as the log grows.
 fn last_entry(file: &mut fs::File) -> Result<Option<Entry>, String> {

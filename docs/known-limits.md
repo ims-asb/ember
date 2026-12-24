@@ -81,6 +81,9 @@ that made it, can be undone, and is logged both times.
 ## Not proven yet
 
 - Nobody has used it on a real program. No program has adopted it.
+- [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
+  where the true time is known. Your time still comes out too low there, most of all
+  when you read for over 5 minutes, code by hand with hand edits off, or run two agents in one project.
 - The credit rules have never been calibrated against a large group of real people.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
   Hermes and the git hook are run for real against a fake model
