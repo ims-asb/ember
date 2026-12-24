@@ -112,7 +112,8 @@ that made it, can be undone, and is logged both times.
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace`.
 - Editor tracking through Ember replaces Hackatime. Ember can instead read your daily totals from Hackatime (`ember auto on hackatime`). They are shown apart and not checked by Ember.
-- The browser extension works on macOS and Linux only.
+- The browser extension is loaded by hand from the `extension/` folder; it is
+  not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time.
   Only a receipt (with its checks) adds *verified* time.
 - Receipts include commit subjects. Receipt pages hide your other projects.
