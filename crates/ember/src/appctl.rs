@@ -104,7 +104,7 @@ pub fn connected() -> Result<Vec<String>, String> {
 pub fn catch_up() {
     cli::import_local();
     remote::pull_quietly();
-    sync::maybe_auto_sync();
+    sync::maybe_auto_sync_and_reap();
 }
 
 /// Everything the setup screen shows. Asks the server who you are, so it can
