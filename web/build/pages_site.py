@@ -27,15 +27,63 @@ def pr(n):
 
 # ---------- Home ----------
 
+# A made-up week for the hero: (day, [(start hour, hours, tool)]).
+WEEK = [
+    ("Mon", [(16, 1.25, "claude"), (19.5, 1.5, "claude")]),
+    ("Tue", [(15.5, .75, "cursor"), (20, 2, "claude")]),
+    ("Wed", [(17, 1, "codex"), (18.25, .5, "git"), (21, 1.25, "claude")]),
+    ("Thu", [(7, .5, "git"), (16.5, 2.25, "cursor")]),
+    ("Fri", [(19, 1.5, "claude"), (20.75, 1, "codex"), (22.25, .75, "claude")]),
+    ("Sat", [(10, 2.5, "claude"), (13.5, 1.75, "cursor"), (16, 1, "claude"), (20, 1.5, "codex")]),
+    ("Sun", [(11, 1.5, "cursor"), (14, 2.25, "claude"), (17, .5, "git")]),
+]
+TOOL_NAMES = [("claude", "Claude Code"), ("cursor", "Cursor"), ("codex", "Codex"), ("git", "git")]
+
+
+def _hm(hours):
+    m = round(hours * 60)
+    return f"{m // 60} h {m % 60:02d} min"
+
+
+def week_strips():
+    rows = []
+    for day, blocks in WEEK:
+        bars = "".join(f'<i class="w-{k}" style="left:{s / 24 * 100:.2f}%;width:{n / 24 * 100:.2f}%"></i>' for s, n, k in blocks)
+        rows.append(f'<div class="w-row"><span>{day}</span><b>{bars}</b></div>')
+    total = sum(n for _, blocks in WEEK for _, n, _ in blocks)
+    keys = "".join(f'<li><i class="w-{k}"></i>{n}</li>' for k, n in TOOL_NAMES)
+    return f'''<figure class="week">
+    <figcaption><span>A made-up week</span><b>{_hm(total)}</b></figcaption>
+    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday.">{"".join(rows)}
+    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
+    <ul>{keys}</ul>
+   </figure>'''
+
+
+# Every tool with a help page: (page, name).
+TOOLS = [
+    ("claude-code", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot"),
+    ("gemini", "Gemini CLI"), ("opencode", "opencode"), ("qwen", "Qwen Code"), ("amp", "Amp"),
+    ("antigravity", "Antigravity"), ("droid", "Factory Droid"), ("windsurf", "Windsurf"), ("cline", "Cline, Roo Code, Kilo Code"),
+    ("pi", "Pi"), ("hermes", "Hermes Agent"), ("freebuff", "Freebuff"), ("git", "git commits"),
+]
+TOOLS_ON_MAIN = [("junie", "JetBrains Junie CLI"), ("kilo", "Kilo Code CLI"), ("browser", "ChatGPT and Claude web chats"), ("ssh", "AI tools over SSH")]
+
+
+def _tool_list(items):
+    return "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in items)
+
+
 def home():
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in">
-  <h1 id="h-title"><span>Show you</span><span>did it.</span></h1>
-  <div class="h-row">
+ <div class="h-in h-top">
+  <div>
+   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
    <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
+  {week_strips()}
  </div>
 </section>
 
@@ -80,17 +128,18 @@ def home():
 </section>
 
 <section class="h-sec" id="install" aria-labelledby="install-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="install-title">Three steps.</h2>
-  <ol class="h-spine">
+  <ol class="h-steps">
    <li><h3>Install it</h3>
-    <p class="h-os">Mac and Linux</p>{cmd(INSTALL_SH)}
-    <p class="h-os">Windows, in PowerShell</p>{cmd(INSTALL_PS)}
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></li>
-   <li><h3>Connect your AI tools</h3>{cmd("ember setup all --write")}
-    <p>It finds the tools in your home folder and shows each change it makes. <a href="docs/tools/index.html">Every tool</a>.</p></li>
+    <div>{os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
+    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
+   <li><h3>Connect your AI tools</h3>
+    <div>{cmd("ember setup all --write")}
+    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
    <li><h3>Build like you always do</h3>
-    <p>There's no start button. When you want to see your time, run <code>ember report</code>.</p></li>
+    <div>{cmd("ember report")}
+    <p>There's no start button. Run this when you want to see your time.</p></div></li>
   </ol>
  </div>
 </section>
@@ -115,34 +164,25 @@ def home():
 </section>
 
 <section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="privacy-title">Your prompts stay on your computer.</h2>
-  <div>
-   <div class="bars">
-    <h3>Sent when you sign in and sync</h3>
-    <p class="y y1">Time per project, per day</p>
-    <p class="y y2">Start and end of each work block</p>
-    <p class="y y3">How many prompts</p>
-    <p class="y y4">A random device id and your time zone</p>
-    <h3>Never sent</h3>
-    <p class="n">Prompts and AI replies</p>
-    <p class="n">Your code</p>
-    <p class="n">File names and paths</p>
-    <p class="n">Screenshots and keystrokes</p>
-   </div>
-   <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+  <div class="h-sent">
+   <div><h3>Sent when you sign in and sync</h3>
+    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
+   <div><h3>Never sent</h3>
+    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
   </div>
+  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
-  <div>
-   <p class="h-list">Claude Code, Cursor, GitHub Copilot, Gemini CLI, opencode, Qwen Code, Amp, Antigravity, Factory Droid, Windsurf, Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent, Freebuff and git.</p>
-   <p>On <code>main</code>, not released yet: counting code you type by hand, JetBrains Junie CLI, the Cline and Kilo command lines, ChatGPT and Claude web chats, and AI tools on a server you reach over SSH. <a href="whats-new.html">What's new</a>.</p>
-   <p>Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0.</p>
-  </div>
+  <ul class="h-tools">{_tool_list(TOOLS)}</ul>
+  <h3 class="h-sub">On <code>main</code>, not released yet</h3>
+  <ul class="h-tools">{_tool_list(TOOLS_ON_MAIN)}</ul>
+  <p class="h-note">Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -345,7 +385,9 @@ def _items(items, h="h4"):
 
 def whats_new():
     rel = release()
-    groups = "".join(f'<h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul>' for g, items in ON_MAIN)
+    gid = lambda g: "wn-" + "-".join(g.lower().split())
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in ON_MAIN)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in ON_MAIN) + f'<a href="#wn-010">{esc(rel["tag"])}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-hero p-yellow" aria-labelledby="wn-title">
  <div class="p-in">
@@ -354,6 +396,7 @@ def whats_new():
  </div>
 </section>
 <div class="p-in p-body wn-body">
+<nav class="wn-jump" aria-label="On this page">{jump}</nav>
 <section class="wn-rel" aria-labelledby="wn-main">
  <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
  <p>These are merged and in the help, marked {NEW}. To use them now, <a href="download.html#source">build from source</a>.</p>
@@ -362,7 +405,7 @@ def whats_new():
 <section class="wn-rel" aria-labelledby="wn-010">
  <h2 id="wn-010"><span class="wn-tag">{esc(rel["tag"])}</span> The first release, {rel["published"][:10]}</h2>
  <p>Its <a href="{esc(rel["url"])}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
- <ul class="wn-list">{_items(V010, "h3")}</ul>
+ <div class="wn-block"><h3 class="wn-group">In this release</h3><ul class="wn-list">{_items(V010)}</ul></div>
 </section>
 <p>Every change is in the <a href="{REPO}/pulls?q=is%3Apr+is%3Amerged">merged pull requests</a> on GitHub.</p>
 </div>

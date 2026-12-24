@@ -78,13 +78,14 @@ body{font-family:var(--site-sans)}
 .site-foot p a{color:var(--site-orange)}
 
 @media(max-width:980px){
-  .site-head{position:static}
-  .site-bar{flex-wrap:wrap;padding:8px 14px}
-  .site-find{order:3;flex-basis:100%;max-width:none;margin-left:0}
-  .site-nav{order:4;flex-basis:100%;margin:0 -8px;flex-wrap:wrap;overflow:visible}
-  .site-nav a{padding:8px 8px}
-  .site-theme{margin-left:auto}
+  .site-head{position:relative}
+  .site-bar{position:relative}
+  .site-bar{flex-wrap:wrap;gap:4px 10px;padding:8px 14px 4px}
+  .site-find{position:static;flex:1 1 0;max-width:none;margin-left:auto}
+  .site-nav{order:4;flex-basis:100%;margin:0 -8px}
+  .site-nav a{padding:6px 5px;font-size:14px}
   .site-find kbd{display:none}
+  .site-hits{left:12px;right:12px;width:auto;top:60px}
 }
 @media print{.site-head,.site-foot{display:none}}
 main[tabindex="-1"]:focus{outline:none}

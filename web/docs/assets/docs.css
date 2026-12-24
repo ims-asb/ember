@@ -77,6 +77,20 @@ summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style
 .pager{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:56px;padding-top:20px;border-top:2px solid var(--line)}
 .pager a{font-weight:800;text-decoration:none}
 
+/* Command reference */
+.find-cmd{display:block;font-weight:800;margin:24px 0 8px}
+.find-cmd input{display:block;width:100%;max-width:420px;margin-top:6px;font:600 17px Figtree,system-ui,sans-serif;min-height:48px;padding:10px 14px;border:2px solid var(--ink);border-radius:6px;background:var(--bg);color:var(--ink)}
+.cmd-index{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:14px 0 0}
+.cmd-index li{margin:0}
+.cmd-index a{display:inline-flex;align-items:center;min-height:36px;padding:4px 10px;border-radius:6px;background:var(--soft);border:1px solid var(--line);font:700 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);text-decoration:none}
+.cmd-index a:hover{border-color:var(--orange)}
+.cmd-doc{border-top:1px solid var(--line);margin-top:28px}
+.cmd-doc h3{margin-top:20px}
+.cmd-doc h3 code{font-size:1em;background:none;border:0;padding:0}
+.cmd-doc thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.cmd-doc pre{border-left:5px solid var(--orange)}
+[hidden]{display:none!important}
+
 /* Hero on start page */
 .hero{background:var(--band);color:var(--bandink)}
 .hero .in{max-width:1240px;margin:0 auto;padding:30px 20px 36px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:center}
@@ -127,7 +141,10 @@ summary{font-weight:800;cursor:pointer;padding:12px 0;min-height:44px;list-style
 
 @media(max-width:900px){
   .docs-grid{grid-template-columns:minmax(0,1fr);gap:0;padding-top:24px}
-  .toc{display:none}
+  .toc{position:static;display:flex;gap:6px;overflow-x:auto;margin-bottom:22px;padding-bottom:4px;scrollbar-width:thin}
+  .toc b{display:none}
+  .docs-grid:has(.cmd-index) .toc{display:none}
+  .toc a{flex:none;display:inline-flex;align-items:center;min-height:44px;padding:6px 12px;border:2px solid var(--line);border-radius:6px;color:var(--ink);font-weight:700}
   .hero .in{grid-template-columns:minmax(0,1fr)}
   html{scroll-padding-top:12px}
 }

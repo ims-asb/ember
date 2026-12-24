@@ -167,6 +167,10 @@ def commands():
     parts = ['<h1>Command reference</h1><p class="lead">Every <code>ember</code> command and flag on <code>main</code>.</p>',
              '<p>Flags are always spelled out (<code>--days</code>, never <code>-d</code>). A wrong flag or an extra word stops the command with an error, so a typo can\'t quietly do the wrong thing. Folder-based commands use the project of the folder you\'re in unless you give <code>--project</code>.</p>']
     toc = []
+    name = lambda usage: " / ".join(dict.fromkeys(u.split()[1] for u in usage))
+    parts.append('<label class="find-cmd" id="find-cmd" hidden>Filter commands<input type="search" autocomplete="off" spellcheck="false" placeholder="receipt, sync, --days"></label>')
+    parts.append('<p class="out" id="no-cmd" role="status"></p>')
+    parts.append('<ul class="cmd-index" data-noindex>' + ''.join(f'<li><a href="#{c[0]}">{esc(name(c[2]))}</a></li>' for c in CMDS if c[0] != "internal") + '</ul>')
     for g in groups:
         gid = "g-" + g.lower().replace(" ", "-")
         toc.append((gid, g))
@@ -174,12 +178,13 @@ def commands():
         for cid, grp, usage, what, flags in CMDS:
             if grp != g:
                 continue
-            parts.append(f'<h3 id="{cid}">{esc(" / ".join(sorted({u.split()[1] for u in usage}, key=lambda x: [u.split()[1] for u in usage].index(x))))}</h3>')
+            parts.append(f'<section class="cmd-doc"><h3 id="{cid}">{esc(name(usage))}</h3>')
             parts.append('<pre><code>' + '\n'.join(esc(u) for u in usage) + '</code></pre>')
             parts.append(f'<p>{what}</p>')
             if flags:
                 rows = ''.join(f'<tr><td><code>{esc(f)}</code></td><td>{m}</td></tr>' for f, m in flags)
                 parts.append(f'<div class="scroll"><table class="stack"><thead><tr><th>Flag</th><th>What it does</th></tr></thead><tbody>{rows}</tbody></table></div>')
+            parts.append('</section>')
     parts.append('<h2 id="env">Settings you can change with variables</h2>')
     envs = [
         ("EMBER_DIR", "Use another folder instead of <code>~/.ember</code>."),
@@ -196,7 +201,7 @@ def commands():
     parts.append('<div class="pager"><a href="organizers.html">← For organizers</a><a href="faq.html">FAQ and fixes →</a></div>')
     return page("commands.html", "Command reference",
                 "Reference for every ember command and flag: setup, doctor, report, explain, receipt, login, sync, export, account, kindle and more, plus environment variables.",
-                ''.join(parts), toc=toc)
+                ''.join(parts), toc=toc, scripts=("docs/assets/commands.js",))
 
 
 # Every command line shown on the site, for the checker.

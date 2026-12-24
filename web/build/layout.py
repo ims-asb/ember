@@ -26,7 +26,7 @@ NAV = [
     ("docs/index.html", "Help"),
     ("whats-new.html", "What's new"),
     ("wrapped/index.html", "Wrapped"),
-    ("review-demo/index.html", "Reviewer demo"),
+    ("review-demo/index.html", "Reviewers"),
 ]
 
 FOOT_NAV = [
