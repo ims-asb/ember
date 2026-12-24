@@ -36,6 +36,15 @@ the receipt with the project's repository and with what was actually made.
   AI event. Put such files in `.gitignore`.
   The watcher never connects to servers you added over SSH, so an agent on a server
   that edits a folder shared with this computer can look like you too.
+- **Something that moves the mouse.** Active time (rule 13) can't tell a mouse mover from
+  a person. With a coding app in front it gets up to 2 hours in a project without an
+  edit, test or commit, and it stops 30 minutes after the last prompt or agent stop. A
+  script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
+  nothing else behind them, and holds over 2 hours of it in a day.
+- **Another project's window.** Active time goes to the project you last did something in. Work in an
+  editor on something else within those 30 minutes goes there too. `ember move` puts it right.
+- **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
+  unless the desktop app is open. Reading a page in a browser never counts.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
@@ -111,9 +120,10 @@ that made it, can be undone, and is logged both times.
 
 - Nobody has used it on a real program. No program has adopted it.
 - [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
-  where the true time is known. Your time still comes out too low there, most of all
-  when you read for over 5 minutes, code by hand with hand edits off, or send more than 3
-  prompts in a row without a commit, edit or test (rule 8).
+  where the true time is known. The keyboard and mouse use in them is made up too, and
+  tidier than real life. Where Ember can't see it (Wayland, SSH, turned off), your time comes out
+  too low, most of all when you read for over 5 minutes, code by hand, or send more
+  than 3 prompts in a row without a commit, edit or test (rule 8).
 - The credit rules have never been calibrated against a large group of real people.
   The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
@@ -148,8 +158,11 @@ that made it, can be undone, and is logged both times.
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
 - A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
-  can also read your daily totals from Hackatime (`ember auto on hackatime`). Those
-  are shown apart, are not checked by Ember and are never added to Ember's totals.
+  can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
+  no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
+  Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the
+  sum too, and so does an AI tool that Hackatime sees as ordinary coding, on a computer
+  without Ember. That is why it is labelled, never verified and kept off receipts' hours.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,

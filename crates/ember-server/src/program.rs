@@ -8,10 +8,14 @@
 //! from). Time is always Ember's human-credited time, never the AI's time alone.
 //! `verified_secs` (time backed by clean receipts) is an extra field.
 //!
+//! With `hackatime=true`, totals also hold the Hackatime time Ember didn't see,
+//! for people who turned that on (see `hackatime.rs`). An `ember` field then
+//! says how much came from each. Without it, all time is Ember's own.
+//!
 //! Per-user routes are public, like public profiles. Routes that read many
 //! users need `Authorization: Bearer <program key>` (see `ember-server keys`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -25,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{api_token, bearer, now, AppState};
 use crate::db;
+use crate::hackatime::Status;
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
 
@@ -249,6 +254,9 @@ fn project_row(name: &str, secs: i64, total: i64, extra: &Extra) -> Value {
     row
 }
 
+/// The `source` of a span that came from Hackatime.
+const HACKATIME: &str = "hackatime";
+
 /// What public pages show instead of a private project's name.
 const PRIVATE_NAME: &str = "Private project";
 
@@ -303,6 +311,93 @@ fn streak(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
         day -= 1;
     }
     Ok(count)
+}
+
+/// Seconds per project from Ember and, when the person turned that on, from
+/// Hackatime too, with no minute counted twice.
+struct Combined {
+    /// Both together, most time first.
+    rows: Vec<(String, i64)>,
+    /// Hackatime's part of each row that has one.
+    added: HashMap<String, i64>,
+    /// How the person's Hackatime reading stands. `None`: not turned on, or
+    /// the caller didn't ask for it.
+    link: Option<crate::hackatime::Link>,
+}
+
+impl Combined {
+    fn total(&self) -> i64 {
+        self.rows.iter().map(|r| r.1).sum()
+    }
+
+    fn added_total(&self) -> i64 {
+        self.added.values().sum()
+    }
+
+    /// Say on `v` which part of its `total_seconds` came from Hackatime. Only a
+    /// caller with a program key is told why there may be none (`exact`).
+    fn label(&self, v: &mut Value, exact: bool) {
+        let Some(link) = &self.link else { return };
+        let added = self.added_total();
+        let status = if exact {
+            link.status.as_str()
+        } else {
+            Status::PUBLIC
+        };
+        v["ember"] = json!({
+            "ember_seconds": self.total() - added,
+            "hackatime_seconds": added,
+            "hackatime": status,
+            "hackatime_partial": link.partial,
+            "hackatime_checked_at": link.checked_at,
+        });
+    }
+
+    fn label_project(&self, v: &mut Value, name: &str) {
+        if self.link.is_some() {
+            v["hackatime_seconds"] = json!(self.added.get(name).copied().unwrap_or(0));
+        }
+    }
+}
+
+/// The person's Hackatime link, if the caller said `hackatime=true`. Without
+/// that every answer is Ember's own time, so no program approves Hackatime
+/// hours by accident.
+fn hackatime_link(
+    conn: &Connection,
+    user: i64,
+    param: &Option<String>,
+) -> Result<Option<crate::hackatime::Link>, (StatusCode, Json<Value>)> {
+    if param.as_deref() != Some("true") {
+        return Ok(None);
+    }
+    crate::hackatime::link(conn, user).map_err(internal)
+}
+
+fn combined(
+    conn: &Connection,
+    user: i64,
+    range: &Range,
+    only: &[String],
+    param: &Option<String>,
+) -> Result<Combined, (StatusCode, Json<Value>)> {
+    let mut rows =
+        db::project_secs_between(conn, user, &range.from, &range.to, only).map_err(internal)?;
+    let link = hackatime_link(conn, user, param)?;
+    let mut added = HashMap::new();
+    if link.is_some() {
+        let more = crate::hackatime::by_project(conn, user, &range.from, &range.to, only)
+            .map_err(internal)?;
+        for (project, secs) in more {
+            match rows.iter_mut().find(|r| r.0 == project) {
+                Some(row) => row.1 += secs,
+                None => rows.push((project.clone(), secs)),
+            }
+            added.insert(project, secs);
+        }
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    Ok(Combined { rows, added, link })
 }
 
 /// The account for a username (any case) and nothing else. Public routes use
@@ -374,6 +469,8 @@ async fn user_trust(State(s): State<AppState>, Path(username): Path<String>) -> 
 
 #[derive(Deserialize)]
 struct StatsQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
     features: Option<String>,
@@ -387,16 +484,19 @@ struct StatsQuery {
 fn project_rows(
     conn: &Connection,
     user: i64,
-    rows: &[(String, i64)],
-    total: i64,
+    time: &Combined,
     private: &HashSet<String>,
     limit: usize,
 ) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
-    rows.iter()
+    let total = time.total();
+    time.rows
+        .iter()
         .take(limit)
         .map(|(name, secs)| {
             let more = extra(conn, user, name, private)?;
-            Ok(project_row(&shown(name, private), *secs, total, &more))
+            let mut row = project_row(&shown(name, private), *secs, total, &more);
+            time.label_project(&mut row, name);
+            Ok(row)
         })
         .collect()
 }
@@ -411,11 +511,12 @@ async fn user_stats(
     let (user, username) = user_or_404(&conn, &username)?;
     let private = private_of(&conn, user)?;
     let only = public_filter(split_list(q.filter_by_project.as_deref()), &private);
-    let rows =
-        db::project_secs_between(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
-    let total: i64 = rows.iter().map(|r| r.1).sum();
+    let time = combined(&conn, user, &range, &only, &q.hackatime)?;
+    let total = time.total();
     if q.total_seconds.as_deref() == Some("true") {
-        return Ok(Json(json!({ "total_seconds": total })).into_response());
+        let mut one = json!({ "total_seconds": total });
+        time.label(&mut one, false);
+        return Ok(Json(one).into_response());
     }
 
     let days = range.total_days();
@@ -451,9 +552,10 @@ async fn user_stats(
         "verified_secs": db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?,
     });
+    time.label(&mut data, false);
     if has("projects") {
         let limit = q.limit.filter(|l| *l > 0).unwrap_or(usize::MAX);
-        data["projects"] = json!(project_rows(&conn, user, &rows, total, &private, limit)?);
+        data["projects"] = json!(project_rows(&conn, user, &time, &private, limit)?);
         if !only.is_empty() {
             // Ember has no overlapping heartbeats: its total is already unique.
             data["unique_total_seconds"] = json!(total);
@@ -492,6 +594,8 @@ async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) 
 
 #[derive(Deserialize)]
 struct DetailsQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
     projects: Option<String>,
@@ -504,27 +608,29 @@ fn details(
     user: i64,
     range: &Range,
     only: &[String],
+    hackatime: &Option<String>,
 ) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
     let private = private_of(conn, user)?;
     let only = public_filter(only.to_vec(), &private);
-    let rows =
-        db::project_secs_between(conn, user, &range.from, &range.to, &only).map_err(internal)?;
-    rows.into_iter()
+    let time = combined(conn, user, range, &only, hackatime)?;
+    time.rows
+        .iter()
         .map(|(name, secs)| {
             let verified = db::verified_secs_in(
                 conn,
                 user,
-                std::slice::from_ref(&name),
+                std::slice::from_ref(name),
                 range.start_ts(),
                 range.end_ts(),
             )
             .map_err(internal)?;
             let mut one = json!({
-                "name": shown(&name, &private),
+                "name": shown(name, &private),
                 "total_seconds": secs,
                 "verified_secs": verified,
             });
-            if let Some((id, repo)) = extra(conn, user, &name, &private)? {
+            time.label_project(&mut one, name);
+            if let Some((id, repo)) = extra(conn, user, name, &private)? {
                 one["id"] = json!(id);
                 one["repo_url"] = json!(repo);
             }
@@ -542,7 +648,7 @@ async fn user_projects_details(
     let only = split_list(q.projects.as_deref());
     let conn = db::lock(&s.conn);
     let (user, _) = user_or_404(&conn, &username)?;
-    let list = details(&conn, user, &range, &only)?;
+    let list = details(&conn, user, &range, &only, &q.hackatime)?;
     Ok(Json(json!({ "projects": list })).into_response())
 }
 
@@ -554,7 +660,7 @@ async fn user_project(
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
     let (user, _) = user_or_404(&conn, &username)?;
-    let mut list = details(&conn, user, &range, &[project])?;
+    let mut list = details(&conn, user, &range, &[project], &q.hackatime)?;
     match list.pop() {
         Some(one) => Ok(Json(one).into_response()),
         None => Err(fail(StatusCode::NOT_FOUND, "No time on that project")),
@@ -565,6 +671,8 @@ async fn user_project(
 
 #[derive(Deserialize)]
 struct SummaryQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     user: Option<String>,
     user_id: Option<String>,
     interval: Option<String>,
@@ -646,14 +754,15 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
     };
     let conn = db::lock(&s.conn);
     let (user, _) = user_or_404(&conn, who)?;
-    let rows =
-        db::project_secs_between(&conn, user, &range.from, &range.to, &[]).map_err(internal)?;
+    let time = combined(&conn, user, &range, &[], &q.hackatime)?;
     let private = private_of(&conn, user)?;
     // Hackatime's rows are `{key, total}`; `id` and `repo_url` are extras.
-    let projects: Vec<Value> = rows
+    let projects: Vec<Value> = time
+        .rows
         .iter()
         .map(|(name, secs)| {
             let mut one = json!({ "key": shown(name, &private), "total": secs });
+            time.label_project(&mut one, name);
             if let Some((id, repo)) = extra(&conn, user, name, &private)? {
                 one["id"] = json!(id);
                 one["repo_url"] = json!(repo);
@@ -661,7 +770,7 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
             Ok(one)
         })
         .collect::<Result<_, (StatusCode, Json<Value>)>>()?;
-    Ok(Json(json!({
+    let mut out = json!({
         "user_id": who,
         "from": range.start_iso(),
         "to": range.end_iso(),
@@ -674,14 +783,17 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
         "branches": {},
         "entities": {},
         "labels": {},
-    }))
-    .into_response())
+    });
+    time.label(&mut out, false);
+    Ok(Json(out).into_response())
 }
 
 // ---- GET /api/hackatime/v1/users/{id}/summaries (WakaTime daily summaries) ----------------------
 
 #[derive(Deserialize)]
 struct DailyQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     start: Option<String>,
     end: Option<String>,
     project: Option<String>,
@@ -803,8 +915,24 @@ async fn daily_summaries(
     };
     let private = private_of(&conn, user)?;
     let only = public_filter(split_list(q.project.as_deref()), &private);
-    let rows =
+    let mut rows =
         db::project_day_secs(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
+    let linked = hackatime_link(&conn, user, &q.hackatime)?.is_some();
+    let mut added: HashMap<String, i64> = HashMap::new();
+    if linked {
+        let pieces = crate::hackatime::pieces(&conn, user, &range.from, &range.to);
+        for p in pieces.map_err(internal)? {
+            if !only.is_empty() && !only.contains(&p.project) {
+                continue;
+            }
+            *added.entry(p.date.clone()).or_default() += p.secs();
+            let same = |r: &&mut (String, String, i64)| r.0 == p.date && r.1 == p.project;
+            match rows.iter_mut().find(same) {
+                Some(row) => row.2 += p.secs(),
+                None => rows.push((p.date.clone(), p.project.clone(), p.secs())),
+            }
+        }
+    }
 
     let data: Vec<Value> = (first..=last)
         .map(|day| {
@@ -814,7 +942,11 @@ async fn daily_summaries(
                 .filter(|r| r.0 == date)
                 .map(|r| (r.1.clone(), r.2))
                 .collect();
-            daily_entry(&date, today, &of_day, &private)
+            let mut entry = daily_entry(&date, today, &of_day, &private);
+            if linked {
+                entry["hackatime_seconds"] = json!(added.get(&date).copied().unwrap_or(0));
+            }
+            entry
         })
         .collect();
     let seconds_of = |d: &Value| d["grand_total"]["total_seconds"].as_i64().unwrap_or(0);
@@ -827,6 +959,11 @@ async fn daily_summaries(
     cumulative
         .as_object_mut()
         .map(|o| o.remove("total_seconds"));
+    if linked {
+        let more: i64 = added.values().sum();
+        cumulative["ember_seconds"] = json!(total - more);
+        cumulative["hackatime_seconds"] = json!(more);
+    }
     Ok(Json(json!({
         "data": data,
         "cumulative_total": cumulative,
@@ -856,6 +993,8 @@ fn identity_fields(conn: &Connection, user: i64) -> Result<Value, (StatusCode, J
 
 #[derive(Deserialize)]
 struct TotalQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
     username: Option<String>,
@@ -892,9 +1031,9 @@ async fn total_stats(
                 who["suspended"] = json!(true);
                 0
             } else {
-                let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
-                    .map_err(internal)?;
-                rows.iter().map(|r| r.1).sum()
+                let time = combined(&conn, user, &range, &[], &q.hackatime)?;
+                time.label(&mut who, true);
+                time.total()
             }
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
@@ -949,6 +1088,8 @@ async fn lookup_email(
 
 #[derive(Deserialize)]
 struct SpansQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
     project: Option<String>,
@@ -984,6 +1125,17 @@ async fn user_spans(
     // Programs add up span durations, so time the AI ran alone (shown on
     // profiles, never credited) must not be a span.
     rows.retain(|r| r.4 != ember_core::BlockKind::Agent.as_str());
+    if hackatime_link(&conn, user, &q.hackatime)?.is_some() {
+        let pieces = crate::hackatime::pieces(&conn, user, &range.from, &range.to);
+        let from = |s: &str| s.to_string();
+        rows.extend(
+            pieces
+                .map_err(internal)?
+                .into_iter()
+                .map(|p| (p.start, p.end, p.project, from(HACKATIME), from(HACKATIME))),
+        );
+        rows.sort_by_key(|r| (r.0, r.1));
+    }
     let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
     if !exact {
         rows = crate::blocks::blur(rows);
@@ -1001,6 +1153,9 @@ async fn user_spans(
                 "start_time": start, "end_time": end,
                 "duration": end - start, "project": project,
             });
+            if kind == HACKATIME {
+                one["source"] = json!(HACKATIME);
+            }
             if exact {
                 one["tool"] = json!(tool);
                 one["kind"] = json!(kind);
@@ -1020,6 +1175,8 @@ async fn user_spans(
 
 #[derive(Deserialize)]
 struct BulkQuery {
+    /// `true` adds the Hackatime time Ember didn't see.
+    hackatime: Option<String>,
     usernames: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
@@ -1070,24 +1227,16 @@ async fn bulk_stats(
         }
         let private = private_of(&conn, user)?;
         let only = public_filter(only.clone(), &private);
-        let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &only)
-            .map_err(internal)?;
-        let total: i64 = rows.iter().map(|r| r.1).sum();
+        let time = combined(&conn, user, &range, &only, &q.hackatime)?;
         let verified = db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?;
         let mut one = identity_fields(&conn, user)?;
         one["username"] = json!(username);
-        one["total_seconds"] = json!(total);
+        one["total_seconds"] = json!(time.total());
+        time.label(&mut one, true);
         one["verified_secs"] = json!(verified);
         one["trust_factor"] = trust_factor(&conn, user)?;
-        one["projects"] = json!(project_rows(
-            &conn,
-            user,
-            &rows,
-            total,
-            &private,
-            usize::MAX
-        )?);
+        one["projects"] = json!(project_rows(&conn, user, &time, &private, usize::MAX)?);
         one["suspended"] = json!(false);
         users.push(one);
     }

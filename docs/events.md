@@ -26,6 +26,7 @@ never part of an event.
 | `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | `diff` (from the git hook) | Yes |
+| `active` | You used the keyboard or mouse with a coding app in front, for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
 
 `generic` is true for low-effort prompts: 4 words or fewer, with no path,
 `snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
@@ -130,6 +131,12 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
     first ten gaps and 15 seconds a time after that. Both limits are fields of
     `Rules` (`blind_edit_limit`, `blind_edit_cap`).
 11. Time is never counted twice across projects.
+12. Time moved with `ember move` is worked out under the project it was logged in (see below).
+13. `active` time counts where the rules above give less. One event speaks for at most
+    3 minutes (`active_span`), up to 30 minutes after your last action or the agent's last stop
+    in the project (`active_reach`), and for 2 hours in a project before a real edit,
+    a test, a commit or a 4 hour break is needed again (`active_allowance`). It starts no
+    gap for other rules, and doesn't restart the prompt streak.
 
 ## The local log
 
@@ -394,7 +401,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`activity`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -529,7 +536,7 @@ one. Old receipts without seals still work.
 ## For YSWS programs: reading hours
 
 Programs that read hours from [Hackatime](https://github.com/hackclub/hackatime)
-can read Ember hours with the same field names. Every number is **human-credited
+can read Ember hours with the same field names. Ember's numbers are **human-credited
 time** (`credited_secs`). The AI's time alone is never counted as work.
 `verified_secs` is an extra field: time backed by clean receipts, counting only
 receipts whose whole window falls inside the date range.
@@ -538,6 +545,24 @@ Ember keeps time per day (a person's own day, UTC if they never sent an offset),
 `start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
 UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
+
+**These hours are Ember's own.** For people who
+[turned on one total](how-time-is-counted.md#one-total-with-hackatime), add `hackatime=true`
+to any of these routes to also get the Hackatime time Ember didn't see. It is then in
+`total_seconds`, project rows, daily summaries and spans, and an `ember` field next to the
+total says what came from where:
+
+```json
+{"total_seconds": 7200, "ember": {"ember_seconds": 5400, "hackatime_seconds": 1800,
+  "hackatime": "on", "hackatime_partial": false, "hackatime_checked_at": 1766546000}}
+```
+
+**Don't use it if you also read Hackatime**, or those hours count twice. Hackatime counted that
+part, not Ember: `verified_secs` and `streak` never include it, and neither does the text a
+reviewer copies from a receipt. Rows and days have `hackatime_seconds`, and a span from Hackatime
+has `"source": "hackatime"`. With a program key, `hackatime` in the `ember` field is the
+[exact status](#one-total-with-hackatime), such as `ok` or `banned`. `/api/v1/stats` as a bare number has no room for the
+split, so use `format=json` there.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
 lookups are public too). Public routes take a **username only**
@@ -865,6 +890,42 @@ Heartbeat rows are only needed to work out editor time, so rows older than 45
 days are deleted, at most once an hour, when a heartbeat request comes in. The
 per-day editor time that was already worked out stays.
 
+## One total with Hackatime
+
+`PUT /api/hackatime` with the account's token turns it on, `DELETE` turns it off and
+deletes everything read, `GET` answers `{"on", "status", "partial", "checked_at",
+"read_back_to"}`. It needs a Slack id from Hack Club sign-in (409 without one).
+A 404 to PUT means this server has it off (`EMBER_HACKATIME=off`) or is too old. The rules are in
+[how-time-is-counted.md](how-time-is-counted.md#one-total-with-hackatime).
+
+The server calls Hackatime's public routes with no key: `trust_factor`, `projects`,
+`heartbeats/spans` and `stats`. It reads one account at a time, asks about the last
+three days each time, walks back one year in 30-day steps the first time, and walks it
+again each week. It keeps start, end and project of each stretch (`hackatime_spans`).
+What is added is worked out on every read from those and what Ember has at that
+moment, so a late sync or a move can't leave a minute counted twice.
+
+Only `GET /api/hackatime` (the person) and program-key routes give the exact `status`.
+Public pages and routes always say `on`, so nobody else learns that an account is banned
+or that someone has a second one.
+
+| `status` | Meaning | Time read before |
+|---|---|---|
+| `ok` | included | kept |
+| `waiting` | turned on, not read yet | kept |
+| `unreachable` | Hackatime didn't answer; tried again in 30 minutes | kept |
+| `private` | the person's Hackatime public stats are off | deleted |
+| `not_found` | no Hackatime account has the Slack id | deleted |
+| `banned` | Hackatime's trust level is red | deleted |
+| `shared` | two Ember accounts have the same Slack id | deleted |
+| `no_slack_id` | the Ember account has none | deleted |
+
+`total_credited_secs`, `verified_secs` and everything else on the profile stay Ember's own. The
+profile's `combined` holds `{total_secs, ember_secs, hackatime_secs, projects, status,
+partial, checked_at}`, or null when it is off. A project's JSON and a receipt's JSON have
+`hackatime_secs`. When two receipts for a project cover the same time, only the first
+one shows it.
+
 ## Hackatime totals reported by your computer
 
 `PUT /api/external/hackatime` takes `{"account": "12345", "from": "2026-12-05",
@@ -880,9 +941,12 @@ These numbers are reported by the person's computer and the server cannot
 check them, because the Hackatime key never leaves that computer. They show on
 the profile under `external.hackatime` (`reported_by`, `checked: false`), are
 never added to credited, verified or editor time, and no leaderboard, program
-total, share card, status bar or Hackatime-shaped route reads them.
+total, share card, status bar or Hackatime-shaped route reads them. Turning on one
+total (above) deletes them, and then they are no longer shown.
 
 ### Reading Hackatime at each sync
+
+This is only for servers without `/api/hackatime`.
 
 `ember auto on hackatime` asks first (`Turn on? [y/N]`, or `--yes`). It needs a
 Hackatime key in your WakaTime config (or in Ember's backup when `ember

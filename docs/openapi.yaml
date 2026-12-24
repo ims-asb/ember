@@ -60,6 +60,11 @@ components:
       name: end_date
       in: query
       schema: { type: string, examples: ["2026-12-04"] }
+    hackatime:
+      name: hackatime
+      in: query
+      description: "`true` adds the Hackatime time Ember did not see, for people who turned that on. Without it, all time is Ember's own."
+      schema: { type: string, enum: ["true", "false"] }
   responses:
     Error:
       description: An error.
@@ -81,6 +86,16 @@ components:
       properties:
         trust_level: { type: string, enum: [blue, red, green] }
         trust_value: { type: integer, enum: [0, 1, 2] }
+    Sources:
+      type: object
+      description: What the total is made of. Only with `hackatime=true`, for people who turned that on.
+      required: [ember_seconds, hackatime_seconds, hackatime]
+      properties:
+        ember_seconds: { type: integer }
+        hackatime_seconds: { type: integer, description: Hackatime time Ember did not see. Not verified. }
+        hackatime: { type: string, enum: ["on", ok, waiting, unreachable, private, not_found, banned, shared, no_slack_id], description: "Always `on` without a program key. With one, how the last read of Hackatime went." }
+        hackatime_partial: { type: boolean }
+        hackatime_checked_at: { type: [integer, "null"] }
     Project:
       type: object
       description: >-
@@ -97,6 +112,7 @@ components:
         digital: { type: string, description: "HH:MM:SS" }
         id: { type: integer, description: "Stable: a hash of the account and project name." }
         repo_url: { type: [string, "null"] }
+        hackatime_seconds: { type: integer, description: The part of total_seconds from Hackatime. }
     Stats:
       type: object
       required: [data, trust_factor]
@@ -115,6 +131,7 @@ components:
             range: { type: string, enum: [all_time, custom] }
             human_readable_range: { type: string }
             total_seconds: { type: integer }
+            ember: { $ref: "#/components/schemas/Sources" }
             daily_average: { type: number }
             human_readable_total: { type: string }
             human_readable_daily_average: { type: string }
@@ -229,6 +246,7 @@ paths:
       tags: [Stats]
       summary: Hours for one user (Hackatime user_stats).
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - $ref: "#/components/parameters/user"
         - $ref: "#/components/parameters/startDate"
         - $ref: "#/components/parameters/endDate"
@@ -296,6 +314,7 @@ paths:
       tags: [Stats]
       summary: Per-project totals with verified time, id and repo.
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - $ref: "#/components/parameters/user"
         - $ref: "#/components/parameters/startDate"
         - $ref: "#/components/parameters/endDate"
@@ -326,6 +345,7 @@ paths:
       tags: [Stats]
       summary: One project's totals.
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - $ref: "#/components/parameters/user"
         - name: project
           in: path
@@ -342,6 +362,7 @@ paths:
       tags: [Stats]
       summary: WakaTime-style summary (Hackatime SummaryController).
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - name: user
           in: query
           schema: { type: string }
@@ -367,6 +388,7 @@ paths:
                 type: object
                 properties:
                   user_id: { type: string }
+                  ember: { $ref: "#/components/schemas/Sources" }
                   from: { type: string, format: date-time }
                   to: { type: string, format: date-time }
                   projects:
@@ -394,6 +416,7 @@ paths:
       summary: WakaTime daily summaries. `id` may be `current` (needs the user's token).
       security: [{}, { userToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - name: id
           in: path
           required: true
@@ -434,6 +457,7 @@ paths:
       summary: Seconds as plain text, for one user or everyone (Hackatime stats#show).
       security: [{ programKey: [] }]
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - $ref: "#/components/parameters/startDate"
         - $ref: "#/components/parameters/endDate"
         - name: username
@@ -467,6 +491,7 @@ paths:
       summary: Up to 200 users in one call. Ember only.
       security: [{ programKey: [] }]
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - name: usernames
           in: query
           required: true
@@ -502,6 +527,7 @@ paths:
         token or a program key gets exact times plus `tool` and `kind`. Private
         projects show as "Private project".
       parameters:
+        - $ref: "#/components/parameters/hackatime"
         - { name: username, in: path, required: true, schema: { type: string } }
         - { name: start_date, in: query, schema: { type: string } }
         - { name: end_date, in: query, schema: { type: string } }

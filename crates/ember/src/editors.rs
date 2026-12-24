@@ -23,7 +23,7 @@ use ember_core::{Event, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{hooks, session_notes, store};
+use crate::{hooks, session_notes, setup, store};
 
 const FOLDER: &str = "editor-sessions";
 
@@ -42,9 +42,16 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// Whether Cursor sent this. Cursor also runs the hooks in Claude Code's
-/// settings, and those must not log its turns a second time.
-pub fn sent_by_cursor(input: &str) -> bool {
+/// Whether Cursor sent this and Ember's own Cursor hooks, set up under `home`,
+/// log it too. Cursor also runs the hooks in Claude Code's settings, and those
+/// must not log its turns a second time.
+pub fn logged_by_cursor_hooks(input: &str, home: &Path) -> bool {
+    sent_by_cursor(input)
+        && std::fs::read_to_string(setup::hook_file_under(home, "cursor"))
+            .is_ok_and(|hooks| hooks.contains("hook cursor"))
+}
+
+fn sent_by_cursor(input: &str) -> bool {
     crate::logread::parse_json(input).is_ok_and(|v: Value| text(&v, "cursor_version").is_some())
 }
 
@@ -274,5 +281,23 @@ mod tests {
         assert!(!sent_by_cursor(
             r#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"cursor_version"}"#
         ));
+    }
+
+    #[test]
+    fn claude_hooks_stand_down_only_for_cursor_hooks_that_are_set_up() {
+        let home = std::env::temp_dir().join(format!("ember-cursor-home-{}", std::process::id()));
+        let hooks = setup::hook_file_under(&home, "cursor");
+        std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        let cursor = r#"{"hook_event_name":"UserPromptSubmit","cursor_version":"3.1"}"#;
+        let claude = r#"{"hook_event_name":"UserPromptSubmit","session_id":"s"}"#;
+
+        assert!(!logged_by_cursor_hooks(cursor, &home), "no hooks file");
+        std::fs::write(&hooks, r#"{"hooks":{"stop":[{"command":"./notify.sh"}]}}"#).unwrap();
+        assert!(!logged_by_cursor_hooks(cursor, &home), "someone else's");
+        let ours = setup::merge_cursor_hooks(None, "/usr/local/bin/ember").unwrap();
+        std::fs::write(&hooks, ours).unwrap();
+        assert!(logged_by_cursor_hooks(cursor, &home));
+        assert!(!logged_by_cursor_hooks(claude, &home));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

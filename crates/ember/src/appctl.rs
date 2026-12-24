@@ -31,6 +31,8 @@ pub struct Settings {
     pub excluded: Vec<Excluded>,
     /// Whether to say when a newer version is out.
     pub update_notices: bool,
+    /// Whether reading and coding by hand count, or none if that can't work here.
+    pub activity: Option<bool>,
 }
 
 /// Hook state of every tool `ember setup all` knows, under `home`.
@@ -73,11 +75,13 @@ pub fn settings() -> Result<Settings, String> {
                 _ => None,
             },
         );
+    let control = control::load(&dir)?;
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
         server: cfg.map(|c| c.server),
         username,
-        excluded: control::load(&dir)?.excluded,
+        activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
+        excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
     })
 }

@@ -87,6 +87,7 @@ Neither is a verdict.
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | N minutes of typing time in one day come from receipts with prompts but no edit, test or commit | Several receipts of nothing but prompts typed while the AI ran. A script can hop between folders this way; so can an honest day of steering AIs in many projects. Look at what was made. |
+| N minutes in one day count only because the keyboard or mouse was in use, on receipts with no edit, test or commit | Over 2 hours. Reading looks like this, and so does something that moves the mouse. Ask what was read or made. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
 | N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
 | More than 500 moves between projects | None of them were read. |
@@ -100,6 +101,7 @@ Neither is a verdict.
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
 | No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| N min count only because the keyboard or mouse was in use | Over 30 minutes, and over a quarter of the credit, with no edit, test or commit within 30 minutes. It can be reading or planning. Something that moves the mouse looks the same. The card shows the whole of it as "Counted only because the keyboard or mouse was in use". |
 | N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |
