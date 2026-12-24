@@ -131,7 +131,7 @@ fn seals_path(dir: &Path) -> PathBuf {
 /// the ones that fall inside their run of entries.
 pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
     use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let path = seals_path(dir);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -579,11 +579,31 @@ fn send_since(
 /// live without slowing the AI tool down: the hook returns right away and the
 /// sync runs on its own. Any failure is silent; the next one tries again.
 pub fn maybe_auto_sync() {
+    let _ = start_auto_sync();
+}
+
+/// [`maybe_auto_sync`] for the app, which keeps running: something has to wait
+/// for each finished sync, or macOS and Linux keep it around as a zombie.
+pub fn maybe_auto_sync_and_reap() {
+    if let Some(child) = start_auto_sync() {
+        reap(child);
+    }
+}
+
+/// Wait for `child` on a thread of its own.
+fn reap(mut child: std::process::Child) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    })
+}
+
+/// The sync it started, if one was due.
+fn start_auto_sync() -> Option<std::process::Child> {
     if load_config().is_err() {
-        return;
+        return None;
     }
     let Ok(dir) = crate::store::data_dir() else {
-        return;
+        return None;
     };
     let stamp = dir.join("last_auto_sync");
     let last = std::fs::read_to_string(&stamp)
@@ -592,11 +612,11 @@ pub fn maybe_auto_sync() {
     let now = crate::store::now();
     let setting = std::env::var("EMBER_AUTO_SYNC").ok();
     if !auto_sync_due(last, now, setting.as_deref()) {
-        return;
+        return None;
     }
     // Claim this slot first so a burst of hooks starts only one sync.
     if std::fs::write(&stamp, now.to_string()).is_err() {
-        return;
+        return None;
     }
     let offset = i64::from(crate::tz::utc_offset_minutes()) * 60;
     let mut cmd = std::process::Command::new(crate::store::self_path());
@@ -610,7 +630,7 @@ pub fn maybe_auto_sync() {
         // CREATE_NO_WINDOW | DETACHED_PROCESS: no console window flashes up.
         cmd.creation_flags(0x0800_0000 | 0x0000_0008);
     }
-    let _ = cmd.spawn();
+    cmd.spawn().ok()
 }
 
 /// Sign in through the browser: ask the server for a pairing, open the
@@ -1075,6 +1095,16 @@ pub(crate) mod tests {
         let (url, seen) = fake_server_seq(vec![("400 Bad Request", "bad")]);
         assert!(send_days(&cfg(&url), 2, true, |d| Ok(serde_json::json!(d))).is_err());
         assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    /// The app never exits, so a sync nobody waits for stays as a zombie.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_sync_leaves_no_zombie() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let proc = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        reap(child).join().unwrap();
+        assert!(!proc.exists(), "the finished process is still there");
     }
 
     #[test]

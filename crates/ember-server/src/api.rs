@@ -3249,6 +3249,8 @@ async fn callback(
         "{head}{HEADER}<h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
+         <p>No <code>ember</code> command yet? <a href='https://github.com/ims-asb/ember#install'>Install it</a> first, \
+         then run <code>ember setup all --write</code>.</p>\
          <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((

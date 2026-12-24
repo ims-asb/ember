@@ -15,7 +15,7 @@
   <section id="agents-sec"><details id="agents-d"><summary id="agents-n"></summary><div id="agents" class="rows"></div></details></section>
   <section id="week-sec"><h2>last 7 days<em id="week-total"></em></h2><div id="week" class="week"></div></section>
   <section id="tools-sec"><h2>tools today</h2><div id="tools" class="rows"></div></section>
-  <section id="empty" hidden><p>No time in the last 7 days.</p><div class="actions"><button id="empty-setup" class="btn on">set up your tools</button></div></section>
+  <section id="empty" hidden><p id="empty-msg"></p><div class="actions"><button id="empty-setup" class="btn on">set up your tools</button></div></section>
   <footer><button id="pause" class="btn"></button><button id="open-setup" class="btn r">setup</button></footer>
 </main>
 <main id="setup" hidden>
@@ -26,7 +26,7 @@
   <section><h2>account</h2>
     <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
       <div class="actions"><button id="profile" class="btn on">open profile</button><button id="sign-out" class="btn">sign out</button></div></div>
-    <div id="signed-out" hidden><label for="server">server</label><input id="server" type="url" placeholder="https://" autocomplete="off" spellcheck="false">
+    <div id="signed-out" hidden><label for="server">server</label><input id="server" type="url" placeholder="ember.example.com (from your program)" autocomplete="off" spellcheck="false">
       <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div></div>
     <p id="account-msg" class="msg" role="status"></p></section>
   <section><h2>notices</h2>
