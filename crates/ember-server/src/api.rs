@@ -1690,8 +1690,7 @@ async fn profile_html(
          {live}{strip}\
          <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
          {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
-         {combined}\
-         {chart}{table}{year}\
+         {chart}{table}{combined}{year}\
          {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
         tab(7),
         tab(30),

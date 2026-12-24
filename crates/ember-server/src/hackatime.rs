@@ -829,6 +829,10 @@ pub fn profile_html(data: &Value, days: i64) -> String {
     if added == 0 {
         return String::new();
     }
+    let total = c["total_secs"].as_i64().unwrap_or(0);
+    let ember = c["ember_secs"].as_i64().unwrap_or(0);
+    // Whole minutes that add up: 1h 00m and 1h 59m must not read as 3h 00m.
+    let rest = (total / 60 - ember / 60) * 60;
     let rows: String = c["projects"]
         .as_array()
         .into_iter()
@@ -846,9 +850,9 @@ pub fn profile_html(data: &Value, days: i64) -> String {
          {} from Hackatime.</p><p class=muted>No minute is counted twice, and AI coding on \
          Hackatime is left out. Hackatime counted its part, not Ember.</p>\
          <table><tr><th>Project</th><th>From Hackatime</th></tr>{rows}</table>",
-        hours(c["total_secs"].as_i64().unwrap_or(0)),
-        hours(c["ember_secs"].as_i64().unwrap_or(0)),
-        hours(added),
+        hours(total),
+        hours(ember),
+        hours(rest),
     )
 }
 

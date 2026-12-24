@@ -874,7 +874,7 @@ per-day editor time that was already worked out stays.
 `PUT /api/hackatime` with the account's token turns it on, `DELETE` turns it off and
 deletes everything read, `GET` answers `{"on", "status", "partial", "checked_at",
 "read_back_to"}`. It needs a Slack id from Hack Club sign-in (409 without one).
-404 means this server has it off (`EMBER_HACKATIME=off`) or is too old. The rules are in
+A 404 to PUT means this server has it off (`EMBER_HACKATIME=off`) or is too old. The rules are in
 [how-time-is-counted.md](how-time-is-counted.md#one-total-with-hackatime).
 
 The server calls Hackatime's public routes with no key: `trust_factor`, `projects`,

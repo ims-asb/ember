@@ -741,3 +741,15 @@ fn a_year_of_time_adds_up_quickly() {
     assert_eq!(added_secs(&s), 12_000 * 1_000);
     assert!(began.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn the_minutes_shown_add_up() {
+    let data = json!({"combined": {"total_secs": 10_800, "ember_secs": 3_602,
+        "hackatime_secs": 7_198, "projects": []}});
+    let html = profile_html(&data, 7);
+    assert!(html.contains("<strong>3h 00m</strong>"), "{html}");
+    assert!(
+        html.contains("1h 00m from Ember and 2h 00m from Hackatime"),
+        "{html}"
+    );
+}
