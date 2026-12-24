@@ -254,6 +254,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "activity-watch",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "native-host",
         positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
@@ -464,7 +470,10 @@ mod tests {
             &["auto", "off", "hackatime"],
             &["auto", "on", "hand-edits"],
             &["auto", "off", "hand-edits"],
+            &["auto", "on", "activity"],
+            &["auto", "off", "activity"],
             &["hand-watch"],
+            &["activity-watch"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

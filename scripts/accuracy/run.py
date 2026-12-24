@@ -18,6 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import desk
 import sessions
 
 HERE = Path(__file__).resolve().parent
@@ -70,6 +71,13 @@ def build(version):
         assert text.count(old) == 1, f"{version}: explain.rs changed; update EXPLAIN"
         text = text.replace(old, old + new)
     path.write_text(text, encoding="utf-8")
+    if (src / desk.FILE).exists():
+        for path, patches in desk.PATCHES.items():
+            text = (src / path).read_text(encoding="utf-8")
+            for old, new in patches.items():
+                assert text.count(old) == 1, f"{version}: {path} changed; update desk.py"
+                text = text.replace(old, old + new)
+            (src / path).write_text(text, encoding="utf-8")
     env = {**os.environ, "CARGO_TARGET_DIR": str(CACHE / name / "target")}
     # The copy's file times don't say what changed, so Ember itself is rebuilt.
     subprocess.run(["cargo", "clean", "-q", "-p", "ember", "-p", "ember-core"], cwd=src, env=env, check=True)
@@ -100,7 +108,7 @@ SETTINGS = {
 def play(ember, session, tool, seed):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
-    programs = {}
+    programs, watch, plugin = {}, None, None
     try:
         home = root / "home"
         (home / ".claude").mkdir(parents=True)
@@ -140,45 +148,57 @@ def play(ember, session, tool, seed):
             for step in getattr(agent.tool, what)(t, *args):
                 steps.append((t, (*step, agent.tool)))
 
-        plugin = home / ".config" / str(setup) / "plugins" / "ember.js"
         if any(s[0] == "plugin" for _, s in steps):
-            shutil.copy(plugin, root / "ember.mjs")
-            (root / "steps.json").write_text(json.dumps([[t, s if s[0] == "ember" else s[:-1]] for t, s in steps]))
-            subprocess.run(["node", str(HERE / "plugin.mjs"), str(root / "ember.mjs"), str(root / "steps.json"),
-                            str(ember)], cwd=root, env=env, check=True)
-        else:
-            for t, step in steps:
-                if step[0] == "ember":
-                    run(t, *step[1])
-                elif step[0] == "hook":
-                    chat = step[1].get("transcript_path")
-                    if chat:
-                        # The tool has just written to it.
-                        Path(chat).parent.mkdir(parents=True, exist_ok=True)
-                        Path(chat).touch()
-                        os.utime(chat, (t, t))
-                    if (step[1].get("hook_event_name") or step[1]["hookEventName"]) in listens:
-                        agent = programs.get(step[2]) or programs.setdefault(step[2], start(setup))
-                        ask = [t, [str(ember), "hook", setup], json.dumps(step[1])]
-                        agent.stdin.write(json.dumps(ask) + "\n")
-                        agent.stdin.flush()
-                        failed = json.loads(agent.stdout.readline())
-                        assert not failed, f"ember hook {setup}: {failed}"
-                elif step[0] == "killed":
-                    programs[step[1]].kill()
-                    programs[step[1]].wait()
+            shutil.copy(home / ".config" / str(setup) / "plugins" / "ember.js", root / "ember.mjs")
+            plugin = subprocess.Popen(["node", str(HERE / "plugin.mjs"), str(root / "ember.mjs")], cwd=root, env=env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        # Versions that look at the keyboard and mouse do so once you were told.
+        if "activity" in run(sessions.START, "auto"):
+            run(sessions.START, "auto", "on", "activity")
+            watch = desk.Desk(ember, day, root, env)
+        for t, step in steps:
+            if watch:
+                watch.until(t)
+            if step[0] == "ember":
+                run(t, *step[1])
+            elif step[0] == "plugin":
+                plugin.stdin.write(json.dumps([t, step[:-1]]) + "\n")
+                plugin.stdin.flush()
+                assert plugin.stdout.readline() == "done\n", "the plugin failed"
+            elif step[0] == "hook":
+                chat = step[1].get("transcript_path")
+                if chat:
+                    # The tool has just written to it.
+                    Path(chat).parent.mkdir(parents=True, exist_ok=True)
+                    Path(chat).touch()
+                    os.utime(chat, (t, t))
+                if (step[1].get("hook_event_name") or step[1]["hookEventName"]) in listens:
+                    agent = programs.get(step[2]) or programs.setdefault(step[2], start(setup))
+                    ask = [t, [str(ember), "hook", setup], json.dumps(step[1])]
+                    agent.stdin.write(json.dumps(ask) + "\n")
+                    agent.stdin.flush()
+                    failed = json.loads(agent.stdout.readline())
+                    assert not failed, f"ember hook {setup}: {failed}"
+            elif step[0] == "killed":
+                programs[step[1]].kill()
+                programs[step[1]].wait()
+            else:
+                log = step[2].log
+                log.parent.mkdir(parents=True, exist_ok=True)
+                if step[2].name == "cline":
+                    meta, about = step[2].meta
+                    meta.write_text(json.dumps(about))
+                    cline.setdefault(log, []).append(step[1])
+                    log.write_text(json.dumps({"version": 1, "agent": "lead", "messages": cline[log]}))
                 else:
-                    log = step[2].log
-                    log.parent.mkdir(parents=True, exist_ok=True)
-                    if step[2].name == "cline":
-                        meta, about = step[2].meta
-                        meta.write_text(json.dumps(about))
-                        cline.setdefault(log, []).append(step[1])
-                        log.write_text(json.dumps({"version": 1, "agent": "lead", "messages": cline[log]}))
-                    else:
-                        with open(log, "a", encoding="utf-8") as f:
-                            f.write(json.dumps(step[1], separators=(",", ":")) + "\n")
+                    with open(log, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(step[1], separators=(",", ":")) + "\n")
+            if watch and step[0] != "ember":
+                watch.start(t)
         end = max(day.now, *(b for _, b in day.agent_spans)) + 60
+        if watch:
+            watch.until(end)
+            watch.stop()
         report = run(end, "report")
         row = re.search(r"^game\s+(\d+)s\s+\d+s\s+(\d+)s\s+(\d+)\s*$", report, re.M)
         got = (int(row[1]), int(row[2])) if row else (0, 0)
@@ -189,9 +209,10 @@ def play(ember, session, tool, seed):
         assert len(counted) == got[0], f"explain says {len(counted)} s, report {got[0]} s"
         return day.truth(), (*got, len(counted - day.present()))
     finally:
-        for program in programs.values():
-            program.kill()
-            program.wait()
+        for program in [*programs.values(), plugin, watch and watch.watcher]:
+            if program:
+                program.kill()
+                program.wait()
         shutil.rmtree(root, ignore_errors=True)
 
 

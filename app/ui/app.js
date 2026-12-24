@@ -2,6 +2,7 @@
 const NAMES = {
   "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
   gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
+  activity: "reading and hand coding",
 };
 const name = (t) => NAMES[t] || t;
 const listed = (tools) => new Intl.ListFormat("en").format(tools.map(name));
@@ -66,6 +67,8 @@ function render(s) {
     ...(h ? [document.createTextNode(h), el("small", "", "h")] : []),
     document.createTextNode(m), el("small", "", "m"));
   $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
+
+  $("tell").hidden = !s.tell_activity;
 
   const running = s.agents.filter((a) => a.running).length;
   $("agents-sec").hidden = s.agents.length === 0;
@@ -176,6 +179,8 @@ async function loadSettings() {
   else if (s.server && !$("server").value) $("server").value = s.server;
 
   $("notices").checked = s.update_notices;
+  $("activity-sec").hidden = s.activity == null;
+  $("activity").checked = !!s.activity;
 
   $("excluded").replaceChildren(...s.excluded.map((x) => {
     const r = el("div", "row");
@@ -199,6 +204,12 @@ $("remind").onchange = async () => {
   try { await call("set_reminders", { on: $("remind").checked }); }
   catch (e) { fail(e); }
 };
+async function setActivity(on) {
+  try { await call("set_activity", { on }); } catch (e) { fail(e); }
+}
+$("activity").onchange = () => setActivity($("activity").checked);
+$("tell-ok").onclick = async () => { await setActivity(true); refresh(); };
+$("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
 $("back").onclick = () => { show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {

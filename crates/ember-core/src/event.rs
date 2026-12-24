@@ -60,9 +60,13 @@ impl DiffStat {
     }
 }
 
+/// The tool name on [`EventKind::Active`] events.
+pub const ACTIVITY_TOOL: &str = "activity";
+
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
+    ACTIVITY_TOOL,
     "browser",
     "chatgpt-web",
     "claude-code",
@@ -149,6 +153,11 @@ pub enum EventKind {
     TestRun,
     /// The person made a git commit.
     Commit,
+    /// The person used the keyboard or mouse with a terminal, editor or AI app
+    /// in front, from `secs` seconds before `ts` until `ts`. No key, app name or
+    /// window is recorded. It is weaker proof than the events above: it adds
+    /// time under limits of its own and is never a sign of work by itself.
+    Active { secs: u32 },
     /// Time logged under this project was moved to another one (see `moves`).
     /// The entries themselves stay as they were. The new project isn't named.
     MovedOut {
@@ -813,6 +822,7 @@ mod tests {
             "vscode",
             "cli",
             "hand-edits",
+            "activity",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {

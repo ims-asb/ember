@@ -591,7 +591,7 @@ pub fn maybe_auto_sync_and_reap() {
 }
 
 /// Wait for `child` on a thread of its own.
-fn reap(mut child: std::process::Child) -> std::thread::JoinHandle<()> {
+pub(crate) fn reap(mut child: std::process::Child) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let _ = child.wait();
     })
@@ -630,7 +630,7 @@ fn start_auto_sync() -> Option<std::process::Child> {
         // CREATE_NO_WINDOW | DETACHED_PROCESS: no console window flashes up.
         cmd.creation_flags(0x0800_0000 | 0x0000_0008);
     }
-    cmd.spawn().ok()
+    crate::store::start_detached(&mut cmd)
 }
 
 /// Sign in through the browser: ask the server for a pairing, open the

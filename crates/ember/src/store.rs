@@ -287,6 +287,32 @@ fn last_link(
     Ok(last_entry(file)?.map(|e| (e.seq, e.hash)))
 }
 
+/// Start a process that outlives this one. Problems are ignored. A caller that stays
+/// open itself (the app) has to `sync::reap` it.
+///
+/// On Windows a new process also gets this one's own output pipes, whatever its
+/// own output is set to. An AI tool that reads a hook's output to the end would
+/// then wait for the background process too, so they are kept from it first.
+pub(crate) fn start_detached(cmd: &mut std::process::Command) -> Option<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+            fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+        }
+        const INHERIT: u32 = 1;
+        // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE.
+        for which in [-10i32, -11, -12] {
+            // SAFETY: only changes a flag of this process's own handles. One that
+            // is missing makes the call fail, which is fine.
+            unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
+        }
+    }
+    cmd.spawn().ok()
+}
+
 /// Hold a named lock in the data folder while `f` runs.
 pub fn locked<T>(name: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let dir = ensure_dir()?;

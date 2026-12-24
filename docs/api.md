@@ -148,7 +148,8 @@ per tool, most first. `verified_secs` is the receipt's verified time now (it dro
 0 if the receipt is held later), and `card` holds the reviewer card's counts:
 `human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
 `commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
-`commit_sizes` (left out for a private project, or when no commit reports a size)
+`active_secs` and `active_unbacked_secs` (credited only because the keyboard or mouse was in use, and
+the part of it with no edit, test or commit near it), `commit_sizes` (left out for a private project, or when no commit reports a size)
 and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
 `null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 

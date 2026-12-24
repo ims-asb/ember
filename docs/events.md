@@ -26,6 +26,7 @@ never part of an event.
 | `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | `diff` (from the git hook) | Yes |
+| `active` | You used the keyboard or mouse with a coding app in front, for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
 
 `generic` is true for low-effort prompts: 4 words or fewer, with no path,
 `snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
@@ -130,6 +131,12 @@ The rules live in `crates/ember-core/src/credit.rs` and are covered by tests.
     first ten gaps and 15 seconds a time after that. Both limits are fields of
     `Rules` (`blind_edit_limit`, `blind_edit_cap`).
 11. Time is never counted twice across projects.
+12. Time moved with `ember move` is worked out under the project it was logged in (see below).
+13. `active` time counts where the rules above give less. One event speaks for at most
+    3 minutes (`active_span`), up to 30 minutes after your last action or the agent's last stop
+    in the project (`active_reach`), and for 2 hours in a project before a real edit,
+    a test, a commit or a 4 hour break is needed again (`active_allowance`). It starts no
+    gap for other rules, and doesn't restart the prompt streak.
 
 ## The local log
 
@@ -394,7 +401,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`activity`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and

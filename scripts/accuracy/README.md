@@ -25,12 +25,16 @@ runs `--check` on every pull request.
    from their documentation: those rows show what happens if the documentation is right. Where a tool sends nothing, nothing is sent here.
 3. The hooks of Claude Code, Copilot, Gemini and Qwen are run by a small program with that
    tool's name ([agent.py](agent.py)), which is really killed in "It crashes or is killed".
-4. [run.py](run.py) builds each version of Ember from its own source, runs its own
+4. [desk.py](desk.py) stands in for the keyboard, the mouse and the screen, for versions of
+   Ember that look at them. The real background process runs with its real rules. While the person
+   is there, a key or the mouse is used every 10 seconds in a coding app.
+5. [run.py](run.py) builds each version of Ember from its own source, runs its own
    `ember setup`, and gives it only the hooks that setup asked for. Then it reads
    `ember report`.
 
-Ember is changed in two ways for this, in a copy that is thrown away: it takes the
-time from the session instead of the clock, and it prints whole seconds.
+Ember is changed in three ways for this, in a copy that is thrown away: it takes the
+time from the session instead of the clock, it prints whole seconds, and it asks
+`desk.py` when the keyboard or mouse was last used.
 
 ## What the numbers mean
 
@@ -47,6 +51,10 @@ An "Average miss" of 10% means a session's number was 10% too high or too low on
   something, are guesses, written in `sessions.py`. Other guesses give other numbers.
   So this compares versions of Ember. It does not say how accurate Ember is
   for a real person: that needs people who time themselves by hand.
+- The keyboard and mouse use is the best case: regular, always in a coding app, nothing while
+  away, and the desktop app open for Codex. With a use every 30 or 50 seconds instead, the average
+  miss on your time was 7% and 6% (measured once, on 2026-12-24). In real life people test in a browser, which
+  doesn't count, and touch the mouse while they wait, which does.
 - Two misses can cancel out. v0.1.1 looks closer to the truth in "It starts subagents" and
   "A background job finishes", but about half of what it counted there was time you were
   away: it took the AI's own messages for prompts you typed. So the results also say how

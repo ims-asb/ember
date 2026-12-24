@@ -670,6 +670,12 @@ pub struct CardFacts {
     /// Whether there were enough actions for the rhythm check to run.
     pub rhythm_checked: bool,
     pub rhythm_found: bool,
+    /// Seconds that count only because the keyboard or mouse was in use (rule
+    /// 13), and how many of them had no hand edit, test or commit near.
+    #[serde(default)]
+    pub active_secs: i64,
+    #[serde(default)]
+    pub active_unbacked_secs: i64,
     /// Sizes of the receipt's git commits that report one. None if none do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_sizes: Option<CommitSizes>,
@@ -728,6 +734,9 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     f.headless_prompts = headless_prompts(&events).0;
     f.rhythm_checked = f.human_events > REGULAR_GAPS;
     f.rhythm_found = any_group(&event_groups(r), events_rhythm_hold).is_some();
+    let (active, unbacked) = active_time(r);
+    f.active_secs = intervals::total(&active);
+    f.active_unbacked_secs = intervals::total(&unbacked);
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -1082,6 +1091,90 @@ fn typing_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String
     })
 }
 
+/// Merged stretches of clock time.
+type Spans = Vec<(i64, i64)>;
+
+/// Hand work this close to active time (rule 13) backs it up.
+const BACKED_WITHIN: i64 = 30 * 60;
+
+/// Unbacked active time is noted past this, if it is also over a quarter of the
+/// receipt's credit.
+const UNBACKED_NOTE_SECS: i64 = 30 * 60;
+
+/// Active time (rule 13) on one UTC date, from an account's receipts that show no
+/// hand work, before they are held. The rules allow one project this much, so it
+/// takes more than one project, or long breaks, to pass it.
+const ACTIVE_ONLY_SECS: i64 = 2 * 3_600;
+
+/// The time that counts only because the keyboard or mouse was in use (rule
+/// 13), and the part of it with no hand edit, test or commit within
+/// [`BACKED_WITHIN`]. The commits git lists count too: not everyone has the hook.
+fn active_time(r: &Receipt) -> (Spans, Spans) {
+    let rules = Rules::default();
+    let (events, _) = credit_input(r, false);
+    let active = crate::credit::active_time(&events, &r.project, rules);
+    if active.is_empty() {
+        return Default::default();
+    }
+    let mut work = crate::credit::hand_work_times(&project_events(r), &rules);
+    work.extend(r.commits.iter().map(|c| c.time));
+    work.sort_unstable();
+    let far = |ts: i64| {
+        let near = work.partition_point(|w| *w < ts.saturating_sub(BACKED_WITHIN));
+        work.get(near)
+            .is_none_or(|w| *w > ts.saturating_add(BACKED_WITHIN))
+    };
+    // Minute by minute: a long stretch can be near a commit at one end only.
+    let unbacked = active
+        .iter()
+        .flat_map(|&(s, e)| (s..e).step_by(60).map(move |t| (t, e.min(t + 60))))
+        .filter(|(s, _)| far(*s))
+        .collect();
+    let unbacked = intervals::merge(unbacked);
+    (active, unbacked)
+}
+
+/// The active time of `r` when it shows no hand work at all, for another
+/// receipt's [`Nearby`].
+pub fn active_only(r: &Receipt) -> Vec<(i64, i64)> {
+    let work = crate::credit::hand_work_times(&project_events(r), &Rules::default());
+    if work.is_empty() && r.commits.is_empty() {
+        active_time(r).0
+    } else {
+        Vec::new()
+    }
+}
+
+fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+    let days = secs_by_date(mine);
+    let all = intervals::merge(mine.iter().chain(theirs).copied().collect());
+    let most = secs_by_date(&all)
+        .into_iter()
+        .filter(|(date, _)| days.contains_key(date))
+        .map(|(_, secs)| secs)
+        .max()?;
+    (most > ACTIVE_ONLY_SECS).then(|| {
+        format!(
+            "{} minutes in one day count only because the keyboard or mouse was in use, on receipts with no edit, test or commit. Held out of verified time.",
+            most / 60
+        )
+    })
+}
+
+/// A mouse mover looks like a person to Ember, so the reviewer is told when a
+/// lot of the time has nothing else behind it.
+fn active_note(r: &Receipt, credited: i64) -> Option<String> {
+    let unbacked = intervals::total(&active_time(r).1);
+    (unbacked > UNBACKED_NOTE_SECS && unbacked > credited / 4).then(|| {
+        format!(
+            "{} min of {} count only because the keyboard or mouse was in use, with no edit, test or commit within {} minutes. That can be reading, and something that moves the mouse looks the same. Reviewers should check.",
+            unbacked / 60,
+            credited / 60,
+            BACKED_WITHIN / 60
+        )
+    })
+}
+
 /// How far either side of a receipt the account's other receipts are looked at.
 pub const NEARBY_SECS: i64 = 86_400;
 
@@ -1101,6 +1194,8 @@ pub struct Nearby {
     pub verified: Vec<(i64, i64)>,
     /// What [`typing_only`] says of each of them.
     pub typing: Vec<(i64, i64)>,
+    /// What [`active_only`] says of each of them.
+    pub active: Vec<(i64, i64)>,
 }
 
 /// The events of `r` that count toward it, for another receipt's [`Nearby`].
@@ -1190,6 +1285,13 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
     if !nearby.typing.is_empty() {
         holds.extend(typing_only_hold(&typing_only(r), &nearby.typing));
     }
+    if !nearby.active.is_empty() {
+        let mine = active_only(r);
+        // On its own it is `review`'s to hold.
+        if active_only_hold(&mine, &[]).is_none() {
+            holds.extend(active_only_hold(&mine, &nearby.active));
+        }
+    }
 
     // Long days and missing breaks, over the time the other receipts have
     // verified plus what this one would add.
@@ -1275,6 +1377,7 @@ fn hold_flags(r: &Receipt) -> Vec<String> {
         flags.extend(long_day_hold(&date, secs));
     }
     flags.extend(longest_unbroken(&credited_intervals(r)).and_then(unbroken_hold));
+    flags.extend(active_only_hold(&active_only(r), &[]));
     flags
 }
 
@@ -1306,6 +1409,7 @@ fn notes(r: &Receipt) -> Vec<String> {
     few_lines_note(&events, credited)
         .into_iter()
         .chain(browser_tick_note(r, credited))
+        .chain(active_note(r, credited))
         .collect()
 }
 
@@ -1623,6 +1727,65 @@ mod tests {
             subject: "Add jump".into(),
             stat: None,
         }]
+    }
+
+    /// Prompts every 10 minutes for `mins` from `from`, and the mouse always moving.
+    fn jiggled(project: &str, from: i64, mins: i64) -> Vec<Event> {
+        let mut events = Vec::new();
+        for m in 0..mins {
+            let ts = from + m * 60;
+            if m % 10 == 0 {
+                events.push(prompt(ts, project, false));
+                events.push(ev(ts + 20 + m % 7, project, EventKind::AgentStop));
+            }
+            let mut e = ev(ts + 59, project, EventKind::Active { secs: 60 });
+            e.tool = crate::event::ACTIVITY_TOOL.into();
+            events.push(e);
+        }
+        events
+    }
+
+    #[test]
+    fn reviewers_see_active_time_with_no_work_near_it() {
+        let day = 86_400 * 100;
+        let one = |events: Vec<Event>, commits| {
+            let log = ledger(events);
+            build(&log, "game", day, day + 86_399, commits)
+        };
+        let r = one(jiggled("game", day, 100), vec![]);
+        let f = card_facts(&r);
+        assert!(f.active_secs > 85 * 60, "{f:?}");
+        assert_eq!(f.active_secs, f.active_unbacked_secs);
+        let says = |v: &[String]| v.iter().any(|n| n.contains("keyboard or mouse was in use"));
+        let review_of = review(&r);
+        assert!(says(&review_of.notes) && !says(&review_of.flags));
+        // The rhythm check is about actions, and these aren't.
+        assert!(!f.rhythm_checked);
+        // A commit in git backs up the time around it.
+        let mut c = commit();
+        c[0].time = day + 50 * 60;
+        let r = one(jiggled("game", day, 100), c);
+        let f = card_facts(&r);
+        assert!(f.active_unbacked_secs < f.active_secs / 2, "{f:?}");
+        assert!(active_only(&r).is_empty());
+
+        // Two projects with no work at all in one day are too much together.
+        let other = {
+            let log = ledger(jiggled("other", day + 20_000, 100));
+            build(&log, "other", day, day + 86_399, vec![])
+        };
+        let r = one(jiggled("game", day, 100), vec![]);
+        let nearby = Nearby {
+            active: active_only(&other),
+            ..Default::default()
+        };
+        let holds = nearby_holds(&r, &nearby);
+        assert!(says(&holds), "{holds:?}");
+        assert!(holds.iter().all(|h| crate::holds::releasable(h)));
+        // And so is one that waits out the break.
+        let mut events = jiggled("game", day, 110);
+        events.extend(jiggled("game", day + 30_000, 110));
+        assert!(says(&review(&one(events, vec![])).flags));
     }
 
     #[test]

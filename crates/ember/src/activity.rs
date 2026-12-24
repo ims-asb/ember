@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! Counting the time you spend reading and coding by hand: while an AI tool is
+//! in use, and for half an hour after, Ember notes when you use the keyboard or
+//! mouse with a terminal, code editor or AI app in front.
+//!
+//! On by default, but never before you were told: [`tell`] says what it sees and
+//! how to turn it off, and nothing is watched until it was shown. `ember auto
+//! off activity` turns it off for good.
+//!
+//! A background process (`ember activity-watch`, started by hooks and the app)
+//! asks `desk` two questions every few seconds. The log gets stretches of time
+//! and nothing else: no key, no window, and not which app it was. A stretch ends
+//! at the last key or mouse use. What it is worth is for the credit rules to say
+//! (rule 13).
+
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use ember_core::{Event, EventKind, ACTIVITY_TOOL};
+
+use crate::control::Control;
+use crate::{control, desk, store, sync};
+
+/// The background process's lock, in the data folder.
+const LOCK: &str = "activity-watch";
+const POLL: i64 = 5;
+/// It ends this long after an AI tool was last used, and so does any claim that
+/// you are working on that project.
+const WORK_WINDOW: i64 = 30 * 60;
+/// No key and no mouse for longer than this, and you were away. With two minutes,
+/// waiting for the AI counted as reading; with half a minute, slow reading was
+/// lost (scripts/accuracy).
+const AWAY: i64 = 60;
+/// A stretch is logged once it is this long...
+const LOG_EVERY: i64 = 60;
+/// ...or when nothing happened for this long, so its time is never far behind
+/// what other events say.
+const LOG_IDLE: i64 = 30;
+/// The log is read again at most this often.
+const READ_EVERY: i64 = 10;
+/// AI tools without hooks are looked up in their own logs this often.
+const IMPORT_EVERY: i64 = 60;
+const LOG_TAIL_BYTES: u64 = 512 * 1024;
+
+/// Terminals, code editors and AI coding apps, as [`desk::front_app`] names them.
+/// A name ending in `*` stands for all that start like that.
+const APPS: &[&str] = &[
+    // Mac: terminals, editors, AI apps.
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "com.mitchellh.ghostty",
+    "dev.warp.*",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "org.tabby",
+    "com.microsoft.vscode*",
+    "com.vscodium*",
+    "com.todesktop.230313mzl4w4u92", // Cursor
+    "com.exafunction.windsurf*",
+    "com.google.antigravity*",
+    "dev.zed.zed*",
+    "dev.kiro.desktop",
+    "com.trae.app",
+    "com.sublimetext.*",
+    "com.jetbrains.*",
+    "com.google.android.studio*",
+    "com.apple.dt.xcode",
+    "com.panic.nova*",
+    "org.vim.macvim",
+    "com.neovide.neovide",
+    "org.gnu.emacs",
+    "com.barebones.bbedit",
+    "com.anthropic.claudefordesktop",
+    "com.openai.codex", // ChatGPT's app too, since the two became one
+    // Windows.
+    "windowsterminal.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "conhost.exe",
+    "openconsole.exe",
+    "mintty.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "warp.exe",
+    "hyper.exe",
+    "tabby.exe",
+    "code.exe",
+    "code - insiders.exe",
+    "vscodium.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "antigravity*",
+    "zed.exe",
+    "kiro.exe",
+    "trae.exe",
+    "sublime_text.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "webstorm64.exe",
+    "phpstorm64.exe",
+    "clion64.exe",
+    "goland64.exe",
+    "rider64.exe",
+    "rubymine64.exe",
+    "rustrover64.exe",
+    "studio64.exe",
+    "notepad++.exe",
+    "gvim.exe",
+    "neovide.exe",
+    "claude.exe",
+    "codex.exe",
+    "chatgpt.exe",
+    // Linux.
+    "gnome-terminal*",
+    "org.gnome.terminal",
+    "org.gnome.ptyxis*",
+    "org.gnome.console",
+    "kgx",
+    "konsole",
+    "org.kde.konsole",
+    "yakuake",
+    "xterm",
+    "uxterm",
+    "urxvt",
+    "st-256color",
+    "alacritty",
+    "kitty",
+    "ghostty",
+    "wezterm",
+    "org.wezfurlong.wezterm",
+    "xfce4-terminal",
+    "mate-terminal",
+    "lxterminal",
+    "terminator",
+    "tilix",
+    "guake",
+    "code",
+    "code-insiders",
+    "code-oss",
+    "vscodium",
+    "codium",
+    "cursor",
+    "windsurf",
+    "zed",
+    "kiro",
+    "trae",
+    "sublime_text",
+    "jetbrains-*",
+    "emacs",
+    "gvim",
+    "neovide",
+    "claude",
+];
+
+fn counts(app: &str) -> bool {
+    APPS.iter().any(|known| match known.strip_suffix('*') {
+        Some(start) => app.starts_with(start),
+        None => app == *known,
+    })
+}
+
+/// Where time in the app in front goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    project: String,
+    tool: String,
+}
+
+/// `log` is the newest part of the log, in order. The time goes to the project
+/// you last did something in: Ember doesn't look at which one a window shows.
+fn target(app: &str, log: &[Event], now: i64) -> Option<Target> {
+    if !counts(app) {
+        return None;
+    }
+    let recent = || log.iter().rev().filter(|e| now - e.ts <= WORK_WINDOW);
+    let last = recent()
+        .find(|e| e.kind.is_human())
+        .or_else(|| recent().find(|e| is_ai(e)))?;
+    Some(Target {
+        project: last.project.clone(),
+        tool: ACTIVITY_TOOL.into(),
+    })
+}
+
+/// When you last did something in a folder Ember leaves alone. Only the time: such
+/// work is never logged, so without this it would go to the last logged project.
+const EXCLUDED_FILE: &str = "activity_excluded";
+
+/// `store` dropped these because of `ember exclude`.
+pub(crate) fn note_excluded<'a>(dir: &Path, dropped: impl Iterator<Item = &'a Event>) {
+    let last = dropped.filter(|e| e.kind.is_human()).map(|e| e.ts).max();
+    if let Some(ts) = last.filter(|ts| Some(*ts) > excluded_at(dir)) {
+        let _ = std::fs::write(dir.join(EXCLUDED_FILE), ts.to_string());
+    }
+}
+
+fn excluded_at(dir: &Path) -> Option<i64> {
+    let text = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).ok()?;
+    text.trim().parse().ok()
+}
+
+/// Whether the last thing you did was in an excluded folder.
+fn in_excluded(dir: &Path, log: &[Event], now: i64) -> bool {
+    let logged = log.iter().rev().find(|e| e.kind.is_human()).map(|e| e.ts);
+    excluded_at(dir).is_some_and(|at| now - at <= WORK_WINDOW && Some(at) >= logged)
+}
+
+fn is_ai(e: &Event) -> bool {
+    matches!(
+        e.kind,
+        EventKind::Prompt(_) | EventKind::AgentTool | EventKind::AgentStop
+    )
+}
+
+/// Whether there is anything to watch for: an AI tool was used lately.
+fn wanted(log: &[Event], now: i64) -> bool {
+    log.iter().any(|e| is_ai(e) && now - e.ts <= WORK_WINDOW)
+}
+
+/// On unless you turned it off, but only once you were told about it.
+pub fn is_on(c: &Control) -> bool {
+    c.activity.unwrap_or(c.activity_told)
+}
+
+// ---- the background process ----
+
+/// A stretch of time you were there, as it is found out.
+#[derive(Default)]
+struct Stretch {
+    /// Where its time goes, from when it isn't logged yet, and the last input.
+    open: Option<(Target, i64, i64)>,
+}
+
+impl Stretch {
+    /// The keyboard or mouse was used at `at`, with an app in front that time
+    /// counts in or not. Returns what ended there.
+    fn input(&mut self, at: i64, target: Option<Target>) -> Option<Event> {
+        if let (Some((of, _, last)), Some(t)) = (&mut self.open, &target) {
+            if of == t && at - *last <= AWAY {
+                *last = at;
+                return None;
+            }
+        }
+        let ended = self.close();
+        self.open = target.map(|t| (t, at, at));
+        ended
+    }
+
+    /// What is ready to be logged at `now`.
+    fn due(&mut self, now: i64) -> Option<Event> {
+        let (target, from, last) = self.open.as_mut()?;
+        if *last - *from < LOG_EVERY && now - *last < LOG_IDLE {
+            return None;
+        }
+        let done = stretch(target, *from, *last);
+        *from = *last;
+        done
+    }
+
+    fn close(&mut self) -> Option<Event> {
+        let (target, from, last) = self.open.take()?;
+        stretch(&target, from, last)
+    }
+}
+
+fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
+    let secs = u32::try_from(to - from).ok().filter(|s| *s > 0)?;
+    Some(Event {
+        ts: to,
+        project: target.project.clone(),
+        tool: target.tool.clone(),
+        kind: EventKind::Active { secs },
+        diff: None,
+        session: None,
+    })
+}
+
+/// Called by every AI tool hook and by the desktop app. Problems are ignored: a
+/// hook must never fail over this.
+pub fn start() -> Option<Child> {
+    let dir = store::data_dir().ok()?;
+    let on = desk::supported() && control::load(&dir).is_ok_and(|c| is_on(&c) && !c.paused);
+    on.then(|| start_in_background(&dir, LOCK)).flatten()
+}
+
+/// The desktop app has the log at hand, so it only starts it when an AI tool is
+/// in use. This is how it starts for tools that have no hooks.
+pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now: i64) {
+    let used = |e: &Event| is_ai(e) && now - e.ts <= WORK_WINDOW;
+    if log.rev().take(2_000).any(used) {
+        // The app stays open, so it has to collect it when it ends.
+        start().map(sync::reap);
+    }
+}
+
+/// Run `ember COMMAND` on its own, unless the lock of that name says it runs.
+pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
+    let lock = dir.join(format!("{command}.lock"));
+    if lock.exists() && !store::lock_is_stale(&lock) {
+        return None;
+    }
+    let mut cmd = Command::new(store::self_path());
+    cmd.arg(command)
+        // Not the project folder: Windows won't let a folder in use be deleted.
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own group, so the AI tool cleaning up after its hook leaves it be.
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a hidden console, which the git it runs shares.
+        cmd.creation_flags(0x0800_0000);
+    }
+    store::start_detached(&mut cmd)
+}
+
+/// `ember activity-watch`: started by hooks, not by people. A second one gives up.
+pub fn watch() -> Result<(), String> {
+    let dir = store::ensure_dir()?;
+    if !desk::supported() {
+        return Ok(());
+    }
+    store::locked(LOCK, || {
+        let mut stretch = Stretch::default();
+        let mut log = Vec::new();
+        let (mut read_at, mut imported_at) = (0, 0);
+        // Nobody looked which app was in front for a key pressed before now.
+        let mut last_input = store::now();
+        // A damaged control file stops it too: when in doubt, don't record.
+        while control::load(&dir).is_ok_and(|c| is_on(&c) && !c.paused) {
+            let now = store::now();
+            if (now - imported_at).abs() >= IMPORT_EVERY {
+                imported_at = now;
+                // Only this computer's: looking must never open an SSH connection.
+                crate::cli::import_local();
+            }
+            if (now - read_at).abs() >= READ_EVERY {
+                read_at = now;
+                log = store::recent(LOG_TAIL_BYTES)?;
+                if !wanted(&log, now) {
+                    break;
+                }
+            }
+            if let Some(idle) = desk::idle_secs() {
+                let at = now - idle;
+                // The clock was set back.
+                last_input = last_input.min(now);
+                if at > last_input {
+                    last_input = at;
+                    let app = desk::front_app().filter(|_| !in_excluded(&dir, &log, now));
+                    save(stretch.input(at, app.and_then(|a| target(&a, &log, now))));
+                }
+            }
+            save(stretch.due(now));
+            std::thread::sleep(Duration::from_secs(POLL as u64));
+        }
+        // Dropped by the log if you paused or turned it off meanwhile.
+        if control::load(&dir).is_ok_and(|c| is_on(&c)) {
+            save(stretch.close());
+        }
+        Ok(())
+    })
+}
+
+fn save(event: Option<Event>) {
+    let Some(event) = event else { return };
+    // "Imported": where this process runs says nothing about the project.
+    match store::append_imported(vec![event]) {
+        Ok(()) => sync::maybe_auto_sync_and_reap(),
+        Err(e) => eprintln!("ember: {e}"),
+    }
+}
+
+// ---- telling you, `ember auto` and `ember status` ----
+
+const WHAT: &str = "\
+Ember counts time you spend reading and coding by hand, not only prompts.
+While you use an AI tool, and for 30 minutes after, it checks every 5 seconds:
+  - how long ago you last used the keyboard or mouse
+  - whether a terminal, code editor or AI app is in front
+It logs stretches of time. Never what you type, what's on your screen, or which app it was.";
+
+/// Whether the notice still has to be shown before anything is watched.
+pub fn must_tell(c: &Control) -> bool {
+    desk::supported() && c.activity.is_none() && !c.activity_told
+}
+
+/// Say once what this does, before it starts. Only at a terminal, where a person
+/// reads it: until then nothing is watched.
+pub fn tell() {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    let Ok(dir) = store::ensure_dir() else { return };
+    if !control::load(&dir).is_ok_and(|c| must_tell(&c)) {
+        return;
+    }
+    println!(
+        "\nNew: {WHAT}\nIt starts with your next prompt. To turn it off: ember auto off activity"
+    );
+    if let Err(e) = control::set_activity_told(&dir) {
+        eprintln!("ember: {e}");
+    }
+}
+
+/// `ember auto on|off activity`.
+pub fn set(on: bool) -> Result<(), String> {
+    control::set_activity(&store::ensure_dir()?, on)?;
+    if !on {
+        // A running watcher sees the switch within seconds and ends.
+        println!("Activity: off. Ember no longer looks at the keyboard, mouse or app in front.");
+    } else if desk::supported() {
+        println!("Activity: on.\n{WHAT}\nIt starts with your next prompt. Turn off: ember auto off activity");
+    } else {
+        println!("Activity: on, but {UNSUPPORTED}.");
+    }
+    Ok(())
+}
+
+const UNSUPPORTED: &str =
+    "it can't work here: Ember can't see the app in front on Wayland, over SSH or with no screen";
+
+fn state(c: &Control) -> &'static str {
+    match (is_on(c), desk::supported()) {
+        (true, false) => "on    can't work here (Wayland, SSH or no screen)",
+        (true, true) => "on    counting reading and hand coding while you use the keyboard or mouse",
+        (false, _) if c.activity.is_none() => "not started yet: `ember report` tells you about it first",
+        (false, _) => "off   reading and hand coding between prompts count for less. Turn on: ember auto on activity",
+    }
+}
+
+/// The line `ember auto` shows.
+pub fn auto_line(dir: &Path) -> String {
+    let c = control::load(dir).unwrap_or_default();
+    format!("activity    {}\n", state(&c))
+}
+
+/// The line `ember status` shows.
+pub fn status_line(c: &Control) -> String {
+    let text = state(c).split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("Activity: {text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ember_core::PromptStats;
+
+    fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
+        Event {
+            ts,
+            project: project.into(),
+            tool: "claude-code".into(),
+            kind,
+            diff: None,
+            session: None,
+        }
+    }
+
+    fn prompt(ts: i64, project: &str) -> Event {
+        ev(ts, project, EventKind::Prompt(PromptStats::default()))
+    }
+
+    fn game() -> Option<Target> {
+        target("cursor.exe", &[prompt(0, "game")], 0)
+    }
+
+    /// Play inputs at these times, polling every 5 s until `end`.
+    fn play(inputs: &[(i64, bool)], end: i64) -> Vec<(i64, i64)> {
+        let mut s = Stretch::default();
+        let mut out = Vec::new();
+        let mut last = -1;
+        for now in (0..=end).step_by(5) {
+            let seen = inputs.iter().rev().find(|(t, _)| *t <= now);
+            if let Some(&(at, work)) = seen.filter(|(t, _)| *t > last) {
+                last = at;
+                out.extend(s.input(at, game().filter(|_| work)));
+            }
+            out.extend(s.due(now));
+        }
+        out.extend(s.close());
+        out.iter()
+            .map(|e| match e.kind {
+                EventKind::Active { secs } => (e.ts - i64::from(secs), e.ts),
+                _ => panic!("{e:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_work_apps_count() {
+        for app in [
+            "com.apple.terminal",
+            "com.jetbrains.pycharm",
+            "code.exe",
+            "jetbrains-idea",
+            "com.google.antigravity-ide",
+        ] {
+            assert!(counts(app), "{app}");
+        }
+        for app in [
+            "com.google.chrome",
+            "steam.exe",
+            "com.apple.terminal.evil",
+            "codex-game",
+            "",
+        ] {
+            assert!(!counts(app), "{app}");
+        }
+        // They are compared with names in lower case.
+        assert!(APPS.iter().all(|a| *a == a.to_lowercase()));
+    }
+
+    #[test]
+    fn time_goes_to_the_project_you_last_worked_in() {
+        let log = [
+            prompt(0, "old"),
+            prompt(100, "game"),
+            // Another project's agent finishing isn't you.
+            ev(200, "site", EventKind::AgentStop),
+            ev(260, "site", EventKind::Active { secs: 60 }),
+        ];
+        let at = |now| target("code", &log, now).map(|t| t.project);
+        assert_eq!(at(300).as_deref(), Some("game"));
+        // A run longer than the window: whatever the AI is working on.
+        assert_eq!(at(100 + WORK_WINDOW + 1).as_deref(), Some("site"));
+        assert_eq!(at(300 + WORK_WINDOW), None);
+        assert_eq!(target("firefox", &log, 300), None);
+        assert!(wanted(&log, 200 + WORK_WINDOW));
+        // Its own events don't keep it running.
+        assert!(!wanted(&log, 201 + WORK_WINDOW));
+    }
+
+    #[test]
+    fn work_in_an_excluded_folder_goes_nowhere() {
+        let dir = std::env::temp_dir().join(format!("ember-activity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut log = vec![prompt(1_000, "game")];
+        assert!(!in_excluded(&dir, &log, 1_010));
+        control::exclude(&dir, &dir.join("secret")).unwrap();
+        // An agent finishing there isn't you.
+        let stop = ev(1_050, "secret", EventKind::AgentStop);
+        assert!(control::filter(&dir, vec![stop], true).unwrap().is_empty());
+        assert!(!in_excluded(&dir, &log, 1_060));
+        let there = vec![prompt(1_100, "secret")];
+        assert!(control::filter(&dir, there, true).unwrap().is_empty());
+        assert!(in_excluded(&dir, &log, 1_110));
+        // Nothing about the folder is kept, only when.
+        let kept = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).unwrap();
+        assert_eq!(kept, "1100");
+        // The game's agent finishing doesn't bring you back. A prompt does.
+        log.push(ev(1_200, "game", EventKind::AgentStop));
+        assert!(in_excluded(&dir, &log, 1_210));
+        log.push(prompt(1_300, "game"));
+        assert!(!in_excluded(&dir, &log, 1_310));
+        // An old Codex prompt from there, read late, changes nothing.
+        let late = vec![prompt(900, "secret")];
+        assert!(control::filter(&dir, late, false).unwrap().is_empty());
+        assert_eq!(excluded_at(&dir), Some(1_100));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stretch_ends_at_the_last_input() {
+        // Every 10 s for five minutes, then gone.
+        let typing: Vec<_> = (0..=30).map(|i| (i * 10, true)).collect();
+        let got = play(&typing, 900);
+        assert_eq!((got[0].0, got[got.len() - 1].1), (0, 300));
+        assert!(got.windows(2).all(|w| w[0].1 == w[1].0), "{got:?}");
+        // The credit rules take at most three minutes from one event.
+        assert!(got.iter().all(|(a, b)| b - a < 180));
+    }
+
+    #[test]
+    fn short_pauses_count_and_absences_do_not() {
+        assert_eq!(play(&[(0, true), (55, true)], 200), vec![(0, 55)]);
+        assert!(play(&[(0, true), (65, true)], 200).is_empty());
+        let got = play(&[(0, true), (20, true), (800, true), (820, true)], 900);
+        assert_eq!(got, vec![(0, 20), (800, 820)]);
+    }
+
+    #[test]
+    fn another_app_ends_it_at_once() {
+        let got = play(
+            &[(0, true), (30, true), (40, false), (60, true), (90, true)],
+            200,
+        );
+        assert_eq!(got, vec![(0, 30), (60, 90)]);
+    }
+
+    #[test]
+    fn nothing_starts_before_you_were_told() {
+        let mut c = Control::default();
+        assert!(!is_on(&c));
+        c.activity_told = true;
+        assert!(is_on(&c));
+        c.activity = Some(false);
+        assert!(!is_on(&c));
+        // Turning it on by hand is being told.
+        let c = Control {
+            activity: Some(true),
+            ..Default::default()
+        };
+        assert!(is_on(&c) && !must_tell(&c));
+    }
+}
