@@ -50,12 +50,13 @@ components:
       name: username
       in: path
       required: true
-      description: Username (any case). Ids are not accepted on public routes.
+      description: Username (any case). With a program key, also a Slack id or Hack Club id.
       schema: { type: string }
     startDate:
       name: start_date
       in: query
-      schema: { type: string, examples: ["2026-12-01"] }
+      description: "A date, or an RFC 3339 time. A time inside a day cuts the window there (to the nearest quarter hour without a program key)."
+      schema: { type: string, examples: ["2026-12-01", "2026-12-14T05:00:00Z"] }
     endDate:
       name: end_date
       in: query
@@ -264,6 +265,10 @@ paths:
         - name: total_seconds
           in: query
           description: 'With `true`, answer only {"total_seconds": n}.'
+          schema: { type: string }
+        - name: filter_by_category
+          in: query
+          description: Comma list. All of Ember's time is `coding`, so a list without it answers zero.
           schema: { type: string }
       responses:
         "200":

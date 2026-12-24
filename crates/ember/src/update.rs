@@ -380,13 +380,16 @@ pub fn installed_tools(home: &Path) -> Vec<&'static str> {
         ),
         ("junie", crate::setup::junie_home(home).join("config.json")),
     ];
-    files
-        .into_iter()
-        .filter(|(tool, path)| {
-            std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
-        })
-        .map(|(tool, _)| tool)
-        .collect()
+    let hooked = files.into_iter().filter(|(tool, path)| {
+        std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
+    });
+    // These three are plugin files that Ember writes whole, so there is no
+    // hook command in them to look for.
+    let plugins = ["opencode", "kilo", "amp"].into_iter().filter(|tool| {
+        std::fs::read_to_string(crate::setup::hook_file_under(home, tool))
+            .is_ok_and(|t| crate::setup::opencode_state(&t, "") != crate::setup::Install::No)
+    });
+    hooked.map(|(tool, _)| tool).chain(plugins).collect()
 }
 
 /// Re-run `ember setup <tool> --write` with the new binary for each tool that
@@ -977,6 +980,15 @@ mod tests {
         std::fs::write(gemini.join("settings.json"), r#"{"model":"x"}"#).unwrap();
         std::env::remove_var("COPILOT_HOME");
         assert_eq!(installed_tools(&home), vec!["claude-code"]);
+        // A plugin from an older ember is found, somebody else's file is not.
+        let opencode = crate::setup::hook_file_under(&home, "opencode");
+        std::fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+        let older = crate::setup::opencode_plugin(None, "/x/ember").unwrap() + "// old\n";
+        std::fs::write(&opencode, older).unwrap();
+        let kilo = crate::setup::hook_file_under(&home, "kilo");
+        std::fs::create_dir_all(kilo.parent().unwrap()).unwrap();
+        std::fs::write(&kilo, "export const Mine = 1\n").unwrap();
+        assert_eq!(installed_tools(&home), vec!["claude-code", "opencode"]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

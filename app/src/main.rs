@@ -139,6 +139,16 @@ fn watch_streak(app: tauri::AppHandle) {
     });
 }
 
+/// Codex, Cline and a few others have no hook: Ember reads their session
+/// files. Do that every minute (and sync), or the app shows nothing for them
+/// until someone runs a command.
+fn watch_sessions() {
+    std::thread::spawn(|| loop {
+        ember::appctl::catch_up();
+        std::thread::sleep(Duration::from_secs(60));
+    });
+}
+
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -198,6 +208,7 @@ fn main() -> std::process::ExitCode {
                 })
                 .build(app)?;
             watch_streak(app.handle().clone());
+            watch_sessions();
             Ok(())
         })
         .on_window_event(|window, event| {

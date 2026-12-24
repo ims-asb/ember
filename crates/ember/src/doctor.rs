@@ -142,7 +142,9 @@ fn fold_unused_tools(hooks: Vec<Check>) -> Vec<Check> {
                     names.join(", ")
                 ),
             )
-            .with_fix("to track them, run `ember setup all --write`"),
+            .with_fix(
+                "if you use one, run `ember setup all --write` (git: `ember setup git --write` in a project)",
+            ),
         );
     }
     shown

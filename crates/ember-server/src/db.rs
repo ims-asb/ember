@@ -299,6 +299,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
+         -- The hourly clean-ups find old rows by time. Without these they read
+         -- the whole table while every other request waits.
+         CREATE INDEX IF NOT EXISTS syncs_at ON syncs(at);
+         CREATE INDEX IF NOT EXISTS heartbeats_time ON heartbeats(time_ms);
          INSERT INTO device_days
            SELECT user_id, 'default', project, date, credited_secs, inferred_secs,
                   agent_alone_secs, prompts, generic_prompts FROM days
@@ -1150,17 +1154,20 @@ pub fn user_by_identifier(
         conn.query_row(sql, params![p], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
     };
-    if let Some(found) = one(
-        "SELECT id, username FROM users WHERE username = ?1",
-        &ident.to_lowercase(),
-    )? {
-        return Ok(Some(found));
-    }
+    // Slack and Hack Club ids first: they match only as written, and a username
+    // is lowercase, so an account named like someone's Slack id can't stand in
+    // for them.
     for column in ["slack_id", "hc_id"] {
         let sql = format!("SELECT id, username FROM users WHERE {column} = ?1");
         if let Some(found) = one(&sql, ident)? {
             return Ok(Some(found));
         }
+    }
+    if let Some(found) = one(
+        "SELECT id, username FROM users WHERE username = ?1",
+        &ident.to_lowercase(),
+    )? {
+        return Ok(Some(found));
     }
     match ident.parse::<i64>() {
         Ok(id) => conn
@@ -1584,6 +1591,19 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
 /// Raw `syncs` rows older than this are pruned (see `prune_syncs`).
 const SYNC_KEEP_SECS: i64 = 400 * 86_400;
 
+/// Old rows that are not an anchor: an earlier row and a higher one exist for
+/// the same user and device. Each old row is checked on its own through an
+/// index, so the cost follows the old rows, not the size of the log.
+const PRUNE_SYNCS_SQL: &str = "
+    DELETE FROM syncs
+    WHERE at < ?1
+      AND EXISTS (SELECT 1 FROM syncs e
+                  WHERE e.user_id = syncs.user_id AND e.device = syncs.device
+                    AND e.rowid < syncs.rowid)
+      AND EXISTS (SELECT 1 FROM syncs h
+                  WHERE h.user_id = syncs.user_id AND h.device = syncs.device
+                    AND (h.ledger_entries, h.rowid) > (syncs.ledger_entries, syncs.rowid))";
+
 /// Delete `syncs` rows older than 400 days, at most once an hour. Two rows
 /// per user and device always stay: the earliest, and the one with the highest entry
 /// count (the "logs only grow" check and receipt anchoring rely on it).
@@ -1594,17 +1614,7 @@ pub fn prune_syncs(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     if last.is_some_and(|t| now - t < PRUNE_EVERY_SECS) {
         return Ok(0);
     }
-    let gone = tx.execute(
-        "DELETE FROM syncs
-         WHERE at < ?1
-           AND rowid NOT IN (SELECT MIN(rowid) FROM syncs GROUP BY user_id, device)
-           AND rowid NOT IN (
-               SELECT s.rowid FROM syncs s
-               WHERE s.rowid = (SELECT s2.rowid FROM syncs s2
-                                WHERE s2.user_id = s.user_id AND s2.device = s.device
-                                ORDER BY s2.ledger_entries DESC, s2.rowid DESC LIMIT 1))",
-        params![now - SYNC_KEEP_SECS],
-    )?;
+    let gone = tx.execute(PRUNE_SYNCS_SQL, params![now - SYNC_KEEP_SECS])?;
     set_setting(&tx, "syncs_pruned_at", &now.to_string())?;
     tx.commit()?;
     Ok(gone)
@@ -1937,6 +1947,7 @@ pub fn save_heartbeats(
 /// this are deleted. `editor_days` keeps the totals.
 const HEARTBEAT_KEEP_SECS: i64 = 45 * 86_400;
 const PRUNE_EVERY_SECS: i64 = 3_600;
+const PRUNE_HEARTBEATS_SQL: &str = "DELETE FROM heartbeats WHERE time_ms < ?1";
 
 /// Delete heartbeat rows older than 45 days, at most once an hour (the time of
 /// the last run is kept in `settings`). Returns how many rows went.
@@ -1947,7 +1958,7 @@ pub fn prune_heartbeats(conn: &mut Connection, now: i64) -> rusqlite::Result<usi
         return Ok(0);
     }
     let gone = tx.execute(
-        "DELETE FROM heartbeats WHERE time_ms < ?1",
+        PRUNE_HEARTBEATS_SQL,
         params![(now - HEARTBEAT_KEEP_SECS) * 1000],
     )?;
     set_setting(&tx, "heartbeats_pruned_at", &now.to_string())?;
@@ -2702,6 +2713,51 @@ mod prune_tests {
         .unwrap();
         assert_eq!(prune_syncs(&mut conn, now + 60).unwrap(), 0);
         assert_eq!(prune_syncs(&mut conn, now + 3_600).unwrap(), 1);
+    }
+
+    #[test]
+    fn each_user_and_device_keeps_its_own_anchors() {
+        let mut conn = open(":memory:").unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, token_hash, created_at)
+               VALUES (1, 'a', 'h1', 0), (2, 'b', 'h2', 0);
+             -- All old. The two 7s tie: the later one is the anchor.
+             INSERT INTO syncs (user_id, device, at, ledger_entries, ledger_head) VALUES
+               (1, 'laptop', 1, 5, 'first'), (1, 'laptop', 2, 7, 'tie'),
+               (1, 'laptop', 3, 7, 'highest'), (1, 'laptop', 4, 6, 'gone'),
+               (1, 'desktop', 5, 2, 'only'),
+               (2, 'laptop', 6, 1, 'first'), (2, 'laptop', 7, 3, 'highest');",
+        )
+        .unwrap();
+        assert_eq!(prune_syncs(&mut conn, 1_000 * 86_400).unwrap(), 2);
+        let left: Vec<i64> = conn
+            .prepare("SELECT at FROM syncs ORDER BY at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(left, vec![1, 3, 5, 6, 7]);
+    }
+
+    /// Both clean-ups run inside a request while it holds the database, so
+    /// neither may read a whole table.
+    #[test]
+    fn the_hourly_clean_ups_do_not_scan_whole_tables() {
+        let conn = open(":memory:").unwrap();
+        for sql in [PRUNE_SYNCS_SQL, PRUNE_HEARTBEATS_SQL] {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([0], |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{plan:?}"
+            );
+        }
     }
 }
 

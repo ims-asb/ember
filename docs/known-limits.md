@@ -79,11 +79,8 @@ the receipt with the project's repository and with what was actually made.
 - **The same hours in two programs.** One program's approval limits only that
   program. Verified time counts in every program the person is in, and a reviewer
   is not told that another program already approved the same receipt.
-- **Messages Claude Code sends to itself.** A finished background job, a `/loop` or
-  scheduled prompt, or a message from another session is logged as a prompt you
-  typed, and can earn time. A fix is in review
-  ([#174](https://github.com/ims-asb/ember/pull/174)). Until then it is also true
-  that answering Claude's questions earns nothing, and that pressing Esc can leave
+- **Claude Code older than 2.1.335.** It can't say when it asked you something or
+  was stopped, so answering its questions earns nothing and pressing Esc can leave
   your next prompt undercounted.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.

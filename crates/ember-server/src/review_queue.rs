@@ -960,7 +960,10 @@ fn receipt_view(
     let strip = crate::graphics::receipt_strip(conn, l.sub.user, &l.sub.project, l.sub.win_to)
         .unwrap_or_default();
     let work = serde_json::from_str::<Receipt>(&l.sub.receipt)
-        .map(|r| crate::api::work_html(&r, l.private, l.repo.as_deref()))
+        .map(|r| {
+            let checked = l.stored["review"]["recomputed_secs"].as_i64();
+            crate::api::work_html(&r, l.private, l.repo.as_deref(), checked)
+        })
         .unwrap_or_default();
     let user = text(&sub, "username");
     let mut links = vec![format!(
