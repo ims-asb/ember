@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::{activity, appctl, autostart, control, desk, setup, store};
+use crate::{activity, appctl, autostart, control, desk, setup, store, sync};
 
 /// One app that can be chosen.
 #[derive(Debug, PartialEq, Eq)]
@@ -211,7 +211,8 @@ pub fn turn_on(
     let failed = setup::home()
         .and_then(|home| autostart::install(&home, &exe))
         .err();
-    activity::start();
+    // The desktop app stays open, so it has to collect the watcher when it ends.
+    activity::start().map(sync::reap);
     Ok((app, project, failed))
 }
 

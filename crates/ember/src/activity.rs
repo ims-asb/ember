@@ -20,10 +20,10 @@
 //! own yes, so it doesn't depend on the switch above.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use ember_core::{Event, EventKind, ACTIVITY_TOOL};
+use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
 use crate::{apps, control, desk, store, sync};
@@ -199,6 +199,36 @@ fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
     })
 }
 
+/// When you last did something in a folder Ember leaves alone. Only the time: such
+/// work is never logged, so without this it would go to the last logged project.
+const EXCLUDED_FILE: &str = "activity_excluded";
+
+/// `store` dropped these because of `ember exclude`.
+pub(crate) fn note_excluded<'a>(dir: &Path, dropped: impl Iterator<Item = &'a Event>) {
+    let last = dropped.filter(|e| e.kind.is_human()).map(|e| e.ts).max();
+    if let Some(ts) = last.filter(|ts| Some(*ts) > excluded_at(dir)) {
+        let _ = std::fs::write(dir.join(EXCLUDED_FILE), ts.to_string());
+    }
+}
+
+fn excluded_at(dir: &Path) -> Option<i64> {
+    let text = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).ok()?;
+    text.trim().parse().ok()
+}
+
+/// Whether the last thing you did was in an excluded folder.
+fn in_excluded(dir: &Path, log: &[Event], now: i64) -> bool {
+    let logged = log.iter().rev().find(|e| e.kind.is_human()).map(|e| e.ts);
+    excluded_at(dir).is_some_and(|at| now - at <= WORK_WINDOW && Some(at) >= logged)
+}
+
+/// Whether time for `target` still counts when your last prompt was `in_excluded`
+/// folder. An art app's time goes to the project you gave it, not to the folder, so
+/// it does; excluding that project drops it where events are written.
+fn counts_after(target: &Target, in_excluded: bool) -> bool {
+    !in_excluded || is_art_tool(&target.tool)
+}
+
 fn is_ai(e: &Event) -> bool {
     matches!(
         e.kind,
@@ -277,11 +307,10 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 
 /// Called by every AI tool hook and by the desktop app. Problems are ignored: a
 /// hook must never fail over this.
-pub fn start() {
-    let Ok(dir) = store::data_dir() else { return };
-    if desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c)) {
-        start_in_background(&dir, LOCK);
-    }
+pub fn start() -> Option<Child> {
+    let dir = store::data_dir().ok()?;
+    let on = desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c));
+    on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
@@ -295,15 +324,16 @@ pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now:
             .is_ok_and(|c| !c.apps.is_empty())
     };
     if log.rev().take(2_000).any(used) || art() {
-        start();
+        // The app stays open, so it has to collect it when it ends.
+        start().map(sync::reap);
     }
 }
 
 /// Run `ember COMMAND` on its own, unless the lock of that name says it runs.
-pub(crate) fn start_in_background(dir: &Path, command: &str) {
+pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
     let lock = dir.join(format!("{command}.lock"));
     if lock.exists() && !store::lock_is_stale(&lock) {
-        return;
+        return None;
     }
     let mut cmd = Command::new(store::self_path());
     cmd.arg(command)
@@ -324,7 +354,7 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) {
         // CREATE_NO_WINDOW: a hidden console, which the git it runs shares.
         cmd.creation_flags(0x0800_0000);
     }
-    let _ = cmd.spawn();
+    store::start_detached(&mut cmd)
 }
 
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.
@@ -336,7 +366,9 @@ pub fn watch() -> Result<(), String> {
     store::locked(LOCK, || {
         let mut stretch = Stretch::default();
         let mut log = Vec::new();
-        let (mut read_at, mut imported_at, mut last_input) = (0, 0, 0);
+        let (mut read_at, mut imported_at) = (0, 0);
+        // Nobody looked which app was in front for a key pressed before now.
+        let mut last_input = store::now();
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir).ok().filter(allowed) {
             let now = store::now();
@@ -359,7 +391,9 @@ pub fn watch() -> Result<(), String> {
                 if at > last_input {
                     last_input = at;
                     let app = desk::front_app();
-                    save(stretch.input(at, app.and_then(|a| target(&c, &a, &log, now))));
+                    let away = in_excluded(&dir, &log, now);
+                    let to = app.and_then(|a| target(&c, &a, &log, now));
+                    save(stretch.input(at, to.filter(|t| counts_after(t, away))));
                 }
             }
             save(stretch.due(now));
@@ -377,7 +411,7 @@ fn save(event: Option<Event>) {
     let Some(event) = event else { return };
     // "Imported": where this process runs says nothing about the project.
     match store::append_imported(vec![event]) {
-        Ok(()) => sync::maybe_auto_sync(),
+        Ok(()) => sync::maybe_auto_sync_and_reap(),
         Err(e) => eprintln!("ember: {e}"),
     }
 }
@@ -576,6 +610,39 @@ mod tests {
         assert_eq!(target(&c, "code", &[prompt(0, "game")], 0), None);
         c.paused = true;
         assert!(!allowed(&c));
+        // A prompt in an excluded folder stops work apps, not art apps.
+        assert!(counts_after(&got, true));
+        assert!(!counts_after(&game().unwrap(), true));
+        assert!(counts_after(&game().unwrap(), false));
+    }
+
+    #[test]
+    fn work_in_an_excluded_folder_goes_nowhere() {
+        let dir = std::env::temp_dir().join(format!("ember-activity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut log = vec![prompt(1_000, "game")];
+        assert!(!in_excluded(&dir, &log, 1_010));
+        control::exclude(&dir, &dir.join("secret")).unwrap();
+        // An agent finishing there isn't you.
+        let stop = ev(1_050, "secret", EventKind::AgentStop);
+        assert!(control::filter(&dir, vec![stop], true).unwrap().is_empty());
+        assert!(!in_excluded(&dir, &log, 1_060));
+        let there = vec![prompt(1_100, "secret")];
+        assert!(control::filter(&dir, there, true).unwrap().is_empty());
+        assert!(in_excluded(&dir, &log, 1_110));
+        // Nothing about the folder is kept, only when.
+        let kept = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).unwrap();
+        assert_eq!(kept, "1100");
+        // The game's agent finishing doesn't bring you back. A prompt does.
+        log.push(ev(1_200, "game", EventKind::AgentStop));
+        assert!(in_excluded(&dir, &log, 1_210));
+        log.push(prompt(1_300, "game"));
+        assert!(!in_excluded(&dir, &log, 1_310));
+        // An old Codex prompt from there, read late, changes nothing.
+        let late = vec![prompt(900, "secret")];
+        assert!(control::filter(&dir, late, false).unwrap().is_empty());
+        assert_eq!(excluded_at(&dir), Some(1_100));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

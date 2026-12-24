@@ -1,0 +1,21 @@
+{
+  "name": "fake-ai",
+  "publisher": "ember-test",
+  "version": "0.0.1",
+  "description": "Changes files the ways AI tools do. Only for Ember's tests.",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "fakeAi.applyDiff", "title": "Fake AI Apply Diff" },
+      { "command": "fakeAi.editorEdit", "title": "Fake AI Editor Edit" },
+      { "command": "fakeAi.stream", "title": "Fake AI Stream Text" },
+      { "command": "fakeAi.snippet", "title": "Fake AI Snippet" }
+    ]
+  }
+}

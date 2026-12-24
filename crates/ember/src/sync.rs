@@ -131,7 +131,7 @@ fn seals_path(dir: &Path) -> PathBuf {
 /// the ones that fall inside their run of entries.
 pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
     use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let path = seals_path(dir);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -525,6 +525,7 @@ pub fn send_days(
 ) -> Result<(serde_json::Value, Option<Seal>), String> {
     let first = payload(days)?;
     match send(cfg, &first) {
+        Err(e) if account_floor(&e).is_some() => send_since(cfg, days, quiet, e, payload),
         Err(e) if quiet && days > AUTO_SYNC_MIN_DAYS && e.starts_with("server said 400") => {
             let narrow = payload(AUTO_SYNC_MIN_DAYS)?;
             let seal = send(cfg, &narrow)?;
@@ -534,16 +535,75 @@ pub fn send_days(
     }
 }
 
+/// The first day the server takes from this account, out of its refusal
+/// (`... this server takes days from 2026-12-23 on`, or `takes blocks from`).
+fn account_floor(error: &str) -> Option<i64> {
+    let (_, rest) = ["takes days from ", "takes blocks from "]
+        .iter()
+        .find_map(|said| error.split_once(said))?;
+    ember_core::parse_rfc3339(&format!("{}T00:00:00Z", rest.get(..10)?))
+}
+
+/// A new account's first sync reaches back to before it existed, and the server
+/// refuses the whole of it. Send the widest window it does take, so signing up
+/// doesn't leave someone with nothing synced for a week.
+fn send_since(
+    cfg: &Config,
+    days: i64,
+    quiet: bool,
+    refused: String,
+    payload: impl Fn(i64) -> Result<serde_json::Value, String>,
+) -> Result<(serde_json::Value, Option<Seal>), String> {
+    let floor = account_floor(&refused).unwrap_or(0);
+    // At most this many days; a few fewer if their midnight is still too early.
+    let most = ((crate::store::now() - floor).max(0) / 86_400 + 1).min(days - 1);
+    for fewer in ((most - 3).max(0)..=most).rev() {
+        let narrow = payload(fewer)?;
+        match send(cfg, &narrow) {
+            Err(e) if account_floor(&e).is_some() => continue,
+            other => {
+                if other.is_ok() && !quiet {
+                    println!(
+                        "Work from before you signed up isn't sent: the server only counts it from then on."
+                    );
+                }
+                return other.map(|seal| (narrow, seal));
+            }
+        }
+    }
+    Err(refused)
+}
+
 /// After logging an event, start a background `ember sync` if you're logged in
 /// and the last one was over 5 minutes ago. This keeps your public dashboard
 /// live without slowing the AI tool down: the hook returns right away and the
 /// sync runs on its own. Any failure is silent; the next one tries again.
 pub fn maybe_auto_sync() {
+    let _ = start_auto_sync();
+}
+
+/// [`maybe_auto_sync`] for the app, which keeps running: something has to wait
+/// for each finished sync, or macOS and Linux keep it around as a zombie.
+pub fn maybe_auto_sync_and_reap() {
+    if let Some(child) = start_auto_sync() {
+        reap(child);
+    }
+}
+
+/// Wait for `child` on a thread of its own.
+pub(crate) fn reap(mut child: std::process::Child) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    })
+}
+
+/// The sync it started, if one was due.
+fn start_auto_sync() -> Option<std::process::Child> {
     if load_config().is_err() {
-        return;
+        return None;
     }
     let Ok(dir) = crate::store::data_dir() else {
-        return;
+        return None;
     };
     let stamp = dir.join("last_auto_sync");
     let last = std::fs::read_to_string(&stamp)
@@ -552,11 +612,11 @@ pub fn maybe_auto_sync() {
     let now = crate::store::now();
     let setting = std::env::var("EMBER_AUTO_SYNC").ok();
     if !auto_sync_due(last, now, setting.as_deref()) {
-        return;
+        return None;
     }
     // Claim this slot first so a burst of hooks starts only one sync.
     if std::fs::write(&stamp, now.to_string()).is_err() {
-        return;
+        return None;
     }
     let offset = i64::from(crate::tz::utc_offset_minutes()) * 60;
     let mut cmd = std::process::Command::new(crate::store::self_path());
@@ -570,7 +630,7 @@ pub fn maybe_auto_sync() {
         // CREATE_NO_WINDOW | DETACHED_PROCESS: no console window flashes up.
         cmd.creation_flags(0x0800_0000 | 0x0000_0008);
     }
-    let _ = cmd.spawn();
+    crate::store::start_detached(&mut cmd)
 }
 
 /// Sign in through the browser: ask the server for a pairing, open the
@@ -1035,6 +1095,42 @@ pub(crate) mod tests {
         let (url, seen) = fake_server_seq(vec![("400 Bad Request", "bad")]);
         assert!(send_days(&cfg(&url), 2, true, |d| Ok(serde_json::json!(d))).is_err());
         assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    /// The app never exits, so a sync nobody waits for stays as a zombie.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_sync_leaves_no_zombie() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let proc = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        reap(child).join().unwrap();
+        assert!(!proc.exists(), "the finished process is still there");
+    }
+
+    #[test]
+    fn a_new_accounts_first_sync_sends_the_days_the_server_takes() {
+        const REFUSED: &str =
+            "2026-01-01 is too far back: this server takes days from 2026-12-23 on";
+        const BLOCKS: &str =
+            "a block is too far back: this server takes blocks from 2026-12-23 09:00 UTC on";
+        for quiet in [false, true] {
+            let (url, seen) = fake_server_seq(vec![
+                ("400 Bad Request", REFUSED),
+                ("400 Bad Request", BLOCKS),
+                ("200 OK", r#"{"saved":1}"#),
+            ]);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let make = |d: i64| {
+                asked.borrow_mut().push(d);
+                Ok(serde_json::json!({ "days_asked": d }))
+            };
+            // The floor is in the past of any clock running this test, so the
+            // widest window narrower than the first one is tried next.
+            let (sent, _) = send_days(&cfg(&url), 2, quiet, make).unwrap();
+            assert_eq!(sent["days_asked"], 0);
+            assert_eq!(*asked.borrow(), vec![2, 1, 0]);
+            assert_eq!(seen.join().unwrap().len(), 3);
+        }
     }
 
     #[test]

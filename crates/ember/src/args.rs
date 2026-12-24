@@ -110,7 +110,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "setup",
-        positional: &["<tool>"],
+        positional: &["<tool|all>"],
         valued: &[],
         switches: &["--write", "--remove"],
     },

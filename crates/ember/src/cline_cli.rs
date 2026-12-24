@@ -24,7 +24,7 @@ const TOOL: &str = "cline";
 /// Files bigger than this are skipped rather than loaded into memory.
 const MAX_FILE: u64 = 64 << 20;
 
-fn sessions_dir() -> Option<PathBuf> {
+pub(crate) fn sessions_dir() -> Option<PathBuf> {
     env_dir("CLINE_DATA_DIR")
         .or_else(|| env_dir("CLINE_DIR").map(|d| d.join("data")))
         .or_else(|| home().map(|h| h.join(".cline").join("data")))

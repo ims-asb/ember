@@ -501,7 +501,7 @@ pub fn from_junie(input: &str, now: i64, state_dir: &Path) -> Result<Option<Even
     match (&named, name) {
         (Some(project), _) => {
             let text = serde_json::json!({ "project": project, "ts": now }).to_string();
-            std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+            crate::store::create_private_dir(state_dir).map_err(|e| e.to_string())?;
             crate::store::write_private(&state, &text)?;
         }
         // A new session or prompt somewhere unnamed: the old project is stale.

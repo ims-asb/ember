@@ -22,6 +22,11 @@ by this repository's release workflow. They install to `~/.local/bin` (macOS
 and Linux) or `%LOCALAPPDATA%\Ember\bin` (Windows). Set `EMBER_INSTALL_DIR` to
 choose another folder.
 
+If the default folder is not on your `PATH` (macOS doesn't have it there), the
+install adds it: one line marked `added by Ember` in your shell's startup file on
+macOS and Linux (set `EMBER_NO_PATH_EDIT=1` to skip that), your user `PATH` on
+Windows.
+
 Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
 > **Status:** the scripts need a published `v*` release. Until the first one is

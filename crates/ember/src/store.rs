@@ -108,7 +108,7 @@ pub fn load_or_create_salt(dir: &std::path::Path) -> Option<Vec<u8>> {
     }
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
-    fs::create_dir_all(dir).ok()?;
+    create_private_dir(dir).ok()?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     write_private(&path, &hex).ok()?;
     Some(bytes.to_vec())
@@ -285,6 +285,32 @@ fn last_link(
         return Ok(Some((h.seq, h.hash.clone())));
     }
     Ok(last_entry(file)?.map(|e| (e.seq, e.hash)))
+}
+
+/// Start a process that outlives this one. Problems are ignored. A caller that stays
+/// open itself (the app) has to `sync::reap` it.
+///
+/// On Windows a new process also gets this one's own output pipes, whatever its
+/// own output is set to. An AI tool that reads a hook's output to the end would
+/// then wait for the background process too, so they are kept from it first.
+pub(crate) fn start_detached(cmd: &mut std::process::Command) -> Option<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+            fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+        }
+        const INHERIT: u32 = 1;
+        // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE.
+        for which in [-10i32, -11, -12] {
+            // SAFETY: only changes a flag of this process's own handles. One that
+            // is missing makes the call fail, which is fine.
+            unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
+        }
+    }
+    cmd.spawn().ok()
 }
 
 /// Hold a named lock in the data folder while `f` runs.
@@ -724,6 +750,10 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
+            // The first hook on a new computer makes the folder here: it must
+            // be private from the start, or `ember doctor` flags a new install.
+            let mode = fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
         }
         // A damaged file is replaced; a second computer gets a different salt.
         fs::write(dir.join("simhash_salt"), "nonsense").unwrap();

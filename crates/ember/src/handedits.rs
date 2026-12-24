@@ -192,7 +192,7 @@ fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
         })?;
     let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
     store::locked("hand-edits", || {
-        std::fs::create_dir_all(repos_dir(dir)).map_err(|e| e.to_string())?;
+        store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
         let mut repo = read_repo(&file).unwrap_or_default();
         repo.project = hooks::project_name(&root);
         repo.root = root;
@@ -317,7 +317,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
     }
     // "Imported": where this process runs says nothing about the project.
     store::append_imported(vec![event])?;
-    sync::maybe_auto_sync();
+    sync::maybe_auto_sync_and_reap();
     Ok(())
 }
 

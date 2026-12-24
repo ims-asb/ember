@@ -43,22 +43,22 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | You close the terminal while it works | gemini | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | You close the terminal while it works | qwen | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | You close the terminal while it works | cursor | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
-| Two agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | codex | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | copilot | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | gemini | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | qwen | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | opencode | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | kilo | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | cline | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | cursor | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents in one project | antigravity | 7.7 | 7.0 (-9%, 1.2 of it while you were away) | 7.2 (-5%) |
-| Two agents finish, you answer both | claude-code | 11.0 | 5.4 (-51%) | 9.4 (-14%) |
-| Two agents finish, you answer both | codex | 11.0 | 5.4 (-51%) | 9.4 (-14%) |
-| Two agents finish, you answer both | cursor | 11.0 | 5.4 (-51%) | 9.4 (-14%) |
-| Two agents finish, you answer both | antigravity | 11.0 | 6.9 (-37%, 0.8 of it while you were away) | 9.4 (-14%) |
-| Two different agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.2 (-5%) |
-| Two agents, and only one commit | claude-code | 7.7 | 3.4 (-55%) | 7.2 (-5%) |
+| Two agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | codex | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | copilot | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | gemini | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | qwen | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | opencode | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | kilo | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | cline | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | cursor | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents in one project | antigravity | 7.7 | 7.0 (-9%, 1.2 of it while you were away) | 7.2 (-7%) |
+| Two agents finish, you answer both | claude-code | 11.0 | 5.4 (-51%) | 9.3 (-15%) |
+| Two agents finish, you answer both | codex | 11.0 | 5.4 (-51%) | 9.3 (-15%) |
+| Two agents finish, you answer both | cursor | 11.0 | 5.4 (-51%) | 9.3 (-15%) |
+| Two agents finish, you answer both | antigravity | 11.0 | 6.9 (-37%, 0.8 of it while you were away) | 9.3 (-15%) |
+| Two different agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.2 (-7%) |
+| Two agents, and only one commit | claude-code | 7.7 | 3.4 (-55%) | 7.2 (-7%) |
 | You type ahead while it works | claude-code | 11.3 | 5.7 (-50%) | 11.2 (-1%) |
 | It crashes or is killed | claude-code | 3.3 | 1.8 (-45%) | 3.0 (-10%) |
 | It crashes or is killed | copilot | 3.3 | 1.8 (-45%) | 3.0 (-10%) |
@@ -117,10 +117,10 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Two agents in one project | cline | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
 | Two agents in one project | cursor | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
 | Two agents in one project | antigravity | 23.8 | 18.3 (-23%) | 23.8 (+0%) |
-| Two agents finish, you answer both | claude-code | 15.0 | 7.2 (-52%) | 15.0 (+0%) |
-| Two agents finish, you answer both | codex | 15.0 | 7.2 (-52%) | 15.0 (+0%) |
-| Two agents finish, you answer both | cursor | 15.0 | 7.2 (-52%) | 15.0 (+0%) |
-| Two agents finish, you answer both | antigravity | 15.0 | 5.0 (-67%) | 15.0 (+0%) |
+| Two agents finish, you answer both | claude-code | 15.0 | 7.2 (-52%) | 15.1 (+1%) |
+| Two agents finish, you answer both | codex | 15.0 | 7.2 (-52%) | 15.1 (+1%) |
+| Two agents finish, you answer both | cursor | 15.0 | 7.2 (-52%) | 15.1 (+1%) |
+| Two agents finish, you answer both | antigravity | 15.0 | 5.0 (-67%) | 15.1 (+1%) |
 | Two different agents in one project | claude-code | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
 | Two agents, and only one commit | claude-code | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
 | You type ahead while it works | claude-code | 14.0 | 1.3 (-90%) | 8.3 (-40%) |
@@ -148,11 +148,11 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | opencode | v0.1.1 | 28% | 55% | -28% | 17% |
 | opencode | this version | 6% | 19% | +6% | 9% |
 | gemini | v0.1.1 | 46% | 75% | -49% | 16% |
-| gemini | this version | 15% | 34% | +13% | 15% |
+| gemini | this version | 13% | 29% | +12% | 14% |
 | qwen | v0.1.1 | 39% | 70% | -39% | 10% |
 | qwen | this version | 7% | 18% | +6% | 9% |
 | all | v0.1.1 | 38% | 76% | -39% | 17% |
-| all | this version | 9% | 34% | +8% | 11% |
+| all | this version | 9% | 29% | +8% | 10% |
 
 **AI alone**
 
@@ -163,7 +163,7 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | codex | v0.1.1 | 5% | 15% | -2% |
 | codex | this version | 2% | 8% | -2% |
 | copilot | v0.1.1 | 22% | 31% | -15% |
-| copilot | this version | 3% | 10% | -3% |
+| copilot | this version | 3% | 10% | -2% |
 | opencode | v0.1.1 | 15% | 41% | -7% |
 | opencode | this version | 1% | 6% | -1% |
 | gemini | v0.1.1 | 15% | 30% | -8% |

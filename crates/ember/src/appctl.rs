@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
-use crate::{cli, store, sync};
+use crate::{cli, cline_cli, codex, freebuff, hermes, pi, remote, store, sync, taskui};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolSetup {
@@ -26,6 +26,8 @@ pub struct ToolSetup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub tools: Vec<ToolSetup>,
+    /// Found tools that need no setup.
+    pub auto: Vec<&'static str>,
     pub server: Option<String>,
     pub username: Option<String>,
     pub excluded: Vec<Excluded>,
@@ -39,15 +41,12 @@ pub struct Settings {
 pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
-        .map(|(tool, dir)| {
-            let found = dir
-                .iter()
-                .fold(home.to_path_buf(), |p, d| p.join(d))
-                .is_dir();
+        .map(|(tool, dirs)| {
+            let found = cli::detected(home, dirs);
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
-                "opencode" | "kilo" => setup::opencode_state(&text, exe),
+                "opencode" | "kilo" | "amp" => setup::opencode_state(&text, exe),
                 _ => setup::json_hook_state(&text, tool, exe),
             } {
                 Install::Current => "on",
@@ -61,6 +60,54 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
             }
         })
         .collect()
+}
+
+/// Tools found on this computer that need no setup, because Ember reads the
+/// session files they already write.
+pub fn read_without_setup() -> Vec<&'static str> {
+    let exists = |d: &Path| d.is_dir();
+    let mut found = Vec::new();
+    if codex::sessions_dir().is_some_and(|d| d.parent().is_some_and(exists)) {
+        found.push("codex");
+    }
+    for file in taskui::task_files() {
+        if !found.contains(&file.tool) {
+            found.push(file.tool);
+        }
+    }
+    if !found.contains(&"cline") && cline_cli::sessions_dir().is_some_and(|d| exists(&d)) {
+        found.push("cline");
+    }
+    if pi::roots().iter().any(|d| exists(d)) {
+        found.push("pi");
+    }
+    if hermes::hermes_homes().iter().any(|d| exists(d)) {
+        found.push("hermes");
+    }
+    if freebuff::roots().iter().any(|d| exists(d)) {
+        found.push("freebuff");
+    }
+    found
+}
+
+/// Tools whose work Ember will see: hooked up, or read on their own.
+pub fn connected() -> Result<Vec<String>, String> {
+    let mut on: Vec<String> = tools_at(&setup::home()?, &store::self_path())
+        .into_iter()
+        .filter(|t| t.state == "on")
+        .map(|t| t.tool)
+        .collect();
+    on.extend(read_without_setup().into_iter().map(str::to_string));
+    Ok(on)
+}
+
+/// What the app does in the background, so its numbers move without anyone
+/// running a command: read new Codex, Cline and similar sessions, then send
+/// totals if you're signed in (at most every few minutes).
+pub fn catch_up() {
+    cli::import_local();
+    remote::pull_quietly();
+    sync::maybe_auto_sync_and_reap();
 }
 
 /// Everything the setup screen shows. Asks the server who you are, so it can
@@ -78,6 +125,7 @@ pub fn settings() -> Result<Settings, String> {
     let control = control::load(&dir)?;
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
+        auto: read_without_setup(),
         server: cfg.map(|c| c.server),
         username,
         activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
@@ -117,6 +165,16 @@ pub(crate) fn temporary_mac_location(exe: &str) -> bool {
 /// this computer, for testing), no path or login.
 pub fn clean_server(input: &str) -> Result<String, String> {
     let s = input.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return Err("type your Ember server's address (your program gives it to you)".into());
+    }
+    // `ember.example.com` means https. Anything with a `:` or no dot does not.
+    let bare = s.contains('.') && !s.contains(':');
+    let s = &if bare {
+        format!("https://{s}")
+    } else {
+        s.to_string()
+    };
     let (rest, plain) = match s.strip_prefix("https://") {
         Some(r) => (r, false),
         None => (
@@ -267,7 +325,13 @@ mod tests {
             clean_server(" https://a.example.com/ ").unwrap(),
             "https://a.example.com"
         );
-        assert!(clean_server("a.example.com").is_err());
+        assert_eq!(
+            clean_server("a.example.com/").unwrap(),
+            "https://a.example.com"
+        );
+        assert!(clean_server("").is_err());
+        assert!(clean_server("example").is_err());
+        assert!(clean_server("a.example.com/x").is_err());
         assert!(clean_server("https://a.example.com/x").is_err());
         assert!(clean_server("https://user@a.example.com").is_err());
         assert!(clean_server("javascript:alert(1)").is_err());

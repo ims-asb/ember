@@ -73,7 +73,7 @@ pub fn load(dir: &Path) -> Result<Control, String> {
 }
 
 pub(crate) fn save(dir: &Path, control: &Control) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(control).expect("json");
     store::write_private(&path(dir), &text)
 }
@@ -188,10 +188,13 @@ pub fn filter(dir: &Path, events: Vec<Event>, here: bool) -> Result<Vec<Event>, 
     } else {
         None
     };
-    Ok(events
+    let (dropped, kept): (Vec<Event>, Vec<Event>) = events
         .into_iter()
-        .filter(|e| !c.blocks(e, cwd.as_deref()))
-        .collect())
+        .partition(|e| c.blocks(e, cwd.as_deref()));
+    if !c.paused {
+        crate::activity::note_excluded(dir, dropped.iter());
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]

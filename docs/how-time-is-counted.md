@@ -84,7 +84,8 @@ neither does a browser, a game or any app Ember doesn't know as a coding app.
   `ember status` and the desktop app say what it does, once. Until then it doesn't run. `ember
   auto off activity` turns it off within seconds.
 - **The time goes to the project you last did something in.** Ember doesn't look at
-  which project a window shows, so commit or prompt in the new one when you switch.
+  which project a window shows, so commit or prompt in the new one when you switch. After you prompt in an excluded
+  folder, nothing is counted this way until you do something in one that isn't.
 - **It eases the strict rules only while you are there.** Reading for over 5 minutes and
   prompts after the third in a row count in full then. With no sign of you, rules 3
   and 8 are as strict as before.
