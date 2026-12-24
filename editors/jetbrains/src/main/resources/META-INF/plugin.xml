@@ -1,0 +1,29 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) Ember contributors. See LICENSE. -->
+<idea-plugin>
+  <id>io.github.ims-asb.ember</id>
+  <name>Ember Time Tracking</name>
+  <vendor url="https://github.com/ims-asb/ember">Ember contributors</vendor>
+  <description><![CDATA[
+    <p>Counts the time you spend coding by hand: typing code and running it. It tells the
+    <code>ember</code> command on your computer, and Ember's own rules decide what that earns.</p>
+    <p>Needs <a href="https://github.com/ims-asb/ember">Ember</a> installed. File names, paths and code
+    are never passed on. What an AI tool writes, pasted text and accepted suggestions are not counted
+    as yours.</p>
+  ]]></description>
+
+  <depends>com.intellij.modules.platform</depends>
+
+  <applicationListeners>
+    <listener class="ember.jetbrains.EditorWatcher" topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
+  </applicationListeners>
+  <projectListeners>
+    <listener class="ember.jetbrains.RunWatcher" topic="com.intellij.execution.ExecutionListener"/>
+  </projectListeners>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <applicationConfigurable parentId="tools" id="ember.settings" displayName="Ember"
+                             instance="ember.jetbrains.EmberSettings"/>
+    <notificationGroup id="Ember" displayType="BALLOON"/>
+  </extensions>
+</idea-plugin>
