@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::api::{api_token, bearer, now, AppState};
+use crate::blocks::BlockRow;
 use crate::db;
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
@@ -81,7 +82,9 @@ fn program(s: &AppState, headers: &HeaderMap) -> Result<String, (StatusCode, Jso
 }
 
 // ---- dates -----------------------------------------------------------------
-// Ember keeps time per UTC day, so every range is whole days, both ends included.
+// Ember keeps time per day, so a range of dates is whole days, both ends
+// included. A program that sends times of day (a week that ends at midnight in
+// New York, say) gets exactly that window: see `rows_in`.
 
 fn day_number(date: &str) -> Option<i64> {
     ember_core::parse_rfc3339(&format!("{date}T00:00:00Z")).map(|t| t.div_euclid(86_400))
@@ -91,13 +94,28 @@ fn date_of(day: i64) -> String {
     ember_core::utc_date(day * 86_400)
 }
 
-/// Accepts `YYYY-MM-DD` or a full RFC 3339 time (only its UTC day is used).
-fn parse_day(raw: &str) -> Option<String> {
+/// The longest a public caller's window is cut to: times of day are rounded to
+/// this, as public blocks are, so a narrow window can't show when someone was
+/// at their computer.
+const PUBLIC_STEP: i64 = 15 * 60;
+
+/// `YYYY-MM-DD` or a full RFC 3339 time, as unix seconds: the first second it
+/// covers, or with `is_end` the first second after it. The flag says whether it
+/// names a time of day that isn't the edge of a UTC day.
+fn parse_bound(raw: &str, is_end: bool) -> Option<(i64, bool)> {
     let raw = raw.trim();
     if raw.len() == 10 {
-        return day_number(raw).map(date_of);
+        let day = day_number(raw)?;
+        return Some(((day + i64::from(is_end)) * 86_400, false));
     }
-    ember_core::parse_rfc3339(raw).map(ember_core::utc_date)
+    let ts = ember_core::parse_rfc3339(raw)?;
+    let second = ts.rem_euclid(86_400);
+    let whole_day = if is_end {
+        second == 86_399
+    } else {
+        second == 0
+    };
+    Some((ts + i64::from(is_end), !whole_day))
 }
 
 struct Range {
@@ -105,6 +123,8 @@ struct Range {
     to: String,
     /// True when the caller gave neither start nor end.
     open: bool,
+    /// `[from, to)` in unix seconds, when the caller asked for part of a day.
+    window: Option<(i64, i64)>,
 }
 
 impl Range {
@@ -113,39 +133,193 @@ impl Range {
         (self.end_ts() - self.start_ts()) as f64 / 86_400.0
     }
     fn start_ts(&self) -> i64 {
-        day_number(&self.from).unwrap_or(0) * 86_400
+        match self.window {
+            Some((from, _)) => from,
+            None => day_number(&self.from).unwrap_or(0) * 86_400,
+        }
     }
     fn end_ts(&self) -> i64 {
-        day_number(&self.to).unwrap_or(0) * 86_400 + 86_399
+        match self.window {
+            Some((_, to)) => to - 1,
+            None => day_number(&self.to).unwrap_or(0) * 86_400 + 86_399,
+        }
     }
     fn start_iso(&self) -> String {
-        format!("{}T00:00:00Z", self.from)
+        ember_core::utc_rfc3339(self.start_ts())
     }
     fn end_iso(&self) -> String {
-        format!("{}T23:59:59Z", self.to)
+        ember_core::utc_rfc3339(self.end_ts())
+    }
+    /// What a caller without a program key or the account's own token gets:
+    /// both edges of a window move to the nearest quarter hour. Two windows
+    /// that meet still meet, so no time is counted twice.
+    fn rounded(mut self) -> Self {
+        let near = |t: i64| (t + PUBLIC_STEP / 2).div_euclid(PUBLIC_STEP) * PUBLIC_STEP;
+        self.window = self.window.map(|(from, to)| {
+            let from = near(from);
+            (from, near(to).max(from))
+        });
+        self
     }
 }
 
 /// Like Hackatime: no start means 10 years back, no end means today.
 fn range_from(start: Option<&str>, end: Option<&str>) -> Result<Range, (StatusCode, Json<Value>)> {
     let today = now().div_euclid(86_400);
-    let pick = |raw: Option<&str>, default: i64, name: &str| match raw.filter(|r| !r.is_empty()) {
-        None => Ok(date_of(default)),
-        Some(r) => parse_day(r).ok_or(fail(StatusCode::BAD_REQUEST, &format!("Invalid {name}"))),
+    let pick = |raw: Option<&str>, is_end: bool, default: i64, name: &str| match raw
+        .filter(|r| !r.is_empty())
+    {
+        None => Ok(((default + i64::from(is_end)) * 86_400, false)),
+        Some(r) => {
+            parse_bound(r, is_end).ok_or(fail(StatusCode::BAD_REQUEST, &format!("Invalid {name}")))
+        }
     };
-    let from = pick(start, today - 3650, "start_date")?;
-    let to = pick(end, today, "end_date")?;
-    if from > to {
+    let (first, part_first) = pick(start, false, today - 3650, "start_date")?;
+    let (after, part_last) = pick(end, true, today, "end_date")?;
+    let from = ember_core::utc_date(first);
+    let to = ember_core::utc_date(after - 1);
+    if first >= after {
         return Err(fail(
             StatusCode::BAD_REQUEST,
             "start_date is after end_date",
         ));
     }
+    // With no end, a window runs on past the days people ahead of UTC are on.
+    let after_open = match end.filter(|r| !r.is_empty()) {
+        Some(_) => after,
+        None => after + 2 * 86_400,
+    };
     Ok(Range {
         open: start.is_none_or(str::is_empty) && end.is_none_or(str::is_empty),
+        window: (part_first || part_last).then_some((first, after_open)),
         from,
         to,
     })
+}
+
+/// The share of a day's time that falls in `[from, to)`: `(inside, all)` seconds
+/// of that project's credited blocks on that day.
+fn block_share(
+    blocks: &[BlockRow],
+    project: &str,
+    day: (i64, i64),
+    from: i64,
+    to: i64,
+) -> (i64, i64) {
+    let (mut inside, mut all) = (0, 0);
+    for (start, end, name, _, _) in blocks {
+        if name != project {
+            continue;
+        }
+        let (a, b) = ((*start).max(day.0), (*end).min(day.1));
+        if b > a {
+            all += b - a;
+            inside += (b.min(to) - a.max(from)).max(0);
+        }
+    }
+    (inside, all)
+}
+
+/// Seconds per project, most first.
+type ProjectSecs = Vec<(String, i64)>;
+
+/// Credited seconds per project in the range, most first.
+///
+/// A range of dates is a sum of whole days. A window with times of day takes
+/// every day that is wholly inside it, and of a day it cuts, the same share of
+/// that day's time as of its blocks (when the work happened). Two windows that
+/// meet therefore never add up to more than the day. A day with no blocks (an
+/// old client) goes to the window its midpoint is in.
+///
+/// `exact` is false for the public: the blocks are then blurred first, so the
+/// answer says no more than the public blocks do.
+fn rows_in(
+    conn: &Connection,
+    user: i64,
+    range: &Range,
+    only: &[String],
+    exact: bool,
+) -> Result<ProjectSecs, (StatusCode, Json<Value>)> {
+    let Some((from, to)) = range.window else {
+        return db::project_secs_between(conn, user, &range.from, &range.to, only)
+            .map_err(internal);
+    };
+    if to <= from {
+        return Ok(Vec::new());
+    }
+    let offset = i64::from(db::user_offset(conn, user).map_err(internal)?) * 60;
+    // The days, on the person's own clock, that the window touches.
+    let first = (from + offset).div_euclid(86_400);
+    let last = (to - 1 + offset).div_euclid(86_400);
+    let days = db::project_day_secs(conn, user, &date_of(first), &date_of(last), only)
+        .map_err(internal)?;
+    let bounds = |day: i64| (day * 86_400 - offset, (day + 1) * 86_400 - offset);
+    let cut = |day: i64| {
+        let (a, b) = bounds(day);
+        from > a || to < b
+    };
+    // Blocks are only needed for the first and last day.
+    let mut blocks = Vec::new();
+    for day in [first, last] {
+        if cut(day) && !(day == last && last == first && !blocks.is_empty()) {
+            let (a, b) = bounds(day);
+            let mut rows = credited_blocks(conn, user, a, b).map_err(internal)?;
+            if !exact {
+                rows = crate::blocks::blur(rows);
+            }
+            blocks.extend(rows);
+        }
+    }
+    blocks.sort();
+    blocks.dedup();
+    let mut totals: ProjectSecs = Vec::new();
+    for (date, project, secs) in days {
+        let day = day_number(&date).unwrap_or(0);
+        let (a, b) = bounds(day);
+        let part = if !cut(day) {
+            secs
+        } else {
+            match block_share(&blocks, &project, (a, b), from, to) {
+                (_, 0) => {
+                    let midpoint = a + 43_200;
+                    if (from..to).contains(&midpoint) {
+                        secs
+                    } else {
+                        0
+                    }
+                }
+                (inside, all) => secs * inside / all,
+            }
+        };
+        if part == 0 {
+            continue;
+        }
+        match totals.iter_mut().find(|t| t.0 == project) {
+            Some(t) => t.1 += part,
+            None => totals.push((project, part)),
+        }
+    }
+    totals.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(totals)
+}
+
+/// Every block of the person's own time that overlaps `[from, to)`.
+fn credited_blocks(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<BlockRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT start_ts, end_ts, project, tool, kind FROM blocks
+         WHERE user_id = ?1 AND start_ts >= ?2 - 86400 AND start_ts < ?3 AND end_ts > ?2
+           AND kind <> 'agent'
+         ORDER BY start_ts, end_ts",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![user, from, to], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })?;
+    rows.collect()
 }
 
 // ---- numbers and text ---------------------------------------------------------
@@ -319,6 +493,32 @@ fn user_or_404(conn: &Connection, name: &str) -> Result<(i64, String), (StatusCo
     Ok((id, name))
 }
 
+/// The account a public route asks about. With a program key it may also be a
+/// Slack id or Hack Club id, which Hackatime takes on the same routes; the key
+/// could already look those up. Never a number: Ember's ids aren't Hackatime's.
+fn account(
+    conn: &Connection,
+    headers: &HeaderMap,
+    ident: &str,
+) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+    if let Some(key) = bearer(headers) {
+        if db::program_for_key(conn, key).map_err(internal)?.is_some() {
+            let by_id = db::user_for_slack(conn, ident.trim()).map_err(internal)?;
+            let by_id = match by_id {
+                Some(found) => Some(found),
+                None => db::user_for_hc(conn, ident.trim()).map_err(internal)?,
+            };
+            if let Some((user, username)) = by_id {
+                if db::is_suspended(conn, user).map_err(internal)? {
+                    return Err(fail(StatusCode::NOT_FOUND, "User not found"));
+                }
+                return Ok((user, username));
+            }
+        }
+    }
+    user_or_404(conn, ident)
+}
+
 /// For program-key routes: a username, Slack id, Hack Club id or numeric id
 /// (like Hackatime's `lookup_by_identifier`), with the account's username.
 fn user_by_any_id(
@@ -364,9 +564,13 @@ fn trust_factor(conn: &Connection, user: i64) -> Result<Value, (StatusCode, Json
     Ok(json!({ "trust_level": level, "trust_value": value }))
 }
 
-async fn user_trust(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
+async fn user_trust(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+) -> Reply {
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, &username)?;
+    let (user, _) = account(&conn, &headers, &username)?;
     Ok(Json(trust_factor(&conn, user)?).into_response())
 }
 
@@ -376,6 +580,10 @@ async fn user_trust(State(s): State<AppState>, Path(username): Path<String>) -> 
 struct StatsQuery {
     start_date: Option<String>,
     end_date: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    /// Programs ask for `ai coding` alone to see how much of a total was AI.
+    filter_by_category: Option<String>,
     features: Option<String>,
     filter_by_project: Option<String>,
     limit: Option<usize>,
@@ -401,18 +609,36 @@ fn project_rows(
         .collect()
 }
 
+/// Everything Ember counts is the person's own coding, so a category filter
+/// that leaves out `coding` matches nothing. Hackatime's `ai coding` is the
+/// one that matters: programs take it off a total, and Ember's has none in it.
+fn category_matches(filter: Option<&str>) -> bool {
+    let wanted = split_list(filter);
+    wanted.is_empty() || wanted.iter().any(|c| c.eq_ignore_ascii_case("coding"))
+}
+
 async fn user_stats(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(username): Path<String>,
     Query(q): Query<StatsQuery>,
 ) -> Reply {
-    let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
+    let range = range_from(
+        q.start_date.as_deref().or(q.start.as_deref()),
+        q.end_date.as_deref().or(q.end.as_deref()),
+    )?;
     let conn = db::lock(&s.conn);
-    let (user, username) = user_or_404(&conn, &username)?;
+    let (user, username) = account(&conn, &headers, &username)?;
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    let range = if exact { range } else { range.rounded() };
     let private = private_of(&conn, user)?;
     let only = public_filter(split_list(q.filter_by_project.as_deref()), &private);
-    let rows =
-        db::project_secs_between(&conn, user, &range.from, &range.to, &only).map_err(internal)?;
+    let coding = category_matches(q.filter_by_category.as_deref());
+    let rows = if coding {
+        rows_in(&conn, user, &range, &only, exact)?
+    } else {
+        Vec::new()
+    };
     let total: i64 = rows.iter().map(|r| r.1).sum();
     if q.total_seconds.as_deref() == Some("true") {
         return Ok(Json(json!({ "total_seconds": total })).into_response());
@@ -448,8 +674,12 @@ async fn user_stats(
         "human_readable_total": short_time_detailed(total),
         "human_readable_daily_average": short_time_detailed(average as i64),
         "streak": streak(&conn, user).map_err(internal)?,
-        "verified_secs": db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
-            .map_err(internal)?,
+        "verified_secs": if coding {
+            db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
+                .map_err(internal)?
+        } else {
+            0
+        },
     });
     if has("projects") {
         let limit = q.limit.filter(|l| *l > 0).unwrap_or(usize::MAX);
@@ -469,9 +699,13 @@ async fn user_stats(
 
 // ---- project lists --------------------------------------------------------------------
 
-async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) -> Reply {
+async fn user_projects(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+) -> Reply {
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, &username)?;
+    let (user, _) = account(&conn, &headers, &username)?;
     let private = private_of(&conn, user)?;
     let all = db::project_names(&conn, user).map_err(internal)?;
     let names: Vec<String> = all.iter().map(|n| shown(n, &private)).collect();
@@ -494,7 +728,18 @@ async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) 
 struct DetailsQuery {
     start_date: Option<String>,
     end_date: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
     projects: Option<String>,
+}
+
+impl DetailsQuery {
+    fn range(&self) -> Result<Range, (StatusCode, Json<Value>)> {
+        range_from(
+            self.start_date.as_deref().or(self.start.as_deref()),
+            self.end_date.as_deref().or(self.end.as_deref()),
+        )
+    }
 }
 
 /// `{name, total_seconds, verified_secs, id, repo_url}` for each project that
@@ -504,11 +749,11 @@ fn details(
     user: i64,
     range: &Range,
     only: &[String],
+    exact: bool,
 ) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
     let private = private_of(conn, user)?;
     let only = public_filter(only.to_vec(), &private);
-    let rows =
-        db::project_secs_between(conn, user, &range.from, &range.to, &only).map_err(internal)?;
+    let rows = rows_in(conn, user, range, &only, exact)?;
     rows.into_iter()
         .map(|(name, secs)| {
             let verified = db::verified_secs_in(
@@ -535,26 +780,32 @@ fn details(
 
 async fn user_projects_details(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(username): Path<String>,
     Query(q): Query<DetailsQuery>,
 ) -> Reply {
-    let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
+    let range = q.range()?;
     let only = split_list(q.projects.as_deref());
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, &username)?;
-    let list = details(&conn, user, &range, &only)?;
+    let (user, _) = account(&conn, &headers, &username)?;
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    let range = if exact { range } else { range.rounded() };
+    let list = details(&conn, user, &range, &only, exact)?;
     Ok(Json(json!({ "projects": list })).into_response())
 }
 
 async fn user_project(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path((username, project)): Path<(String, String)>,
     Query(q): Query<DetailsQuery>,
 ) -> Reply {
-    let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
+    let range = q.range()?;
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, &username)?;
-    let mut list = details(&conn, user, &range, &[project])?;
+    let (user, _) = account(&conn, &headers, &username)?;
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    let range = if exact { range } else { range.rounded() };
+    let mut list = details(&conn, user, &range, &[project], exact)?;
     match list.pop() {
         Some(one) => Ok(Json(one).into_response()),
         None => Err(fail(StatusCode::NOT_FOUND, "No time on that project")),
@@ -622,7 +873,11 @@ fn interval_days(name: Option<&str>, today: i64) -> (i64, i64) {
     }
 }
 
-async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Reply {
+async fn summary(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SummaryQuery>,
+) -> Reply {
     let who = q.user_id.as_deref().or(q.user.as_deref()).unwrap_or("");
     if who.is_empty() {
         return Err(fail(
@@ -642,12 +897,14 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
             from: date_of(a),
             to: date_of(b),
             open: false,
+            window: None,
         }
     };
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, who)?;
-    let rows =
-        db::project_secs_between(&conn, user, &range.from, &range.to, &[]).map_err(internal)?;
+    let (user, _) = account(&conn, &headers, who)?;
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    let range = if exact { range } else { range.rounded() };
+    let rows = rows_in(&conn, user, &range, &[], exact)?;
     let private = private_of(&conn, user)?;
     // Hackatime's rows are `{key, total}`; `id` and `repo_url` are extras.
     let projects: Vec<Value> = rows
@@ -799,7 +1056,7 @@ async fn daily_summaries(
             .ok_or(fail(StatusCode::UNAUTHORIZED, "unknown token"))?
             .0
     } else {
-        user_or_404(&conn, &id)?.0
+        account(&conn, &headers, &id)?.0
     };
     let private = private_of(&conn, user)?;
     let only = public_filter(split_list(q.project.as_deref()), &private);
@@ -892,8 +1149,7 @@ async fn total_stats(
                 who["suspended"] = json!(true);
                 0
             } else {
-                let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &[])
-                    .map_err(internal)?;
+                let rows = rows_in(&conn, user, &range, &[], true)?;
                 rows.iter().map(|r| r.1).sum()
             }
         }
@@ -971,7 +1227,7 @@ async fn user_spans(
 ) -> Reply {
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
-    let (user, _) = user_or_404(&conn, &username)?;
+    let (user, _) = account(&conn, &headers, &username)?;
     let mut only = split_list(q.filter_by_project.as_deref());
     only.extend(split_list(q.project.as_deref()));
     let private = db::private_projects(&conn, user).map_err(internal)?;
@@ -1070,8 +1326,7 @@ async fn bulk_stats(
         }
         let private = private_of(&conn, user)?;
         let only = public_filter(only.clone(), &private);
-        let rows = db::project_secs_between(&conn, user, &range.from, &range.to, &only)
-            .map_err(internal)?;
+        let rows = rows_in(&conn, user, &range, &only, true)?;
         let total: i64 = rows.iter().map(|r| r.1).sum();
         let verified = db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?;
@@ -1246,7 +1501,7 @@ mod tests {
 
         // Today only: yesterday's 1800s drops out. Full timestamps work too.
         let today = day_ago(0);
-        let uri = format!("/api/v1/users/luke/stats?start_date={today}&end_date={today}T23:00:00Z");
+        let uri = format!("/api/v1/users/luke/stats?start_date={today}&end_date={today}T23:59:59Z");
         let (_, v) = get_json(&app, &uri, None).await;
         assert_eq!(v["data"]["total_seconds"], 4200);
         assert_eq!(v["data"]["range"], "custom");
@@ -2162,5 +2417,153 @@ mod tests {
         let (code, v) = get_json(&app, uri, Some(&key)).await;
         assert_eq!(code, StatusCode::NOT_FOUND);
         assert!(v["error"].as_str().unwrap().contains("no email"));
+    }
+
+    // ---- what a program like Terra sends ----------------------------------------
+
+    /// A server with a program key and `ada`, signed in with Slack id U0ADA,
+    /// who worked 03:00-04:00 and 06:00-06:30 UTC on a day three days ago, on a
+    /// clock five hours behind UTC (so that is two of her days).
+    async fn terra() -> (Router, AppState, i64) {
+        let conn = db::open(":memory:").unwrap();
+        db::create_program_key(&conn, "terra", "ember_pk_testkey", 0).unwrap();
+        let state = AppState::new(conn, true);
+        let app = router(state.clone());
+        let midnight = (now().div_euclid(86_400) - 3) * 86_400;
+        {
+            let c = db::lock(&state.conn);
+            db::create_user(&c, "ada", "tok-ada", 0).unwrap();
+            let id = db::user_id(&c, "ada").unwrap().unwrap();
+            c.execute(
+                "UPDATE users SET slack_id = 'U0ADA', utc_offset_minutes = -300 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+            for (date, secs) in [
+                (ember_core::utc_date(midnight - 86_400), 3_600),
+                (ember_core::utc_date(midnight), 1_800),
+            ] {
+                c.execute(
+                    "INSERT INTO days VALUES (?1, 'game', ?2, ?3, 0, 9000, 1, 0)",
+                    rusqlite::params![id, date, secs],
+                )
+                .unwrap();
+            }
+            for (from, to, kind) in [
+                (3 * 3_600, 4 * 3_600, "human"),
+                (4 * 3_600, 5 * 3_600, "agent"),
+                (6 * 3_600, 6 * 3_600 + 1_800, "inferred"),
+            ] {
+                c.execute(
+                    "INSERT INTO blocks (user_id, project, start_ts, end_ts, kind, tool)
+                     VALUES (?1, 'game', ?2, ?3, ?4, 'claude-code')",
+                    rusqlite::params![id, midnight + from, midnight + to, kind],
+                )
+                .unwrap();
+            }
+        }
+        (app, state, midnight)
+    }
+
+    async fn total_between(app: &Router, from: i64, to: i64, key: Option<&str>) -> i64 {
+        let uri = format!(
+            "/api/v1/users/ada/stats?start_date={}&end_date={}",
+            ember_core::utc_rfc3339(from),
+            ember_core::utc_rfc3339(to)
+        );
+        let (code, v) = get_json(app, &uri, key).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        v["data"]["total_seconds"].as_i64().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_week_ending_at_new_york_midnight_counts_only_its_own_hours() {
+        let (app, _, midnight) = terra().await;
+        let key = Some("ember_pk_testkey");
+        // The week ends at 04:59:59 UTC (23:59:59 in New York).
+        let cut = midnight + 5 * 3_600;
+        let before = total_between(&app, cut - 7 * 86_400, cut - 1, key).await;
+        let after = total_between(&app, cut, cut + 7 * 86_400 - 1, key).await;
+        assert_eq!((before, after), (3_600, 1_800));
+        // Cutting through the hour of work splits it, and nothing is counted twice.
+        let cut = midnight + 3 * 3_600 + 900;
+        let before = total_between(&app, cut - 7 * 86_400, cut - 1, key).await;
+        let after = total_between(&app, cut, cut + 7 * 86_400 - 1, key).await;
+        assert_eq!((before, after), (900, 4_500));
+    }
+
+    #[tokio::test]
+    async fn whole_day_ranges_are_unchanged() {
+        let (app, _, midnight) = terra().await;
+        let day = ember_core::utc_date(midnight);
+        let uri = format!("/api/v1/users/ada/stats?start_date={day}&end_date={day}");
+        let (_, v) = get_json(&app, &uri, None).await;
+        assert_eq!(v["data"]["total_seconds"], 1_800);
+        assert_eq!(
+            total_between(&app, midnight, midnight + 86_399, None).await,
+            1_800
+        );
+    }
+
+    #[tokio::test]
+    async fn a_narrow_window_tells_the_public_nothing_below_a_quarter_hour() {
+        let (app, _, midnight) = terra().await;
+        let at = midnight + 3 * 3_600;
+        // Five minutes around the start of the block round to one instant.
+        assert_eq!(total_between(&app, at - 60, at + 239, None).await, 0);
+        // The same window is exact with a program key.
+        let key = Some("ember_pk_testkey");
+        assert_eq!(total_between(&app, at - 60, at + 239, key).await, 240);
+    }
+
+    #[tokio::test]
+    async fn ai_coding_is_never_part_of_the_total() {
+        let (app, _, _) = terra().await;
+        let base = "/api/v1/users/ada/stats?total_seconds=true";
+        for (filter, secs) in [
+            ("", 5_400),
+            ("&filter_by_category=ai%20coding", 0),
+            ("&filter_by_category=coding", 5_400),
+            ("&filter_by_category=Coding,ai%20coding", 5_400),
+        ] {
+            let (_, v) = get_json(&app, &format!("{base}{filter}"), None).await;
+            assert_eq!(v, json!({ "total_seconds": secs }), "{filter}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slack_id_finds_the_account_only_with_a_program_key() {
+        let (app, state, _) = terra().await;
+        for route in [
+            "/api/v1/users/U0ADA/stats",
+            "/api/v1/users/U0ADA/trust_factor",
+            "/api/v1/users/U0ADA/projects",
+            "/api/v1/users/U0ADA/projects/details",
+            "/api/v1/users/U0ADA/project/game",
+            "/api/v1/users/U0ADA/heartbeats/spans",
+            "/api/summary?user=U0ADA",
+            "/api/hackatime/v1/users/U0ADA/summaries",
+        ] {
+            let (code, _) = get_json(&app, route, Some("ember_pk_testkey")).await;
+            assert_eq!(code, StatusCode::OK, "{route}");
+            for key in [None, Some("ember_pk_wrong"), Some("tok-ada")] {
+                let (code, _) = get_json(&app, route, key).await;
+                assert_eq!(code, StatusCode::NOT_FOUND, "{route} with {key:?}");
+            }
+        }
+        // A numeric id is Ember's own, not Hackatime's, so it never matches here.
+        let (code, _) = get_json(&app, "/api/v1/users/1/stats", Some("ember_pk_testkey")).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        // An account named like the Slack id doesn't take its place.
+        db::create_user(&db::lock(&state.conn), "u0ada", "tok-x", 0).unwrap();
+        let (_, v) = get_json(&app, "/api/v1/users/U0ADA/stats", Some("ember_pk_testkey")).await;
+        assert_eq!(v["data"]["username"], "ada");
+        let (_, v) = get_json(
+            &app,
+            "/api/v1/programs/users/stats?usernames=U0ADA",
+            Some("ember_pk_testkey"),
+        )
+        .await;
+        assert_eq!(v["users"][0]["username"], "ada");
     }
 }
