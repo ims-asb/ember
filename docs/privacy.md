@@ -15,7 +15,8 @@ into the data; a *receipt* is the file you send to prove your hours.
 ## What Ember never collects
 
 Prompt text, AI replies, code, file contents, file names or paths, window
-titles, keystrokes. Hooks read a prompt once to count its
+titles, which keys you press. Ember does look at *when* you last used the keyboard or
+mouse (see [below](#keyboard-and-mouse-use-on-by-default)). Hooks read a prompt once to count its
 characters and words, then drop it. A test in the repo checks that text from a
 hook does not end up in the log.
 
@@ -223,6 +224,26 @@ At most once a day, `ember report` (only in a terminal) and the desktop app ask
 `api.github.com` for Ember's latest release, to say when a newer version is out.
 Nothing about you or your work is in the request; GitHub sees your IP address.
 Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+
+## Keyboard and mouse use (on by default)
+
+This is how reading and coding by hand count. While you use an AI tool, and for 30 minutes
+after, a process on your computer asks the system two things every 5 seconds:
+
+- **How many seconds ago the keyboard or mouse was last used.** Not which key, not where the
+  mouse is.
+- **Which app is in front.** Its name is compared with a list of terminals, editors and AI
+  coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
+
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was.
+They go where your other events go: into your daily totals when you sync, and into a receipt you
+submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
+
+- **You are told first.** Nothing is looked at before `ember setup`, `ember report`,
+  `ember status` or the desktop app has shown you a notice about it, also after an update.
+- **Off switch:** `ember auto off activity`, or the box under setup in the desktop app. `ember pause`
+  stops it too.
+- macOS asks for no permission, because this doesn't read keys or the screen.
 
 ## Token stats (opt-in, local only)
 

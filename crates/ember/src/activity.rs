@@ -30,8 +30,10 @@ const POLL: i64 = 5;
 /// It ends this long after an AI tool was last used, and so does any claim that
 /// you are working on that project.
 const WORK_WINDOW: i64 = 30 * 60;
-/// No key and no mouse for longer than this, and you were away.
-const AWAY: i64 = 120;
+/// No key and no mouse for longer than this, and you were away. With two minutes,
+/// waiting for the AI counted as reading; with half a minute, slow reading was
+/// lost (scripts/accuracy).
+const AWAY: i64 = 60;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
 /// ...or when nothing happened for this long, so its time is never far behind
@@ -532,8 +534,8 @@ mod tests {
 
     #[test]
     fn short_pauses_count_and_absences_do_not() {
-        assert_eq!(play(&[(0, true), (115, true)], 200), vec![(0, 115)]);
-        assert!(play(&[(0, true), (125, true)], 200).is_empty());
+        assert_eq!(play(&[(0, true), (55, true)], 200), vec![(0, 55)]);
+        assert!(play(&[(0, true), (65, true)], 200).is_empty());
         let got = play(&[(0, true), (20, true), (800, true), (820, true)], 900);
         assert_eq!(got, vec![(0, 20), (800, 820)]);
     }

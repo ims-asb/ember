@@ -6,7 +6,8 @@ and a server re-runs the same code on receipts.
 
 ## What earns time
 
-Only actions by you start a stretch of credit:
+Only actions by you start a stretch of credit. [Using the keyboard or mouse](#reading-and-coding-by-hand)
+in a coding app carries it on. The actions:
 
 | Event | Source |
 | --- | --- |
@@ -59,6 +60,41 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 12. Time moved to another project with `ember move` is worked out under the project
     it was logged in, then counted for the new one. The total never changes.
 
+13. While you use the keyboard or mouse with a terminal, code editor or AI app in
+    front, that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
+    It only adds seconds no other rule counted. It stops 30 minutes after your last
+    action or the agent's last stop, and after **2 hours** with no edit of yours, test or
+    commit. A break of 4 hours starts those 2 hours again.
+
+## Reading and coding by hand
+
+AI tools don't tell Ember that you are reading a long change or fixing a bug by hand.
+So while you use an AI tool, and for 30 minutes after, Ember checks every 5 seconds:
+
+- how long ago you last used the keyboard or mouse, and
+- whether a terminal, code editor or AI coding app is in front.
+
+Uses at most a minute apart make a stretch, which ends at the last one. Nothing is added
+after it. Waiting for the AI for over a minute with your hands off doesn't count, and
+neither does a browser, a game or any app Ember doesn't know as a coding app.
+
+- **It is on by default, but not before you were told.** `ember setup`, `ember report`,
+  `ember status` and the desktop app say what it does, once. Until then it doesn't run. `ember
+  auto off activity` turns it off within seconds.
+- **The time goes to the project you last did something in.** Ember doesn't look at
+  which project a window shows, so commit or prompt in the new one when you switch.
+- **It eases the strict rules only while you are there.** Reading for over 5 minutes and
+  prompts after the third in a row count in full then. With no sign of you, rules 3
+  and 8 are as strict as before.
+- **A mouse mover looks like a person to it.** That is what the 30 minutes and the 2
+  hours are for. A receipt also shows reviewers how much time has nothing but this
+  behind it, and is held when that passes 2 hours in a day.
+- **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
+  screen, where the other rules count as before. Tools without a hook, like Codex, start it only
+  while the desktop app is open or after another tool's hook did.
+
+What it keeps is in [privacy.md](privacy.md#keyboard-and-mouse-use-on-by-default).
+
 ## Typing while the agent runs
 
 Ember never sees your keys. It estimates how long a prompt took to type from the
@@ -109,12 +145,14 @@ totals and each receipt, because a receipt shows nothing else to learn it from.
 | Agent stops, you send "continue" 4 min later | 1 min (generic cap) |
 | Agent stops, you send a 10-word prompt 4 min later | 1.5 min (60 s + 10 x 3 s) |
 | Agent stops, you edit a file 4 min later | 4 min (inferred) |
+| Agent stops, you scroll through its change in your editor for 8 min, then prompt | 8 min |
+| Agent stops, you watch a video for 8 min, then prompt | 0 |
 
 ## Coding by hand between prompts
 
-AI tools don't tell Ember about code you type yourself, so 20 minutes of fixing a
-bug by hand after the agent stops looks like a break and earns nothing. To count
-it, run `ember auto on hand-edits`. It is off until you do.
+Rule 13 counts the time you code by hand. `ember auto on hand-edits` also logs
+the edits themselves, so a reviewer sees them and they count as hand work for rules 6, 8
+and 13. It works where rule 13 can't (Wayland, SSH). It is off until you turn it on.
 
 The rules above don't change. This only logs the hand edits they already count.
 After you use an AI tool in a git repository, a small background process looks at

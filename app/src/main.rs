@@ -86,6 +86,12 @@ fn set_update_notices(on: bool) -> Result<(), String> {
     ember::update::set_notices(on)
 }
 
+/// Whether Ember may look at how long ago the keyboard or mouse was used.
+#[tauri::command]
+fn set_activity(on: bool) -> Result<(), String> {
+    ember::control::set_activity(&ember::store::ensure_dir()?, on)
+}
+
 #[tauri::command]
 fn open_releases() {
     ember::appctl::open_url(&ember::update::releases_url());
@@ -173,6 +179,7 @@ fn main() -> std::process::ExitCode {
             set_reminders,
             update_notice,
             set_update_notices,
+            set_activity,
             open_releases
         ])
         .setup(|app| {
