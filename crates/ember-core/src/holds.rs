@@ -23,6 +23,7 @@ const JUDGEMENT: &[&str] = &[
     "with no break of 20 minutes or more",
     "sent too many receipts from around that time",
     "come from receipts with prompts but no edit, test or commit",
+    "count only because the keyboard or mouse was in use",
 ];
 
 /// Whether a reviewer may release this hold (a text from `Review::flags`).

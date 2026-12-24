@@ -426,6 +426,7 @@ fn write_log(client: &Client, start: i64, runs: &[(&str, i64, i64)]) {
             let entry = ember_core::Entry::next(
                 last.as_ref(),
                 ember_core::Event {
+                    session: None,
                     ts: start + m * 60 + (m * m * 7) % 23,
                     project: project.to_string(),
                     tool: "vscode".into(),

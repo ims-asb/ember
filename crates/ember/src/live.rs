@@ -60,6 +60,8 @@ pub struct ToolTime {
 pub struct Snapshot {
     pub now: i64,
     pub paused: bool,
+    /// Whether to tell the person about active time before it starts.
+    pub tell_activity: bool,
     pub signed_in: bool,
     pub you: i64,
     pub ai: i64,
@@ -72,8 +74,8 @@ pub struct Snapshot {
 /// The agents that showed a sign of life recently, running ones first.
 ///
 /// An agent is running when its newest event is a prompt or a tool use and is
-/// less than [`STALE_SECS`] old. Events carry no session id, so two agents in
-/// the same tool and project show as one row.
+/// less than [`STALE_SECS`] old. Two agents in the same tool and project
+/// show as one row.
 pub fn agents<E: Filing>(events: &[E], now: i64) -> Vec<Agent> {
     let mut by: BTreeMap<(&str, &str), Vec<&Event>> = BTreeMap::new();
     for filed in events {
@@ -207,6 +209,7 @@ pub fn build<E: Filing + Clone>(
     Snapshot {
         now,
         paused: control.paused,
+        tell_activity: crate::activity::must_tell(control),
         signed_in,
         you: t.you,
         ai: t.ai,
@@ -222,6 +225,7 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     let events = store::load_filed()?;
+    crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     Ok(build(
         &events,
@@ -244,6 +248,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn prompt() -> EventKind {
@@ -323,6 +328,7 @@ mod totals_match_report {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         }
     }
 

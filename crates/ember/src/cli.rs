@@ -44,7 +44,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off hackatime|hand-edits] [--yes]
+//!   ember auto [on|off activity|hackatime|hand-edits] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -70,9 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
-    goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
-    remote, setup, store, sync, taskui, tokens, tz, update, wakatime,
+    activity, args, claude_code, codex, commits, control, device, diffstat, doctor, editors,
+    explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread,
+    moves, native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns,
+    tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -117,7 +118,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
-  ember auto [on|off hackatime|hand-edits] [--yes]
+  ember auto [on|off activity|hackatime|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -218,6 +219,7 @@ pub fn run() -> ExitCode {
         ["report", rest @ ..] => {
             let done = report(rest);
             if done.is_ok() {
+                activity::tell();
                 update::report_notice();
             }
             result(done)
@@ -249,7 +251,11 @@ pub fn run() -> ExitCode {
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
-        ["status"] => result(status()),
+        ["status"] => {
+            let done = status();
+            activity::tell();
+            result(done)
+        }
         ["live"] => result(live_cmd()),
         ["doctor"] => doctor::run_cli(),
         ["kindle", rest @ ..] => result(kindle::run(rest)),
@@ -263,6 +269,9 @@ pub fn run() -> ExitCode {
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["auto", "on", "hand-edits"] => result(handedits::set(true)),
         ["auto", "off", "hand-edits"] => result(handedits::set(false)),
+        ["auto", "on", "activity"] => result(activity::set(true)),
+        ["auto", "off", "activity"] => result(activity::set(false)),
+        ["activity-watch"] => result(activity::watch()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
@@ -311,37 +320,44 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let mut earlier = Vec::new();
     let event = match tool {
+        // Cursor also runs these hooks. Its own hooks log it.
+        "claude-code" if editors::sent_by_cursor(&input) => None,
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
-            claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?
+            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            earlier.pop()
         }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
             if let Some(reply) = hooks::cursor_reply(&input) {
                 println!("{reply}");
             }
-            hooks::from_cursor(&input, store::now())?
+            editors::from_cursor(&input, store::now(), &store::data_dir()?)?
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
-            hooks::from_copilot(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "gemini" => {
             // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
             println!("{}", hooks::gemini_reply());
-            hooks::from_gemini(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
         "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
-            hooks::from_qwen(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
-            hooks::from_antigravity(&input, store::now())?
+            editors::from_antigravity(&input, store::now(), &store::data_dir()?)?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
         // Droid reads hook stdout like Claude Code does: print nothing.
@@ -352,12 +368,44 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event.clone())?;
+        earlier.push(event.clone());
+        // Only tools checked to name the same session in every hook. The others
+        // share one session, as before.
+        if SESSION_TOOLS.contains(&tool) {
+            if let Some(id) = session_notes::id_in(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+                earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        } else if matches!(tool, "cursor" | "antigravity") {
+            if let Some(id) = editors::chat_id(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+            }
+        }
+        // A stop that is only found out later is logged after what came in
+        // between. Going back past that would look like a changed clock.
+        if earlier.iter().any(|e| e.ts < store::now()) {
+            let last = store::last_ts().unwrap_or(i64::MIN);
+            for e in &mut earlier {
+                e.ts = e.ts.max(last);
+            }
+        }
+        store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
+        activity::start();
     }
     Ok(())
 }
+
+/// Tools whose hooks were seen to name the same session from prompt to stop.
+const SESSION_TOOLS: &[&str] = &[
+    "claude-code",
+    "copilot",
+    "gemini",
+    "qwen",
+    "opencode",
+    "kilo",
+];
 
 /// Tools `ember setup all` looks for: the name, and the folder whose presence
 /// means it is installed. `git` is left out: it is per repository.
@@ -393,6 +441,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
+        activity::tell();
         println!("{}", after_setup_hint());
     } else {
         println!("\nNext step: run `ember setup all --write` to install these.");
@@ -773,6 +822,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         println!("Installed Ember into {}. {after}", path.display());
         if hint && target != "git" {
+            activity::tell();
             println!("{}", after_setup_hint());
         }
     } else {
@@ -836,6 +886,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         tool,
         kind,
         diff,
+        session: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -1113,7 +1164,7 @@ fn import_codex() -> Result<usize, String> {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1147,7 +1198,9 @@ fn import_taskui() -> Result<usize, String> {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match taskui::read_new(file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => {
+                    events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
             }
         }
@@ -1943,6 +1996,10 @@ fn parse_on_off(mode: &str) -> Result<bool, String> {
 
 fn pause(on: bool) -> Result<(), String> {
     let changed = control::set_paused(&store::data_dir()?, on)?;
+    if !on {
+        // The watcher ended when you paused.
+        activity::start();
+    }
     match (on, changed) {
         (true, true) => println!("Paused. Nothing is recorded until you run `ember resume`."),
         (true, false) => println!("Already paused."),
@@ -2027,6 +2084,10 @@ fn status() -> Result<(), String> {
         "{}",
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
+    println!("{}", activity::status_line(&c));
+    if let Some(line) = crate::apps::status_line(&c) {
+        println!("{line}");
+    }
     println!("{}", handedits::status_line(&dir, c.hand_edits));
     import_quietly();
     for line in remote::status_lines() {
@@ -2147,6 +2208,7 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

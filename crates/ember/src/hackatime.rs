@@ -691,7 +691,7 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
             println!("{}", auto_off(cfg.as_ref(), &dir)?);
             Ok(())
         }
-        _ => Err("usage: ember auto [on|off hackatime|hand-edits] [--yes]".into()),
+        _ => Err("usage: ember auto [on|off activity|hackatime|hand-edits] [--yes]".into()),
     }
 }
 
@@ -732,6 +732,7 @@ fn auto_list(dir: &Path, cfg: Option<&Config>, now: i64) -> String {
     if src.as_ref().is_some_and(|s| s.from_backup) {
         out.push_str("Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off\n");
     }
+    out.push_str(&crate::activity::auto_line(dir));
     out.push_str(&crate::handedits::auto_line(dir));
     out.push_str("Turn one off:  ember auto off NAME\n");
     out

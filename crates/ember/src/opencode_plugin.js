@@ -6,7 +6,7 @@ import { spawn } from "node:child_process"
 
 const EMBER = __EMBER_EXE__
 
-function send(event, cwd, prompt) {
+function send(event, cwd, session_id, prompt) {
   try {
     const child = spawn(EMBER, ["hook", "opencode"], {
       stdio: ["pipe", "ignore", "ignore"],
@@ -14,35 +14,78 @@ function send(event, cwd, prompt) {
     })
     child.on("error", () => {})
     child.stdin.on("error", () => {})
-    child.stdin.end(JSON.stringify({ event, cwd, prompt }))
+    child.stdin.end(JSON.stringify({ event, cwd, session_id, prompt }))
   } catch {
     // Logging must never break opencode.
   }
 }
 
-export const EmberPlugin = async ({ directory }) => {
+// An answer quicker than this was given by a program, not a person.
+const MIN_ANSWER_MS = 2000
+
+export const EmberPlugin = async ({ directory, client }) => {
   const cwd = directory || process.cwd()
   const stopped = new Set()
+  const asked = new Map()
+  // Whether a session is a subagent's. Its prompts come from the agent, not you.
+  const children = new Map()
+  const isChild = async (id) => {
+    if (!children.has(id)) {
+      let child = false
+      try {
+        const found = await client.session.get({ path: { id } })
+        child = Boolean(found?.data?.parentID)
+      } catch {
+        // Not known: treat it as yours.
+      }
+      if (!children.has(id)) children.set(id, child)
+    }
+    return children.get(id)
+  }
   return {
     "chat.message": async (input, output) => {
-      stopped.delete(input?.sessionID)
-      const text = (output?.parts ?? [])
+      const id = input?.sessionID
+      stopped.delete(id)
+      asked.delete(id)
+      const parts = output?.parts ?? []
+      // A finished background task or a timer: every part was made by opencode.
+      const automatic = parts.length > 0 && parts.every((p) => p?.synthetic)
+      const text = parts
         .filter((p) => p?.type === "text" && !p.synthetic)
         .map((p) => p.text ?? "")
         .join("\n")
-      send("prompt", cwd, text)
+      if (automatic || (await isChild(id))) send("tool", cwd, id)
+      else send("prompt", cwd, id, text)
     },
     "tool.execute.after": async (input) => {
-      if (!stopped.has(input?.sessionID)) send("tool", cwd)
+      if (!stopped.has(input?.sessionID)) send("tool", cwd, input?.sessionID)
     },
     event: async ({ event }) => {
+      const props = event?.properties
+      if (event?.type === "session.created" && props?.info?.id) {
+        children.set(props.info.id, Boolean(props.info.parentID))
+        return
+      }
+      const id = props?.sessionID
+      // While it waits for your answer, the agent is not working.
+      if (event?.type === "question.asked") {
+        asked.set(id, Date.now())
+        send("stop", cwd, id)
+        return
+      }
+      if (event?.type === "question.replied") {
+        const since = asked.get(id)
+        asked.delete(id)
+        const text = (props.answers ?? []).flat().join("\n")
+        if (since && Date.now() - since >= MIN_ANSWER_MS && text.trim()) send("answer", cwd, id, text)
+        return
+      }
       const idle =
         event?.type === "session.idle" ||
-        (event?.type === "session.status" && event.properties?.status?.type === "idle")
-      const id = event?.properties?.sessionID
+        (event?.type === "session.status" && props?.status?.type === "idle")
       if (idle && !stopped.has(id)) {
         stopped.add(id)
-        send("stop", cwd)
+        if (!children.get(id)) send("stop", cwd, id)
       }
     },
   }

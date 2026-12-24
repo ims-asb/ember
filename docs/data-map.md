@@ -8,7 +8,7 @@ Not legal advice.
 
 | Data | Where | Notes |
 |---|---|---|
-| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
+| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Events of an AI tool can carry a session number: a salted hash of the session's id, to tell two sessions apart. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
 | Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
@@ -22,7 +22,9 @@ Not legal advice.
 | Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
-| Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, when Claude last asked you something, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
+| Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, whether Claude is working, when it last asked you something or asked for permission, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
+| AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
+| Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
@@ -49,6 +51,7 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 ## Sent on receipt submit (`ember receipt --submit` only)
 
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
+- For events of an AI tool, a session number: a 32-bit hash of the tool's session id, salted with a random value that never leaves the computer. It shows which events came from the same AI session, not which session that was. It is public with the rest of the receipt, unless the project is private.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
 - Events you moved away from the chosen project, without the new project's name.

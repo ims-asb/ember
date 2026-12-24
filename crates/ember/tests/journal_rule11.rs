@@ -24,6 +24,7 @@ fn the_devlog_does_not_count_time_spent_in_another_project() {
             tool: "cli".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         })
         .unwrap();
     }

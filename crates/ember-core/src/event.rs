@@ -24,6 +24,11 @@ pub struct Event {
     /// ledgers have none, and an event without one serializes exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffStat>,
+    /// Which of the tool's sessions this belongs to, so two agents in one
+    /// project can be told apart: a salted hash of the session's id. The salt
+    /// never leaves the computer. Events without one share one session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<u32>,
 }
 
 /// The size of a change, with no content: how many lines were added and
@@ -55,9 +60,13 @@ impl DiffStat {
     }
 }
 
+/// The tool name on [`EventKind::Active`] events.
+pub const ACTIVITY_TOOL: &str = "activity";
+
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
+    ACTIVITY_TOOL,
     "browser",
     "chatgpt-web",
     "claude-code",
@@ -175,6 +184,11 @@ pub enum EventKind {
     TestRun,
     /// The person made a git commit.
     Commit,
+    /// The person used the keyboard or mouse with a terminal, editor or AI app
+    /// in front, from `secs` seconds before `ts` until `ts`. No key, app name or
+    /// window is recorded. It is weaker proof than the events above: it adds
+    /// time under limits of its own and is never a sign of work by itself.
+    Active { secs: u32 },
     /// Time logged under this project was moved to another one (see `moves`).
     /// The entries themselves stay as they were. The new project isn't named.
     MovedOut {
@@ -839,6 +853,7 @@ mod tests {
             "vscode",
             "cli",
             "hand-edits",
+            "activity",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {
@@ -871,6 +886,7 @@ mod tests {
                 headless: false,
             }),
             diff: None,
+            session: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"prompt\""));
@@ -890,6 +906,7 @@ mod tests {
     #[test]
     fn a_diffstat_round_trips_and_holds_only_counts() {
         let e = Event {
+            session: None,
             ts: 5,
             project: "game".into(),
             tool: "cli".into(),

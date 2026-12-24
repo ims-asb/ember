@@ -2314,12 +2314,14 @@ impl Around {
                     .collect(),
             ),
             typing: Vec::new(),
+            active: Vec::new(),
         };
         for text in &self.receipts {
             let Ok(other) = serde_json::from_str::<Receipt>(text) else {
                 continue;
             };
             nearby.typing.extend(receipt::typing_only(&other));
+            nearby.active.extend(receipt::active_only(&other));
             for (hash, event) in receipt::counted_events(&other) {
                 if seen.insert(hash) {
                     nearby.events.push(event);
@@ -3557,6 +3559,7 @@ mod tests {
             tool: "t".into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(PromptStats {
@@ -3932,6 +3935,7 @@ mod tests {
                 tool: tool.to_string(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
@@ -4154,6 +4158,7 @@ mod tests {
                 (k * k * 7 + 3 * k) % 23
             };
             let e = Event {
+                session: None,
                 ts: base + offset + nudge,
                 project: project.to_string(),
                 tool: "cursor".into(),
@@ -4807,6 +4812,7 @@ mod tests {
                 tool: "t".into(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), event);
             ledger.push(next);
@@ -4857,6 +4863,7 @@ mod tests {
                     headless: false,
                 }),
                 diff: None,
+                session: None,
             });
             events.push(Event {
                 ts: t + gap / 2,
@@ -4864,6 +4871,7 @@ mod tests {
                 tool: "claude-code".into(),
                 kind: EventKind::AgentStop,
                 diff: None,
+                session: None,
             });
             t += gap;
         }
@@ -4873,6 +4881,7 @@ mod tests {
             tool: "git".into(),
             kind: EventKind::Commit,
             diff: None,
+            session: None,
         });
         let mut ledger: Vec<Entry> = Vec::new();
         for e in events {
@@ -6300,6 +6309,7 @@ mod tests {
             // 60 to 119 seconds apart, not evenly (even gaps look scripted).
             ts += if i == 0 { 0 } else { 60 + (i * 37) % 60 };
             let e = Event {
+                session: None,
                 ts,
                 project: "game".into(),
                 tool: tool.into(),
@@ -7788,6 +7798,7 @@ mod tests {
             tool: "claude-code".into(),
             kind,
             diff: None,
+            session: None,
         };
         let stats = PromptStats {
             chars: 60,

@@ -41,6 +41,17 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             "another commit within {}: earns nothing",
             short(rules.commit_gap)
         ),
+        Reason::Active => "you were using the keyboard or mouse in a terminal, editor or AI app".into(),
+        Reason::Art => "you were using the keyboard or mouse in an art app you chose".into(),
+        Reason::ArtSpent => format!(
+            "{} in art apps with no break of {}, so it stopped counting",
+            short(rules.art_allowance),
+            short(rules.art_break)
+        ),
+        Reason::ActiveSpent => format!(
+            "at the keyboard, but over {} of that with no edit, test or commit",
+            short(rules.active_allowance)
+        ),
     }
 }
 
@@ -53,6 +64,8 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
         Reason::Streak => Some("prompts with no hand work between"),
         Reason::Blind => Some("unmeasured edits"),
         Reason::CommitTooSoon => Some("commits too close together"),
+        Reason::ActiveSpent => Some("time at the keyboard with no hand work"),
+        Reason::ArtSpent => Some("art app time with no break"),
         _ => None,
     }
 }
@@ -60,7 +73,10 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
 /// Whether a line is worth showing without `--all`: something other than
 /// plain counted work decided it.
 fn notable(w: &Why) -> bool {
-    !matches!(w.reason, Reason::Working | Reason::Reading)
+    !matches!(
+        w.reason,
+        Reason::Working | Reason::Reading | Reason::Active | Reason::Art
+    )
 }
 
 /// The whole report. `whys` are one day's actions, already filtered to the
@@ -83,11 +99,12 @@ pub fn render(
     // AI, everything else is time you worked, capped or not.
     let reading: i64 = whys.iter().filter(|w| w.inferred).map(|w| w.earned).sum();
     let working = counted - reading;
+    let actions = whys.iter().filter(|w| w.action != "active").count();
     out.push_str(&format!(
         "Counted: {} from {} action{}\n",
         long(counted),
-        whys.len(),
-        plural(whys.len())
+        actions,
+        plural(actions)
     ));
     out.push_str(&format!("  while you worked       {}\n", long(working)));
     out.push_str(&format!("  reading after the AI   {}\n", long(reading)));
@@ -278,6 +295,10 @@ mod tests {
             Reason::EmptyEdit,
             Reason::Blind,
             Reason::CommitTooSoon,
+            Reason::Active,
+            Reason::ActiveSpent,
+            Reason::Art,
+            Reason::ArtSpent,
         ] {
             assert!(!sentence(r, &rules).is_empty());
         }
@@ -296,6 +317,7 @@ mod reading_split {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         }
     }
 

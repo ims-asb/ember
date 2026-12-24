@@ -10,7 +10,7 @@ Only actions by you start a stretch of credit:
 
 | Event | Source |
 | --- | --- |
-| prompt | Claude Code, Cursor, Codex. Answering a question Claude Code asks you, or approving its plan, counts as a prompt too |
+| prompt | Claude Code, Cursor, Codex. Answering a question the AI asks you, or approving its plan, counts as a prompt too (see below for which tools) |
 | hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
@@ -158,6 +158,23 @@ If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
 guess.
 
+A tool that is killed or crashes says nothing. On macOS and Linux, Ember notices at your
+next prompt that the program is gone (Claude Code, Copilot, Gemini, Qwen and opencode), and
+ends its run when its session file was last written, or at your last prompt if there is none.
+
+## Two AIs in one project
+
+Ember tells the sessions of one tool apart by a scrambled number made from the session's
+id. When you come back to a session that finished, the time since your last action in any
+session counts as reading it (rule 3). Opening a new one while another works counts for
+at most 15 s. Rules 7 and 8 look at all the sessions of a project together, and no second
+is counted twice, so running more of them never earns more. AI alone time counts each second once too,
+however many agents ran. Tools that don't name their session (or that Ember hasn't been
+tested with) share one.
+
+How close all of this gets to the truth is measured, misses included, in
+[scripts/accuracy](../scripts/accuracy/README.md). Anyone can rerun it.
+
 ## Claude Code: what is you and what is not
 
 Claude Code runs its prompt hook for more than what you type, so Ember sorts them:
@@ -170,12 +187,55 @@ Claude Code runs its prompt hook for more than what you type, so Ember sorts the
   the agent is not running, so the wait is not AI alone time. Your answer follows
   the same rules as a prompt sent after the agent stops: 60 s plus 3 s per word of
   the answer at most, and rule 8. An answer within 2 seconds came from a program
-  and is ignored. Approving a command ("allow this?") earns nothing.
-- **Stopped:** pressing Esc, or a turn that fails with an error, ends the run, so your
-  next prompt counts as one sent after the agent stopped.
+  and is ignored.
+- **Waiting for "allow this?":** the wait is not AI alone time either. Allowing a
+  command earns nothing.
+- **Stopped:** pressing Esc, closing the terminal, or a turn that fails with an error,
+  ends the run, so your next prompt counts as one sent after the agent stopped.
 
-Questions, plans and Esc need Claude Code 2.1.335 or newer. After updating Claude
+Questions, plans, permissions, Esc and closing the terminal need Claude Code 2.1.335 or newer. After updating Claude
 Code, run `ember setup claude-code --write` once (`ember doctor` tells you when).
+
+## Other AI tools: what is you and what is not
+
+The same rules, as far as each tool says what is going on. Each line was checked by
+running the real program with a fake model.
+
+| Tool | Not counted as you | Your answers to its questions | When you interrupt it |
+|---|---|---|---|
+| Codex | Subagents, their results | Counted | The run ends there |
+| Copilot CLI | Subagents, "agent finished" notes | Counted | Found at your next prompt |
+| opencode, Kilo | Subagents, finished background tasks, Kilo's timers | Counted | The run ends there |
+| Qwen Code | Finished background work, scheduled prompts | Counted, and approving a plan | The run ends there |
+| Gemini CLI | Subagents | Counted | Found at your next prompt |
+| Cline CLI | Subagents | Counted | Not recorded: the run ends at its last activity |
+| Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
+| Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
+
+Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. The
+wait for "allow this?" is left out of AI alone time in Qwen only. In the other tools
+it still counts as the AI working.
+
+Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
+`ember setup <tool> --write` once after updating. `ember doctor` says when that is
+needed.
+
+Cursor and Antigravity need a sign-in, so what Ember does with them comes from their
+documentation and was never checked in the real programs:
+
+- Antigravity: each prompt counts once, however often it calls the model and whichever
+  model you pick. Its subagents, and it going on by itself after background work, are
+  not you. Interrupting it ends the run.
+- Cursor: interrupting it, or closing the chat or window while it works, ends the run.
+  Cursor also runs the hooks in Claude Code's settings; Ember ignores those, so a turn
+  is not logged twice. Run `ember setup cursor --write` to track Cursor.
+- In both, two chats in one project are told apart. Your answers to their questions
+  are not seen: neither has a hook for them.
+
+Not checked, because they need a sign-in or a screen: Amp,
+Droid, Windsurf, Junie, Freebuff and the VS Code extensions. Ember counts what
+their hooks report and may still be off in the ways above. Droid's documentation says
+it reports no stop when you interrupt it.
 
 ## Which project it goes to
 

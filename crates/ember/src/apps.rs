@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::{appctl, autostart, control, setup, store};
+use crate::{activity, appctl, autostart, control, desk, setup, store};
 
 /// One app that can be chosen.
 #[derive(Debug, PartialEq, Eq)]
@@ -185,6 +185,16 @@ pub fn remove(dir: &Path, id: &str) -> Result<bool, String> {
     Ok(had)
 }
 
+/// What `ember status` says about art apps, if any are chosen.
+pub fn status_line(control: &control::Control) -> Option<String> {
+    let names: Vec<&str> = CATALOG
+        .iter()
+        .filter(|a| control.apps.contains_key(a.id))
+        .map(|a| a.name)
+        .collect();
+    (!names.is_empty()).then(|| format!("Art apps counted: {}", names.join(", ")))
+}
+
 /// Choose an app and make sure Ember starts with the computer, so the time is
 /// seen with no AI tool around. The second value is why it couldn't, if it
 /// couldn't: the choice is kept either way.
@@ -201,6 +211,7 @@ pub fn turn_on(
     let failed = setup::home()
         .and_then(|home| autostart::install(&home, &exe))
         .err();
+    activity::start();
     Ok((app, project, failed))
 }
 
@@ -232,6 +243,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             print!("{}", list(&control::load(&dir)?));
             Ok(())
         }
+        ["start"] => {
+            activity::start();
+            Ok(())
+        }
         ["add", id] => {
             let (app, project, failed) = turn_on(&dir, id, project)?;
             println!(
@@ -247,6 +262,12 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                     app.id
                 ),
                 Some(e) => println!("It couldn't be set to start with your computer: {e}"),
+            }
+            if !desk::supported() {
+                println!(
+                    "It can't work here: Ember can't see the app in front on Wayland, over SSH \
+                     or with no screen."
+                );
             }
             Ok(())
         }

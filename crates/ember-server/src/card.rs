@@ -242,6 +242,22 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
                 c("commit_events")
             ),
         );
+        if c("active_secs") > 0 {
+            row(
+                "Counted only because the keyboard or mouse was in use",
+                format!(
+                    "{}, {} of it with no edit, test or commit within 30 minutes",
+                    hours(c("active_secs") as i64),
+                    hours(c("active_unbacked_secs") as i64)
+                ),
+            );
+        }
+        if c("art_secs") > 0 {
+            row(
+                "In art apps, counted from keyboard and mouse use alone",
+                hours(c("art_secs") as i64),
+            );
+        }
         row(
             "Test runs with a duration or changed files (from the submitter's computer)",
             format!("{} of {}", c("test_runs_with_evidence"), c("test_runs")),
