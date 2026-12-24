@@ -33,11 +33,22 @@ case "$(uname -m)" in
 esac
 name="ember-$os-$arch"
 
+# `fetch URL FILE bar` draws a progress bar, if there is a terminal to draw on.
 fetch() {
+  bar=
+  if [ "${3:-}" = bar ] && [ -t 2 ]; then bar=1; fi
   if command -v curl >/dev/null 2>&1; then
-    curl --proto "$proto" --tlsv1.2 -fsSL "$1" -o "$2"
+    if [ -n "$bar" ]; then quiet=--progress-bar; else quiet=-sS; fi
+    curl --proto "$proto" --tlsv1.2 -fL "$quiet" "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    if [ "$proto" = '=https' ]; then wget --https-only -qO "$2" "$1"; else wget -qO "$2" "$1"; fi
+    opts=-q
+    if [ -n "$bar" ]; then
+      # GNU wget needs asking; BusyBox wget draws a bar unless told to be quiet.
+      if wget --help 2>&1 | grep -q -- --show-progress; then opts='-q --show-progress'; else opts=; fi
+    fi
+    if [ "$proto" = '=https' ]; then opts="--https-only $opts"; fi
+    # shellcheck disable=SC2086 # several options on purpose
+    wget $opts -O "$2" "$1"
   else
     echo "ember: needs curl or wget" >&2
     exit 1
@@ -48,7 +59,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading $name..."
-fetch "$base/$name" "$tmp/ember"
+fetch "$base/$name" "$tmp/ember" bar
 
 # The download must match the release's published checksum. A missing
 # SHA256SUMS file or a missing line for this build stops the install.
