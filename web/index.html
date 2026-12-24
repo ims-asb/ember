@@ -39,9 +39,9 @@
 </header>
 <main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in h-top">
-  <div>
-   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+ <div class="h-top">
+  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+  <div class="h-intro">
    <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
@@ -51,46 +51,6 @@
     <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
     <ul><li><i class="w-claude"></i>Claude Code</li><li><i class="w-cursor"></i>Cursor</li><li><i class="w-codex"></i>Codex</li><li><i class="w-git"></i>git</li></ul>
    </figure>
- </div>
-</section>
-
-<section class="h-play" id="try" aria-labelledby="try-title">
- <div class="h-in">
-  <div class="h-play-head">
-   <h2 id="try-title">Play with an hour.</h2>
-   <p>This strip runs Ember's real counting rules in your browser. Add things you'd do, drag them around, and watch what gets counted.</p>
-  </div>
-  <div id="strip" class="strip" data-noindex>
-   <div class="strip-tools" role="group" aria-label="Add to the hour">
-    <button type="button" data-add="prompt"><i class="k-prompt"></i>Prompt</button>
-    <button type="button" data-add="short"><i class="k-prompt"></i>"continue"</button>
-    <button type="button" data-add="stop"><i class="k-stop"></i>AI finishes</button>
-    <button type="button" data-add="edit"><i class="k-edit"></i>Your edit</button>
-    <button type="button" data-add="test"><i class="k-test"></i>Test run</button>
-    <button type="button" data-add="commit"><i class="k-commit"></i>Commit</button>
-   </div>
-   <div class="strip-board">
-    <div class="strip-lane" aria-hidden="true"></div>
-    <div class="strip-track" role="group" aria-label="The hour from 9:00 to 10:00. Each marker is a button: arrow keys move it, Delete removes it."></div>
-    <div class="strip-axis" aria-hidden="true"><span>9:00</span><span>9:15</span><span>9:30</span><span>9:45</span><span>10:00</span></div>
-   </div>
-   <div class="strip-out">
-    <p class="strip-big"><b id="s-counted">0 min</b><span>counted for you</span></p>
-    <p class="strip-small"><b id="s-inferred">0 min</b><span>of it inferred, reading what the AI did</span></p>
-    <p class="strip-small"><b id="s-agent">0 min</b><span>the AI worked alone, never counted</span></p>
-   </div>
-   <p class="strip-why" id="s-why" aria-live="polite"></p>
-   <div class="strip-legend" aria-hidden="true"><span><i class="l-you"></i>You</span><span><i class="l-inf"></i>Inferred</span><span><i class="l-agent"></i>AI alone</span></div>
-   <div class="strip-presets" role="group" aria-label="Start from">
-    <span>Start from:</span>
-    <button type="button" data-preset="normal">A normal hour</button>
-    <button type="button" data-preset="alone">AI runs alone</button>
-    <button type="button" data-preset="spam">Prompts only</button>
-    <button type="button" data-preset="empty">Nothing</button>
-   </div>
-   <noscript><p class="strip-why">The strip needs JavaScript. <a href="docs/time.html">How time counts</a> explains the same rules in words.</p></noscript>
-  </div>
-  <p class="h-more">The rules, one by one: <a href="docs/time.html">how time counts</a>.</p>
  </div>
 </section>
 
@@ -116,9 +76,9 @@
   <h2 id="receipt-title">Every hour gets a receipt.</h2>
   <div>
    <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>Your hour above</span><span>receipt preview</span></div>
-    <div id="t-rows"><p class="t-empty">Add something to the hour to fill this in.</p></div>
-    <div class="t-t"><span>Counted</span><span id="t-total">0 min</span></div>
+    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
+    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
+    <div class="t-t"><span>Counted</span><span>13 min</span></div>
    </div>
    <ul class="h-ticks">
     <li><code>ember receipt --submit</code> sends it and prints a link</li>
@@ -147,7 +107,7 @@
  <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
   <ul class="h-tools"><li><a href="docs/tools/claude-code.html">Claude Code</a></li><li><a href="docs/tools/codex.html">Codex</a></li><li><a href="docs/tools/cursor.html">Cursor</a></li><li><a href="docs/tools/copilot.html">GitHub Copilot</a></li><li><a href="docs/tools/gemini.html">Gemini CLI</a></li><li><a href="docs/tools/opencode.html">opencode</a></li><li><a href="docs/tools/qwen.html">Qwen Code</a></li><li><a href="docs/tools/amp.html">Amp</a></li><li><a href="docs/tools/antigravity.html">Antigravity</a></li><li><a href="docs/tools/droid.html">Factory Droid</a></li><li><a href="docs/tools/windsurf.html">Windsurf</a></li><li><a href="docs/tools/cline.html">Cline, Roo Code, Kilo Code</a></li><li><a href="docs/tools/pi.html">Pi</a></li><li><a href="docs/tools/hermes.html">Hermes Agent</a></li><li><a href="docs/tools/freebuff.html">Freebuff</a></li><li><a href="docs/tools/junie.html">JetBrains Junie CLI</a></li><li><a href="docs/tools/kilo.html">Kilo Code CLI</a></li><li><a href="docs/tools/browser.html">ChatGPT and Claude web chats</a></li><li><a href="docs/tools/ssh.html">AI tools over SSH</a></li><li><a href="docs/tools/git.html">git commits</a></li></ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0. <a href="whats-new.html">What's new</a>.</p>
+  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. <span class="tag later">newer than v0.1.1</span> On <code>main</code>, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -164,7 +124,5 @@
  </div>
 </footer>
 <script src="assets/site.js"></script>
-<script src="assets/credit.js"></script>
-<script src="assets/home.js"></script>
 </body>
 </html>

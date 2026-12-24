@@ -278,7 +278,7 @@ def main():
     ref = open(os.path.join(SITE, "docs", "commands.html"), encoding="utf-8").read()
     for name, (valued, switches, _) in cmds.items():
         # Run by AI tools, the browser and Ember itself, never by a person.
-        if name in ("hook", "native-host", "hand-watch"):
+        if name in ("hook", "native-host", "hand-watch", "activity-watch"):
             continue
         if f"ember {name}" not in ref:
             problems.append(f"docs/commands.html: `ember {name}` missing")
