@@ -1,0 +1,33 @@
+# Temporary: removed before the pull request.
+name: tmp-windows-browser
+on:
+  push:
+    branches: [claude/project-thread-e1m7qa]
+permissions:
+  contents: read
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo test -p ember --locked --lib native_host
+      - run: cargo build --release -p ember --locked
+      - shell: pwsh
+        run: ./scripts/tmpwin/setup.ps1
+      - shell: pwsh
+        working-directory: scripts/tmpwin
+        run: |
+          npm i playwright@1
+          npx playwright install chromium
+          node chromium.js
+      - shell: pwsh
+        working-directory: scripts/tmpwin
+        run: |
+          pip install selenium
+          python firefox.py
+      - shell: pwsh
+        run: ./scripts/tmpwin/remove.ps1
