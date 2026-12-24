@@ -8,9 +8,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test -p ember --lib --locked -- --nocapture desk:: activity::
+      - run: 'cargo test -p ember --lib --locked -- --nocapture desk:: activity::'
         shell: bash
       - run: cargo build -p ember --locked
         shell: bash
-      - run: python3 .github/probe.py target/debug/ember ${{ matrix.front }} ${{ matrix.other }} || python .github/probe.py target/debug/ember.exe ${{ matrix.front }} ${{ matrix.other }}
+      - run: PY=$(command -v python3 || command -v python); EXE=target/debug/ember; [ -f $EXE.exe ] && EXE=$EXE.exe; "$PY" -u .github/probe.py $EXE ${{ matrix.front }} ${{ matrix.other }}
         shell: bash
