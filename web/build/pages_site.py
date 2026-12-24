@@ -373,7 +373,21 @@ V010 = [
 
 
 SINCE_RELEASE = [
-    ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
+    ("Counting", [
+        ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
+        ("Claude Code counted more exactly", "Messages it sends to itself no longer count as your prompts, answering its questions and plans counts as your time, Esc ends the run, and work in a git worktree goes to the real project.", [174]),
+        ("Other AI tools counted more exactly", "The same kind of fixes for Copilot, Codex, Gemini CLI, Qwen Code, opencode, Kilo, Hermes, Cline, Cursor and Antigravity, with a benchmark anyone can rerun.", [186]),
+        ("One total with Hackatime", "If you also code by hand, <code>ember auto on hackatime</code> adds the Hackatime time Ember didn't see and shows one total, with no minute counted twice. It's off until you say yes, and it's never verified time.", [177]),
+    ]),
+    ("Profiles and tools", [
+        ("Profiles worth sharing", "Your profile leads with verified time, has a Share button, and each project gets its own preview card.", [172]),
+        ("Browser extension on Windows", "<code>ember setup browser --write</code> now works on Windows too, and <code>--remove</code> takes it out. <a href=\"docs/tools/browser.html\">How</a>.", [178]),
+    ]),
+    ("For programs and reviewers", [
+        ("Review a pile of receipts quickly", "A waiting list across every week, one receipt per page, batch approval of receipts with no holds or notes, and a CSV of what was approved.", [173]),
+        ("Reviewer text and approved projects", "The program API gives the justification text to paste, and the server can list approved projects as a CSV.", [179]),
+        ("Accept Ember kit", "Ready-made code to take Ember receipts in your program's own submissions: JavaScript, Python, a GitHub Action, an Airtable script and a sample site. <a href=\"https://github.com/ims-asb/ember/tree/main/kit\">The kit</a>.", [176]),
+    ]),
 ]
 
 FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
@@ -390,6 +404,7 @@ def _items(items, h="h4"):
 def whats_new():
     rel = release()
     first = FIRST_RELEASE
+    since = "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in SINCE_RELEASE)
     gid = lambda g: "wn-" + "-".join(g.lower().split())
     groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V011)
     jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V011) + f'<a href="#wn-010">{first["tag"]}</a>'
@@ -404,7 +419,7 @@ def whats_new():
 <nav class="wn-jump" aria-label="On this page">{jump}</nav>
 <section class="wn-rel" aria-labelledby="wn-main">
  <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
- <div class="wn-block"><h3 class="wn-group">Counting</h3><ul class="wn-list">{_items(SINCE_RELEASE)}</ul></div>
+ {since}
 </section>
 <section class="wn-rel" aria-labelledby="wn-011">
  <h2 id="wn-011"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
