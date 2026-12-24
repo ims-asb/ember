@@ -262,6 +262,34 @@ fn times_are_rounded_to_a_quarter_hour_and_the_agent_is_left_out() {
     );
 }
 
+/// Three 5-minute stretches are drawn as three quarter hours. A total of the
+/// bars (45m) under the page's exact one (15m) would look like a mistake.
+#[test]
+fn a_strip_gives_no_total_of_its_rounded_bars() {
+    let (conn, user) = conn_with("luke");
+    for hour in 1..=3 {
+        let from = MIDNIGHT + hour * 3600 + 300;
+        block(&conn, user, "web", "cursor", from, from + 300);
+    }
+    let bars = load_bars(&conn, user, MIDNIGHT, MIDNIGHT + 86_400, None).unwrap();
+    assert_eq!(covered_secs(&bars, MIDNIGHT, MIDNIGHT + 86_400), 45 * 60);
+    let caption = |strip: String| {
+        let (_, rest) = strip.split_once("<figcaption class=muted>").unwrap();
+        rest.split_once("</figcaption>").unwrap().0.to_string()
+    };
+    assert_eq!(
+        caption(profile_strip(&conn, user, MIDNIGHT + 20_000).unwrap()),
+        "Today. Start and end times are rounded out to a quarter hour."
+    );
+    let receipt = caption(receipt_strip(&conn, user, "web", MIDNIGHT + 20_000).unwrap());
+    assert!(
+        receipt
+            .ends_with("this project only. Start and end times are rounded out to a quarter hour."),
+        "{receipt}"
+    );
+    assert!(!receipt.contains("45m"), "{receipt}");
+}
+
 #[test]
 fn the_receipt_strip_shows_only_that_project() {
     let (conn, user) = conn_with("luke");

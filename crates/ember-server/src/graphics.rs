@@ -497,6 +497,10 @@ async fn card_bytes(
     Ok(bytes)
 }
 
+/// Under every strip. No total here: the bars are rounded out, so their sum is
+/// more than the exact time the page already shows.
+const ROUNDED: &str = "Start and end times are rounded out to a quarter hour.";
+
 /// The strip for the profile page: the newest of the last seven days that has
 /// credited time (so a quiet morning doesn't blank the page).
 pub fn profile_strip(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<String> {
@@ -506,14 +510,13 @@ pub fn profile_strip(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<
     let bars = load_bars(conn, user, from, day_start(last + 1, offset), None)?;
     for day in (last - (CARD_DAYS - 1)..=last).rev() {
         let start = day_start(day, offset);
-        let secs = covered_secs(&bars, start, start + DAY);
-        if secs > 0 {
+        if covered_secs(&bars, start, start + DAY) > 0 {
             let when = if day == last {
                 "Today".to_string()
             } else {
                 day_label(day)
             };
-            let caption = format!("{when}: {}, to the nearest quarter hour.", hours(secs));
+            let caption = format!("{when}. {ROUNDED}");
             return Ok(day_strip(&bars, day, offset, &caption));
         }
     }
@@ -532,12 +535,7 @@ pub fn receipt_strip(
     let day = local_day(window_end, offset);
     let start = day_start(day, offset);
     let bars = load_bars(conn, user, start, start + DAY, Some(project))?;
-    let secs = covered_secs(&bars, start, start + DAY);
-    let caption = format!(
-        "{}: {} on this project, to the nearest quarter hour.",
-        day_label(day),
-        hours(secs)
-    );
+    let caption = format!("{}, this project only. {ROUNDED}", day_label(day));
     Ok(day_strip(&bars, day, offset, &caption))
 }
 
