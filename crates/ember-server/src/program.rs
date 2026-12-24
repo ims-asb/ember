@@ -130,12 +130,24 @@ struct Range {
     open: bool,
     /// `[from, to)` in unix seconds, when the caller asked for part of a day.
     window: Option<(i64, i64)>,
+    /// The caller gave no end. A window then runs past today, to take in the
+    /// days of people ahead of UTC, but the answer still ends today.
+    no_end: bool,
 }
 
 impl Range {
     /// Hackatime divides by `(end - start) / 86400` with the end at 23:59:59.
     fn total_days(&self) -> f64 {
-        (self.end_ts() - self.start_ts()) as f64 / 86_400.0
+        (self.reported_end_ts() - self.start_ts()) as f64 / 86_400.0
+    }
+    /// The last second the answer speaks of (`end_ts` is the last one asked of
+    /// the database).
+    fn reported_end_ts(&self) -> i64 {
+        if self.no_end {
+            day_number(&self.to).unwrap_or(0) * 86_400 + 86_399
+        } else {
+            self.end_ts()
+        }
     }
     fn start_ts(&self) -> i64 {
         match self.window {
@@ -153,7 +165,7 @@ impl Range {
         ember_core::utc_rfc3339(self.start_ts())
     }
     fn end_iso(&self) -> String {
-        ember_core::utc_rfc3339(self.end_ts())
+        ember_core::utc_rfc3339(self.reported_end_ts())
     }
     /// What a caller without a program key or the account's own token gets:
     /// both edges of a window move to the nearest quarter hour. Two windows
@@ -190,13 +202,12 @@ fn range_from(start: Option<&str>, end: Option<&str>) -> Result<Range, (StatusCo
         ));
     }
     // With no end, a window runs on past the days people ahead of UTC are on.
-    let after_open = match end.filter(|r| !r.is_empty()) {
-        Some(_) => after,
-        None => after + 2 * 86_400,
-    };
+    let no_end = end.is_none_or(str::is_empty);
+    let after_open = if no_end { after + 2 * 86_400 } else { after };
     Ok(Range {
         open: start.is_none_or(str::is_empty) && end.is_none_or(str::is_empty),
         window: (part_first || part_last).then_some((first, after_open)),
+        no_end,
         from,
         to,
     })
@@ -1047,6 +1058,7 @@ async fn summary(
             to: date_of(b),
             open: false,
             window: None,
+            no_end: false,
         }
     };
     let conn = db::lock(&s.conn);
@@ -1412,30 +1424,47 @@ async fn user_spans(
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
     let (user, _) = account(&conn, &headers, &username)?;
+    // Which spans a narrow window returns says when they start and end, so the
+    // public's window is rounded before anything is looked up.
+    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
+    let range = if exact { range } else { range.rounded() };
+    let (start, after) = (range.start_ts(), range.end_ts() + 1);
     let mut only = split_list(q.filter_by_project.as_deref());
     only.extend(split_list(q.project.as_deref()));
     let private = db::private_projects(&conn, user).map_err(internal)?;
     let max = crate::blocks::MAX_BLOCKS;
-    let mut rows =
-        crate::blocks::between(&conn, user, range.start_ts(), range.end_ts() + 1, max + 1)
-            .map_err(internal)?;
+    // A window rounded down to nothing holds nothing.
+    let mut rows = if start < after {
+        crate::blocks::between(&conn, user, start, after, max + 1).map_err(internal)?
+    } else {
+        Vec::new()
+    };
     let truncated = rows.len() > max;
     rows.truncate(max);
     // Programs add up span durations, so time the AI ran alone (shown on
     // profiles, never credited) must not be a span.
     rows.retain(|r| r.4 != ember_core::BlockKind::Agent.as_str());
-    if hackatime_link(&conn, user, &q.hackatime)?.is_some() {
-        let pieces = crate::hackatime::pieces(&conn, user, &range.from, &range.to);
+    if start < after && hackatime_link(&conn, user, &q.hackatime)?.is_some() {
+        // Pieces are read by the person's own dates; in a window, those are the
+        // dates it touches, and only what overlaps it is kept.
+        let (first, last) = if range.window.is_some() {
+            let offset = i64::from(db::user_offset(&conn, user).map_err(internal)?) * 60;
+            let date = |t: i64| date_of((t + offset).div_euclid(86_400));
+            (date(start), date(after - 1))
+        } else {
+            (range.from.clone(), range.to.clone())
+        };
+        let pieces = crate::hackatime::pieces(&conn, user, &first, &last);
         let from = |s: &str| s.to_string();
         rows.extend(
             pieces
                 .map_err(internal)?
                 .into_iter()
+                .filter(|p| range.window.is_none() || (p.end > start && p.start < after))
                 .map(|p| (p.start, p.end, p.project, from(HACKATIME), from(HACKATIME))),
         );
         rows.sort_by_key(|r| (r.0, r.1));
     }
-    let exact = crate::blocks::sees_exact_times(&conn, &headers, user).map_err(internal)?;
     if !exact {
         rows = crate::blocks::blur(rows);
     }
@@ -2780,5 +2809,83 @@ mod tests {
         let after = dates(cut, cut + 7 * 86_400);
         assert_eq!(before.1, ember_core::utc_date(midnight - 86_400));
         assert_eq!(after.0, ember_core::utc_date(midnight));
+    }
+
+    async fn spans_between(app: &Router, from: i64, to: i64, key: Option<&str>) -> Vec<Value> {
+        let uri = format!(
+            "/api/v1/users/ada/heartbeats/spans?hackatime=true&start_date={}&end_date={}",
+            ember_core::utc_rfc3339(from),
+            ember_core::utc_rfc3339(to)
+        );
+        let (code, v) = get_json(app, &uri, key).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        v["spans"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn one_second_windows_dont_tell_the_public_when_a_span_starts_or_ends() {
+        let (app, _, midnight) = terra().await;
+        // Ada's first block is 03:00:00 to 04:00:00.
+        let (start, end) = (midnight + 3 * 3_600, midnight + 4 * 3_600);
+        let key = Some("ember_pk_testkey");
+        for (second, found) in [(start - 1, 0), (start, 1), (end - 1, 1), (end, 0)] {
+            let public = spans_between(&app, second, second, None).await;
+            assert_eq!(public.len(), 0, "{}", second - midnight);
+            let exact = spans_between(&app, second, second, key).await;
+            assert_eq!(exact.len(), found, "{}", second - midnight);
+        }
+        // A quarter hour is as fine as the public gets.
+        let public = spans_between(&app, start, start + 899, None).await;
+        assert_eq!(public.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn windows_that_meet_inside_a_day_share_no_hackatime_spans() {
+        let (app, state, midnight) = terra().await;
+        {
+            let c = db::lock(&state.conn);
+            let id = db::user_id(&c, "ada").unwrap().unwrap();
+            c.execute(
+                "INSERT INTO hackatime_links (user_id, since, status) VALUES (?1, 0, 'ok')",
+                [id],
+            )
+            .unwrap();
+            for hour in [1, 8] {
+                c.execute(
+                    "INSERT INTO hackatime_spans VALUES (?1, 'game', ?2, ?3)",
+                    rusqlite::params![id, midnight + hour * 3_600, midnight + hour * 3_600 + 600],
+                )
+                .unwrap();
+            }
+        }
+        let cut = midnight + 5 * 3_600;
+        let key = Some("ember_pk_testkey");
+        let theirs = |spans: Vec<Value>| -> Vec<i64> {
+            spans
+                .iter()
+                .filter(|s| s["source"] == HACKATIME)
+                .map(|s| (s["start_time"].as_i64().unwrap() - midnight) / 3_600)
+                .collect()
+        };
+        let before = spans_between(&app, cut - 86_400, cut - 1, key).await;
+        let after = spans_between(&app, cut, cut + 86_400 - 1, key).await;
+        assert_eq!((theirs(before), theirs(after)), (vec![1], vec![8]));
+    }
+
+    #[tokio::test]
+    async fn a_window_with_no_end_still_ends_today() {
+        let (app, _, midnight) = terra().await;
+        let from = midnight + 3_600;
+        let uri = format!(
+            "/api/v1/users/ada/stats?start_date={}",
+            ember_core::utc_rfc3339(from)
+        );
+        let (_, v) = get_json(&app, &uri, Some("ember_pk_testkey")).await;
+        let today_ends = (now().div_euclid(86_400) + 1) * 86_400 - 1;
+        assert_eq!(v["data"]["end"], ember_core::utc_rfc3339(today_ends));
+        assert_eq!(v["data"]["total_seconds"], 5_400);
+        let days = (today_ends - from) as f64 / 86_400.0;
+        let average = v["data"]["daily_average"].as_f64().unwrap();
+        assert!((average - 5_400.0 / days).abs() < 1e-6, "{average}");
     }
 }
