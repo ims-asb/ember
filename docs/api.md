@@ -137,6 +137,9 @@ recomputes the hours, compares with earlier sync heads and returns the review.
 The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
+`GET /api/submissions/{id}` also has `justification`: the receipt page's text for the
+"Override Hours Spent Justification" field, or `null` when the receipt is held.
+
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
 per tool, most first. `verified_secs` is the receipt's verified time now (it drops to
 0 if the receipt is held later), and `card` holds the reviewer card's counts:
