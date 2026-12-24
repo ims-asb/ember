@@ -1,7 +1,7 @@
 // A line-by-line port of Ember's credit rules, from
 // crates/ember-core/src/credit.rs (credit_spans) and event.rs
-// (PromptStats::from_text, is_generic) on main. Used by the playable hour
-// on the home page (home.js) and the demo on docs/time.html. Times are whole seconds.
+// (PromptStats::from_text, is_generic) on main. Used by
+// the demo on docs/time.html. Times are whole seconds.
 (function (root) {
   const RULES = {
     heartbeatGap: 120,   // rule 2
