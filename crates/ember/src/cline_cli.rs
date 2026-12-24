@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::logread::{self, env_dir, event, home};
-use crate::store;
+use crate::{session_notes, store};
 
 const TOOL: &str = "cline";
 /// Files bigger than this are skipped rather than loaded into memory.
@@ -62,7 +62,8 @@ pub fn import() -> Result<usize, String> {
         for file in logread::files_under(&dir, "json", &is_messages) {
             let key = file.to_string_lossy().into_owned();
             let st = progress.files.entry(key).or_default();
-            events.extend(read_new_at(now, &file, st));
+            let found = read_new_at(now, &file, st);
+            events.extend(session_notes::tagged(found, &file.to_string_lossy()));
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();

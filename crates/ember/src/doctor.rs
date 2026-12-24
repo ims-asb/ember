@@ -911,6 +911,7 @@ mod tests {
                 tool: "t".into(),
                 kind: ember_core::EventKind::HumanEdit,
                 diff: None,
+                session: None,
             },
         );
         let line = serde_json::to_string(&e1).unwrap();

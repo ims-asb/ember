@@ -71,8 +71,9 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
-    goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
-    remote, setup, store, sync, taskui, tokens, turns, tz, update, wakatime,
+    goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host,
+    preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz, update,
+    wakatime,
 };
 use std::process::ExitCode;
 
@@ -353,6 +354,14 @@ fn run_hook(tool: &str) -> Result<(), String> {
     };
     if let Some(event) = event {
         earlier.push(event.clone());
+        // Only tools checked to name the same session in every hook. The others
+        // share one session, as before.
+        if SESSION_TOOLS.contains(&tool) {
+            if let Some(id) = session_notes::id_in(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+                earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        }
         // A stop that is only found out later is logged after what came in
         // between. Going back past that would look like a changed clock.
         if earlier.iter().any(|e| e.ts < store::now()) {
@@ -367,6 +376,16 @@ fn run_hook(tool: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Tools whose hooks were seen to name the same session from prompt to stop.
+const SESSION_TOOLS: &[&str] = &[
+    "claude-code",
+    "copilot",
+    "gemini",
+    "qwen",
+    "opencode",
+    "kilo",
+];
 
 /// Tools `ember setup all` looks for: the name, and the folder whose presence
 /// means it is installed. `git` is left out: it is per repository.
@@ -810,6 +829,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         tool,
         kind,
         diff,
+        session: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -1087,7 +1107,7 @@ fn import_codex() -> Result<usize, String> {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1121,7 +1141,9 @@ fn import_taskui() -> Result<usize, String> {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match taskui::read_new(file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => {
+                    events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
             }
         }
@@ -2121,6 +2143,7 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

@@ -22,11 +22,13 @@ runs `--check` on every pull request.
 2. [tools.py](tools.py) turns each moment into what that AI tool really sends: a hook,
    a plugin event or a line in its session file. The shapes were recorded from the real
    programs, run with a fake model. Where a tool sends nothing, nothing is sent here.
-3. [run.py](run.py) builds each version of Ember from its own source, runs its own
+3. The hooks of Claude Code, Copilot, Gemini and Qwen are run by a small program with that
+   tool's name ([agent.py](agent.py)), which is really killed in "It crashes or is killed".
+4. [run.py](run.py) builds each version of Ember from its own source, runs its own
    `ember setup`, and gives it only the hooks that setup asked for. Then it reads
    `ember report`.
 
-Ember is changed in two places for this, in a copy that is thrown away: it takes the
+Ember is changed in two ways for this, in a copy that is thrown away: it takes the
 time from the session instead of the clock, and it prints whole seconds.
 
 ## What the numbers mean
@@ -44,9 +46,10 @@ An "Average miss" of 10% means a session's number was 10% too high or too low on
   something, are guesses, written in `sessions.py`. Other guesses give other numbers.
   So this compares versions of Ember. It does not say how accurate Ember is
   for a real person: that needs people who time themselves by hand.
-- Two misses can cancel out. In v0.1.1, a subagent's prompt was counted as yours, which
-  happened to fill in time Ember missed elsewhere. That is why "It starts subagents"
-  looks closer to the truth there.
+- Two misses can cancel out. v0.1.1 looks closer to the truth in "It starts subagents" and
+  "A background job finishes", but about half of what it counted there was time you were
+  away: it took the AI's own messages for prompts you typed. So the results also say how
+  much was counted while you were away.
 - Tools that need a sign-in or a screen are not here: Cursor, Amp, Antigravity, Droid,
   Windsurf, Junie, Freebuff and the VS Code extensions.
 

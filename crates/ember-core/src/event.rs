@@ -24,6 +24,11 @@ pub struct Event {
     /// ledgers have none, and an event without one serializes exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffStat>,
+    /// Which of the tool's sessions this belongs to, so two agents in one
+    /// project can be told apart: a salted hash of the session's id. The salt
+    /// never leaves the computer. Events without one share one session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<u32>,
 }
 
 /// The size of a change, with no content: how many lines were added and
@@ -836,6 +841,7 @@ mod tests {
                 headless: false,
             }),
             diff: None,
+            session: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"prompt\""));
@@ -855,6 +861,7 @@ mod tests {
     #[test]
     fn a_diffstat_round_trips_and_holds_only_counts() {
         let e = Event {
+            session: None,
             ts: 5,
             project: "game".into(),
             tool: "cli".into(),

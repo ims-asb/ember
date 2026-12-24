@@ -15,6 +15,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "claude-code".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 fn fresh_prompt(ts: i64, p: &str) -> Event {
@@ -296,6 +297,7 @@ use ember_core::event::DiffStat;
 
 fn measured_edit(ts: i64, p: &str) -> Event {
     Event {
+        session: None,
         ts,
         project: p.into(),
         tool: "vscode".into(),
@@ -419,6 +421,7 @@ fn salted_prompt(ts: i64, p: &str, text: &str) -> Event {
 
 fn random_edit(ts: i64, p: &str, rng: &mut Rng) -> Event {
     Event {
+        session: None,
         ts,
         project: p.into(),
         tool: "vscode".into(),
@@ -561,6 +564,7 @@ fn rt21_tiny_edits_cannot_reset_the_prompt_streak() {
             t += rng.range(60, 119) as i64;
         }
         events.push(Event {
+            session: None,
             ts: t,
             project: "p".into(),
             tool: "vscode".into(),
@@ -942,6 +946,7 @@ fn control_ordinary_sessions_are_not_held_over_commit_evidence() {
 
 fn test_run(ts: i64, files: u32, secs: u32) -> Event {
     Event {
+        session: None,
         ts,
         project: "p".into(),
         tool: "vscode".into(),

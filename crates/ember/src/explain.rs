@@ -294,6 +294,7 @@ mod reading_split {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         }
     }
 

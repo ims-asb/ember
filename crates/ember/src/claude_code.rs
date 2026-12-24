@@ -253,6 +253,7 @@ fn event(ts: i64, project: String, kind: EventKind) -> Event {
         tool: "claude-code".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 

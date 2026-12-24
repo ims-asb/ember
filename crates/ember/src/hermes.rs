@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::logread::{self, env_dir, event, home};
-use crate::store;
+use crate::{session_notes, store};
 
 const TOOL: &str = "hermes";
 const BATCH: i64 = 2000;
@@ -266,7 +266,9 @@ pub(crate) fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<E
     loop {
         let batch = rows(&c, &sql, st.after).map_err(|e| e.to_string())?;
         for r in &batch {
-            feed(r, st, &mut events);
+            let mut found = Vec::new();
+            feed(r, st, &mut found);
+            events.extend(session_notes::tagged(found, &r.session));
             st.after = st.after.max(r.id);
         }
         if (batch.len() as i64) < BATCH {

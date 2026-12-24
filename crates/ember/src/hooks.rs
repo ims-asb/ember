@@ -39,6 +39,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
         tool: "claude-code".into(),
         kind,
         diff,
+        session: None,
     }))
 }
 
@@ -187,6 +188,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "cursor".into(),
         kind,
         diff,
+        session: None,
     }))
 }
 
@@ -222,6 +224,7 @@ pub fn from_copilot(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "copilot".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -247,6 +250,7 @@ pub fn from_gemini(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "gemini".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -281,6 +285,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "opencode".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -305,6 +310,7 @@ pub fn from_qwen(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "qwen".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -363,6 +369,7 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
         tool: "antigravity".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -406,6 +413,7 @@ pub fn from_droid(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "droid".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -449,6 +457,7 @@ pub fn from_windsurf(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "windsurf".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -514,6 +523,7 @@ pub fn from_junie(input: &str, now: i64, state_dir: &Path) -> Result<Option<Even
         tool: "junie".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 

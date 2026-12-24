@@ -25,8 +25,9 @@ REPO = HERE.parent.parent
 CACHE = REPO / "target" / "accuracy"
 MIXED = 60  # mixed sessions, shared out over the tools
 
-# The only two changes made to Ember, in a copy that is thrown away: it takes
+# The only changes made to Ember, in a copy that is thrown away: it takes
 # the time from the session instead of the clock, and prints whole seconds.
+SECONDS = 'if std::env::var_os("EMBER_BENCH_NOW").is_some() {\n        return '
 PATCHES = {
     "crates/ember/src/store.rs": (
         "pub fn now() -> i64 {\n",
@@ -36,6 +37,10 @@ PATCHES = {
         "pub fn duration(secs: i64) -> String {\n",
         "pub fn duration(secs: i64) -> String {\n    if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n"
         "        return format!(\"{secs}s\");\n    }\n"),
+}
+EXPLAIN = {
+    "pub(crate) fn clock(local: i64) -> String {\n": f"    {SECONDS}format!(\"@{{local}}\");\n    }}\n",
+    "fn short(secs: i64) -> String {\n": f"    {SECONDS}format!(\"{{secs}}s\");\n    }}\n",
 }
 
 
@@ -59,6 +64,12 @@ def build(version):
         text = (src / path).read_text(encoding="utf-8")
         assert text.count(old) == 1, f"{version}: {path} changed; update PATCHES"
         (src / path).write_text(text.replace(old, new), encoding="utf-8")
+    path = src / "crates/ember/src/explain.rs"
+    text = path.read_text(encoding="utf-8")
+    for old, new in EXPLAIN.items():
+        assert text.count(old) == 1, f"{version}: explain.rs changed; update EXPLAIN"
+        text = text.replace(old, old + new)
+    path.write_text(text, encoding="utf-8")
     env = {**os.environ, "CARGO_TARGET_DIR": str(CACHE / name / "target")}
     # The copy's file times don't say what changed, so Ember itself is rebuilt.
     subprocess.run(["cargo", "clean", "-q", "-p", "ember", "-p", "ember-core"], cwd=src, env=env, check=True)
@@ -86,6 +97,7 @@ SETTINGS = {
 def play(ember, session, tool, seed):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
+    programs = {}
     try:
         home = root / "home"
         (home / ".claude").mkdir(parents=True)
@@ -100,6 +112,15 @@ def play(ember, session, tool, seed):
                                   env={**env, "EMBER_BENCH_NOW": str(t)}, encoding="utf-8")
             assert done.returncode == 0, f"ember {args}: {done.stderr}"
             return done.stdout
+
+        # One running program per AI session, named like the real one, that runs the
+        # hooks. Ember looks up which program that is, and whether it still runs.
+        def start(tool):
+            path = root / "bin" / {"claude-code": "claude"}.get(tool, tool)
+            path.parent.mkdir(exist_ok=True)
+            shutil.copy(HERE / "agent.py", path)
+            return subprocess.Popen([sys.executable, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    text=True, encoding="utf-8", cwd=root, env=env)
 
         setup = day.agents[0].tool.setup
         if setup:
@@ -127,8 +148,22 @@ def play(ember, session, tool, seed):
                 if step[0] == "ember":
                     run(t, *step[1])
                 elif step[0] == "hook":
+                    chat = step[1].get("transcript_path")
+                    if chat:
+                        # The tool has just written to it.
+                        Path(chat).parent.mkdir(parents=True, exist_ok=True)
+                        Path(chat).touch()
+                        os.utime(chat, (t, t))
                     if step[1]["hook_event_name"] in listens:
-                        run(t, "hook", setup, stdin=json.dumps(step[1]))
+                        agent = programs.get(step[2]) or programs.setdefault(step[2], start(setup))
+                        ask = [t, [str(ember), "hook", setup], json.dumps(step[1])]
+                        agent.stdin.write(json.dumps(ask) + "\n")
+                        agent.stdin.flush()
+                        failed = json.loads(agent.stdout.readline())
+                        assert not failed, f"ember hook {setup}: {failed}"
+                elif step[0] == "killed":
+                    programs[step[1]].kill()
+                    programs[step[1]].wait()
                 else:
                     log = step[2].log
                     log.parent.mkdir(parents=True, exist_ok=True)
@@ -144,8 +179,16 @@ def play(ember, session, tool, seed):
         report = run(end, "report")
         row = re.search(r"^game\s+(\d+)s\s+\d+s\s+(\d+)s\s+(\d+)\s*$", report, re.M)
         got = (int(row[1]), int(row[2])) if row else (0, 0)
-        return day.truth(), got
+        # Which seconds it counted as yours, to see how many really were.
+        why = run(end, "explain", "--all")
+        lines = re.findall(r"^  @(\d+)\s+game\s+\S+\s+\S+\s+(\d+)s(?: of \d+s)?  ", why, re.M)
+        counted = {t for at, secs in lines for t in range(int(at) - int(secs), int(at))}
+        assert len(counted) == got[0], f"explain says {len(counted)} s, report {got[0]} s"
+        return day.truth(), (*got, len(counted - day.present()))
     finally:
+        for program in programs.values():
+            program.kill()
+            program.wait()
         shutil.rmtree(root, ignore_errors=True)
 
 
@@ -188,12 +231,15 @@ def write_up(versions, results):
                 row = [name, tool, minutes(true)]
                 for v in versions:
                     got = results[v, name, tool][1][i]
-                    row.append(f"{minutes(got)} ({off(got, true)})")
+                    away = results[v, name, tool][1][2] if i == 0 else 0
+                    wrong = f", {minutes(away)} of it while you were away" if away else ""
+                    row.append(f"{minutes(got)} ({off(got, true)}{wrong})")
                 rows.append(row)
         out.append(table(["Situation", "Tool", "True", *(label[v] for v in versions)], rows))
     out.append(f"## {MIXED} mixed sessions\n")
     out.append("Average miss: how far a session's number is from the truth, as a share of the truth, "
-               "whichever way it is off. Total: all sessions added up, against the truth.\n")
+               "whichever way it is off. Total: all sessions added up, against the truth. "
+               "Counted while you were away: how much of what it counted was wrong.\n")
     for title, i in (("Your time", 0), ("AI alone", 1)):
         rows = []
         for tool in [*sessions.MIXED_TOOLS, "all"]:
@@ -201,9 +247,14 @@ def write_up(versions, results):
                 picked = [r for k, r in results.items() if k[0] == v and k[1] == "mixed" and tool in (k[2], "all")]
                 misses = [abs(got[i] - true[i]) / true[i] for true, got in picked if true[i]]
                 total = off(sum(got[i] for _, got in picked), sum(true[i] for true, _ in picked))
-                rows.append([tool, label[v], f"{statistics.mean(misses) * 100:.0f}%", f"{max(misses) * 100:.0f}%", total])
+                row = [tool, label[v], f"{statistics.mean(misses) * 100:.0f}%", f"{max(misses) * 100:.0f}%", total]
+                if i == 0:
+                    away, all_of_it = (sum(got[n] for _, got in picked) for n in (2, 0))
+                    row.append(f"{away / all_of_it * 100:.0f}%")
+                rows.append(row)
         out.append(f"**{title}**\n")
-        out.append(table(["Tool", "Version", "Average miss", "Worst session", "Total"], rows))
+        head = ["Tool", "Version", "Average miss", "Worst session", "Total"]
+        out.append(table(head + ["Counted while you were away"] * (i == 0), rows))
     return "\n".join(out)
 
 

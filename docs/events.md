@@ -15,6 +15,7 @@ never part of an event.
 | `ts` | Unix time in seconds |
 | `project` | Project name, usually the git repository's folder name |
 | `tool` | Which plugin reported it (`claude-code`, `cursor`, `vscode`, `cli`, ...) |
+| `session` | Optional. A number that tells two sessions of the tool apart: a salted hash of the session's id. The salt stays on your computer |
 | `kind` | What happened (below) |
 
 | Kind | Who | Extra fields | Earns credit? |

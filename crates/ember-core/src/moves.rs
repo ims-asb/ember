@@ -296,5 +296,6 @@ fn note(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "cli".into(),
         kind,
         diff: None,
+        session: None,
     }
 }

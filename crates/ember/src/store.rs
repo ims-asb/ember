@@ -473,8 +473,13 @@ fn started_after(_pid: u32, _since: i64) -> bool {
 
 /// Whether the holder named in a lock is still running (None: can't tell).
 fn holder_alive(holder: Holder) -> Option<bool> {
-    match process_alive(holder.pid) {
-        Some(true) if started_after(holder.pid, holder.since) => Some(false),
+    still_runs(holder.pid, holder.since)
+}
+
+/// Whether the process that had id `pid` at `since` still runs (None: can't tell).
+pub(crate) fn still_runs(pid: u32, since: i64) -> Option<bool> {
+    match process_alive(pid) {
+        Some(true) if started_after(pid, since) => Some(false),
         other => other,
     }
 }
@@ -572,6 +577,7 @@ mod tests {
 
     fn event(i: i64) -> Event {
         Event {
+            session: None,
             ts: i,
             project: "p".into(),
             tool: "t".into(),

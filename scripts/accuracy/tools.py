@@ -22,11 +22,17 @@ def iso(t):
 QUESTION = "Which one should I use?"
 
 
+def killed(self, t):
+    """`kill -9`, a crash or a power cut. No tool can send anything then."""
+    return [("killed",)]
+
+
 class Claude:
     name, setup, log = "claude-code", "claude-code", None
 
     def __init__(self, sid, cwd, home):
-        self.base = {"session_id": sid, "cwd": str(cwd), "transcript_path": "/nowhere.jsonl"}
+        transcript = home / ".claude" / "projects" / "p" / f"{sid}.jsonl"
+        self.base = {"session_id": sid, "cwd": str(cwd), "transcript_path": str(transcript)}
 
     def hook(self, event, **fields):
         return [("hook", {**self.base, "hook_event_name": event, **fields})]
@@ -305,4 +311,6 @@ class Cline:
         return []
 
 
+for tool in (Claude, Copilot, Gemini, Qwen):
+    tool.killed = killed
 ALL = {c.name: c for c in (Claude, Codex, Copilot, Gemini, Qwen, Opencode, Kilo, Cline)}

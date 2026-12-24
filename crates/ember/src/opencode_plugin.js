@@ -6,7 +6,7 @@ import { spawn } from "node:child_process"
 
 const EMBER = __EMBER_EXE__
 
-function send(event, cwd, prompt) {
+function send(event, cwd, session_id, prompt) {
   try {
     const child = spawn(EMBER, ["hook", "opencode"], {
       stdio: ["pipe", "ignore", "ignore"],
@@ -14,7 +14,7 @@ function send(event, cwd, prompt) {
     })
     child.on("error", () => {})
     child.stdin.on("error", () => {})
-    child.stdin.end(JSON.stringify({ event, cwd, prompt }))
+    child.stdin.end(JSON.stringify({ event, cwd, session_id, prompt }))
   } catch {
     // Logging must never break opencode.
   }
@@ -54,11 +54,11 @@ export const EmberPlugin = async ({ directory, client }) => {
         .filter((p) => p?.type === "text" && !p.synthetic)
         .map((p) => p.text ?? "")
         .join("\n")
-      if (automatic || (await isChild(id))) send("tool", cwd)
-      else send("prompt", cwd, text)
+      if (automatic || (await isChild(id))) send("tool", cwd, id)
+      else send("prompt", cwd, id, text)
     },
     "tool.execute.after": async (input) => {
-      if (!stopped.has(input?.sessionID)) send("tool", cwd)
+      if (!stopped.has(input?.sessionID)) send("tool", cwd, input?.sessionID)
     },
     event: async ({ event }) => {
       const props = event?.properties
@@ -70,14 +70,14 @@ export const EmberPlugin = async ({ directory, client }) => {
       // While it waits for your answer, the agent is not working.
       if (event?.type === "question.asked") {
         asked.set(id, Date.now())
-        send("stop", cwd)
+        send("stop", cwd, id)
         return
       }
       if (event?.type === "question.replied") {
         const since = asked.get(id)
         asked.delete(id)
         const text = (props.answers ?? []).flat().join("\n")
-        if (since && Date.now() - since >= MIN_ANSWER_MS && text.trim()) send("answer", cwd, text)
+        if (since && Date.now() - since >= MIN_ANSWER_MS && text.trim()) send("answer", cwd, id, text)
         return
       }
       const idle =
@@ -85,7 +85,7 @@ export const EmberPlugin = async ({ directory, client }) => {
         (event?.type === "session.status" && props?.status?.type === "idle")
       if (idle && !stopped.has(id)) {
         stopped.add(id)
-        if (!children.get(id)) send("stop", cwd)
+        if (!children.get(id)) send("stop", cwd, id)
       }
     },
   }

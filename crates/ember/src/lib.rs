@@ -18,6 +18,7 @@ pub mod explain;
 pub mod explain_page;
 pub mod freebuff;
 pub mod goals;
+pub mod gone;
 pub mod hackatime;
 pub mod handedits;
 pub mod headless;

@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use ember_core::Event;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
@@ -35,6 +36,34 @@ pub(crate) fn save<T: Serialize>(file: &Path, notes: &T) {
     if store::create_private_dir(folder).is_ok() {
         let _ = store::write_private(file, &serde_json::to_string(notes).expect("json"));
     }
+}
+
+/// `events`, all from the session `id` of one tool, marked as such. Two agents in
+/// one project can then be told apart. Only a salted hash of the id is kept.
+pub(crate) fn tagged(mut events: Vec<Event>, id: &str) -> Vec<Event> {
+    if events.is_empty() || id.is_empty() {
+        return events;
+    }
+    let tag = store::data_dir().ok().and_then(|dir| tag(&dir, id));
+    for e in &mut events {
+        e.session = tag;
+    }
+    events
+}
+
+fn tag(dir: &Path, id: &str) -> Option<u32> {
+    let salt = store::load_or_create_salt(dir)?;
+    let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+    u32::from_str_radix(short_hash(&["session", &salt, id]).get(..8)?, 16).ok()
+}
+
+/// The session a hook's payload names.
+pub(crate) fn id_in(input: &str) -> Option<String> {
+    let v = crate::logread::parse_json(input).ok()?;
+    ["session_id", "sessionId"]
+        .iter()
+        .find_map(|k| v.get(*k)?.as_str())
+        .map(str::to_string)
 }
 
 /// How long an agent that asked at `asked` waited for you to allow a tool,

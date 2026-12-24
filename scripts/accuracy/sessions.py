@@ -16,7 +16,9 @@ import random
 
 import tools
 
-START = 1_796_115_600  # 2026-12-01 09:00 UTC
+# 2035-12-03 09:00 UTC. In the future, because Ember takes a program that started
+# after a session did for a different one, and the ones here start when you run this.
+START = 2_080_285_200
 WORDS = ("add move the menu button left score player jump level enemy save load sound colour title map door key "
          "light wall speed when then after before please make sure that it also works with small screens and keep "
          "old tests passing fix wrong number shown under health bar use same style as other page").split()
@@ -82,10 +84,11 @@ class Day:
         """A commit or a test run, which Ember logs itself."""
         self.events.append((self.now, len(self.events), None, what, more))
 
+    def present(self):
+        return {t for a, b in self.you_spans for t in range(a, b)}
+
     def truth(self):
-        you = set()
-        for a, b in self.you_spans:
-            you.update(range(a, b))
+        you = self.present()
         agents = set()
         for a, b in self.agent_spans:
             agents.update(range(a, b))
@@ -194,8 +197,9 @@ def closed_terminal(day, tool):
         day.did("commit")
 
 
-def two_agents(day, tool):
-    a, b = Agent(day, tool), Agent(day, tool)
+def two_agents(day, tool, other=None, commits=True):
+    """You go back and forth between two agents, and read what each did."""
+    a, b = Agent(day, tool), Agent(day, other or tool)
     end_b = START
     for _ in range(4):
         day.you(25)
@@ -205,17 +209,47 @@ def two_agents(day, tool):
         end_b = b.prompt(16, 420)
         day.until(end_a)
         day.you(45)
-    day.did("commit")
+        if commits:
+            day.did("commit")
+    if not commits:
+        day.did("commit")
+
+
+def both_finish(day, tool):
+    """Two agents finish at about the same time. You read and
+    answer one, then the other."""
+    a, b = Agent(day, tool), Agent(day, tool)
+    ends = [START, START]
+    for _ in range(3):
+        day.until(max(ends))
+        for i, agent in enumerate((a, b)):
+            day.you(70)  # reading what it did
+            day.you(25)  # typing
+            ends[i] = agent.prompt(16, 240 + 60 * i)
+        day.until(max(ends))
+        day.you(30)
+        day.did("commit")
+
+
+def two_tools(day, tool):
+    """The same, with Codex as the second one."""
+    two_agents(day, tool, "codex")
+
+
+def two_agents_one_commit(day, tool):
+    """The same, with a single commit at the end."""
+    two_agents(day, tool, commits=False)
 
 
 # ---- Things Ember is known to miss ------------------------------------------
 
 def killed(day, tool):
-    """The program is killed (kill -9, a crash): nothing at all is sent."""
+    """The program is killed (kill -9, a crash): nothing at all is sent. You see
+    it, start it again and tell it what happened."""
     a = Agent(day, tool)
     turns(day, a, 1)
     day.you(20)
-    day.until(a.prompt(14, 100, ends=None))
+    day.until(a.prompt(14, 100, ends="killed"))
     b = Agent(day, tool)
     day.you(70)
     day.until(b.prompt(20, 180))
@@ -263,9 +297,13 @@ CASES = [
     ("It starts subagents", subagents, ["copilot", "opencode", "kilo"]),
     ("It waits for you to allow a command", permission, ["claude-code", "qwen"]),
     ("You close the terminal while it works", closed_terminal, ["claude-code", "copilot", "gemini", "qwen"]),
-    ("Two agents in one project", two_agents, ["claude-code"]),
+    ("Two agents in one project", two_agents,
+     ["claude-code", "codex", "copilot", "gemini", "qwen", "opencode", "kilo", "cline"]),
+    ("Two agents finish, you answer both", both_finish, ["claude-code", "codex"]),
+    ("Two different agents in one project", two_tools, ["claude-code"]),
+    ("Two agents, and only one commit", two_agents_one_commit, ["claude-code"]),
     ("You type ahead while it works", typing_ahead, ["claude-code"]),
-    ("It crashes or is killed", killed, ["claude-code"]),
+    ("It crashes or is killed", killed, ["claude-code", "copilot", "gemini", "qwen"]),
     ("You read for 8 minutes at a time", long_read, ["claude-code"]),
     ("You code by hand for 20 minutes", by_hand, ["claude-code"]),
 ]

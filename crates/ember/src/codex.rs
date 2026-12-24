@@ -287,6 +287,7 @@ fn event(
         tool: "codex".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 

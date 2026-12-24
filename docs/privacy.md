@@ -29,7 +29,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 
 - `ledger.jsonl`: one line per event. Each line has a timestamp, the project
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
-  agent stop, commit, ...), for prompts only, character count, word count,
+  agent stop, commit, ...), for AI tools a salted hash that tells their sessions apart, for prompts only, character count, word count,
   whether it was generic (4 words or fewer, naming nothing specific) and a salted
   SimHash and MinHash of its words (the salt stays on your computer, so it holds no text and can't
   be reversed into words; within your own account they do show which prompts share words), and for edits and commits the

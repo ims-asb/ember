@@ -113,7 +113,21 @@ writes it somewhere else without opening it (some Linux browsers can't read
 
 If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
-guess. This is what happens when a tool is killed or crashes, because it sends nothing.
+guess.
+
+A tool that is killed or crashes says nothing. On macOS and Linux, Ember notices at your
+next prompt that the program is gone (Claude Code, Copilot, Gemini, Qwen and opencode), and
+ends its run when its session file was last written, or at your last prompt if there is none.
+
+## Two AIs in one project
+
+Ember tells the sessions of one tool apart by a scrambled number made from the session's
+id. When you come back to a session that finished, the time since your last action in any
+session counts as reading it (rule 3). Opening a new one while another works counts for
+at most 15 s. Rules 7 and 8 look at all the sessions of a project together, and no second
+is counted twice, so running more of them never earns more. AI alone time counts each second once too,
+however many agents ran. Tools that don't name their session (or that Ember hasn't been
+tested with) share one.
 
 How close all of this gets to the truth is measured, misses included, in
 [scripts/accuracy](../scripts/accuracy/README.md). Anyone can rerun it.
