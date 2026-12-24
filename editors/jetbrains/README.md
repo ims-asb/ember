@@ -51,7 +51,10 @@ plugin can't tell whether it is on, it sends no edits either.
 in the repository since the last edit, including lines an AI tool wrote, and would
 log those as yours. So the plugin keeps `ember` from measuring. In return Ember's
 rule for edits without a size applies: after ten in a row with no run, prompt or
-commit between them, each earns at most 15 seconds.
+commit between them, each earns at most 15 seconds. An edit without a size also
+doesn't end a row of prompts or fill up the allowance for typing prompts while an
+agent runs. A run does when the repository has uncommitted changes, and so does a
+commit.
 
 **The wait between edits changes each time,** as it does in `ember auto on
 hand-edits`. Ember takes events at a steady beat for a script, and with a fixed
@@ -77,7 +80,8 @@ sure it was you:
 - Files outside the folder you opened, scratch files, and projects you haven't marked as trusted.
 - Programs run in the terminal, or from **Run Anything** and **Search Everywhere**.
 - Runs that start more than 10 seconds after you press the button, because the
-  editor asked something first, or that take more than two minutes to build.
+  editor asked something or was indexing first, or that take more than two
+  minutes to build.
 - Reading code, and stepping through the debugger.
 - How long a program ran. Only the start is logged, since it can go on after you leave.
 

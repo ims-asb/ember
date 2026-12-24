@@ -185,6 +185,8 @@ final class Driver implements AppLifecycleListener {
         PropertiesComponent.getInstance().unsetValue(key);
 
         // ---- running ----
+        // The editor holds a run back while it indexes, as after it finds a new Java.
+        DumbService.getInstance(project).waitForSmartMode();
         AtomicReference<RunnerAndConfigurationSettings> run = new AtomicReference<>();
         edt(() -> {
             RunManager runs = RunManager.getInstance(project);
