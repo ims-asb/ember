@@ -877,6 +877,7 @@ mod tests {
             tool: tool.into(),
             kind: EventKind::AgentStop,
             diff: None,
+            session: None,
         }
     }
 

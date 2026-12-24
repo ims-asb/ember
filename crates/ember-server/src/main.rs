@@ -16,6 +16,8 @@
 //!                      With all three set, people sign in at `/auth/login`.
 //!   EMBER_REVIEWER_TOKEN
 //!                      secret that opens `GET /api/audit` for a reviewer. Unset: closed.
+//!   EMBER_HACKATIME    `off` to never read Hackatime. Unset: people can add their
+//!                      Hackatime time to their total (see `hackatime.rs`).
 //!   EMBER_TRUSTED_PROXY
 //!                      comma-separated IP addresses or CIDR ranges of reverse
 //!                      proxies. From these, `X-Forwarded-For` gives the visitor's
@@ -34,6 +36,7 @@ mod card;
 mod db;
 mod device;
 mod graphics;
+mod hackatime;
 mod heartbeats;
 mod heatmap;
 mod keys;
@@ -141,6 +144,8 @@ async fn main() {
     let max_devices = env("EMBER_MAX_DEVICES")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(api::DEFAULT_MAX_DEVICES);
+    let hackatime = hackatime::configure(&conn, env("EMBER_HACKATIME").as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
     let mut state = api::AppState::new(conn, open_signup)
         .with_client_addr(client_addr)
         .with_max_devices(max_devices)
@@ -164,6 +169,9 @@ async fn main() {
         _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
     }
     state = state.with_reviewer_token(env("EMBER_REVIEWER_TOKEN"));
+    if let Some(source) = hackatime {
+        hackatime::start(state.clone(), source);
+    }
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

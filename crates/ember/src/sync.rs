@@ -429,6 +429,34 @@ pub(crate) fn delete_external(cfg: &Config) -> Result<(), String> {
     .map(|_| ())
 }
 
+const TOTAL: &str = "/api/hackatime";
+
+/// How the server's own reading of Hackatime stands: `{on, status, ...}`.
+/// `None` when this server can't do that.
+pub(crate) fn hackatime_total(cfg: &Config) -> Result<Option<serde_json::Value>, String> {
+    match request(cfg, "GET", TOTAL, &serde_json::Value::Null) {
+        Ok(text) => Ok(serde_json::from_str(&text)
+            .ok()
+            .filter(|v: &serde_json::Value| v["on"].is_boolean())),
+        Err(e) if e.starts_with("server said 404") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Ask the server to add this account's Hackatime time to its total. Nothing
+/// from this computer is sent.
+pub(crate) fn hackatime_total_on(cfg: &Config) -> Result<(), String> {
+    put(cfg, TOTAL, &serde_json::json!({})).map(|_| ())
+}
+
+/// Ask the server to stop, and forget everything it read.
+pub(crate) fn hackatime_total_off(cfg: &Config) -> Result<(), String> {
+    match request(cfg, "DELETE", TOTAL, &serde_json::Value::Null) {
+        Err(e) if !e.starts_with("server said 404") => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Seconds between automatic syncs started by hooks.
 pub const AUTO_SYNC_EVERY: i64 = 300;
 
@@ -1027,6 +1055,16 @@ pub(crate) mod tests {
         let (url, seen) = fake_server_seq(vec![("400 Bad Request", "bad")]);
         assert!(send_days(&cfg(&url), 2, true, |d| Ok(serde_json::json!(d))).is_err());
         assert_eq!(seen.join().unwrap().len(), 1);
+    }
+
+    /// The app never exits, so a sync nobody waits for stays as a zombie.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_sync_leaves_no_zombie() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let proc = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        reap(child).join().unwrap();
+        assert!(!proc.exists(), "the finished process is still there");
     }
 
     #[test]

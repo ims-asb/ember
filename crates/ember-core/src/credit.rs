@@ -55,7 +55,10 @@
 //!     Old logs and tools that can't measure edits are fine in short runs; a long
 //!     unbroken run of unmeasured edits is not.
 //! 11. Time is never counted twice: when you switch projects, the new project's
-//!     stretch starts from your last action anywhere.
+//!     stretch starts from your last action anywhere. The same goes for two AI
+//!     sessions in one project: when you come back to one that finished, only the
+//!     time since your last action in any of them can count, by rule 3. The other
+//!     limits stay per project, so more sessions never earn more.
 //! 12. Time moved to another project (`ember move`) is worked out under the
 //!     project it was logged in, then counted for the one it was moved to.
 
@@ -131,6 +134,117 @@ pub struct Rules {
     pub blind_edit_cap: i64,
 }
 
+impl Run {
+    /// Where the part of a turn that the agent spends alone begins now, for a
+    /// turn that began at `start`: after `last_human` and the last wait.
+    fn alone_since(&self, start: i64, last_human: Option<i64>) -> i64 {
+        start
+            .max(last_human.unwrap_or(start))
+            .max(self.alone_from.unwrap_or(start))
+    }
+
+    /// Forget the turn that was running.
+    fn forget_turn(&mut self) {
+        self.resumed = None;
+        self.alone.clear();
+        self.alone_from = None;
+    }
+}
+
+impl<'a> ProjectState<'a> {
+    /// Set `agent_started` and `last_stop` for your action at `ts`: a prompt to
+    /// a session, or (`None`) an edit, test or commit.
+    fn look(&mut self, ts: i64, prompted: Option<Session<'a>>) {
+        let shared = self.runs.get(&None).and_then(|r| r.started);
+        let busy = || {
+            let mut live = self
+                .runs
+                .iter()
+                .filter(|(s, r)| s.is_none() || ts.saturating_sub(r.seen) <= RUN_STALE);
+            live.find_map(|(_, r)| r.started)
+        };
+        let run = prompted.and_then(|s| self.runs.get(&s));
+        (self.agent_started, self.last_stop) = match (prompted, run) {
+            (Some(_), Some(run)) if run.started.is_some() => (run.started, self.any_stop),
+            // Back to a session that finished. If you prompted another one
+            // since, you can only have been reading this one after that.
+            (Some(Some(_)), Some(run)) if self.last_was_prompt && run.stopped.is_some() => {
+                (None, run.stopped.max(self.last_human))
+            }
+            (Some(_), Some(_)) => (None, self.any_stop),
+            // One of them finished since your last action.
+            (None, _) if shared.is_none() && self.any_stop >= self.last_human => {
+                (None, self.any_stop)
+            }
+            _ => (busy(), self.any_stop),
+        };
+    }
+
+    /// The session you prompt now.
+    fn run(&mut self, session: Session<'a>) -> &mut Run {
+        if self.runs.len() >= MAX_RUNS && !self.runs.contains_key(&session) {
+            let oldest = self.runs.iter().min_by_key(|(_, r)| r.seen);
+            if let Some(oldest) = oldest.map(|(s, _)| *s) {
+                self.runs.remove(&oldest);
+            }
+        }
+        self.runs.entry(session).or_default()
+    }
+}
+
+/// A stretch an agent worked in, before your own time is taken out.
+struct Worked {
+    start: i64,
+    end: i64,
+    owner: String,
+    tool: String,
+}
+
+/// The time agents in separate sessions worked while you did not: every second
+/// once, however many of them ran, and none that you got credit for.
+fn alone_spans(mut worked: Vec<Worked>, yours: &[crate::blocks::Span]) -> Vec<crate::blocks::Span> {
+    use crate::blocks::{BlockKind, Span};
+    worked.sort_by(|a, b| (&a.owner, a.start, a.end).cmp(&(&b.owner, b.start, b.end)));
+    let mut credited: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
+    for s in yours.iter().filter(|s| s.kind.is_credited()) {
+        let of = credited.entry(s.project.as_str()).or_default();
+        of.push((s.start, s.end));
+    }
+    credited.values_mut().for_each(|c| c.sort_unstable());
+    let mut out = Vec::new();
+    // How far this project is done, and which of your stretches come next.
+    let (mut owner, mut done, mut next) = (String::new(), i64::MIN, 0);
+    for w in worked {
+        if w.owner != owner {
+            (owner, done, next) = (w.owner.clone(), i64::MIN, 0);
+        }
+        let yours = credited.get(owner.as_str()).map_or(&[][..], Vec::as_slice);
+        let mut push = |start: i64, end: i64| {
+            if end > start {
+                out.push(Span {
+                    start,
+                    end,
+                    project: w.owner.clone(),
+                    tool: w.tool.clone(),
+                    kind: BlockKind::Agent,
+                });
+            }
+        };
+        let mut from = w.start.max(done);
+        while let Some(&(a, b)) = yours.get(next).filter(|(a, _)| *a < w.end) {
+            push(from, a.min(w.end));
+            from = from.max(b);
+            if b > w.end {
+                break;
+            }
+            next += 1;
+        }
+        push(from, w.end);
+        done = done.max(from).max(w.end);
+    }
+    out
+}
+
 impl Default for Rules {
     fn default() -> Self {
         Rules {
@@ -177,11 +291,42 @@ pub struct ProjectTotals {
     pub generic_prompts: u32,
 }
 
+/// One AI session in a project. Events that don't name one share `None`.
+type Session<'a> = Option<(&'a str, u32)>;
+
+/// What is known of one session's turns.
 #[derive(Default)]
-struct ProjectState {
+struct Run {
+    started: Option<i64>,
+    stopped: Option<i64>,
+    /// When the agent went on by itself after its last stop (a background job
+    /// finished, for one). Only AI-alone time uses this, never credit.
+    resumed: Option<i64>,
+    /// Parts of the running turn already known to be the agent alone, and
+    /// where the next part begins. A turn has more than one part when the
+    /// agent had to wait for you in between.
+    alone: Vec<(i64, i64)>,
+    alone_from: Option<i64>,
+    /// The last sign of it.
+    seen: i64,
+}
+
+/// A session with no sign of life for this long no longer makes the agent look
+/// busy to the others: it was probably killed.
+const RUN_STALE: i64 = 1_800;
+/// Only this many sessions are remembered in a project at once.
+const MAX_RUNS: usize = 32;
+
+#[derive(Default)]
+struct ProjectState<'a> {
     last_human: Option<i64>,
+    /// Whether the agent is busy and when it last stopped, as far as it matters
+    /// for the action being worked out (see [`ProjectState::look`]).
     agent_started: Option<i64>,
     last_stop: Option<i64>,
+    runs: BTreeMap<Session<'a>, Run>,
+    /// The last stop in any session.
+    any_stop: Option<i64>,
     /// Whether the last human event was a prompt.
     last_was_prompt: bool,
     /// When the last commit that was allowed to earn credit happened.
@@ -220,7 +365,7 @@ fn was_typed(p: &PromptStats, gap: i64, rules: &Rules) -> bool {
     !p.headless && i64::from(p.chars) * rules.paste_ms <= gap.saturating_mul(1_000)
 }
 
-impl ProjectState {
+impl ProjectState<'_> {
     /// Rule 6: seconds it took to type `p`, sent `gap` seconds after your last
     /// action, or `None` when nothing says a person typed it.
     fn typing_time(&self, p: &PromptStats, gap: i64, rules: &Rules) -> Option<i64> {
@@ -393,6 +538,7 @@ pub(crate) fn credit_spans<E: Filing>(
     let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
     // Last human action in any project: credit never reaches back past it (rule 9).
     let mut last_human_anywhere: Option<i64> = None;
+    let mut worked: Vec<Worked> = Vec::new();
 
     for filed in sorted {
         let e: &Event = filed.event();
@@ -406,42 +552,89 @@ pub(crate) fn credit_spans<E: Filing>(
             });
         let owner = filed.owner();
         let total = totals.entry(owner.to_string()).or_default();
+        let session: Session = e.session.map(|s| (e.tool.as_str(), s));
 
         match &e.kind {
             EventKind::AgentStop => {
-                if let Some(start) = state.agent_started.take() {
+                let last_human = state.last_human;
+                let Some(run) = state.runs.get_mut(&session) else {
+                    continue;
+                };
+                run.seen = e.ts;
+                let started = run.started.take();
+                if let Some(start) = started.or(run.resumed) {
                     // Count only the stretch after your last action as agent-alone,
                     // and at most the last day of it: a turn left waiting overnight
                     // must not make a block longer than the server takes.
-                    let from = start
-                        .max(state.last_human.unwrap_or(start))
-                        .max(e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS));
-                    total.agent_alone = total
-                        .agent_alone
-                        .saturating_add(e.ts.saturating_sub(from).max(0));
-                    if e.ts > from {
+                    // With more sessions, your last action may have been in another
+                    // one, so your time is taken out at the end instead.
+                    let since = run.alone_since(start, last_human.filter(|_| session.is_none()));
+                    run.alone.push((since, e.ts));
+                    let parts = run.alone.len();
+                    let earliest = e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS);
+                    for (i, (from, to)) in run.alone.drain(..).enumerate() {
+                        let from = from.max(earliest);
+                        if to <= from {
+                            continue;
+                        }
+                        // The parts before a wait were saved before it was known
+                        // what you did next, so they need the same.
+                        if session.is_some() || i + 1 < parts {
+                            worked.push(Worked {
+                                start: from,
+                                end: to,
+                                owner: owner.to_string(),
+                                tool: e.tool.clone(),
+                            });
+                            continue;
+                        }
+                        total.agent_alone = total.agent_alone.saturating_add(to - from);
                         spans.push(Span {
                             start: from,
-                            end: e.ts,
+                            end: to,
                             project: owner.to_string(),
                             tool: e.tool.clone(),
                             kind: BlockKind::Agent,
                         });
                     }
-                    state.last_stop = Some(e.ts);
-                } else if state
-                    .last_stop
-                    .is_some_and(|stop| state.last_human.is_none_or(|h| stop >= h))
+                }
+                run.forget_turn();
+                if started.is_some() {
+                    run.stopped = Some(e.ts);
+                    state.any_stop = Some(e.ts);
+                } else if run
+                    .stopped
+                    .is_some_and(|stop| last_human.is_none_or(|h| stop >= h))
                 {
                     // A second stop for the same run (some tools log a result
                     // and then a wait for input): the later one counts.
-                    state.last_stop = Some(e.ts);
+                    run.stopped = Some(e.ts);
+                    state.any_stop = Some(e.ts);
                 }
                 // Any other stop had no run before it: nothing was started,
                 // so it unlocks no reading credit (rule 3).
                 continue;
             }
-            EventKind::AgentTool => continue,
+            EventKind::AgentTool => {
+                // `secs` is how long the agent waited for you to allow it.
+                let waited = e.diff.map_or(0, |d| i64::from(d.secs));
+                let last_human = state.last_human.filter(|_| session.is_none());
+                let Some(run) = state.runs.get_mut(&session) else {
+                    continue;
+                };
+                run.seen = e.ts;
+                match run.started.or(run.resumed) {
+                    Some(start) if waited > 0 => {
+                        let since = run.alone_since(start, last_human);
+                        run.alone.push((since, e.ts.saturating_sub(waited)));
+                        run.alone_from = Some(e.ts);
+                    }
+                    Some(_) => {}
+                    None if run.stopped.is_some() => run.resumed = Some(e.ts),
+                    None => {}
+                }
+                continue;
+            }
             _ => {}
         }
 
@@ -463,6 +656,8 @@ pub(crate) fn credit_spans<E: Filing>(
         }
 
         // Human event from here on.
+        let prompted = matches!(e.kind, EventKind::Prompt(_)).then_some(session);
+        state.look(e.ts, prompted);
         let mut earned = 0;
         let mut inferred = false;
         let mut reason = Reason::First;
@@ -597,7 +792,10 @@ pub(crate) fn credit_spans<E: Filing>(
             // A new prompt while the agent still "runs" means its stop was never seen
             // (for example you interrupted it). We don't know how long it really ran,
             // so that run adds no agent-alone time rather than a guess.
-            state.agent_started = Some(e.ts);
+            let run = state.run(session);
+            run.started = Some(e.ts);
+            run.seen = e.ts;
+            run.forget_turn();
         }
 
         if is_hand_work(e, state.last_edit_diff, &rules) {
@@ -679,6 +877,11 @@ pub(crate) fn credit_spans<E: Filing>(
         last_human_anywhere = Some(e.ts);
     }
 
+    for span in alone_spans(worked, spans) {
+        let total = totals.entry(span.project.clone()).or_default();
+        total.agent_alone = total.agent_alone.saturating_add(span.end - span.start);
+        spans.push(span);
+    }
     totals.retain(|_, t| *t != ProjectTotals::default());
     (totals, by_tool)
 }
@@ -735,6 +938,7 @@ mod tests {
             tool: "test".into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn prompt(ts: i64, project: &str) -> Event {
@@ -974,6 +1178,246 @@ mod tests {
             edit(60 + 3660, "a"),
         ]);
         assert_eq!(t["a"].credited, 120);
+    }
+
+    #[test]
+    fn agent_waits_and_work_after_a_stop_only_change_agent_alone() {
+        let waited = |ts, secs| Event {
+            diff: Some(crate::event::DiffStat {
+                secs,
+                ..Default::default()
+            }),
+            ..ev(ts, "a", EventKind::AgentTool)
+        };
+        let mut events = vec![
+            prompt(0, "a"),
+            waited(500, 300),
+            ev(600, "a", EventKind::AgentStop),
+            // Something it started has finished, and it goes on.
+            ev(1000, "a", EventKind::AgentTool),
+            ev(1200, "a", EventKind::AgentStop),
+            prompt(1250, "a"),
+        ];
+        let t = credit(&events, Rules::default())["a"];
+        assert_eq!((t.credited, t.agent_alone), (50, 200 + 100 + 200));
+        // A made-up wait can't make the number negative.
+        events[1] = waited(500, u32::MAX);
+        let t = credit(&events, Rules::default())["a"];
+        assert_eq!((t.credited, t.agent_alone), (50, 100 + 200));
+        // Without a stop, nothing says how long it went on.
+        events.truncate(4);
+        events.push(prompt(1250, "a"));
+        assert_eq!(credit(&events, Rules::default())["a"].agent_alone, 100);
+    }
+
+    /// An event of session `session` of one tool.
+    fn of(session: u32, e: Event) -> Event {
+        Event {
+            session: Some(session),
+            ..e
+        }
+    }
+
+    #[test]
+    fn work_before_a_wait_is_not_also_yours() {
+        // It waited 10 s for you to allow a command, and then you edited.
+        let mut allowed = ev(100, "a", EventKind::AgentTool);
+        allowed.diff = Some(crate::event::DiffStat {
+            secs: 10,
+            ..Default::default()
+        });
+        let events = [
+            prompt(0, "a"),
+            allowed,
+            ev(110, "a", EventKind::HumanEdit),
+            stop(300, "a"),
+        ];
+        let named = events.clone().map(|e| of(1, e));
+        for log in [events, named] {
+            let t = credit(&log, Rules::default())["a"];
+            assert_eq!((t.credited, t.agent_alone), (110, 190));
+        }
+    }
+
+    #[test]
+    fn coming_back_to_one_of_two_sessions_counts() {
+        let events = [
+            of(1, prompt(0, "a")),
+            of(2, prompt(30, "a")),
+            of(1, stop(100, "a")),
+            // You read what the first did while the second still works.
+            of(1, prompt(140, "a")),
+            of(2, stop(150, "a")),
+            // Read since your last prompt, not since its stop.
+            of(2, prompt(200, "a")),
+            of(1, stop(400, "a")),
+            of(2, stop(500, "a")),
+        ];
+        let t = credit(&events, Rules::default())["a"];
+        // 15 s for opening the second while the first ran, then 40 s, then typing
+        // time (rule 6), because rule 8 counts prompts in all sessions together.
+        assert_eq!((t.credited, t.inferred), (15 + 40 + 22, 40 + 15));
+        // Every second an agent worked, once, minus what you got.
+        assert_eq!(t.agent_alone, 500 - 77);
+        // Here one shared session gets the same.
+        let shared: Vec<Event> = events
+            .iter()
+            .map(|e| Event {
+                session: None,
+                ..e.clone()
+            })
+            .collect();
+        assert_eq!(
+            credit(&shared, Rules::default())["a"].credited,
+            15 + 40 + 22
+        );
+        // Both finished: you answer one, then the other.
+        let both = |session: bool| {
+            let log = [
+                prompt(0, "a"),
+                prompt(0, "a"),
+                stop(200, "a"),
+                stop(200, "a"),
+            ];
+            // A commit, so rule 8 stays out of it.
+            let again = [
+                ev(200, "a", EventKind::Commit),
+                prompt(250, "a"),
+                prompt(300, "a"),
+            ];
+            let events: Vec<Event> = log
+                .into_iter()
+                .chain(again)
+                .enumerate()
+                .map(|(i, e)| Event {
+                    session: session.then_some([0, 1, 0, 1, 9, 0, 1][i]),
+                    ..e
+                })
+                .collect();
+            credit(&events, Rules::default())["a"].credited
+        };
+        assert_eq!((both(false), both(true)), (50 + 22, 50 + 50));
+    }
+
+    #[test]
+    fn a_session_that_was_killed_does_not_hold_the_others_back() {
+        let events = [
+            of(1, prompt(0, "a")),
+            of(2, prompt(5_000, "a")),
+            of(2, stop(5_100, "a")),
+            of(2, prompt(5_150, "a")),
+        ];
+        assert_eq!(credit(&events, Rules::default())["a"].credited, 50);
+    }
+
+    /// Random days with up to four sessions, honest or not: stops nobody
+    /// started, prompts to busy agents, edits and commits in between.
+    fn random_day(seed: u64) -> Vec<Event> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as i64
+        };
+        let mut ts = 0;
+        (0..60)
+            .map(|_| {
+                ts += [next(5), next(60), next(200), next(700)][next(4) as usize];
+                let s = next(4) as u32;
+                match next(10) {
+                    0..=3 => of(s, prompt(ts, "a")),
+                    4..=6 => of(s, stop(ts, "a")),
+                    7 => of(s, ev(ts, "a", EventKind::AgentTool)),
+                    8 => ev(ts, "a", EventKind::Commit),
+                    _ => Event {
+                        diff: Some(crate::event::DiffStat {
+                            added: 1 + next(9) as u32,
+                            ..Default::default()
+                        }),
+                        ..ev(ts, "a", EventKind::HumanEdit)
+                    },
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn many_sessions_never_earn_more_than_one_or_the_same_second_twice() {
+        for seed in 1..3_000 {
+            let events = random_day(seed);
+            let detail = credit_detail(&events, Rules::default());
+            let t = detail.totals["a"];
+            let mut spans = detail.intervals.get("a").cloned().unwrap_or_default();
+            spans.sort_unstable();
+            for w in spans.windows(2) {
+                assert!(w[0].1 <= w[1].0, "seed {seed}: {w:?}");
+            }
+            let best = best_with_one(&events);
+            assert!(t.credited <= best, "seed {seed}: {} > {best}", t.credited);
+            // The agents' time is counted once and never where yours is.
+            let end = events[events.len() - 1].ts - events[0].ts;
+            assert!(t.credited + t.agent_alone <= end, "seed {seed}");
+            let mut all = crate::blocks::pieces(&events, Rules::default());
+            all.sort_by_key(|b| b.start);
+            assert!(all.windows(2).all(|w| w[0].end <= w[1].start));
+            let total: i64 = all.iter().map(|b| b.end - b.start).sum();
+            assert_eq!(total, t.credited + t.agent_alone, "seed {seed}");
+        }
+    }
+
+    /// The most one session could earn from these actions, if its agent always
+    /// stopped at the best moment.
+    fn best_with_one(events: &[Event]) -> i64 {
+        let rules = Rules::default();
+        let (mut sum, mut streak, mut last) = (0, 0, None);
+        for e in events.iter().filter(|e| e.kind.is_human()) {
+            let gap = last.map_or(0, |l| e.ts - l).min(rules.reply_window);
+            sum += match &e.kind {
+                EventKind::Prompt(p) => {
+                    let read =
+                        rules.prompt_read_base + rules.prompt_secs_per_word * i64::from(p.words);
+                    // Rule 2 has no cap of its own up to two minutes.
+                    let cap = if streak >= rules.prompt_streak_len {
+                        rules.prompt_streak_cap
+                    } else {
+                        read.max(rules.heartbeat_gap)
+                    };
+                    streak += 1;
+                    gap.min(cap)
+                }
+                _ => {
+                    if !matches!(&e.diff, Some(d) if d.lines() < rules.streak_reset_lines) {
+                        streak = 0;
+                    }
+                    gap
+                }
+            };
+            last = Some(e.ts);
+        }
+        sum
+    }
+
+    #[test]
+    fn a_script_gains_nothing_from_more_sessions() {
+        // A script prompts every 90 s and writes a stop 1 s after each prompt.
+        let loop_of = |sessions: u32| {
+            let mut events = Vec::new();
+            for i in 0..400u32 {
+                let ts = i64::from(i) * 90;
+                events.push(of(i % sessions, prompt(ts, "a")));
+                events.push(of(i % sessions, stop(ts + 1, "a")));
+            }
+            credit(&events, Rules::default())["a"].credited
+        };
+        let one = loop_of(1);
+        for sessions in [2, 3, 5, 40] {
+            assert!(
+                loop_of(sessions) <= one + 3,
+                "{sessions}: {}",
+                loop_of(sessions)
+            );
+        }
     }
 
     #[test]
@@ -1644,6 +2088,7 @@ mod review_core_pr115 {
             tool: "t".into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn p(ts: i64, words: u32) -> Event {

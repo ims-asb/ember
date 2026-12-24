@@ -607,6 +607,7 @@ mod tests {
         let mut log: Vec<Entry> = Vec::new();
         for i in 0..=30 {
             let event = Event {
+                session: None,
                 ts: start + i * 60,
                 project: "robot".into(),
                 tool: "cursor".into(),

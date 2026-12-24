@@ -302,6 +302,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
         tool: TOOL.into(),
         kind: EventKind::HumanEdit,
         diff: Some(diff),
+        session: None,
     };
     let blocked = |e: &Event| -> Result<bool, String> {
         let c = control::load(dir)?;
@@ -817,6 +818,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = EventKind::Prompt(Default::default());
         let working = [ev(NOW, "codex", prompt.clone())];
@@ -884,6 +886,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(ember_core::PromptStats::from_text(

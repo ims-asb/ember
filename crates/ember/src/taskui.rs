@@ -257,6 +257,7 @@ fn event(
         tool: tool.into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 

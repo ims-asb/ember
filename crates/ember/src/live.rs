@@ -77,8 +77,8 @@ pub struct Snapshot {
 /// The agents that showed a sign of life recently, running ones first.
 ///
 /// An agent is running when its newest event is a prompt or a tool use and is
-/// less than [`STALE_SECS`] old. Events carry no session id, so two agents in
-/// the same tool and project show as one row.
+/// less than [`STALE_SECS`] old. Two agents in the same tool and project
+/// show as one row.
 pub fn agents<E: Filing>(events: &[E], now: i64) -> Vec<Agent> {
     let mut by: BTreeMap<(&str, &str), Vec<&Event>> = BTreeMap::new();
     for filed in events {
@@ -255,6 +255,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn prompt() -> EventKind {
@@ -334,6 +335,7 @@ mod totals_match_report {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         }
     }
 

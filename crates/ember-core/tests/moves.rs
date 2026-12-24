@@ -19,6 +19,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "vscode".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 

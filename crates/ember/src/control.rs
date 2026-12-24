@@ -179,6 +179,7 @@ mod tests {
             tool: "cli".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

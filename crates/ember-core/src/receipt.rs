@@ -486,6 +486,7 @@ fn credit_input(r: &Receipt, apart: bool) -> (Vec<Filed>, String) {
                     tool: OTHER_TOOL.into(),
                     kind: EventKind::HumanEdit,
                     diff: None,
+                    session: None,
                 },
                 project: other.clone(),
                 budget: None,
@@ -1584,6 +1585,7 @@ mod tests {
             tool: "t".into(),
             kind,
             diff: None,
+            session: None,
         }
     }
 
@@ -2592,6 +2594,7 @@ mod review_core_repro {
     }
     fn edit(ts: i64, project: &str, added: u32) -> Event {
         Event {
+            session: None,
             ts,
             project: project.into(),
             tool: "vscode".into(),

@@ -137,6 +137,7 @@ fn ping(msg: &Value) -> Result<bool, String> {
         tool: tool.into(),
         kind: EventKind::TestRun,
         diff: None,
+        session: None,
     })?;
     store::ensure_dir()?;
     store::write_private(&last_path()?, &now.to_string())?;
