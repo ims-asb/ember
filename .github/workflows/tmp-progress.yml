@@ -1,0 +1,32 @@
+name: tmp-progress
+on:
+  push:
+    branches: [claude/project-thread-bzfyi3]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: curl.exe path, both PowerShells
+        shell: pwsh
+        run: |
+          # The job's output is redirected, so force the branch a person's console takes.
+          (Get-Content scripts\install.ps1 -Raw).Replace(' -and -not [Console]::IsErrorRedirected', '').Replace('if (-not $done) {', 'Write-Host "curl done=$done"; if (-not $done) {') | Set-Content probe.ps1
+          if (Select-String -Path probe.ps1 -SimpleMatch 'IsErrorRedirected) {') { throw 'not patched' }
+          foreach ($shell in 'powershell', 'pwsh') {
+            $env:EMBER_INSTALL_DIR = Join-Path $env:RUNNER_TEMP "Test User\$shell"
+            "== $shell, the real release"
+            & $shell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content .\probe.ps1 -Raw | Invoke-Expression"
+            if ($LASTEXITCODE) { throw "$shell failed" }
+            & (Join-Path $env:EMBER_INSTALL_DIR 'ember.exe') --version
+            if ($LASTEXITCODE) { throw 'does not run' }
+            "== $shell, unpatched"
+            & $shell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content .\scripts\install.ps1 -Raw | Invoke-Expression"
+            if ($LASTEXITCODE) { throw "$shell unpatched failed" }
+            "== $shell, curl fails, the old way takes over"
+            (Get-Content probe.ps1 -Raw).Replace('--tlsv1.2', '--no-such-option') | Set-Content broken.ps1
+            & $shell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content .\broken.ps1 -Raw | Invoke-Expression"
+            if ($LASTEXITCODE) { throw "$shell fallback failed" }
+          }
