@@ -543,7 +543,10 @@ to leave it out. An `ember` field next to the total says what came from where:
 With a program key, `hackatime` is the exact status from the table below, such as `ok` or `banned`.
 Rows and days have `hackatime_seconds`, and a span from Hackatime has `"source": "hackatime"`.
 With no `ember` field, all of the time is Ember's. `verified_secs` and `streak` never include
-Hackatime, and neither does `/api/v1/stats` with no `username`.
+Hackatime, and neither does `/api/v1/stats` with no `username`, or without `format=json`: a bare
+number can't say what came from where, so it is Ember's own. **If your program only takes hours
+tracked by Ember, use `ember_seconds` or `hackatime=false`.** The text a reviewer copies from a
+receipt never has Hackatime time in it.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
 lookups are public too). Public routes take a **username only**

@@ -470,6 +470,8 @@ async fn program_reads_get_one_total_and_the_split() {
     let v = get_json(&app, &uri).await;
     assert_eq!(v["data"][0]["grand_total"]["total_seconds"], total);
     assert_eq!(v["data"][0]["hackatime_seconds"], extra);
+    assert_eq!(v["cumulative_total"]["ember_seconds"], 1_800);
+    assert_eq!(v["cumulative_total"]["hackatime_seconds"], extra);
     let v = get_json(&app, "/api/summary?user=luke&interval=all_time").await;
     let sum: i64 = v["projects"]
         .as_array()
@@ -478,6 +480,8 @@ async fn program_reads_get_one_total_and_the_split() {
         .map(|p| p["total"].as_i64().unwrap())
         .sum();
     assert_eq!(sum, total);
+    assert_eq!(v["ember"]["ember_seconds"], 1_800);
+    assert_eq!(v["ember"]["hackatime_seconds"], extra);
     let (_, body) = call(
         &app,
         "GET",
@@ -488,7 +492,13 @@ async fn program_reads_get_one_total_and_the_split() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["users"][0]["total_seconds"], total);
     let (_, body) = call(&app, "GET", "/api/v1/stats?username=luke", Some("key")).await;
-    assert_eq!(body, total.to_string());
+    assert_eq!(body, "1800", "a bare number is Ember's own time");
+    let uri = "/api/v1/stats?username=luke&format=json";
+    let (_, body) = call(&app, "GET", uri, Some("key")).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total_seconds"], total);
+    assert_eq!(v["ember"]["ember_seconds"], 1_800);
+    assert_eq!(v["ember"]["hackatime_seconds"], extra);
     let (_, body) = call(
         &app,
         "GET",
@@ -983,4 +993,29 @@ async fn why_nothing_is_added_is_not_public() {
     }
     let v = get_json(&app, "/api/v1/users/luke/stats").await;
     assert_eq!(v["data"]["ember"]["hackatime"], Status::PUBLIC);
+}
+
+#[tokio::test]
+async fn the_text_reviewers_copy_has_no_hackatime_time() {
+    let (app, s) = setup();
+    let id = "1".repeat(32);
+    let iv = [(ten() + 3_600, ten() + 7_200)];
+    let win = (ten() - 600, ten() + 8_000);
+    submit(&s, &id, "game", win, Some(&iv), 100);
+    db::lock(&s.conn)
+        .execute(
+            "UPDATE submissions SET review = json_set(review, '$.card', json('{\"prompts\": 2}'))",
+            [],
+        )
+        .unwrap();
+    let copied = |html: &str| {
+        let (_, rest) = html.split_once("<textarea").expect("the text to copy");
+        rest.split_once("</textarea>").unwrap().0.to_string()
+    };
+    let uri = format!("/s/{id}");
+    let (_, before) = call(&app, "GET", &uri, None).await;
+    read_all(&s, &Fake::default().beat(ten(), 120, "game", "coding"));
+    let (_, after) = call(&app, "GET", &uri, None).await;
+    assert!(after.contains("Also on Hackatime"));
+    assert_eq!(copied(&before), copied(&after));
 }

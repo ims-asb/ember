@@ -768,7 +768,7 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
             Ok(one)
         })
         .collect::<Result<_, (StatusCode, Json<Value>)>>()?;
-    Ok(Json(json!({
+    let mut out = json!({
         "user_id": who,
         "from": range.start_iso(),
         "to": range.end_iso(),
@@ -781,8 +781,9 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
         "branches": {},
         "entities": {},
         "labels": {},
-    }))
-    .into_response())
+    });
+    time.label(&mut out, false);
+    Ok(Json(out).into_response())
 }
 
 // ---- GET /api/hackatime/v1/users/{id}/summaries (WakaTime daily summaries) ----------------------
@@ -956,6 +957,11 @@ async fn daily_summaries(
     cumulative
         .as_object_mut()
         .map(|o| o.remove("total_seconds"));
+    if linked {
+        let more: i64 = added.values().sum();
+        cumulative["ember_seconds"] = json!(total - more);
+        cumulative["hackatime_seconds"] = json!(more);
+    }
     Ok(Json(json!({
         "data": data,
         "cumulative_total": cumulative,
@@ -1013,6 +1019,13 @@ async fn total_stats(
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
     let mut who = json!({});
+    let as_json = q.format.as_deref() == Some("json");
+    // A bare number can't say which part is Hackatime's, so it is Ember's own.
+    let hackatime = if as_json {
+        q.hackatime.clone()
+    } else {
+        Some("false".to_string())
+    };
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
             let (user, username) = user_by_any_id(&conn, name)?;
@@ -1023,14 +1036,14 @@ async fn total_stats(
                 who["suspended"] = json!(true);
                 0
             } else {
-                let time = combined(&conn, user, &range, &[], &q.hackatime)?;
+                let time = combined(&conn, user, &range, &[], &hackatime)?;
                 time.label(&mut who, true);
                 time.total()
             }
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
     };
-    if q.format.as_deref() == Some("json") {
+    if as_json {
         who["total_seconds"] = json!(total);
         return Ok(Json(who).into_response());
     }
