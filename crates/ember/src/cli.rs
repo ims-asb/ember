@@ -70,10 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
-    goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host,
-    preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz, update,
-    wakatime,
+    args, claude_code, codex, commits, control, device, diffstat, doctor, editors, explain,
+    explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves,
+    native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz,
+    update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -313,6 +313,8 @@ fn run_hook(tool: &str) -> Result<(), String> {
     let input = String::from_utf8_lossy(&raw).into_owned();
     let mut earlier = Vec::new();
     let event = match tool {
+        // Cursor also runs these hooks. Its own hooks log it.
+        "claude-code" if editors::sent_by_cursor(&input) => None,
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
@@ -324,7 +326,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
             if let Some(reply) = hooks::cursor_reply(&input) {
                 println!("{reply}");
             }
-            hooks::from_cursor(&input, store::now())?
+            editors::from_cursor(&input, store::now(), &store::data_dir()?)?
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
@@ -346,7 +348,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
-            hooks::from_antigravity(&input, store::now())?
+            editors::from_antigravity(&input, store::now(), &store::data_dir()?)?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
         // Droid reads hook stdout like Claude Code does: print nothing.
@@ -364,6 +366,10 @@ fn run_hook(tool: &str) -> Result<(), String> {
             if let Some(id) = session_notes::id_in(&input) {
                 earlier = session_notes::tagged(earlier, &id);
                 earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        } else if matches!(tool, "cursor" | "antigravity") {
+            if let Some(id) = editors::chat_id(&input) {
+                earlier = session_notes::tagged(earlier, &id);
             }
         }
         // A stop that is only found out later is logged after what came in

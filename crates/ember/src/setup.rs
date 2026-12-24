@@ -247,7 +247,7 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Cursor hooks.json is not an object")?;
     let cmd = hook_cmd(exe, "cursor");
-    for event in ["beforeSubmitPrompt", "stop", "afterFileEdit"] {
+    for event in ["beforeSubmitPrompt", "stop", "afterFileEdit", "sessionEnd"] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()

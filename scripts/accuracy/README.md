@@ -21,7 +21,8 @@ runs `--check` on every pull request.
    The true numbers come from adding up those seconds. It knows none of Ember's rules.
 2. [tools.py](tools.py) turns each moment into what that AI tool really sends: a hook,
    a plugin event or a line in its session file. The shapes were recorded from the real
-   programs, run with a fake model. Where a tool sends nothing, nothing is sent here.
+   programs, run with a fake model. Cursor and Antigravity need a sign-in, so theirs come
+   from their documentation: those rows show what happens if the documentation is right. Where a tool sends nothing, nothing is sent here.
 3. The hooks of Claude Code, Copilot, Gemini and Qwen are run by a small program with that
    tool's name ([agent.py](agent.py)), which is really killed in "It crashes or is killed".
 4. [run.py](run.py) builds each version of Ember from its own source, runs its own
@@ -50,7 +51,7 @@ An "Average miss" of 10% means a session's number was 10% too high or too low on
   "A background job finishes", but about half of what it counted there was time you were
   away: it took the AI's own messages for prompts you typed. So the results also say how
   much was counted while you were away.
-- Tools that need a sign-in or a screen are not here: Cursor, Amp, Antigravity, Droid,
+- Tools that need a sign-in or a screen are not here: Amp, Droid,
   Windsurf, Junie, Freebuff and the VS Code extensions.
 
 ## Adding a case

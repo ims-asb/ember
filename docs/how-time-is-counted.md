@@ -220,7 +220,19 @@ Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
 `ember setup <tool> --write` once after updating. `ember doctor` says when that is
 needed.
 
-Not checked, because they need a sign-in or a screen: Cursor, Amp, Antigravity,
+Cursor and Antigravity need a sign-in, so what Ember does with them comes from their
+documentation and was never checked in the real programs:
+
+- Antigravity: each prompt counts once, however often it calls the model and whichever
+  model you pick. Its subagents, and it going on by itself after background work, are
+  not you. Interrupting it ends the run.
+- Cursor: interrupting it, or closing the chat or window while it works, ends the run.
+  Cursor also runs the hooks in Claude Code's settings; Ember ignores those, so a turn
+  is not logged twice. Run `ember setup cursor --write` to track Cursor.
+- In both, two chats in one project are told apart. Your answers to their questions
+  are not seen: neither has a hook for them.
+
+Not checked, because they need a sign-in or a screen: Amp,
 Droid, Windsurf, Junie, Freebuff and the VS Code extensions. Ember counts what
 their hooks report and may still be off in the ways above. Droid's documentation says
 it reports no stop when you interrupt it.

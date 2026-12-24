@@ -82,12 +82,15 @@ def hooked(settings, tool):
     """The hook names `ember setup` really asked this tool for."""
     if not settings.exists():
         return set()
-    hooks = json.loads(settings.read_text(encoding="utf-8")).get("hooks", {})
+    settings = json.loads(settings.read_text(encoding="utf-8"))
+    hooks = settings.get("ember" if tool == "antigravity" else "hooks", {})
     return {name for name, entries in hooks.items() if f"hook {tool}" in json.dumps(entries)}
 
 
 SETTINGS = {
     "claude-code": ".claude/settings.json",
+    "cursor": ".cursor/hooks.json",
+    "antigravity": ".gemini/config/hooks.json",
     "copilot": ".copilot/hooks/ember.json",
     "gemini": ".gemini/settings.json",
     "qwen": ".qwen/settings.json",
@@ -154,7 +157,7 @@ def play(ember, session, tool, seed):
                         Path(chat).parent.mkdir(parents=True, exist_ok=True)
                         Path(chat).touch()
                         os.utime(chat, (t, t))
-                    if step[1]["hook_event_name"] in listens:
+                    if (step[1].get("hook_event_name") or step[1]["hookEventName"]) in listens:
                         agent = programs.get(step[2]) or programs.setdefault(step[2], start(setup))
                         ask = [t, [str(ember), "hook", setup], json.dumps(step[1])]
                         agent.stdin.write(json.dumps(ask) + "\n")

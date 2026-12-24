@@ -26,7 +26,7 @@ use ember_core::{Event, EventKind, PromptStats};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{handedits::short_hash, hooks, session_notes, store};
+use crate::{hooks, session_notes, store};
 
 const FOLDER: &str = "claude-sessions";
 
@@ -57,14 +57,6 @@ struct Session {
 fn session_file(dir: &Path, v: &Value) -> Option<PathBuf> {
     let id = v.get("session_id").and_then(Value::as_str)?;
     Some(session_notes::file(dir, FOLDER, id))
-}
-
-fn text_hash(dir: &Path, text: &str) -> Option<String> {
-    let salt: String = store::load_or_create_salt(dir)?
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Some(short_hash(&[&salt, text.trim()]))
 }
 
 /// `text` without the messages Claude Code put in front of it itself.
@@ -166,7 +158,7 @@ pub fn from_hook(
             let typed = without_automatic(text);
             let automatic = typed.is_empty() && !text.trim().is_empty();
             let scheduled = !session.scheduled.is_empty()
-                && text_hash(dir, text).is_some_and(|h| session.scheduled.contains(&h));
+                && store::text_hash(dir, text).is_some_and(|h| session.scheduled.contains(&h));
             if automatic || scheduled {
                 if let Some(file) = file.filter(|_| !session.running) {
                     session.running = true;
@@ -194,7 +186,7 @@ pub fn from_hook(
                 session.scheduled = crons
                     .iter()
                     .filter_map(|c| c.get("prompt").and_then(Value::as_str))
-                    .filter_map(|p| text_hash(dir, p))
+                    .filter_map(|p| store::text_hash(dir, p))
                     .collect();
             }
             (

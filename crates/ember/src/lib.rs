@@ -14,6 +14,7 @@ pub mod control;
 pub mod device;
 pub mod diffstat;
 pub mod doctor;
+pub mod editors;
 pub mod explain;
 pub mod explain_page;
 pub mod freebuff;

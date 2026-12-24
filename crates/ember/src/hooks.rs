@@ -327,7 +327,7 @@ pub fn qwen_reply() -> &'static str {
 /// event is also recognised by the fields it carries. The latest user prompt
 /// is in `lastUserInput`. A model call counts as a prompt only for the first
 /// call of a turn (`invocationNum` 0 or 1); later calls in the same turn are the
-/// agent working.
+/// agent working. [`crate::editors`] tells 0 and 1 apart.
 pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> {
     let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let name = match v.get("hookEventName").and_then(Value::as_str) {

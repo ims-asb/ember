@@ -552,6 +552,15 @@ impl Drop for Lock {
     }
 }
 
+/// A salted hash of a prompt, to know it again without keeping it.
+pub(crate) fn text_hash(dir: &std::path::Path, text: &str) -> Option<String> {
+    let salt: String = load_or_create_salt(dir)?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(crate::handedits::short_hash(&[&salt, text.trim()]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

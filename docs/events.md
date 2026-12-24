@@ -756,7 +756,8 @@ earn credit.
 | Windsurf | `~/.codeium/windsurf/hooks.json` | `pre_user_prompt` | `post_cascade_response` | `post_write_code`, `post_run_command` |
 
 Antigravity has no "prompt submitted" hook, so Ember reads the latest user
-prompt (`lastUserInput`) on the first model call of a turn. Its hooks live under
+prompt (`lastUserInput`) on the first model call of a turn. To count it once, it keeps
+a salted hash of that prompt, never the text, in `~/.ember/editor-sessions/`. Its hooks live under
 one entry named `ember`; your other hooks are untouched.
 
 Existing settings are kept, a backup is saved, and installing twice changes

@@ -11,6 +11,8 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Ordinary turns | codex | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
 | Ordinary turns | copilot | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
 | Ordinary turns | opencode | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| Ordinary turns | cursor | 3.5 | 3.2 (-10%) | 3.2 (-10%) |
+| Ordinary turns | antigravity | 3.5 | 3.0 (-14%, 0.8 of it while you were away) | 3.2 (-10%) |
 | The AI asks you something | claude-code | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
 | The AI asks you something | codex | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
 | The AI asks you something | copilot | 7.9 | 3.2 (-60%) | 6.6 (-16%) |
@@ -25,18 +27,22 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | You interrupt it | gemini | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
 | You interrupt it | qwen | 6.7 | 4.6 (-31%) | 6.3 (-5%) |
 | You interrupt it | opencode | 6.7 | 6.3 (-5%) | 6.3 (-5%) |
+| You interrupt it | cursor | 6.7 | 6.3 (-5%) | 6.3 (-5%) |
+| You interrupt it | antigravity | 6.7 | 7.5 (+12%, 1.8 of it while you were away) | 6.3 (-5%) |
 | A background job finishes | claude-code | 4.5 | 4.2 (-6%, 2.3 of it while you were away) | 3.4 (-25%, 0.9 of it while you were away) |
 | A background job finishes | copilot | 4.5 | 4.3 (-5%, 2.4 of it while you were away) | 3.4 (-25%, 0.9 of it while you were away) |
 | A background job finishes | kilo | 4.5 | 3.7 (-19%, 1.8 of it while you were away) | 3.4 (-25%, 0.9 of it while you were away) |
 | It starts subagents | copilot | 4.7 | 4.8 (+2%, 2.2 of it while you were away) | 3.4 (-27%) |
 | It starts subagents | opencode | 4.7 | 4.8 (+2%, 2.2 of it while you were away) | 3.4 (-27%) |
 | It starts subagents | kilo | 4.7 | 4.8 (+2%, 2.2 of it while you were away) | 3.4 (-27%) |
+| It starts subagents | antigravity | 4.7 | 5.8 (+23%, 3.2 of it while you were away) | 3.4 (-27%) |
 | It waits for you to allow a command | claude-code | 4.7 | 3.4 (-27%) | 3.4 (-27%) |
 | It waits for you to allow a command | qwen | 4.7 | 3.4 (-27%) | 3.4 (-27%) |
 | You close the terminal while it works | claude-code | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | You close the terminal while it works | copilot | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | You close the terminal while it works | gemini | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | You close the terminal while it works | qwen | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
+| You close the terminal while it works | cursor | 7.7 | 3.8 (-50%) | 7.3 (-4%) |
 | Two agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
 | Two agents in one project | codex | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
 | Two agents in one project | copilot | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
@@ -45,8 +51,12 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Two agents in one project | opencode | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
 | Two agents in one project | kilo | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
 | Two agents in one project | cline | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
+| Two agents in one project | cursor | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
+| Two agents in one project | antigravity | 7.7 | 7.0 (-9%, 1.2 of it while you were away) | 7.1 (-8%) |
 | Two agents finish, you answer both | claude-code | 11.0 | 5.4 (-51%) | 8.4 (-24%) |
 | Two agents finish, you answer both | codex | 11.0 | 5.4 (-51%) | 8.4 (-24%) |
+| Two agents finish, you answer both | cursor | 11.0 | 5.4 (-51%) | 8.4 (-24%) |
+| Two agents finish, you answer both | antigravity | 11.0 | 6.9 (-37%, 0.8 of it while you were away) | 8.4 (-24%) |
 | Two different agents in one project | claude-code | 7.7 | 6.8 (-12%) | 7.1 (-8%) |
 | Two agents, and only one commit | claude-code | 7.7 | 3.4 (-55%) | 3.7 (-51%) |
 | You type ahead while it works | claude-code | 11.3 | 5.7 (-50%) | 9.7 (-15%) |
@@ -65,6 +75,8 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Ordinary turns | codex | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
 | Ordinary turns | copilot | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
 | Ordinary turns | opencode | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| Ordinary turns | cursor | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| Ordinary turns | antigravity | 9.0 | 6.8 (-25%) | 9.0 (+0%) |
 | The AI asks you something | claude-code | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
 | The AI asks you something | codex | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
 | The AI asks you something | copilot | 15.0 | 18.8 (+25%) | 15.0 (+0%) |
@@ -79,18 +91,22 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | You interrupt it | gemini | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
 | You interrupt it | qwen | 16.0 | 13.0 (-19%) | 16.0 (+0%) |
 | You interrupt it | opencode | 16.0 | 16.0 (+0%) | 16.0 (+0%) |
+| You interrupt it | cursor | 16.0 | 16.0 (+0%) | 16.0 (+0%) |
+| You interrupt it | antigravity | 16.0 | 10.8 (-33%) | 16.0 (+0%) |
 | A background job finishes | claude-code | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
 | A background job finishes | copilot | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
 | A background job finishes | kilo | 7.7 | 7.7 (+0%) | 7.7 (+0%) |
 | It starts subagents | copilot | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
 | It starts subagents | opencode | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
 | It starts subagents | kilo | 15.0 | 10.5 (-30%) | 15.0 (+0%) |
+| It starts subagents | antigravity | 15.0 | 8.5 (-43%) | 15.0 (+0%) |
 | It waits for you to allow a command | claude-code | 17.5 | 32.0 (+83%) | 17.5 (+0%) |
 | It waits for you to allow a command | qwen | 17.5 | 32.0 (+83%) | 17.5 (+0%) |
 | You close the terminal while it works | claude-code | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
 | You close the terminal while it works | copilot | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
 | You close the terminal while it works | gemini | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
 | You close the terminal while it works | qwen | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
+| You close the terminal while it works | cursor | 17.0 | 12.0 (-29%) | 17.0 (+0%) |
 | Two agents in one project | claude-code | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
 | Two agents in one project | codex | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
 | Two agents in one project | copilot | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
@@ -99,8 +115,12 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Two agents in one project | opencode | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
 | Two agents in one project | kilo | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
 | Two agents in one project | cline | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
+| Two agents in one project | cursor | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
+| Two agents in one project | antigravity | 23.8 | 18.3 (-23%) | 23.9 (+1%) |
 | Two agents finish, you answer both | claude-code | 15.0 | 7.2 (-52%) | 16.0 (+7%) |
 | Two agents finish, you answer both | codex | 15.0 | 7.2 (-52%) | 16.0 (+7%) |
+| Two agents finish, you answer both | cursor | 15.0 | 7.2 (-52%) | 16.0 (+7%) |
+| Two agents finish, you answer both | antigravity | 15.0 | 5.0 (-67%) | 16.0 (+7%) |
 | Two different agents in one project | claude-code | 23.8 | 22.1 (-7%) | 23.9 (+1%) |
 | Two agents, and only one commit | claude-code | 23.8 | 22.1 (-7%) | 26.3 (+11%) |
 | You type ahead while it works | claude-code | 14.0 | 1.3 (-90%) | 8.3 (-40%) |

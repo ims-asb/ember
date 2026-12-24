@@ -7,6 +7,9 @@ Qwen Code 0.31.0, opencode 1.19.6, Kilo 7.11.3 and Cline CLI 3.0.77.
 Only the texts, ids and times are filled in here. Where a tool sends nothing
 (killing it, for one), nothing is sent here either.
 
+Cursor and Antigravity need a sign-in, so theirs come from their documentation
+(cursor.com/docs/hooks, antigravity.google/docs/hooks) and were never seen for real.
+
 Each method returns what to deliver at that moment: ("hook", payload) for a
 tool's hook, ("plugin", ...) for the opencode and Kilo plugin, or a line that
 is written to the tool's own session file.
@@ -311,6 +314,67 @@ class Cline:
         return []
 
 
+class Cursor:
+    name, setup, log = "cursor", "cursor", None
+
+    def __init__(self, sid, cwd, home):
+        self.base = {"conversation_id": sid, "generation_id": "g", "cursor_version": "3.1.0",
+                     "workspace_roots": [str(cwd)]}
+
+    def hook(self, event, **fields):
+        return [("hook", {**self.base, "hook_event_name": event, **fields})]
+
+    def prompt(self, t, text):
+        return self.hook("beforeSubmitPrompt", prompt=text, attachments=[])
+
+    def stop(self, t):
+        return self.hook("stop", status="completed", loop_count=0)
+
+    def tool(self, t):
+        return self.hook("afterFileEdit", file_path="a.js", edits=[{"old_string": "a", "new_string": "b"}])
+
+    def interrupt(self, t):
+        return self.hook("stop", status="aborted", loop_count=0)
+
+    def terminal_closed(self, t):
+        return self.hook("sessionEnd", reason="window_close")
+
+
+class Antigravity:
+    """It has no hook for a prompt, only one before each call to the model. The
+    calls of a turn are numbered from 0."""
+    name, setup, log = "antigravity", "antigravity", None
+
+    def __init__(self, sid, cwd, home):
+        self.sid, self.cwd = sid, str(cwd)
+
+    def hook(self, event, sid=None, **fields):
+        return [("hook", {"hookEventName": event, "conversationId": sid or self.sid, "rootConversationId": self.sid,
+                          "workspacePaths": [self.cwd], **fields})]
+
+    def prompt(self, t, text):
+        self.said, self.calls = text, 0
+        return self.hook("PreInvocation", invocationNum=0, initialNumSteps=0, lastUserInput=text)
+
+    def stop(self, t, why="NO_TOOL_CALL"):
+        return self.hook("Stop", executionNum=1, terminationReason=why, fullyIdle=True)
+
+    def tool(self, t):
+        self.calls += 1
+        return (self.hook("PostToolUse", stepIdx=self.calls, toolCall={"name": "run_command", "args": {}})
+                + self.hook("PreInvocation", invocationNum=self.calls, initialNumSteps=0, lastUserInput=self.said))
+
+    def interrupt(self, t):
+        return self.stop(t, "USER_CANCELED")
+
+    def subagent(self, t, text):
+        self.child = f"{self.sid}-child-{int(t)}"
+        return self.hook("PreInvocation", self.child, invocationNum=0, initialNumSteps=0, lastUserInput=text)
+
+    def subagent_done(self, t):
+        return self.hook("Stop", self.child, executionNum=1, terminationReason="NO_TOOL_CALL", fullyIdle=True)
+
+
 for tool in (Claude, Copilot, Gemini, Qwen):
     tool.killed = killed
-ALL = {c.name: c for c in (Claude, Codex, Copilot, Gemini, Qwen, Opencode, Kilo, Cline)}
+ALL = {c.name: c for c in (Claude, Codex, Copilot, Gemini, Qwen, Opencode, Kilo, Cline, Cursor, Antigravity)}
