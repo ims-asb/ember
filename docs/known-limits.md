@@ -93,7 +93,8 @@ the receipt with the project's repository and with what was actually made.
 - Art apps (`ember apps`) have nothing but keyboard and mouse use behind them. Something
   that moves the mouse over Blender earns up to 3 hours for each 10 minute pause it
   takes, and a program renamed to look like an art app counts as one. A reviewer is
-  told how much of a receipt is art time, and has to ask for the work.
+  told how much of a receipt is art time, and has to ask for the work. Over 3 hours of
+  it on one date is held, so faked art time under that still verifies.
 - Art apps were tried for real only on Linux (X11), with Blender, Krita, GIMP and
   Inkscape. The names used on a Mac and on Windows, and every other app on the list,
   have not been checked against the real program.
@@ -102,7 +103,7 @@ the receipt with the project's repository and with what was actually made.
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
 reworded or uniform prompts, repeated diffstats, and a log another account synced
-first are *holds*. The receipt's time stays out of
+first are *holds*, and so is over 3 hours of art app time on one date. The receipt's time stays out of
 verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 

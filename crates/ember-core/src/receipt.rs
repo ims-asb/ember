@@ -740,7 +740,7 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     let (active, unbacked) = active_time(r);
     f.active_secs = intervals::total(&active);
     f.active_unbacked_secs = intervals::total(&unbacked);
-    f.art_secs = art_secs(r);
+    f.art_secs = intervals::total(&art_time(r));
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -1149,14 +1149,19 @@ pub fn active_only(r: &Receipt) -> Vec<(i64, i64)> {
     }
 }
 
-fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+/// The most seconds any date of `mine` has, counting `theirs` too.
+fn most_on_my_dates(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<i64> {
     let days = secs_by_date(mine);
     let all = intervals::merge(mine.iter().chain(theirs).copied().collect());
-    let most = secs_by_date(&all)
+    secs_by_date(&all)
         .into_iter()
         .filter(|(date, _)| days.contains_key(date))
         .map(|(_, secs)| secs)
-        .max()?;
+        .max()
+}
+
+fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+    let most = most_on_my_dates(mine, theirs)?;
     (most > ACTIVE_ONLY_SECS).then(|| {
         format!(
             "{} minutes in one day count only because the keyboard or mouse was in use, on receipts with no edit, test or commit. Held out of verified time.",
@@ -1179,14 +1184,25 @@ fn active_note(r: &Receipt, credited: i64) -> Option<String> {
     })
 }
 
-/// Art app time (rule 14) on this receipt.
-fn art_secs(r: &Receipt) -> i64 {
+/// Art app time (rule 14) on this receipt, for it and for another receipt's
+/// [`Nearby`].
+pub fn art_time(r: &Receipt) -> Vec<(i64, i64)> {
     let (events, _) = credit_input(r, false);
-    intervals::total(&crate::credit::art_time(
-        &events,
-        &r.project,
-        Rules::default(),
-    ))
+    crate::credit::art_time(&events, &r.project, Rules::default())
+}
+
+/// Art app time on one UTC date, over an account's receipts, before it is held.
+/// Nothing but the keyboard and mouse is behind it, so a note isn't enough.
+const ART_HOLD_SECS: i64 = 3 * 3_600;
+
+fn art_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+    let most = most_on_my_dates(mine, theirs)?;
+    (most > ART_HOLD_SECS).then(|| {
+        format!(
+            "{} minutes in one day are art app time, with only keyboard and mouse use behind it (over 3 hours). Held out of verified time until a reviewer has seen the art files.",
+            most / 60
+        )
+    })
 }
 
 /// Past this much art app time, the reviewer is asked to look at the work.
@@ -1223,6 +1239,8 @@ pub struct Nearby {
     pub typing: Vec<(i64, i64)>,
     /// What [`active_only`] says of each of them.
     pub active: Vec<(i64, i64)>,
+    /// What [`art_time`] says of each of them.
+    pub art: Vec<(i64, i64)>,
 }
 
 /// The events of `r` that count toward it, for another receipt's [`Nearby`].
@@ -1320,6 +1338,14 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
         }
     }
 
+    if !nearby.art.is_empty() {
+        let mine = art_time(r);
+        // On its own it is `review`'s to hold.
+        if art_hold(&mine, &[]).is_none() {
+            holds.extend(art_hold(&mine, &nearby.art));
+        }
+    }
+
     // Long days and missing breaks, over the time the other receipts have
     // verified plus what this one would add.
     let credit = credited_intervals(r);
@@ -1405,6 +1431,7 @@ fn hold_flags(r: &Receipt) -> Vec<String> {
     }
     flags.extend(longest_unbroken(&credited_intervals(r)).and_then(unbroken_hold));
     flags.extend(active_only_hold(&active_only(r), &[]));
+    flags.extend(art_hold(&art_time(r), &[]));
     flags
 }
 
@@ -1433,7 +1460,7 @@ fn longest_unbroken(intervals: &[(i64, i64)]) -> Option<i64> {
 fn notes(r: &Receipt) -> Vec<String> {
     let events = project_events(r);
     let credited = recompute(r).credited;
-    let art = art_secs(r);
+    let art = intervals::total(&art_time(r));
     // Art changes no lines of code, so it isn't held against them.
     few_lines_note(&events, credited - art)
         .into_iter()
@@ -1802,6 +1829,57 @@ mod tests {
             review.notes
         );
         assert!(active_only(&r).is_empty());
+    }
+
+    /// A mouse mover over Blender: `runs` times 50 minutes on and 25 off.
+    fn mouse_in_blender(project: &str, from: i64, runs: i64) -> Receipt {
+        let events: Vec<Event> = (0..runs)
+            .flat_map(|run| (1..=50).map(move |m| from + (run * 75 + m) * 60))
+            .map(|ts| {
+                let mut e = ev(ts, project, EventKind::Active { secs: 60 });
+                e.tool = "blender".into();
+                e
+            })
+            .collect();
+        let day = from - from % 86_400;
+        build(&ledger(events), project, day, day + 86_399, vec![])
+    }
+
+    #[test]
+    fn a_long_day_of_art_alone_is_held_for_a_reviewer() {
+        let day = 86_400 * 100;
+        let r = mouse_in_blender("game", day, 18);
+        assert_eq!(card_facts(&r).art_secs, 15 * 3_600);
+        let flags = review(&r).flags;
+        let hold = flags
+            .iter()
+            .find(|f| f.contains("art app time"))
+            .expect("held");
+        assert!(crate::holds::releasable(hold), "{hold}");
+        // The person's own total still has it.
+        assert_eq!(recompute(&r).credited, 15 * 3_600);
+    }
+
+    #[test]
+    fn art_hours_split_over_two_projects_are_added_up() {
+        let day = 86_400 * 100;
+        let one = mouse_in_blender("game", day, 3);
+        let two = mouse_in_blender("other", day + 40_000, 3);
+        let held = |v: &[String]| v.iter().any(|f| f.contains("art app time"));
+        assert!(!held(&review(&one).flags) && !held(&review(&two).flags));
+        assert!(!held(&nearby_holds(&one, &Nearby::default())));
+        let nearby = Nearby {
+            art: art_time(&two),
+            ..Default::default()
+        };
+        assert!(held(&nearby_holds(&one, &nearby)));
+        // Another day's art doesn't count against this one.
+        let later = mouse_in_blender("other", day + 86_400, 3);
+        let nearby = Nearby {
+            art: art_time(&later),
+            ..Default::default()
+        };
+        assert!(!held(&nearby_holds(&one, &nearby)));
     }
 
     #[test]

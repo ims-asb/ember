@@ -241,10 +241,17 @@ The list is fixed, so a game can't be added.
   you take one (rule 14). All art apps share this.
 - No second is counted twice, and nothing here needs an AI tool.
 - A receipt with more than 30 minutes of it tells the reviewer to ask for the art
-  files. The time isn't held for that.
+  files.
+- More than 3 hours of it on one date, added up over your receipts from around then, is
+  held out of verified time until a program's reviewer has seen the files and released
+  it. Your own totals still have it.
 - While any app is chosen, Ember starts with your computer (one entry for your user:
   a LaunchAgent, an `autostart` file or a `Run` value). Removing the last app removes
   it, and so does `ember setup all --remove --write`.
+- Deleting Ember or the desktop app doesn't remove that entry. Run `ember setup all
+  --remove --write` first (the desktop app's program takes the same words), or delete it
+  yourself: the `Run` value named Ember, `ember-apps.desktop` or
+  `com.hackclub.ember.apps.plist`.
 - It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
   or inside a browser tab (so not Figma on the web).
 - Update the server before a client release with this: an older one doesn't know
