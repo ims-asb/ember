@@ -83,6 +83,13 @@ Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
 seconds, its holds and notes (`flags`, `notes`, `held`, `can_release`, `released_at`), the reviewer `card`
 (the same as on `/api/submissions/<id>`), and the latest decision.
 
+Each entry also has `justification`: the text for the Airtable field named in
+`justification_field`, ready to paste unchanged (the hours go in `hours_field`, as a
+decimal). It is `null` for a rejected receipt and for a held one, unless you approved
+it with an `override_reason`: then it says it was held, why, and what you approved.
+The reply to a decision has the same `justification`, so a program's own system can
+store it right away.
+
 To decide:
 
 ```json
@@ -164,6 +171,30 @@ Returns, for each person, crew and team: `credited_secs`, `verified_secs`,
 A team's score can use `average_per_crew.approved_total_secs`, so a team with more
 crews doesn't win just by size. A crew with nobody active doesn't count in the
 average. `labels` in the reply names each field in plain words.
+
+## The list of approved projects
+
+Ember may need to show which projects were tracked with it. Whoever runs the server
+can write every approved project to a CSV file:
+
+```
+curl -o projects.json https://ships.hackclub.com/api/v1/ysws_entries
+EMBER_PUBLIC_URL=https://ember.example ember-server programs approved --db projects.json > approved.csv
+```
+
+One row per person, project and program: Ember's verified hours, the hours approved,
+what kind of receipts they were, the receipt links, the linked repo, and whether that
+code link is in the copy of the Unified DB you gave it (with that entry's program,
+hours and date). `--db` is optional, and takes a JSON array of objects with a
+`code_url` (or an Airtable export with "Code URL").
+
+- A code link in the DB only shows the project is there. The receipts in the same row
+  are what show Ember tracked it.
+- Ember's hours never include Hackatime or hardware hours.
+- Private projects and suspended accounts are left out, and so are approvals whose
+  account was deleted (their receipts are gone). The counts are printed beside the CSV.
+- There is no web page for this list: approvals are never public. It names usernames
+  and projects, so send it only to who needs it, and tell your programs first.
 
 ## Suspended accounts
 

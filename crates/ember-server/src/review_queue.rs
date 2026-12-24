@@ -956,7 +956,7 @@ fn receipt_view(
     }
     l.sub.verified_secs = secs(&sub, "verified_secs");
     let bars = bars_html(&l.stored);
-    let card = crate::card::details_html(&l.input(public_url));
+    let card = crate::card::details_html(&l.input(public_url), &sub["decision"]);
     let strip = crate::graphics::receipt_strip(conn, l.sub.user, &l.sub.project, l.sub.win_to)
         .unwrap_or_default();
     let work = serde_json::from_str::<Receipt>(&l.sub.receipt)
@@ -1348,7 +1348,7 @@ async fn decided_page(
 
 /// One CSV cell. Text a spreadsheet would run as a formula gets a leading
 /// apostrophe: names and notes come from other people.
-fn cell(raw: &str) -> String {
+pub(crate) fn cell(raw: &str) -> String {
     let guard = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         "'"
     } else {
@@ -1398,13 +1398,9 @@ async fn approved_csv(
     out += "\r\n";
     for sub in subs.iter().filter(|s| s["state"] == "approved") {
         let id = text(sub, "id");
-        let Ok(Some(mut l)) = crate::card::load(&conn, id) else {
+        let Ok(Some(l)) = crate::programs::loaded_for(&conn, &slug, id) else {
             continue;
         };
-        if let Ok(releases) = Releases::load(&conn, &slug, l.sub.user) {
-            releases.apply(id, &mut l.stored);
-        }
-        l.sub.verified_secs = secs(sub, "verified_secs");
         let input = l.input(&s.public_url);
         let d = &sub["decision"];
         let dec = |s: i64| format!("{:.2}", s as f64 / 3_600.0);
@@ -1423,7 +1419,7 @@ async fn approved_csv(
             &ember_core::utc_date(secs(sub, "window_to")),
             &dec(secs(sub, "verified_secs")),
             &dec(secs(d, "approved_secs")),
-            &crate::card::paste_text(&input).unwrap_or_default(),
+            &crate::card::program_text(&input, d).unwrap_or_default(),
             text(d, "override_reason"),
             text(d, "note"),
             text(d, "reviewer"),

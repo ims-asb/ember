@@ -36,7 +36,13 @@ facts, then text to paste.
   Justification" in a program's own YSWS Airtable base (it reaches the Unified
   YSWS DB as "Override Hours Spent Justification"). It lists the
   project, the window in UTC, the hours, prompts, commits, the server's checks and
-  every note in full, and the receipt link. A held receipt has no paste text.
+  every note in full, and the receipt link. A held receipt has no paste text, unless
+  your program approves it anyway with a reason (below).
+- **A held receipt you approved with a reason** gets a text of its own on your review
+  page, in your list and in your CSV: it says Ember held it, lists each hold, and
+  gives the hours you approved and your reason. Only your program sees it. Approving
+  more than the verified time on any other receipt adds the same hours and reason.
+  Paste the text unchanged, so the project can be counted as tracked with Ember.
 - The same card, folded, is on each submission on the program reviewer page.
 
 The server did these checks itself, without trusting the client:

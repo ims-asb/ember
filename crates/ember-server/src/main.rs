@@ -22,6 +22,7 @@
 //!                      address for rate limits. Unset: no header is trusted.
 
 mod api;
+mod approved;
 mod auth;
 mod backup;
 mod badge;

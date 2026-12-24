@@ -669,8 +669,16 @@ async fn list_submissions(
     let week = Week::parse(q.week.as_deref())?;
     let conn = db::lock(&s.conn);
     authorize(&conn, &headers, &slug)?;
-    let subs = queue(&conn, &slug, Span::Week(&week), q.crew, q.status.as_deref())?;
+    let mut subs = queue(&conn, &slug, Span::Week(&week), q.crew, q.status.as_deref())?;
+    for sub in &mut subs {
+        let id = sub["id"].as_str().unwrap_or_default().to_string();
+        let text =
+            justification(&conn, &slug, &id, &s.public_url, &sub["decision"]).map_err(internal)?;
+        sub["justification"] = json!(text);
+    }
     Ok(Json(json!({
+        "justification_field": crate::card::JUSTIFICATION_FIELD,
+        "hours_field": crate::card::HOURS_FIELD,
         "program": slug,
         "week_start": week.start_date(),
         "week_end": week.end_date(),
@@ -722,6 +730,35 @@ pub(crate) fn queue(
         }
     }
     Ok(out)
+}
+
+/// A receipt loaded for its card as one program sees it: with that program's
+/// releases applied and its verified time.
+pub(crate) fn loaded_for(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> rusqlite::Result<Option<crate::card::Loaded>> {
+    let Some(mut l) = crate::card::load(conn, id)? else {
+        return Ok(None);
+    };
+    let releases = Releases::load(conn, slug, l.sub.user)?;
+    releases.apply(id, &mut l.stored);
+    l.sub.verified_secs = releases.verified(conn, id)?;
+    Ok(Some(l))
+}
+
+/// The text for the "Override Hours Spent Justification" field, as
+/// `card::program_text` gives it.
+fn justification(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+    public_url: &str,
+    decision: &Value,
+) -> rusqlite::Result<Option<String>> {
+    Ok(loaded_for(conn, slug, id)?
+        .and_then(|l| crate::card::program_text(&l.input(public_url), decision)))
 }
 
 /// One submission as the review list and pages show it.
@@ -934,7 +971,9 @@ async fn review_submission(
 ) -> Reply {
     let conn = db::lock(&s.conn);
     let prog = authorize(&conn, &headers, &slug)?;
-    let v = decide(&conn, &slug, &prog, &id, &body)?;
+    let mut v = decide(&conn, &slug, &prog, &id, &body)?;
+    let text = justification(&conn, &slug, &id, &s.public_url, &v).map_err(internal)?;
+    v["justification"] = json!(text);
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
@@ -1437,7 +1476,8 @@ const USAGE: &str = "usage:
   ember-server programs create <slug> <name>     make a program (slug: a-z, 0-9, -)
   ember-server programs list                     programs, their weekly cap and their keys
   ember-server programs key <slug>               make a key for the program (shown once)
-  ember-server programs cap <slug> <hours|none>  per-person weekly cap on approved time";
+  ember-server programs cap <slug> <hours|none>  per-person weekly cap on approved time
+  ember-server programs approved [--db <file>]   approved projects as CSV, checked against a Unified DB copy";
 
 fn valid_slug(slug: &str) -> bool {
     (2..=40).contains(&slug.len())
@@ -1566,6 +1606,7 @@ pub fn run(conn: &Connection, args: &[String], now: i64) -> Result<String, Strin
                 None => format!("{slug}: no weekly cap"),
             })
         }
+        ["approved", ref rest @ ..] => crate::approved::run(conn, rest),
         _ => Err(USAGE.into()),
     }
 }

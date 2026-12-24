@@ -2598,6 +2598,12 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     // A computer's id never goes on a public page or API.
     receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
+    let justification = {
+        let conn = db::lock(&s.conn);
+        crate::card::load(&conn, &id)
+            .map_err(internal)?
+            .and_then(|l| crate::card::paste_text(&l.input(&s.public_url)))
+    };
     let (private, private_source) = {
         let conn = db::lock(&s.conn);
         let mut private_source = false;
@@ -2628,6 +2634,7 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
         "card": crate::card::public_card(&review, private),
+        "justification": justification,
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
