@@ -1,0 +1,11 @@
+config_version=5
+
+[application]
+
+config/name="secret game name"
+run/main_scene="res://secret_level.tscn"
+config/features=PackedStringArray("4.3")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/ember/plugin.cfg", "res://addons/ember_test/plugin.cfg")
