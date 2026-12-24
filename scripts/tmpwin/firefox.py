@@ -1,36 +1,66 @@
-import json, os, pathlib, shutil, tempfile
+# WebDriver may not open an extension's pages, so this runs a copy of the
+# extension whose background script also does the checks by itself.
+import http.server, os, pathlib, shutil, tempfile, threading, time
 from selenium import webdriver
 from selenium.webdriver.firefox.service import Service
 
 ext = pathlib.Path(__file__).resolve().parents[2] / "extension"
-xpi = shutil.make_archive(os.path.join(tempfile.mkdtemp(), "ember"), "zip", ext)
+copy = pathlib.Path(tempfile.mkdtemp()) / "extension"
+shutil.copytree(ext, copy)
+with open(copy / "background.js", "a", encoding="utf-8") as f:
+    f.write("""
+(async () => {
+  const report = (what) => fetch("http://localhost:3998/?" + encodeURIComponent(what));
+  try {
+    await report("projects " + JSON.stringify(await api.runtime.sendNativeMessage(HOST, { type: "projects" })));
+    await report("ping " + JSON.stringify(await api.runtime.sendNativeMessage(HOST, { type: "ping" })));
+    await api.storage.local.set({ enabled: true });
+    api.storage.onChanged.addListener((c) => {
+      if (c.lastOk) report("alarm tick ok");
+      if (c.lastError && c.lastError.newValue) report("alarm error " + c.lastError.newValue);
+    });
+  } catch (e) { await report("error " + e.message); }
+})();
+""")
+xpi = shutil.make_archive(os.path.join(tempfile.mkdtemp(), "ember"), "zip", copy)
 ledger = pathlib.Path.home() / ".ember" / "ledger.jsonl"
 (ledger.parent / "browser_last").unlink(missing_ok=True)
+seen = []
 
-uuid = "11111111-2222-3333-4444-555555555555"
-opts = webdriver.FirefoxOptions()
-opts.add_argument("-headless")
-opts.set_preference("extensions.webextensions.uuids", json.dumps({"ember@ember.dev": uuid}))
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        from urllib.parse import unquote
+        if "?" in self.path:
+            seen.append(unquote(self.path.split("?", 1)[1]))
+            print(seen[-1], flush=True)
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(b"<h1>dev page</h1>")
+
+    def log_message(self, *a):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 3998), H)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+before = len(ledger.read_text(encoding="utf-8").splitlines())
 gecko = os.environ.get("GeckoWebDriver")
 svc = Service(os.path.join(gecko, "geckodriver.exe")) if gecko else Service()
-d = webdriver.Firefox(options=opts, service=svc)
+d = webdriver.Firefox(service=svc)
 try:
-    d.install_addon(xpi, temporary=True)
-    d.get(f"moz-extension://{uuid}/popup.html")
-    d.set_script_timeout(60)
-    send = """
-      const [msg, done] = arguments;
-      const w = window.wrappedJSObject || window;
-      const api = typeof browser !== "undefined" ? browser : w.browser;
-      api.runtime.sendNativeMessage("dev.ember.host", typeof cloneInto === "function" ? cloneInto(msg, w) : msg)
-        .then((r) => done(JSON.stringify(r)), (e) => done("error: " + e.message));
-    """
     print("firefox", d.capabilities["browserVersion"])
-    print("projects", d.execute_async_script(send, {"type": "projects"}))
-    before = len(ledger.read_text(encoding="utf-8").splitlines())
-    r = d.execute_async_script(send, {"type": "ping"})
-    lines = ledger.read_text(encoding="utf-8").splitlines()
-    print("ping", r, lines[-1])
-    assert len(lines) == before + 1 and '"logged":true' in r, "ping not logged"
+    d.install_addon(xpi, temporary=True)
+    d.get("http://localhost:3998/")
+    for _ in range(100):
+        if any(s.startswith(("alarm", "error")) for s in seen):
+            break
+        time.sleep(1)
 finally:
     d.quit()
+    server.shutdown()
+lines = ledger.read_text(encoding="utf-8").splitlines()
+print("logged", len(lines) - before, lines[-1][-90:])
+assert any('"logged":true' in s for s in seen), "ping not logged"
+assert "alarm tick ok" in seen, "the alarm never sent a tick"

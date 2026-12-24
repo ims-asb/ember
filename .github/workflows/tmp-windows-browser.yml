@@ -23,11 +23,13 @@ jobs:
         run: |
           npm i playwright@1
           npx playwright install chromium
+          Start-Process pwsh -ArgumentList '-File','jiggle.ps1'
           node chromium.js
       - shell: pwsh
         working-directory: scripts/tmpwin
         run: |
           pip install selenium
+          Start-Process pwsh -ArgumentList '-File','jiggle.ps1'
           python firefox.py
       - shell: pwsh
         run: ./scripts/tmpwin/remove.ps1

@@ -50,7 +50,8 @@ async function open(channel) {
         s = await sw.evaluate(() => chrome.storage.local.get(['lastOk', 'lastError']));
       }
       const state = await sw.evaluate(() => new Promise((r) => chrome.idle.queryState(60, r)));
-      console.log(channel, 'alarm tick', JSON.stringify(s), 'idle state', state);
+      console.log(channel, 'alarm tick', JSON.stringify(s), 'idle state', state, ledger().at(-1).slice(-90));
+      if (!s.lastOk) throw new Error('the alarm never sent a tick');
       await ctx.close();
     } catch (e) {
       console.log(channel, 'FAILED', e.message);
