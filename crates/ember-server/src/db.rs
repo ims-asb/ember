@@ -1154,17 +1154,20 @@ pub fn user_by_identifier(
         conn.query_row(sql, params![p], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
     };
-    if let Some(found) = one(
-        "SELECT id, username FROM users WHERE username = ?1",
-        &ident.to_lowercase(),
-    )? {
-        return Ok(Some(found));
-    }
+    // Slack and Hack Club ids first: they match only as written, and a username
+    // is lowercase, so an account named like someone's Slack id can't stand in
+    // for them.
     for column in ["slack_id", "hc_id"] {
         let sql = format!("SELECT id, username FROM users WHERE {column} = ?1");
         if let Some(found) = one(&sql, ident)? {
             return Ok(Some(found));
         }
+    }
+    if let Some(found) = one(
+        "SELECT id, username FROM users WHERE username = ?1",
+        &ident.to_lowercase(),
+    )? {
+        return Ok(Some(found));
     }
     match ident.parse::<i64>() {
         Ok(id) => conn

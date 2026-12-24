@@ -534,10 +534,14 @@ time** (`credited_secs`). The AI's time alone is never counted as work.
 `verified_secs` is an extra field: time backed by clean receipts, counting only
 receipts whose whole window falls inside the date range.
 
-Ember keeps time per day (a person's own day, UTC if they never sent an offset), so ranges are whole days, both ends included.
-`start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time (only its
-UTC day is used). With no start the range reaches back 10 years; with no end it
-stops today.
+Ember keeps time per day (a person's own day, UTC if they never sent an offset).
+`start_date` and `end_date` take `YYYY-MM-DD` or a full RFC 3339 time, both ends
+included. Dates, and times at the edge of a UTC day (`00:00:00` to `23:59:59`),
+are whole days. Any other time of day cuts the window exactly there: a day it
+cuts counts the share that its session blocks show was inside, so two windows
+that meet never count the same time twice. Without a program key or the account's
+own token, those times are rounded to the nearest quarter hour. With no start the
+range reaches back 10 years; with no end it stops today.
 
 **These hours are Ember's own.** For people who
 [turned on one total](how-time-is-counted.md#one-total-with-hackatime), add `hackatime=true`
@@ -558,10 +562,13 @@ has `"source": "hackatime"`. With a program key, `hackatime` in the `ember` fiel
 split, so use `format=json` there.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
-lookups are public too). Public routes take a **username only**
-(case-insensitive). A Slack id, Hack Club id or number never finds an account
-there, so knowing someone's Slack id can't unmask their Ember account, and public
-routes never show those ids. Errors are `{"error": "..."}`.
+lookups are public too). Without a key these routes take a **username only**
+(case-insensitive). A Slack id, Hack Club id or number never finds an account,
+so knowing someone's Slack id can't unmask their Ember account, and these routes
+never show those ids. **With a program key** they also take a Slack id or Hack
+Club id, as Hackatime does (never a number: Ember's ids are its own), and a
+revoked or mistyped `ember_pk_` key is answered with 401. Errors are
+`{"error": "..."}`.
 
 | Route | Like Hackatime's |
 |---|---|
@@ -574,8 +581,10 @@ routes never show those ids. Errors are `{"error": "..."}`.
 | `GET /api/hackatime/v1/users/{user}/summaries?start=&end=` | `WakatimeService#generate_daily_summaries` (WakaTime daily summaries, up to 366 days; `current` needs the user's own token) |
 
 The stats route takes `start_date`, `end_date`, `features=projects,languages`
-(default `languages`, as in Hackatime), `filter_by_project=a,b`, `limit` and
-`total_seconds=true`:
+(default `languages`, as in Hackatime), `filter_by_project=a,b`, `limit`,
+`total_seconds=true` and `filter_by_category=a,b`. Everything Ember counts is the
+person's own `coding`, so a category filter without `coding` (Hackatime's
+`ai coding`, for one) answers zero:
 
 ```
 GET /api/v1/users/luke/stats?features=projects&filter_by_project=my-game&start_date=2026-12-01
@@ -674,14 +683,13 @@ Over that, you get `429` with a `Retry-After` header.
 hand-written OpenAPI 3.1 description of every route above and of the WakaTime
 heartbeat routes (`/api/hackatime/v1/users/{id}/heartbeats` and `.bulk`).
 
-**Switching Hackatime-reading code.** Change the host to your Ember server. If your
-code names users by Slack id or Hack Club id (Hackatime accepts those on its
-public routes), first turn each id into a username with the program-key routes
-(`lookup_slack_uid`, or the bulk route, which returns `username`), then call the
-public routes with the username. `data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
-daily summaries and `lookup_slack_uid`. If you check a whole cohort, call the
-bulk route instead of one request per person. What Ember leaves empty because
-it can't know it:
+**Switching Hackatime-reading code.** Change the host to your Ember server and
+send your program key; calls that name people by Slack id work as they are.
+`data.total_seconds`, `data.projects[]`, `trust_factor`, `GET /api/summary`,
+daily summaries and `lookup_slack_uid` keep their names. If you check a whole
+cohort, call the bulk route instead of one request per person.
+[Adding Ember to a program](add-to-your-program.md) is the short version. What
+Ember leaves empty because it can't know it:
 
 - `languages`, `editors`, `operating_systems`, `machines`, `categories`,
   `branches`, `entities`, `labels` (and the matching lists in daily
@@ -689,7 +697,7 @@ it can't know it:
 - `user_email` (answered with 400) and `lookup_email` (needs a program key, always 404): Ember stores no email.
 - `ai_input_tokens` and other AI fields in daily summaries: Ember never
   counts the AI's work as time.
-- Times inside a day: ranges are whole days, the way each person's days are cut.
+- Times inside a day in the daily summaries, which are whole days.
 
 Not supported, on purpose: Hackatime OAuth (`/api/v1/authenticated/*`, `users/my`),
 `GET /api/v1/users/{u}/heartbeats/spans`, and the other WakaTime plugin reads

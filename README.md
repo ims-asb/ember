@@ -129,6 +129,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
 - [Server and API](docs/api.md)
 - [Hosting on Hack Club Nest](docs/hosting.md)
+- [Adding Ember to a program that reads Hackatime](docs/add-to-your-program.md)
 - [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)
