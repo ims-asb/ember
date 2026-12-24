@@ -695,6 +695,11 @@ pub(crate) fn queue(
             ));
         }
     }
+    // One read transaction for the whole list, not one for each small query.
+    let _read = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction().map_err(internal)?),
+        false => None,
+    };
     let mut out = Vec::new();
     for m in members(conn, slug).map_err(internal)? {
         // Suspended people are out, and so is anyone with no linked project.

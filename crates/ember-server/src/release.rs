@@ -114,7 +114,7 @@ impl Releases {
         // latest decision here approves time. `held_intervals` is missing for a
         // receipt held only later or stored before releases: `intervals` has
         // all of its credited time then.
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.project, s.win_to, s.review, COALESCE(h.at, 0),
                     COALESCE(h.intervals, '[]'),
                     h.id IS NOT NULL AND NOT EXISTS (
@@ -205,11 +205,10 @@ impl Releases {
             return Ok(intervals::total(&r.stretches));
         }
         let (secs, text): (i64, Option<String>) = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT verified_secs, verified_intervals FROM submissions WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            )?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .unwrap_or_default();
         Ok(match text {
@@ -266,19 +265,18 @@ fn counted_everywhere(conn: &Connection, user: i64) -> rusqlite::Result<Stretche
 
 /// This program's latest release or undo of a submission: who, why and when.
 pub fn latest(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT action, reason, reviewer, at FROM hold_releases
          WHERE program = ?1 AND submission_id = ?2 ORDER BY id DESC LIMIT 1",
-        params![slug, id],
-        |r| {
-            Ok(json!({
-                "action": r.get::<_, String>(0)?,
-                "reason": r.get::<_, String>(1)?,
-                "reviewer": r.get::<_, String>(2)?,
-                "at": r.get::<_, i64>(3)?,
-            }))
-        },
-    )
+    )?
+    .query_row(params![slug, id], |r| {
+        Ok(json!({
+            "action": r.get::<_, String>(0)?,
+            "reason": r.get::<_, String>(1)?,
+            "reviewer": r.get::<_, String>(2)?,
+            "at": r.get::<_, i64>(3)?,
+        }))
+    })
     .optional()
 }
 

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +22,10 @@ use crate::heartbeats::{self, Beat};
 
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
+    // Plans never depend on bound values. Without this SQLite plans a cached
+    // statement again each time its values change, which costs more than
+    // running it.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -1683,7 +1688,7 @@ pub fn verified_secs_in(
 /// Whether this user hid the project's name on public pages. Other routes
 /// that show a project name publicly should call this.
 pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
-    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+    conn.prepare_cached("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
         .exists(params![user, project])
 }
 
