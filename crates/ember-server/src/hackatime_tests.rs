@@ -877,6 +877,7 @@ fn a_real_log_with_agents_side_by_side_loses_nothing() {
         tool: "claude-code".into(),
         kind,
         diff: None,
+        session: None,
     };
     let prompt = |mins, project| ev(mins, project, EventKind::Prompt(Default::default()));
     let events = vec![
