@@ -768,3 +768,53 @@ fn time_approved_then_rejected_counts_for_a_new_account() {
     submit_window(&s, &t, &log, from, now());
     assert!(s.verified("ada-again") > 2_000);
 }
+
+/// Five and a half hours of keyboard and mouse use, with a test run now and then.
+fn active_log(from: i64, ai: bool) -> Vec<Entry> {
+    let mut events = Vec::new();
+    for m in 0..330 {
+        let ts = from + m * 60;
+        let mut add = |ts, tool: &str, kind, diff| {
+            events.push(Event {
+                ts,
+                project: "p".into(),
+                tool: tool.into(),
+                kind,
+                diff,
+                session: None,
+            })
+        };
+        if ai && m % 21 == 0 {
+            add(ts + 1, "claude-code", EventKind::AgentStop, None);
+        }
+        if m % 24 == 0 {
+            let took = ember_core::DiffStat {
+                secs: 5 + m as u32 % 7,
+                ..Default::default()
+            };
+            add(ts + 2 + m % 50, "cli", EventKind::TestRun, Some(took));
+        }
+        let active = EventKind::Active { secs: 60 };
+        add(ts + 60, ember_core::ACTIVITY_TOOL, active, None);
+    }
+    chain(events)
+}
+
+#[test]
+fn active_time_with_no_ai_near_it_is_held_for_a_reviewer() {
+    let s = start();
+    let from = now() - 330 * 60;
+    for (name, ai) in [("noai", false), ("withai", true)] {
+        let token = s.signup(name);
+        let log = active_log(from, ai);
+        s.sync_log(&token, &log);
+        let v = submit_window(&s, &token, &log, from, now());
+        let flags = v["review"]["flags"].to_string();
+        assert_eq!(flags.contains("no AI tool used"), !ai, "{flags}");
+        assert_eq!(v["held"], !ai, "{flags}");
+        assert_eq!(s.verified(name) > 0, ai);
+        // Held or not, the reviewer is told what most of it rests on.
+        let notes = v["review"]["notes"].to_string();
+        assert!(notes.contains("logged actions"), "{notes}");
+    }
+}

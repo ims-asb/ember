@@ -1097,13 +1097,21 @@ type Spans = Vec<(i64, i64)>;
 /// Hand work this close to active time (rule 13) backs it up.
 const BACKED_WITHIN: i64 = 30 * 60;
 
+/// Ember only looks at the keyboard and mouse this long after an AI tool was
+/// last used (`WORK_WINDOW` in the client's activity.rs), plus some slack.
+const WATCHED_AFTER_AI: i64 = 30 * 60 + 5 * 60;
+
 /// Unbacked active time is noted past this, if it is also over a quarter of the
 /// receipt's credit.
 const UNBACKED_NOTE_SECS: i64 = 30 * 60;
 
-/// Active time (rule 13) on one UTC date, from an account's receipts that show no
-/// hand work, before they are held. The rules allow one project this much, so it
-/// takes more than one project, or long breaks, to pass it.
+/// Active time this long, and most of the receipt's credit, is noted even with
+/// work near it: a few actions can carry hours of it.
+const MOSTLY_ACTIVE_SECS: i64 = 2 * 3_600;
+
+/// [`doubted`] time on one UTC date, from all of an account's receipts,
+/// before they are held. The rules allow one project this much with no hand work,
+/// so it takes more than one project, or long breaks, to pass it that way.
 const ACTIVE_ONLY_SECS: i64 = 2 * 3_600;
 
 /// The time that counts only because the keyboard or mouse was in use (rule
@@ -1118,34 +1126,58 @@ fn active_time(r: &Receipt) -> (Spans, Spans) {
     }
     let mut work = crate::credit::hand_work_times(&project_events(r), &rules);
     work.extend(r.commits.iter().map(|c| c.time));
-    work.sort_unstable();
+    let unbacked = without(&active, work, BACKED_WITHIN, BACKED_WITHIN);
+    (active, unbacked)
+}
+
+/// The minutes of `spans` with none of `times` from `before` seconds earlier to
+/// `after` seconds later. A long stretch can be near one at one end only.
+fn without(spans: &[(i64, i64)], mut times: Vec<i64>, before: i64, after: i64) -> Spans {
+    times.sort_unstable();
     let far = |ts: i64| {
-        let near = work.partition_point(|w| *w < ts.saturating_sub(BACKED_WITHIN));
-        work.get(near)
-            .is_none_or(|w| *w > ts.saturating_add(BACKED_WITHIN))
+        let near = times.partition_point(|t| *t < ts.saturating_sub(before));
+        times
+            .get(near)
+            .is_none_or(|t| *t > ts.saturating_add(after))
     };
-    // Minute by minute: a long stretch can be near a commit at one end only.
-    let unbacked = active
+    let minutes = spans
         .iter()
         .flat_map(|&(s, e)| (s..e).step_by(60).map(move |t| (t, e.min(t + 60))))
         .filter(|(s, _)| far(*s))
         .collect();
-    let unbacked = intervals::merge(unbacked);
-    (active, unbacked)
+    intervals::merge(minutes)
 }
 
-/// The active time of `r` when it shows no hand work at all, for another
-/// receipt's [`Nearby`].
-pub fn active_only(r: &Receipt) -> Vec<(i64, i64)> {
-    let work = crate::credit::hand_work_times(&project_events(r), &Rules::default());
-    if work.is_empty() && r.commits.is_empty() {
-        active_time(r).0
-    } else {
-        Vec::new()
+/// The time of `r` that needs a person to look at it when there is a lot, for
+/// another receipt's [`Nearby`]: all active time when the receipt shows no hand
+/// work, and any active time and test runs with no AI tool used shortly before.
+/// Ember only looks at the keyboard and mouse around AI use, so an honest log has
+/// little of the second kind: some when the AI was used in another project.
+pub fn doubted(r: &Receipt) -> Vec<(i64, i64)> {
+    let rules = Rules::default();
+    let (credited, _) = credit_input(r, false);
+    let events = project_events(r);
+    let mut all = crate::credit::active_time(&credited, &r.project, rules);
+    let work = crate::credit::hand_work_times(&events, &rules);
+    if !work.is_empty() || !r.commits.is_empty() {
+        all = without_ai(&all, &events);
     }
+    let tests = crate::credit::test_time(&credited, &r.project, rules);
+    all.extend(without_ai(&tests, &events));
+    intervals::merge(all)
 }
 
-fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+fn without_ai(spans: &[(i64, i64)], events: &[Event]) -> Spans {
+    let ai = events.iter().filter(|e| {
+        matches!(
+            e.kind,
+            EventKind::Prompt(_) | EventKind::AgentTool | EventKind::AgentStop
+        )
+    });
+    without(spans, ai.map(|e| e.ts).collect(), WATCHED_AFTER_AI, 60)
+}
+
+fn doubted_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
     let days = secs_by_date(mine);
     let all = intervals::merge(mine.iter().chain(theirs).copied().collect());
     let most = secs_by_date(&all)
@@ -1155,7 +1187,7 @@ fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String
         .max()?;
     (most > ACTIVE_ONLY_SECS).then(|| {
         format!(
-            "{} minutes in one day count only because the keyboard or mouse was in use, on receipts with no edit, test or commit. Held out of verified time.",
+            "{} minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before. Held out of verified time.",
             most / 60
         )
     })
@@ -1164,13 +1196,22 @@ fn active_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String
 /// A mouse mover looks like a person to Ember, so the reviewer is told when a
 /// lot of the time has nothing else behind it.
 fn active_note(r: &Receipt, credited: i64) -> Option<String> {
-    let unbacked = intervals::total(&active_time(r).1);
-    (unbacked > UNBACKED_NOTE_SECS && unbacked > credited / 4).then(|| {
-        format!(
+    let (active, unbacked) = active_time(r);
+    let (active, unbacked) = (intervals::total(&active), intervals::total(&unbacked));
+    if unbacked > UNBACKED_NOTE_SECS && unbacked > credited / 4 {
+        return Some(format!(
             "{} min of {} count only because the keyboard or mouse was in use, with no edit, test or commit within {} minutes. That can be reading, and something that moves the mouse looks the same. Reviewers should check.",
             unbacked / 60,
             credited / 60,
             BACKED_WITHIN / 60
+        ));
+    }
+    (active > MOSTLY_ACTIVE_SECS && active > credited / 4 * 3).then(|| {
+        let actions = project_events(r).iter().filter(|e| e.kind.is_human()).count();
+        format!(
+            "{} min of {} count only because the keyboard or mouse was in use, between {actions} logged actions. That can be coding by hand, and something that moves the mouse looks the same. Reviewers should compare it with the commits.",
+            active / 60,
+            credited / 60
         )
     })
 }
@@ -1194,7 +1235,7 @@ pub struct Nearby {
     pub verified: Vec<(i64, i64)>,
     /// What [`typing_only`] says of each of them.
     pub typing: Vec<(i64, i64)>,
-    /// What [`active_only`] says of each of them.
+    /// What [`doubted`] says of each of them.
     pub active: Vec<(i64, i64)>,
 }
 
@@ -1286,10 +1327,10 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
         holds.extend(typing_only_hold(&typing_only(r), &nearby.typing));
     }
     if !nearby.active.is_empty() {
-        let mine = active_only(r);
+        let mine = doubted(r);
         // On its own it is `review`'s to hold.
-        if active_only_hold(&mine, &[]).is_none() {
-            holds.extend(active_only_hold(&mine, &nearby.active));
+        if doubted_hold(&mine, &[]).is_none() {
+            holds.extend(doubted_hold(&mine, &nearby.active));
         }
     }
 
@@ -1377,7 +1418,7 @@ fn hold_flags(r: &Receipt) -> Vec<String> {
         flags.extend(long_day_hold(&date, secs));
     }
     flags.extend(longest_unbroken(&credited_intervals(r)).and_then(unbroken_hold));
-    flags.extend(active_only_hold(&active_only(r), &[]));
+    flags.extend(doubted_hold(&doubted(r), &[]));
     flags
 }
 
@@ -1767,7 +1808,7 @@ mod tests {
         let r = one(jiggled("game", day, 100), c);
         let f = card_facts(&r);
         assert!(f.active_unbacked_secs < f.active_secs / 2, "{f:?}");
-        assert!(active_only(&r).is_empty());
+        assert!(doubted(&r).is_empty());
 
         // Two projects with no work at all in one day are too much together.
         let other = {
@@ -1776,7 +1817,7 @@ mod tests {
         };
         let r = one(jiggled("game", day, 100), vec![]);
         let nearby = Nearby {
-            active: active_only(&other),
+            active: doubted(&other),
             ..Default::default()
         };
         let holds = nearby_holds(&r, &nearby);
@@ -1786,6 +1827,108 @@ mod tests {
         let mut events = jiggled("game", day, 110);
         events.extend(jiggled("game", day + 30_000, 110));
         assert!(says(&review(&one(events, vec![])).flags));
+    }
+
+    /// The mouse in use for `mins`, and a test run every 25 minutes. An AI is used
+    /// every `ai` minutes.
+    fn tested(project: &str, from: i64, mins: i64, ai: Option<i64>) -> Vec<Event> {
+        let mut events = Vec::new();
+        for m in 0..mins {
+            let ts = from + m * 60;
+            if ai.is_some_and(|every| m % every == 0) {
+                let ts = ts + m * m % 50;
+                let mut ask = prompt(ts, project, false);
+                if let EventKind::Prompt(p) = &mut ask.kind {
+                    p.chars += (m * 13 % 90) as u32;
+                }
+                events.push(ask);
+                events.push(ev(ts + 20 + m % 7, project, EventKind::AgentStop));
+            }
+            if m % 25 == 0 {
+                let mut run = ev(ts + 5 + m * 7 % 50, project, EventKind::TestRun);
+                run.diff = Some(crate::event::DiffStat {
+                    secs: 5,
+                    ..Default::default()
+                });
+                events.push(run);
+            }
+            let mut e = ev(ts + 59, project, EventKind::Active { secs: 60 });
+            e.tool = crate::event::ACTIVITY_TOOL.into();
+            events.push(e);
+        }
+        events
+    }
+
+    #[test]
+    fn active_time_ember_would_not_have_seen_is_held() {
+        let day = 86_400 * 100;
+        let one = |project: &str, events: Vec<Event>| {
+            build(&ledger(events), project, day, day + 86_399, vec![])
+        };
+        let holds = |r: &Receipt| {
+            let flags = review(r).flags;
+            assert!(flags.iter().all(|h| crate::holds::releasable(h)));
+            flags.iter().any(|f| f.contains("no AI tool used"))
+        };
+        assert!(holds(&one("game", tested("game", day, 180, None))));
+        // Test runs alone earn time under rule 2, and need an AI near them as well.
+        let runs = |ai: bool| {
+            let mut events: Vec<Event> = (0..150)
+                .map(|i| {
+                    let mut e = ev(day + i * 80 + i * i % 37, "game", EventKind::TestRun);
+                    e.diff = Some(crate::event::DiffStat {
+                        secs: 5,
+                        ..Default::default()
+                    });
+                    e
+                })
+                .collect();
+            if ai {
+                events.extend((0..7).map(|i| ev(day + i * 1_800, "game", EventKind::AgentTool)));
+                events.sort_by_key(|e| e.ts);
+            }
+            one("game", events)
+        };
+        assert!(holds(&runs(false)) && !holds(&runs(true)));
+        // Two projects in one day are added up.
+        let (a, b) = (
+            one("a", tested("a", day, 100, None)),
+            one("b", tested("b", day + 20_000, 100, None)),
+        );
+        assert!(!holds(&a) && !holds(&b));
+        let nearby = Nearby {
+            active: doubted(&b),
+            ..Default::default()
+        };
+        assert_eq!(nearby_holds(&a, &nearby).len(), 1);
+    }
+
+    #[test]
+    fn a_day_of_coding_by_hand_and_testing_is_not_held() {
+        let day = 86_400 * 100;
+        // Three stretches of 3 hours, asking the AI something every 20 minutes or so.
+        let events: Vec<Event> = (0..3)
+            .flat_map(|i| tested("game", day + i * 14_400, 180, Some(18 + i)))
+            .collect();
+        let r = build(&ledger(events), "game", day, day + 86_399, vec![]);
+        let review = review(&r);
+        assert!(review.recomputed_secs > 8 * 3_600, "{review:?}");
+        assert!(doubted(&r).is_empty());
+        assert_eq!(review.flags, Vec::<String>::new());
+        // A lot of it still rests on the keyboard and mouse alone, so the
+        // reviewer is told, commits or not.
+        let commits = (0..18)
+            .map(|i| Commit {
+                time: day + i * 2_400,
+                ..commit().remove(0)
+            })
+            .collect();
+        for r in [r.clone(), Receipt { commits, ..r }] {
+            let review = super::review(&r);
+            assert_eq!(review.flags, Vec::<String>::new());
+            let told = |n: &String| n.contains("logged actions");
+            assert!(review.notes.iter().any(told), "{:?}", review.notes);
+        }
     }
 
     #[test]
