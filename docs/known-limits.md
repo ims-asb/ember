@@ -16,6 +16,11 @@ not finished. Each line was checked against `main`.
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **A script that sends long prompts and also edits.** Typing time for prompts sent
+  while the agent runs has a 10 minute allowance that hand work fills up again. Faking
+  an edit now and then gets it filled once an hour, so such a script gains up to about
+  10 minutes an hour over a plain loop. One that hops between folders shows more time
+  on its own computer, and its receipts are held after 30 minutes of it in a day.
 - **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
   leaves out changes made while a known agent works. Small edits by a tool with no
   Ember hook or log reader look like typing. A script that writes new lines of code

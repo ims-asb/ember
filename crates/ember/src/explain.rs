@@ -32,7 +32,8 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             "a generic prompt (like \"continue\"): capped at {}",
             short(rules.generic_cap)
         ),
-        Reason::Busy => "sent while the AI was still busy: capped".into(),
+        Reason::Busy => "sent while the AI was still busy: counts the time it takes to type".into(),
+        Reason::TypingSpent => "sent while the AI was still busy, but typing time is used up for now: capped until an edit, test or commit".into(),
         Reason::Streak => "prompt after prompt with no edit, test or commit: capped".into(),
         Reason::EmptyEdit => "an edit that changed no lines: ignored".into(),
         Reason::Blind => "a long run of edits nobody measured: capped".into(),
@@ -48,7 +49,7 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
     match reason {
         Reason::ReadCap => Some("short replies after the AI finished"),
         Reason::Generic => Some("generic prompts"),
-        Reason::Busy => Some("prompts while the AI was busy"),
+        Reason::Busy | Reason::TypingSpent => Some("prompts while the AI was busy"),
         Reason::Streak => Some("prompts with no hand work between"),
         Reason::Blind => Some("unmeasured edits"),
         Reason::CommitTooSoon => Some("commits too close together"),
@@ -275,6 +276,7 @@ mod tests {
             Reason::ReadCap,
             Reason::Generic,
             Reason::Busy,
+            Reason::TypingSpent,
             Reason::Streak,
             Reason::EmptyEdit,
             Reason::Blind,

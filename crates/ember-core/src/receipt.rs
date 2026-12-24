@@ -1045,6 +1045,42 @@ fn unbroken_hold(secs: i64) -> Option<String> {
     })
 }
 
+/// Typing time (rule 6) on one UTC date, from an account's receipts that show no
+/// hand work, before the next one is held. Each project and each receipt starts
+/// with a fresh allowance of 10 minutes, so this is what stops a script from
+/// moving to a new folder every quarter of an hour.
+const TYPING_ONLY_SECS: i64 = 30 * 60;
+
+/// The typing time `r` earned with no hand work in it, as (time, seconds), for
+/// another receipt's [`Nearby`].
+pub fn typing_only(r: &Receipt) -> Vec<(i64, i64)> {
+    crate::credit::typing_without_work(&credit_input(r, false).0, Rules::default())
+}
+
+/// Judged by date, and each prompt once however many receipts show it.
+fn typing_only_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
+    let dates: std::collections::BTreeSet<i64> =
+        mine.iter().map(|(ts, _)| ts.div_euclid(86_400)).collect();
+    let mut prompts: BTreeMap<i64, i64> = BTreeMap::new();
+    for &(ts, secs) in mine.iter().chain(theirs) {
+        if dates.contains(&ts.div_euclid(86_400)) {
+            let most = prompts.entry(ts).or_default();
+            *most = secs.max(*most);
+        }
+    }
+    let mut by_date: BTreeMap<i64, i64> = BTreeMap::new();
+    for (ts, secs) in prompts {
+        *by_date.entry(ts.div_euclid(86_400)).or_default() += secs;
+    }
+    let most = by_date.into_values().max()?;
+    (most > TYPING_ONLY_SECS).then(|| {
+        format!(
+            "{} minutes of typing time in one day come from receipts with prompts but no edit, test or commit. Held out of verified time.",
+            most / 60
+        )
+    })
+}
+
 /// How far either side of a receipt the account's other receipts are looked at.
 pub const NEARBY_SECS: i64 = 86_400;
 
@@ -1062,6 +1098,8 @@ pub struct Nearby {
     pub events: Vec<Event>,
     /// The time they already have verified, merged and sorted.
     pub verified: Vec<(i64, i64)>,
+    /// What [`typing_only`] says of each of them.
+    pub typing: Vec<(i64, i64)>,
 }
 
 /// The events of `r` that count toward it, for another receipt's [`Nearby`].
@@ -1146,6 +1184,10 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
             times.sort_unstable();
             rhythm_hold(&times)
         }));
+    }
+
+    if !nearby.typing.is_empty() {
+        holds.extend(typing_only_hold(&typing_only(r), &nearby.typing));
     }
 
     // Long days and missing breaks, over the time the other receipts have
