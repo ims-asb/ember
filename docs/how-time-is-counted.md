@@ -158,7 +158,8 @@ The rules above don't change. This only logs the hand edits they already count.
 After you use an AI tool in a git repository, a small background process looks at
 the repository every 20 to 50 seconds. When code changed, it logs a hand edit with
 the time the file was saved. It ends 30 minutes after an AI tool was last used
-there: coding with no AI around is Hackatime's job.
+there: coding with no AI around is Hackatime's job
+(see [One total with Hackatime](#one-total-with-hackatime)).
 
 Not counted as yours:
 
@@ -176,9 +177,50 @@ Save often: only the gap before a save counts, up to the usual 2 minutes.
 Running a program or a debugger leaves no trace here. Log that with
 `ember event test_run`.
 
-Editor time from a WakaTime plugin, and Hackatime totals, stay on their own lines and
-are never added to this, so Ember does not count the same minutes twice. They
-overlap: do not add them together.
+Editor time from a WakaTime plugin pointed at Ember stays on its own line and is
+never added to this. The two overlap: do not add them together.
+
+## One total with Hackatime
+
+`ember auto on hackatime` adds the time Hackatime has and Ember doesn't, so code
+you type by hand with no AI around counts too. It is off until you say yes. The
+Ember server asks Hackatime itself, by the Slack id you signed in with. Nothing
+your computer says is used.
+
+Your profile then shows Ember's hours, Hackatime's part and the sum. Programs that read
+your hours get Ember's own, and the sum only if they ask for it (`hackatime=true`).
+What is left out of Hackatime's part:
+
+- **Any minute Ember already judged.** Time Ember credited, time the AI ran alone and
+  time on any of your receipts comes off first. So editor activity while an agent
+  runs adds nothing, the same as without Hackatime.
+- **AI coding**, and browsing, meetings and chat, as Hackatime labels them. When one
+  stretch mixes AI and hand coding, Ember asks Hackatime about smaller and smaller parts
+  of it and never adds more than Hackatime's own count without AI. What it can't check
+  in one go is left out, and the total says it is partial.
+- **A second project at the same moment.** The one that started first has it.
+- **As much time as Ember can't place on the clock.** If a computer's totals for a day,
+  credited or AI alone, are more than the times it sent can hold, the rest comes off, in
+  case it is the same minutes. Old versions of `ember` sent totals with no times.
+- **More than 4,000 stretches in 30 days, or 20,000 in all.** The newest stay, and the
+  total says it is partial. Heavy real use is about a thousand a month.
+- Projects Kairos copied to Hackatime (`kairos - NAME`), and names with a comma, which
+  Hackatime can't be asked about.
+
+A day never passes 24 hours. The time is read about every half hour, goes back one
+year, and is removed if Hackatime bans the account or its public stats are off.
+
+Hackatime counts its part by its own rule: up to 2 minutes after each heartbeat. Ember
+didn't check it. So it is **never verified time**, a receipt shows it on its own line
+outside the receipt's hours, and it is not in approvals, leaderboards, streaks,
+badges, share cards or the server's public totals.
+
+| What happened | Added from Hackatime |
+| --- | --- |
+| You code by hand for 2 hours on a computer with no Ember | 2 h |
+| Ember credits 10:00 to 10:30, your editor sent heartbeats 10:00 to 11:00 | 30 min |
+| Your editor sends heartbeats while Claude runs alone for 40 min | 0 |
+| Hackatime has 3 hours of "ai coding" | 0 |
 
 ## Seeing it for your own time
 

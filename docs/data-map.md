@@ -18,7 +18,7 @@ Not legal advice.
 | Update notice | `update_check.json`, `update_tried`, `update_notice_off` | The latest version seen, when it was last looked up, and the off switch. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` (Windows: `native-host-chrome.json`, `native-host-firefox.json`) | Time of the last browser tick, and what the browser needs to start `ember`: a one-line launcher, or on Windows a manifest that registry keys under `HKEY_CURRENT_USER` point to. |
-| Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
+| Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes and whether the server does the reading. With an older server also Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
 | Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
 | Activity switch | `control.json` (`activity`, `activity_told`), `activity-watch.lock` | Whether reading and hand coding count, whether you were told, and a lock while the process runs. When you were active goes into the log as seconds. The app in front is never stored. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
@@ -44,7 +44,7 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | log entry count, latest log hash | number, hash |
 | device id | random 32 hex characters, the same every time from this computer |
 
-Only if you ran `ember auto on hackatime` (off until you say yes): all your past Hackatime days back to 2020-01-01 are sent once (a window at a time, at most 400 rows per upload), then each sync sends your Hackatime daily totals for the last two days, to a separate route (`/api/external/hackatime`): date, project name, seconds, and your Hackatime user number. Never the Hackatime key.
+Only if you ran `ember auto on hackatime` (off until you say yes): the server reads your public Hackatime time from Hackatime itself, by your Slack id, and nothing about it is sent from your computer. With an older server your computer does it instead: all your past Hackatime days back to 2020-01-01 are sent once (a window at a time, at most 400 rows per upload), then each sync sends your Hackatime daily totals for the last two days, to a separate route (`/api/external/hackatime`): date, project name, seconds, and your Hackatime user number. Never the Hackatime key.
 
 The server rejects days from before the account existed or over a month back.
 Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
@@ -76,6 +76,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `heartbeats` | editor plugin only: time, project, category, is_write |
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
+| `hackatime_links`, `hackatime_spans` | only if you turned on one total: when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
@@ -87,7 +88,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile (and Hackatime hours per project, labelled as reported and unchecked, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |
@@ -97,7 +98,7 @@ a username made from the first name are kept; the name is not.
 
 - Local: until you delete `~/.ember`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
-  the totals). `external_days` is not pruned: it stays until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
+  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.

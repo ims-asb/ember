@@ -151,8 +151,11 @@ that made it, can be undone, and is logged both times.
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
 - A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
-  can also read your daily totals from Hackatime (`ember auto on hackatime`). Those
-  are shown apart, are not checked by Ember and are never added to Ember's totals.
+  can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
+  no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
+  Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the
+  sum too, and so does an AI tool that Hackatime sees as ordinary coding, on a computer
+  without Ember. That is why it is labelled, never verified and kept off receipts' hours.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,

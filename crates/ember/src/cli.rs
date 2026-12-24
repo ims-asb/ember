@@ -321,8 +321,12 @@ fn run_hook(tool: &str) -> Result<(), String> {
     let input = String::from_utf8_lossy(&raw).into_owned();
     let mut earlier = Vec::new();
     let event = match tool {
-        // Cursor also runs these hooks. Its own hooks log it.
-        "claude-code" if editors::sent_by_cursor(&input) => None,
+        // Cursor also runs these hooks. If its own hooks are set up, they log it.
+        "claude-code"
+            if setup::home().is_ok_and(|home| editors::logged_by_cursor_hooks(&input, &home)) =>
+        {
+            None
+        }
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
