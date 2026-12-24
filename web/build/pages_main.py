@@ -141,6 +141,14 @@ def privacy():
 <p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>
 <div class="note"><p><b>Pick project names you're happy to show.</b> The project name is your folder's name, and it shows on your public profile once you sync. To hide it, run <code>ember private on</code> in that folder.</p></div>
 
+<h2 id="activity">Keyboard and mouse use <span class="tag later">newer than v0.1.1</span></h2>
+<p>This is how reading and coding by hand count, and it is <b>on by default</b>. While you use an AI tool, and for 30 minutes after, a process on your computer asks the system every 5 seconds how long ago the keyboard or mouse was last used, and which app is in front.</p>
+<ul>
+<li>It doesn't see which keys you press or where the mouse is. The app's name is compared with a built-in list of terminals, editors and AI coding apps, then dropped. No window titles.</li>
+<li>Your log gets stretches like "active for 60 seconds, project my-game". They are synced and put on receipts like your other events.</li>
+<li>Nothing is looked at until <code>ember setup</code>, <code>ember report</code>, <code>ember status</code> or the desktop app has told you. <code>ember auto off activity</code> turns it off.</li>
+</ul>
+
 <h2 id="sent">What gets sent, and when</h2>
 <p><b>Nothing</b> is sent until you run <code>ember login</code>. After that:</p>
 <h3 id="sync">Syncs</h3>
@@ -208,7 +216,7 @@ def privacy():
 <div class="pager"><a href="time.html">← How time counts</a><a href="organizers.html">For organizers →</a></div>
 '''
     toc = [("never", "Never collected"), ("local", "On your computer"), ("sent", "What gets sent"),
-           ("who", "Who can see what"), ("export", "Get a copy"), ("delete", "Delete"), ("kindle", "Kindle"), ("tokens", "Token stats")]
+           ("activity", "Keyboard and mouse"), ("who", "Who can see what"), ("export", "Get a copy"), ("delete", "Delete"), ("kindle", "Kindle"), ("tokens", "Token stats")]
     return page("privacy.html", "Privacy",
                 "Ember's privacy page: which files stay on your computer, exactly what a sync or receipt sends, who can see your profile, and how to export or delete your data.",
                 body, toc=toc)

@@ -179,7 +179,7 @@ def home():
  <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
   <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0. <a href="whats-new.html">What's new</a>.</p>
+  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. <span class="tag later">newer than v0.1.1</span> On <code>main</code>, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -375,6 +375,7 @@ V010 = [
 SINCE_RELEASE = [
     ("Counting", [
         ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
+        ("Reading and coding by hand", "Using the keyboard or mouse in a terminal, editor or AI app counts while you use an AI tool and for 30 minutes after. It's on by default once Ember has told you, and <code>ember auto off activity</code> turns it off. <a href=\"docs/privacy.html#activity\">What it looks at</a>.", [193]),
         ("Claude Code counted more exactly", "Messages it sends to itself no longer count as your prompts, answering its questions and plans counts as your time, Esc ends the run, and work in a git worktree goes to the real project.", [174]),
         ("Other AI tools counted more exactly", "The same kind of fixes for Copilot, Codex, Gemini CLI, Qwen Code, opencode, Kilo, Hermes, Cline, Cursor and Antigravity, with a benchmark anyone can rerun.", [186]),
         ("One total with Hackatime", "If you also code by hand, <code>ember auto on hackatime</code> adds the Hackatime time Ember didn't see and shows one total, with no minute counted twice. It's off until you say yes, and it's never verified time.", [177]),
