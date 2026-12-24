@@ -13,6 +13,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -39,11 +40,15 @@ struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Temp {
+        // The clock alone isn't enough: two tests can start in the same tick.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
-        let dir = std::env::temp_dir().join(format!("ember-e2e-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ember-e2e-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Temp(dir)
     }

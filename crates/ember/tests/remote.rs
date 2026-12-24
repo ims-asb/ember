@@ -24,6 +24,19 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+/// `secs` back, or earlier if midnight UTC came in between. Time is credited
+/// per UTC day, so a stretch that crosses midnight is a gap short, and these
+/// tests count exact seconds. Everything from here to `secs` later is one day.
+fn ago(secs: i64) -> i64 {
+    let now = now();
+    let midnight = now - now.rem_euclid(86_400);
+    if now - secs < midnight {
+        midnight - 1 - secs
+    } else {
+        now - secs
+    }
+}
+
 struct World(PathBuf);
 
 impl Drop for World {
@@ -158,7 +171,7 @@ fn ten_minutes(t: i64, project: &str) -> Vec<Event> {
 #[test]
 fn the_same_minutes_here_and_on_the_server_count_once() {
     let w = World::new("overlap");
-    let t = now() - 3_000;
+    let t = ago(3_000);
     // Work on the server from before it was added is not counted.
     w.log("server", &ten_minutes(t - 5_000, "old"));
     w.ok("laptop", &["remote", "add", "devbox"]);
@@ -201,7 +214,7 @@ fn the_same_minutes_here_and_on_the_server_count_once() {
 #[test]
 fn different_projects_at_the_same_time_count_once_too() {
     let w = World::new("projects");
-    let t = now() - 3_000;
+    let t = ago(3_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     w.log("laptop", &ten_minutes(t, "here"));
     w.log("server", &ten_minutes(t + 5, "there"));
@@ -212,7 +225,7 @@ fn different_projects_at_the_same_time_count_once_too() {
 #[test]
 fn a_server_that_is_read_does_not_sync_and_has_one_reader() {
     let w = World::new("reader");
-    let t = now() - 3_000;
+    let t = ago(3_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     for args in [
         &["sync"][..],
@@ -248,7 +261,7 @@ fn a_server_that_is_read_does_not_sync_and_has_one_reader() {
 #[test]
 fn a_rewritten_server_log_is_not_read() {
     let w = World::new("rewritten");
-    let t = now() - 3_000;
+    let t = ago(3_000);
     w.log("server", &ten_minutes(t, "game"));
     w.ok("laptop", &["remote", "add", "devbox"]);
     // A new, valid chain, longer than the old one.
@@ -285,7 +298,7 @@ fn time_while_paused_here_is_never_read() {
 #[test]
 fn a_crash_after_writing_does_not_log_events_twice() {
     let w = World::new("crash");
-    let t = now() - 3_000;
+    let t = ago(3_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     let before = read(&w.dir("laptop").join("remotes.json"))["remotes"][0].clone();
     w.log("server", &ten_minutes(t, "game"));
@@ -305,7 +318,7 @@ fn a_crash_after_writing_does_not_log_events_twice() {
 fn an_unreachable_server_never_stops_a_report() {
     let w = World::new("down");
     w.ok("laptop", &["remote", "add", "devbox"]);
-    w.log("laptop", &ten_minutes(now() - 900, "game"));
+    w.log("laptop", &ten_minutes(ago(900), "game"));
     std::fs::write(w.0.join("down"), "").unwrap();
     w.forget_last_try();
     let out = w.ember("laptop", &["report"]);
@@ -336,7 +349,7 @@ fn secs(rows: &[(&str, i64)]) -> BTreeMap<String, i64> {
 #[test]
 fn a_move_in_the_servers_log_does_not_touch_time_here() {
     let w = World::new("server-move");
-    let t = now() - 6_000;
+    let t = ago(6_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     w.log("laptop", &ten_minutes(t, "wrong"));
     w.log("server", &ten_minutes(t + 1_500, "wrong"));
@@ -370,7 +383,7 @@ fn a_move_in_the_servers_log_does_not_touch_time_here() {
 #[test]
 fn a_released_server_leaves_out_time_the_laptop_counted_moved_or_not() {
     let w = World::new("released-move");
-    let t = now() - 6_000;
+    let t = ago(6_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     w.log("server", &ten_minutes(t, "wrong"));
     w.ok("laptop", &["remote", "remove", "devbox"]);
@@ -384,7 +397,7 @@ fn a_released_server_leaves_out_time_the_laptop_counted_moved_or_not() {
 #[test]
 fn server_time_read_after_a_move_does_not_hold_the_receipt() {
     let w = World::new("late-move");
-    let t = now() - 9_000;
+    let t = ago(9_000);
     w.ok("laptop", &["remote", "add", "devbox"]);
     for i in 0..5 {
         w.log("laptop", &ten_minutes(t + i * 601, "wrong"));
