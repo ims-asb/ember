@@ -141,6 +141,9 @@ install -m 755 /usr/local/bin/ember-server.previous /usr/local/bin/ember-server
 systemctl restart ember
 ```
 
+Check that backups still work after going back: `systemctl start ember-backup`. A server
+from before `backup --into` can't run them, so don't stay on it for long.
+
 By hand instead (take a backup first, see below):
 
 ```
@@ -153,10 +156,12 @@ systemctl restart ember
 
 ## Backups
 
-`ember-backup.timer` copies the database once a day to `/var/lib/ember/backups/`
-(`ember-YYYY-MM-DD.db`) and deletes copies older than 14 days. It uses SQLite's own
-backup command. Ember's database is in WAL mode, so never copy the live file with
-`cp`: you would get a broken copy.
+`ember-backup.timer` runs every 6 hours. Each time it writes a copy of the database to
+`/var/lib/ember/backups/` (`ember-YYYY-MM-DD-HHMMSS.db`, times in UTC), checks it, and
+tidies: it keeps everything from the last two days, then one a day, and nothing older
+than 14 days. When the disk is nearly full it deletes the oldest ones first, but
+never the newest two. Ember's database is in WAL mode, so never copy the live file
+with `cp`: you would get a broken copy.
 
 Check it:
 
@@ -174,19 +179,62 @@ sudo -u ember env EMBER_DB=/var/lib/ember/ember.db ember-server backup /var/lib/
 
 A backup holds every account, so keep the folder private.
 
+These copies are on the same disk as the database. They help against a bad update or a
+mistake, not against losing the whole container. For that, now and then copy the newest
+one to your own computer, and keep it as private as the server:
+
+```
+ssh USERNAME@hackclub.app 'cat "$(ls -t /var/lib/ember/backups/ember-*.db | head -1)"' > ember-backup.db
+```
+
 ## Restore a backup
 
 ```
-systemctl stop ember
-mkdir -p /var/lib/ember/old
-mv /var/lib/ember/ember.db* /var/lib/ember/old/
-cp /var/lib/ember/backups/ember-YYYY-MM-DD.db /var/lib/ember/ember.db
-chown ember:ember /var/lib/ember/ember.db
-systemctl start ember
+bash /opt/ember/deploy/nest/restore.sh          # lists the backups
+bash /opt/ember/deploy/nest/restore.sh FILE     # restores that one
 ```
 
-Replace `YYYY-MM-DD` with the day you want. The `mv` keeps the broken database in
-`/var/lib/ember/old/` in case you need it.
+It checks the backup, stops the server for a few seconds, puts the backup in place and
+starts the server again. If the backup is bad, nothing changes. The replaced database
+stays in `/var/lib/ember/` as `ember.db.replaced-<time>`: delete it once all is well.
+
+If the replaced database can still be read, what people undid since the backup stays
+undone: deleted accounts stay deleted, revoked tokens stay revoked, suspended accounts
+stay suspended and private projects stay private. Otherwise it says so.
+
+Time synced since the backup comes back by itself if the backup is at most two days
+old: every sync sends the last days again. For an older one, ask people to run
+`ember sync --days 14`. Accounts made since then have to sign in again. Receipts,
+approvals and other settings from after the backup are gone.
+
+To practise without touching the server, restore to a scratch path:
+
+```
+EMBER_DB=/tmp/practice.db ember-server restore /var/lib/ember/backups/FILE && rm /tmp/practice.db
+```
+
+## When something is wrong
+
+Ember starts by itself after a crash (5 seconds later) and after the container reboots.
+
+`/healthz` answers `ok` when the server can read its database. `/healthz/full` also
+looks at the disk and the backups, and answers 503 when one of them needs you:
+
+| It says | Do |
+| --- | --- |
+| no answer | `systemctl status ember`, then `journalctl -u ember -n 50` |
+| `"database":"not answering"` | `systemctl restart ember` |
+| `"disk":"low"` | Uploads are refused until there is room (people's time is safe on their computers). See what is big: `du -xh / \| sort -h \| tail -20`. `rm -rf /opt/ember/target` is always safe |
+| `"backup":"old"` or `"none"` | `systemctl start ember-backup`, then `journalctl -u ember-backup -n 20` |
+
+`.github/workflows/uptime.yml` asks for `/healthz/full` about every 15 minutes and
+opens a GitHub issue when it fails for three minutes, so whoever watches the repository gets an email.
+
+## Limits on what people can store
+
+One account can store about 100 MB a day in receipts and heartbeats. When less than
+`EMBER_MIN_FREE_MB` (500) is free, all uploads get a 507 until there is room; pages, sign-in
+and account deletion keep working.
 
 ## Look after accounts
 

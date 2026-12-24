@@ -1,0 +1,63 @@
+# Notices when the public Ember server is down, its disk is nearly full or its
+# backups stopped. It opens one issue per outage (GitHub then tells everyone who
+# watches the repository) and closes it when the server is well again.
+#
+# Another server: set the repository variable EMBER_SERVER_URL.
+name: Uptime
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: uptime
+
+jobs:
+  check:
+    if: github.repository == 'ims-asb/ember'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      URL: ${{ vars.EMBER_SERVER_URL || 'https://ember.luke1i.hackclub.app' }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The Ember server needs attention
+    steps:
+      - name: Ask the server
+        id: ask
+        run: |
+          ask() { curl -s -m 20 -o body -w '%{http_code}' "$URL$1" || true; }
+          # Four tries over three minutes, so a restart or an update isn't an outage.
+          for try in 1 2 3 4; do
+            : > body
+            code="$(ask /healthz/full)"
+            # A server from before /healthz/full.
+            [ "$code" != 404 ] || code="$(ask /healthz)"
+            echo "try $try: $code $(head -c 200 body | tr -cd '[:print:]')"
+            if [ "$code" = 200 ]; then echo "well=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+            [ "$try" = 4 ] || sleep 60
+          done
+          echo "well=no" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Only the words /healthz/full can say, never other text from the network.
+          echo "why=$(grep -oE '"(database|disk|backup)":"(not answering|low|none|old)"' body | tr -d '"' | paste -sd ' ' || true)" >> "$GITHUB_OUTPUT"
+      - name: Open or close the issue
+        env:
+          WELL: ${{ steps.ask.outputs.well }}
+          CODE: ${{ steps.ask.outputs.code }}
+          WHY: ${{ steps.ask.outputs.why }}
+        run: |
+          open="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          if [ "$WELL" = yes ] && [ -n "$open" ]; then
+            gh issue close "$open" --comment "The server is well again."
+          elif [ "$WELL" = no ] && [ -z "$open" ]; then
+            gh issue create --title "$TITLE" --body "$(printf '%s\n' \
+              "$URL did not pass its health check for three minutes." "" \
+              "Answer: ${CODE:-none} ${WHY}" "" \
+              "What to do: [docs/hosting.md, When something is wrong](https://github.com/$GH_REPO/blob/main/docs/hosting.md#when-something-is-wrong). This issue closes by itself.")"
+          fi

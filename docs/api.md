@@ -22,6 +22,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
 | `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
+| `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -30,7 +31,7 @@ app at auth.hackclub.com/developer/apps with redirect URI
 requested.
 
 Ember can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
-unit, a settings example and a daily backup: see [hosting.md](hosting.md). For Fly.io,
+unit, a settings example and backups every 6 hours: see [hosting.md](hosting.md). For Fly.io,
 a `Dockerfile` and `fly.toml` are included: one machine and a 10 GB volume. Run one
 machine only, since the data is one SQLite file.
 
@@ -52,7 +53,8 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
-| GET | `/healthz` | no | `ok` |
+| GET | `/healthz` | no | `ok`, or 503 when the database doesn't answer |
+| GET | `/healthz/full` | no | `{ok, database, disk, backup}`; 503 when one of them needs the operator |
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
@@ -159,13 +161,17 @@ Per minute, per client address (and per token where noted):
 
 | Routes | Address | Token |
 | --- | --- | --- |
-| signup, sign-in, token rotate and revoke | 10 | |
+| signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
+| Hack Club sign-in, `/api/me` | 120 | |
+| `/api/device/start` | 30 | |
 | `/api/sync` | 300 | 30 |
 | `/api/submissions` | 30 | 10 |
 | `/api/external/*` | 300 | 10 |
 | everything else | 240 | |
 
-Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
+Bodies are capped at 256 KB, receipts at 16 MB. IPv6 visitors are counted by /64. One
+account can store about 100 MB a day in receipts and heartbeats (then 429). When the
+server's disk is nearly full, uploads get 507 until there is room. Behind Fly, the client address
 comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
 request arrives from one of those addresses, the client address is the first entry
 from the right in `X-Forwarded-For` that is not itself a trusted proxy, and from any

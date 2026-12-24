@@ -57,6 +57,11 @@ pub struct AppState {
     pub(crate) project_cards: Arc<crate::project_card::Cache>,
     /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
     pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
+    /// How much each account has stored lately, in bytes.
+    stored: Arc<crate::limit::Limiter>,
+    /// Where the database is, and how much free disk uploads must leave there.
+    pub(crate) data_dir: Option<std::path::PathBuf>,
+    pub(crate) min_free: u64,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
     pub(crate) reviewer_token: Option<String>,
 }
@@ -68,7 +73,11 @@ impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
         crate::live::init(&conn).expect("goals table can be created");
+        let data_dir = conn.path().and_then(crate::storage::dir_of);
         AppState {
+            stored: Arc::default(),
+            data_dir,
+            min_free: crate::storage::MIN_FREE,
             conn: Arc::new(Mutex::new(conn)),
             hub: Arc::new(crate::live::Hub::new()),
             open_signup,
@@ -97,6 +106,30 @@ impl AppState {
     pub fn with_max_devices(mut self, max: i64) -> Self {
         self.max_devices = max.max(1);
         self
+    }
+
+    /// Change how much free disk uploads must leave.
+    pub fn with_min_free(mut self, bytes: u64) -> Self {
+        self.min_free = bytes;
+        self
+    }
+
+    /// Refuse when this account has stored too much in the last day. `bytes` is
+    /// about what this request will add.
+    fn charge_storage(&self, user: i64, bytes: usize) -> Result<(), (StatusCode, String)> {
+        let ok = self.stored.take(
+            &user.to_string(),
+            bytes as f64,
+            crate::storage::PER_ACCOUNT,
+            now() as f64,
+        );
+        if ok {
+            return Ok(());
+        }
+        Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "this account has sent more data than one account can store in a day; try again tomorrow",
+        ))
     }
 
     pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
@@ -156,7 +189,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
         .route("/", get(landing))
-        .route("/healthz", get(|| async { "ok" }))
+        .merge(crate::storage::routes())
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         // Blocks make a sync bigger than the usual body limit allows.
@@ -212,6 +245,10 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::blue::routes())
         .merge(crate::hackatime::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::storage::refuse_when_full,
+        ))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
@@ -256,10 +293,16 @@ async fn openapi_yaml() -> Response {
 /// address limit always applies, so making up new tokens doesn't help.
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
-        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
-        | "/api/me" | "/api/me/export" | "/api/device/start" | "/auth/login/device" => {
+        "/api/signup" | "/api/token/rotate" | "/api/token" | "/api/me/export" => {
             ("signin", Rate::per_minute(10), None)
         }
+        // One person signing in asks for about five of these. A club or a
+        // classroom signs up at the same moment from one address, and nothing
+        // here can be guessed: Hack Club does the signing in.
+        "/auth/login" | "/auth/login/device" | "/auth/callback" | "/api/me" => {
+            ("browser-signin", Rate::per_minute(120), None)
+        }
+        "/api/device/start" => ("device-start", Rate::per_minute(30), None),
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         // The terminal polls every 2 seconds for up to 10 minutes.
@@ -342,7 +385,7 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
-    let ip = s.client_addr.visitor(peer, req.headers());
+    let ip = s.client_addr.limit_key(peer, req.headers());
     if s.client_addr.is_direct() && req.headers().contains_key("x-forwarded-for") {
         // Every visitor will share one allowance until the proxy is trusted.
         if let Some(p) = peer.filter(|_| !s.proxy_hint.swap(true, Ordering::Relaxed)) {
@@ -1218,6 +1261,7 @@ fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, &token)?;
     let items = heartbeats::parse_body(body).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    s.charge_storage(user, items.len() * crate::storage::HEARTBEAT_COST)?;
 
     // Like sync: nothing from before the account existed (one day of slack) or
     // from over a month back. A little slack for clocks running ahead.
@@ -2495,6 +2539,7 @@ async fn submit(
         ));
     }
     let span = r.event_span();
+    let receipt_text = serde_json::to_string(&r).map_err(internal)?;
     let (user, username, heads, earlier, earlier_verified, around) = {
         let conn = db::lock(&s.conn);
         let (user, username) = writer(&conn, token)?;
@@ -2509,6 +2554,7 @@ async fn submit(
             ));
         }
         let device = device_name(Some(&r.device))?;
+        s.charge_storage(user, receipt_text.len())?;
         let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -2646,7 +2692,6 @@ async fn submit(
         "card": card,
         "analysis": analysis,
     });
-    let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
     let new = db::NewSubmission {
         id: &id,
@@ -3472,8 +3517,44 @@ mod tests {
 
     #[test]
     fn account_routes_use_the_signin_rate_class() {
-        assert_eq!(rates_for("/api/me").0, "signin");
+        assert_eq!(rates_for("/api/me").0, "browser-signin");
         assert_eq!(rates_for("/api/me/export").0, "signin");
+    }
+
+    #[test]
+    fn a_club_can_sign_in_together_from_one_address() {
+        let l = limit::Limiter::default();
+        for _person in 0..20 {
+            for path in [
+                "/api/device/start",
+                "/auth/login",
+                "/auth/login/device",
+                "/auth/callback",
+                "/api/me",
+            ] {
+                let (class, rate, _) = rates_for(path);
+                assert!(l.allow(class, rate, 0.0), "{path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_account_can_only_store_so_much_a_day() {
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let a = signup_token(&app, "hoarder").await;
+        let b = signup_token(&app, "calm").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &a).unwrap().unwrap();
+        s.charge_storage(user, 99_998_500).unwrap();
+        let url = "/api/v1/users/current/heartbeats";
+        let beat = json!({"time": now(), "project": "p"});
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+        assert!(text.contains("try again tomorrow"), "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&b), beat).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
     }
 
     #[tokio::test]
