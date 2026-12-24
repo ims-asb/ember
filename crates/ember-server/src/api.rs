@@ -24,6 +24,7 @@ use crate::db::{self, DayRow};
 use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
 use crate::seal;
+use crate::share::Shared;
 use ember_core::intervals;
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt, Seal};
@@ -53,6 +54,7 @@ pub struct AppState {
     max_devices: i64,
     /// Finished share cards, kept per server so tests never share them.
     pub(crate) cards: Arc<crate::graphics::Cache>,
+    pub(crate) project_cards: Arc<crate::project_card::Cache>,
     /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
     pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
@@ -80,6 +82,7 @@ impl AppState {
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
             cards: Arc::default(),
+            project_cards: Arc::default(),
             totals: Arc::default(),
             reviewer_token: None,
         }
@@ -195,6 +198,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::project_card::routes())
         .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
@@ -313,7 +317,9 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         }
         // Drawing the card reads a week of blocks, so it is held tighter.
         p if p.starts_with("/u/")
-            && (p.ends_with("/fingerprint.svg") || p.ends_with("/fingerprint.png")) =>
+            && (p.ends_with("/fingerprint.svg")
+                || p.ends_with("/fingerprint.png")
+                || p.ends_with("/card.png")) =>
         {
             ("fingerprint", Rate::per_minute(60), None)
         }
@@ -1544,7 +1550,7 @@ fn synced_text(last_sync_at: Option<i64>) -> String {
 }
 
 /// `/u/{user}/{project}` with both parts percent-encoded.
-fn project_path(username: &str, project: &str) -> String {
+pub(crate) fn project_path(username: &str, project: &str) -> String {
     format!(
         "/u/{}/{}",
         ember_core::encode(username),
@@ -1651,67 +1657,106 @@ async fn profile_html(
             format!("<a href='?days={n}#projects'>{n} days</a>")
         }
     };
-    let (strip, badges, year) = {
+    let stats = crate::live::stats_for(&s, &username)?;
+    let (week, badges, year, proved, days_building, logged) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
             Some(user) => {
                 let today = local_now(&data).div_euclid(86_400);
                 (
-                    crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+                    crate::graphics::profile_week(&conn, user, now()).map_err(internal)?,
                     crate::badges::earned(&conn, user, today).map_err(internal)?,
                     crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
+                    crate::project_card::verified(&conn, user).map_err(internal)?,
+                    crate::live::qualifying_dates(&conn, user)
+                        .map_err(internal)?
+                        .len() as i64,
+                    db::logged_secs(&conn, user).map_err(internal)?,
                 )
             }
             None => Default::default(),
         }
     };
-    let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
+    let verified = data["verified_secs"].as_i64().unwrap_or(0);
+    let link = ember_core::encode(&username);
+    let shared = Shared {
+        title: format!("{username} on Ember"),
+        description: crate::share::describe(
+            verified,
+            stats["streak"]["current"].as_i64().unwrap_or(0),
+            days_building,
+        ),
+        page: format!("/u/{link}"),
+        image: format!("/u/{link}/fingerprint.png"),
+        badge: format!("/badge/{link}.svg"),
+        file: format!("ember-{username}.png"),
+    };
+    // A blank card is not worth passing on.
+    let share = if verified + logged > 0 {
+        crate::share::panel(&s.public_url, &shared)
+    } else {
+        String::new()
+    };
     let body = format!(
-        "<h1>{name}</h1>{badges}\
-         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
-         <span id=synced>{synced}</span></p>\
-         {live}{strip}\
+        "<h1>{name}</h1>{badges}{lead}{facts}\
+         {share}{week}{proved}{year}{live}\
          <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
          {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
-         {chart}{table}{year}\
-         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+         {chart}{table}\
+         {editor}{external}{JOIN}<script>{script}</script><script>{share_script}</script>{SOURCE_FOOTER}",
         tab(7),
         tab(30),
         tab(60),
-        total = match data["verified_secs"].as_i64().unwrap_or(0) {
-            // Someone new: the line under this already says there is no time.
-            0 if rows.is_empty() => String::new(),
-            verified => format!(
-                "<p><strong>{}</strong> in the last {days} days. \
-                 <strong>{}</strong> backed by receipts the server checked, all time.</p>",
-                hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
-                hours(verified),
-            ),
+        total = if rows.is_empty() {
+            // The line under this already says there is no time.
+            String::new()
+        } else {
+            format!(
+                "<p><strong>{}</strong> in the last {days} days.</p>",
+                hours(data["total_credited_secs"].as_i64().unwrap_or(0))
+            )
         },
-        today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
-        synced = synced_text(data["last_sync_at"].as_i64()),
-        zone = zone,
-        link = ember_core::encode(&username),
-        strip = strip,
-        badges = crate::badges::html(&badges),
-        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
-        script = crate::live::SCRIPT,
-    );
-    let json_url = escape(&format!(
-        "/api/users/{}?days={days}",
-        ember_core::encode(&username)
-    ));
-    let page = live_page(&format!("{name} on Ember"), &json_url, &body);
-    // Link previews show the fingerprint card.
-    let page = page.replacen(
-        "<title>",
-        &format!(
-            "{}<title>",
-            crate::graphics::og_tags(&s.public_url, &username)
+        lead = lead(verified, logged),
+        facts = crate::live::facts(
+            &stats,
+            days_building,
+            &synced_text(data["last_sync_at"].as_i64()),
         ),
-        1,
+        badges = crate::badges::html(&badges),
+        proved = crate::project_card::verified_html(&username, &proved),
+        live = crate::live::panel(&stats),
+        script = crate::live::SCRIPT,
+        share_script = crate::share::SCRIPT,
     );
-    Ok(Html(page).into_response())
+    let json_url = escape(&format!("/api/users/{link}?days={days}"));
+    Ok(Html(shared_page(&s, &shared, &json_url, &body)).into_response())
+}
+
+/// The big number at the top of a profile or project: verified time, or, until
+/// there is some, the time logged. Always says which.
+fn lead(verified: i64, logged: i64) -> String {
+    let (secs, what) = match (verified, logged) {
+        (1.., _) => (verified, "backed by receipts the server checked, all time."),
+        (_, 1..) => (logged, "logged, all time. None of it is verified yet."),
+        _ => return "<p>No time logged yet.</p>".into(),
+    };
+    format!(
+        "<p class=today>{}</p><p class=muted>{what}</p>",
+        hours(secs)
+    )
+}
+
+/// For a visitor who doesn't use Ember.
+const JOIN: &str =
+    "<p style='margin-top:2.5rem'><a href='/'>Track your own time with Ember</a></p>";
+
+/// A live page with the tags that make its link preview as its card.
+fn shared_page(s: &AppState, shared: &Shared, json_url: &str, body: &str) -> String {
+    live_page(&escape(&shared.title), json_url, body).replacen(
+        "<title>",
+        &format!("{}<title>", crate::share::og_tags(&s.public_url, shared)),
+        1,
+    )
 }
 
 pub(crate) fn project_json_for(
@@ -1819,12 +1864,20 @@ async fn project_html(
     Path((username, project)): Path<(String, String)>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
-    let days = q.days.unwrap_or(7);
+    let days = q.days.unwrap_or(30);
     let data = project_data(&s, &username, &project, days)?;
     if data["suspended"] == true {
         return Ok(suspended_html(&username));
     }
-    let secs = |k: &str| hours(data[k].as_i64().unwrap_or(0));
+    let span = {
+        let conn = db::lock(&s.conn);
+        match db::user_id(&conn, &username).map_err(internal)? {
+            Some(user) => crate::project_card::span(&conn, user, &project).map_err(internal)?,
+            None => None,
+        }
+    };
+    let secs = |k: &str| data[k].as_i64().unwrap_or(0);
+    let (verified, logged) = (secs("verified_secs"), secs("total_credited_secs"));
     let repo = match data["repo_url"].as_str() {
         Some(url) => format!(
             "<p><a href='{u}' rel=noopener>{}</a></p>",
@@ -1833,32 +1886,57 @@ async fn project_html(
         ),
         None => String::new(),
     };
+    let user_enc = ember_core::encode(&username);
+    let page = project_path(&username, &project);
+    let days_on_it = span.map_or(0, |s| s.0);
+    let shared = Shared {
+        title: format!("{project} by {username} on Ember"),
+        description: crate::share::describe(verified, 0, days_on_it),
+        image: format!("{page}/card.png"),
+        badge: format!("/badge{}.svg", &page[2..]),
+        file: "ember-project.png".into(),
+        page,
+    };
+    let share = if verified + logged > 0 {
+        crate::share::panel(&s.public_url, &shared)
+    } else {
+        String::new()
+    };
+    let when = match span {
+        Some((_, first, last)) if first < last => format!(
+            "{} to {}. ",
+            crate::project_card::date(first),
+            crate::project_card::date(last)
+        ),
+        _ => String::new(),
+    };
     let body = format!(
-        "<h1>{name}</h1><p>by <a href='/u/{user_enc}'>{user}</a></p>{repo}\
-         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
-         <span id=synced>{synced}</span></p>\
-         {chart}{CHART_KEY}\
-         <p><strong>{total}</strong> on this project, all time. \
-         <strong>{verified}</strong> backed by receipts the server checked.</p>\
-         <h2>Receipts</h2>{receipts}{SOURCE_FOOTER}",
-        user_enc = escape(&ember_core::encode(&username)),
+        "<h1>{name}</h1><p>by <a href='/u/{user_enc}'>{user}</a></p>{repo}{lead}\
+         <div class=facts><p><b>{logged}</b> logged</p>\
+         <p><b>{days_on_it}</b> {day_word}</p>\
+         <p><b id=today>{today}</b> today ({zone})</p></div>\
+         <p class=muted>{when}<span id=synced>{synced}</span></p>{share}\
+         <h2>Last {shown} days</h2>{chart}{CHART_KEY}\
+         <h2>Receipts</h2>{receipts}{JOIN}<script>{share_script}</script>{SOURCE_FOOTER}",
+        user_enc = escape(&user_enc),
         user = escape(&username),
         name = escape(&project),
-        today = secs("today_credited_secs"),
+        lead = lead(verified, logged),
+        logged = hours(logged),
+        day_word = if days_on_it == 1 { "day" } else { "days" },
+        today = hours(secs("today_credited_secs")),
         synced = synced_text(data["last_sync_at"].as_i64()),
+        shown = days.clamp(1, 60),
         chart = day_chart(&data, days.clamp(1, 60), local_now(&data)),
-        zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0)),
-        total = secs("total_credited_secs"),
-        verified = secs("verified_secs"),
+        zone = zone_label(secs("utc_offset_minutes")),
         receipts = receipt_list(&data),
+        share_script = crate::share::SCRIPT,
     );
     let json_url = escape(&format!(
-        "/api/users/{}/projects/{}?days={days}",
-        ember_core::encode(&username),
+        "/api/users/{user_enc}/projects/{}?days={days}",
         ember_core::encode(&project)
     ));
-    let title = format!("{} on Ember", escape(&project));
-    Ok(Html(live_page(&title, &json_url, &body)).into_response())
+    Ok(Html(shared_page(&s, &shared, &json_url, &body)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -3440,7 +3518,8 @@ mod tests {
         call(&app, "POST", "/api/sync", Some(&token),
             json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("<img src=x onerror=alert(1)>", 60)]})).await;
         let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
-        assert!(!html.contains("<img"));
+        // The page has one picture of its own: the share card.
+        assert!(!html.contains("<img src=x"));
         assert!(html.contains("&lt;img"));
     }
 
@@ -6651,7 +6730,7 @@ mod tests {
         assert!(html.contains("Claimed") && html.contains("Log supports"));
         assert!(html.contains("id=today") && html.contains("id=synced"));
         assert!(html.contains("<svg"));
-        assert!(html.contains("data-json='/api/users/luke/projects/game?days=7'"));
+        assert!(html.contains("data-json='/api/users/luke/projects/game?days=30'"));
         assert!(html.contains("<noscript><meta http-equiv=refresh"));
         assert!(html.contains("setInterval") && html.contains("30000"));
 
@@ -6685,7 +6764,7 @@ mod tests {
         assert!(!html.contains("<script>alert"), "name must be escaped");
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co"));
         assert!(html.contains(&format!(
-            "data-json='/api/users/luke/projects/{enc}?days=7'"
+            "data-json='/api/users/luke/projects/{enc}?days=30'"
         )));
 
         let v = get_json(&app, &format!("/api/users/luke/projects/{enc}")).await;

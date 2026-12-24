@@ -43,10 +43,12 @@ mod program;
 mod program_board;
 mod program_ui;
 mod programs;
+mod project_card;
 mod proxy;
 mod recap;
 mod release;
 mod seal;
+mod share;
 mod trackertracker;
 mod users;
 
