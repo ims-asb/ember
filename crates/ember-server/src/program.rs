@@ -502,7 +502,13 @@ fn account(
     ident: &str,
 ) -> Result<(i64, String), (StatusCode, Json<Value>)> {
     if let Some(key) = bearer(headers) {
-        if db::program_for_key(conn, key).map_err(internal)?.is_some() {
+        let valid = db::program_for_key(conn, key).map_err(internal)?.is_some();
+        // A program whose key was revoked must hear so, not read every Slack
+        // id as someone who doesn't use Ember.
+        if !valid && key.starts_with("ember_pk_") {
+            return Err(fail(StatusCode::UNAUTHORIZED, "unknown or revoked key"));
+        }
+        if valid {
             let by_id = db::user_for_slack(conn, ident.trim()).map_err(internal)?;
             let by_id = match by_id {
                 Some(found) => Some(found),
@@ -2546,10 +2552,12 @@ mod tests {
         ] {
             let (code, _) = get_json(&app, route, Some("ember_pk_testkey")).await;
             assert_eq!(code, StatusCode::OK, "{route}");
-            for key in [None, Some("ember_pk_wrong"), Some("tok-ada")] {
+            for key in [None, Some("tok-ada"), Some("their-hackatime-key")] {
                 let (code, _) = get_json(&app, route, key).await;
                 assert_eq!(code, StatusCode::NOT_FOUND, "{route} with {key:?}");
             }
+            let (code, _) = get_json(&app, route, Some("ember_pk_revoked")).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED, "{route}");
         }
         // A numeric id is Ember's own, not Hackatime's, so it never matches here.
         let (code, _) = get_json(&app, "/api/v1/users/1/stats", Some("ember_pk_testkey")).await;
