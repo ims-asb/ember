@@ -140,7 +140,7 @@ CMDS = [
         "ember kindle receipt [--name N] [--every SECS]",
         "ember kindle review [--name N]",
         "ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]"],
-     "A timelapse kept only on your computer. <code>record</code> takes a screenshot every few seconds until you press Ctrl+C. <code>verify</code> checks the pictures' chain. <code>receipt</code> prints a summary as JSON. <code>review</code> writes a page to look through it. <code>stitch</code> makes a video with ffmpeg. Needs a build from <code>main</code>: <code>cargo install --git https://github.com/ims-asb/ember ember</code>.",
+     "A timelapse kept only on your computer. <code>record</code> takes a screenshot every few seconds until you press Ctrl+C. <code>verify</code> checks the pictures' chain. <code>receipt</code> prints a summary as JSON. <code>review</code> writes a page to look through it. <code>stitch</code> makes a video with ffmpeg.",
      [("--name N", "Which timelapse. Default <code>default</code>. Saved in <code>~/.ember/kindle/N</code>."),
       ("--every SECS", "Seconds between pictures. Default 10, or 30 with <code>--low-cpu</code>."),
       ("--count N", "Stop after N pictures."),
