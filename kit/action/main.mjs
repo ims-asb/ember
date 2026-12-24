@@ -73,10 +73,24 @@ async function textOf(/** @type {any} */ pull) {
   return parts.join("\n");
 }
 
+/** The text without its HTML comments. An unclosed one is left in. */
+function withoutComments(/** @type {string} */ text) {
+  // Not a regex: many unclosed comments make one take time that grows with the square of the text.
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf("<!--", from);
+    const end = start === -1 ? -1 : text.indexOf("-->", start + 4);
+    if (end === -1) return out + text.slice(from);
+    out += text.slice(from, start);
+    from = end + 3;
+  }
+}
+
 /** Receipt ids for this server, and how many receipt links point elsewhere. */
 function findLinks(/** @type {string} */ text, /** @type {string} */ server) {
   // Comments are often a template's own example link.
-  const visible = text.replace(/<!--[\s\S]*?-->/g, "");
+  const visible = withoutComments(text);
   const ids = new Set();
   const elsewhere = new Set();
   for (const [link] of visible.matchAll(/https?:\/\/[^\s<>"'`()[\]{}|\\^]{1,300}?\/s\/[0-9a-f]{32}(?![0-9a-z])/gi)) {

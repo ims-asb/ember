@@ -21,10 +21,14 @@ import { startStandIn } from "./stand-in.mjs";
 
 const env = process.env;
 const standIn = env.EMBER_SERVER ? null : await startStandIn();
-const ember = standIn
-  ? new Ember({ server: standIn.origin, program: standIn.slug, programKey: standIn.key })
-  : new Ember({ server: env.EMBER_SERVER ?? "", program: env.EMBER_PROGRAM, programKey: env.EMBER_PROGRAM_KEY });
-const site = { sample: standIn !== null, server: ember.server, program: ember.program, links: standIn?.links ?? [] };
+const server = standIn?.origin ?? env.EMBER_SERVER ?? "";
+/** What anyone can see. The submitter's page is made from this alone. */
+const everyone = new Ember({ server });
+/** The program's own view, for the organizers' list only. */
+const organizers = standIn
+  ? new Ember({ server, program: standIn.slug, programKey: standIn.key })
+  : new Ember({ server, program: env.EMBER_PROGRAM, programKey: env.EMBER_PROGRAM_KEY });
+const site = { sample: standIn !== null, server: everyone.server, program: organizers.program, links: standIn?.links ?? [] };
 const password = env.ORGANIZER_PASSWORD || randomBytes(9).toString("base64url");
 
 /** @type {Map<string, Submission>} */
@@ -35,7 +39,7 @@ const CHECKS_PER_MINUTE = 30;
 /** @type {number[]} */
 let recentChecks = [];
 
-/** Check a link on this server. The browser only ever sees the finished page. */
+/** Check a link on this server, the public way. The browser only ever sees the finished page. */
 async function check(/** @type {string} */ link) {
   const now = Date.now();
   recentChecks = recentChecks.filter((t) => now - t < 60_000);
@@ -43,13 +47,27 @@ async function check(/** @type {string} */ link) {
     throw new EmberError("rate_limited", "Lots of people are submitting right now. Try again in a minute.");
   }
   recentChecks.push(now);
-  return ember.check(link);
+  return everyone.check(link);
+}
+
+/** Add the program's own view, for the organizers. The submitter isn't told if it fails. */
+async function addProgramView(/** @type {Submission} */ s) {
+  if (!organizers.program || !s.receipt) return;
+  try {
+    s.forOrganizers = await organizers.check(s.receipt.id);
+    s.organizerProblem = null;
+  } catch (e) {
+    if (!(e instanceof EmberError)) throw e;
+    console.error(`Ember check for the organizers failed: ${e.message}`);
+    s.forOrganizers = null; // an old answer would look like today's
+    s.organizerProblem = `Your program's own view couldn't be read: ${e.message}`;
+  }
 }
 
 /** What to tell a visitor. A setup mistake is for the organizers, not for them. */
 function explain(/** @type {unknown} */ e) {
   if (!(e instanceof EmberError)) throw e;
-  if (e.code === "bad_key" || e.code === "bad_response") {
+  if (e.code === "bad_response") {
     console.error(`Ember check failed: ${e.message}`);
     return { save: true, text: "We couldn't check the receipt because of a problem on our side." };
   }
@@ -78,7 +96,20 @@ async function submit(/** @type {URLSearchParams} */ form) {
     return { status: 409, body: formPage(site, values, { receipt: "This receipt was already submitted. Each one counts once." }) };
   }
   const token = randomBytes(16).toString("hex");
-  submissions.set(token, { token, name: values.name, project: values.project, link: values.receipt, receipt, problem, checkedAt: Date.now() });
+  /** @type {Submission} */
+  const s = {
+    token,
+    name: values.name,
+    project: values.project,
+    link: values.receipt,
+    receipt,
+    problem,
+    forOrganizers: null,
+    organizerProblem: null,
+    checkedAt: Date.now(),
+  };
+  submissions.set(token, s);
+  await addProgramView(s);
   return { status: 303, location: `/submission/${token}` };
 }
 
@@ -94,6 +125,7 @@ async function checkAgain(/** @type {Submission} */ s) {
     }
     s.receipt = receipt;
     s.problem = null;
+    await addProgramView(s);
   } catch (e) {
     s.problem = explain(e).text;
   }
@@ -142,7 +174,7 @@ async function answer(/** @type {import("node:http").IncomingMessage} */ req) {
   return { status: 404, body: messagePage(site, "Page not found", "Check the address, or start again.") };
 }
 
-const server = createServer(async (req, res) => {
+const web = createServer(async (req, res) => {
   let out;
   try {
     out = await answer(req);
@@ -162,8 +194,8 @@ const server = createServer(async (req, res) => {
   res.end(out.body ?? "");
 });
 
-server.listen(Number(env.PORT || 8788), "127.0.0.1", () => {
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+web.listen(Number(env.PORT || 8788), "127.0.0.1", () => {
+  const { port } = /** @type {import("node:net").AddressInfo} */ (web.address());
   console.log(`Submission site${site.sample ? " with sample data" : ""}: http://127.0.0.1:${port}`);
   console.log(`Organizer list: http://127.0.0.1:${port}/organizers`);
   if (!env.ORGANIZER_PASSWORD) console.log(`Organizer password for this run: ${password}`);

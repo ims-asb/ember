@@ -12,10 +12,15 @@ import { PROGRAM, seed, sendReceipt, startEmber } from "./ember.mjs";
 
 const SITE = fileURLToPath(new URL("../sample-site/server.mjs", import.meta.url));
 
+/** Every site a test started, so that a failed test can't leave one running. */
+const sites = [];
+
 /** Start the site and remember everything it says, to look for the key in. */
 async function startSite(settings = {}) {
   const env = { PATH: process.env.PATH, PORT: "0", ORGANIZER_PASSWORD: "for-the-test", ...settings };
   const child = spawn(process.execPath, [SITE], { env });
+  const gone = new Promise((r) => child.once("exit", r));
+  sites.push(() => (child.kill(), gone));
   let seen = "";
   const url = await new Promise((resolve, reject) => {
     const listen = (d) => {
@@ -41,11 +46,6 @@ async function startSite(settings = {}) {
     organizers: (password = "for-the-test") =>
       get("/organizers", { headers: { authorization: `Basic ${Buffer.from(`x:${password}`).toString("base64")}` } }),
     everything: () => seen,
-    stop: () => {
-      const gone = new Promise((r) => child.once("exit", r));
-      child.kill();
-      return gone;
-    },
   };
 }
 
@@ -58,7 +58,7 @@ before(async () => {
   site = await startSite({ EMBER_SERVER: ember.base, EMBER_PROGRAM: PROGRAM, EMBER_PROGRAM_KEY: data.key });
 });
 after(async () => {
-  await site?.stop();
+  await Promise.all(sites.map((stop) => stop()));
   await ember?.stop();
 });
 
@@ -84,10 +84,34 @@ test("holds, releases and roster problems are explained", async () => {
   const held = await site.get((await site.submit(data.link("held"))).location);
   assert.match(held.text, /<h1>Held for a reviewer<\/h1>/);
   assert.match(held.text, /<li>Activity is unusually regular/);
-  const released = await site.get((await site.submit(data.link("released"))).location);
-  assert.match(released.text, /<h1>Hold released<\/h1>/);
-  const off = await site.get((await site.submit(data.link("offRoster"))).location);
-  assert.match(off.text, /isn&#39;t on the program&#39;s roster/);
+  await site.submit(data.link("released"));
+  await site.submit(data.link("offRoster"));
+  const list = await site.organizers();
+  assert.match(list.text, /Hold released<\/a>/);
+  assert.match(list.text, /isn&#39;t on your program&#39;s roster/);
+});
+
+test("a stranger with someone's link sees only what a site with no key would show", async () => {
+  // One of each decision, release and roster state the program can have.
+  const review = (what, body) =>
+    ember.call("POST", `/api/programs/${PROGRAM}/submissions/${data.ids[what]}/review`, data.key, { note: "Sample note", reviewer: "Sample Reviewer", ...body });
+  await review("verified", { decision: "approve", approved_secs: 3_600 });
+  await review("unverified", { decision: "reject" });
+  const settings = { EMBER_SERVER: ember.base };
+  const withKey = await startSite({ ...settings, EMBER_PROGRAM: PROGRAM, EMBER_PROGRAM_KEY: data.key });
+  const noKey = await startSite(settings);
+  for (const what of Object.keys(data.ids)) {
+    const pages = [];
+    for (const s of [withKey, noKey]) {
+      const { location } = await s.submit(data.link(what), "A stranger");
+      pages.push((await s.get(location)).text.replaceAll(location, ""));
+    }
+    assert.equal(pages[0], pages[1], what);
+    assert.doesNotMatch(pages[0], /approved|rejected|released|roster|review list|Sample crew|Sample team|Sample note|secret-map/i, what);
+  }
+  // The same decisions do reach the organizers, so the pages above had something to hide.
+  const list = (await withKey.organizers()).text;
+  for (const seen of [/approved 1h/, /rejected/, /Hold released/, /on your program&#39;s roster/, /different project linked/, /secret-map/]) assert.match(list, seen);
 });
 
 test("a private project's name reaches the organizers only", async () => {
@@ -111,7 +135,7 @@ test("one receipt counts once, and bad links are sent back with the reason", asy
   assert.equal((await site.post("/submit", { name: "x".repeat(20_000) })).status, 413);
 });
 
-test("check again shows a decision made since", async () => {
+test("check again brings a new decision to the organizers' list, not to the submitter", async () => {
   const token = await ember.signup("sample-ivy");
   const { id: crew } = await ember.call("POST", `/api/programs/${PROGRAM}/crews`, data.key, { name: "Late crew", team: "Late" });
   await ember.call("PUT", `/api/programs/${PROGRAM}/crews/${crew}/members/sample-ivy`, data.key, { project: "late-entry" });
@@ -126,8 +150,9 @@ test("check again shows a decision made since", async () => {
   await new Promise((r) => setTimeout(r, 3_100));
   assert.equal((await site.post(`${location}/check`)).status, 303);
   const status = await site.get(location);
-  assert.match(status.text, /The program approved 1h\./);
-  assert.ok(!status.text.includes("Sample note for reviewers"));
+  assert.doesNotMatch(status.text, /approved/);
+  const row = (await site.organizers()).text.split("<tr>").find((r) => r.includes("sample-ivy"));
+  assert.match(row, /approved 1h/);
 });
 
 test("every page forbids scripts and caching", async () => {
@@ -139,15 +164,15 @@ test("every page forbids scripts and caching", async () => {
   }
 });
 
-test("a revoked key keeps the submission, and says nothing of keys to the visitor", async () => {
+test("a key that doesn't work is the organizers' problem, not the visitor's", async () => {
   const wrong = await startSite({ EMBER_SERVER: ember.base, EMBER_PROGRAM: PROGRAM, EMBER_PROGRAM_KEY: data.otherKey });
   const { location } = await wrong.submit(data.link("verified"));
   const { text } = await wrong.get(location);
-  assert.match(text, /a problem on our side\. Your submission is saved/);
+  assert.match(text, /<h1>Verified<\/h1>/);
   assert.ok(!/key/i.test(text));
-  assert.match(wrong.everything(), /Ember check failed: This program key isn't for this program/);
+  assert.match((await wrong.organizers()).text, /This program key isn&#39;t for this program/);
+  assert.match(wrong.everything(), /failed: This program key isn't for this program/);
   assert.ok(!wrong.everything().includes(data.otherKey));
-  await wrong.stop();
 });
 
 test("the program key never reached a page, a header or the site's own log", () => {
@@ -170,7 +195,6 @@ test("sample mode needs nothing set, and every page says it is sample data", asy
   pages.push(await sample.organizers(), await sample.get("/nope"), await sample.submit("no"));
   for (const p of pages) assert.match(p.text, /class="sample">Sample data\./);
   assert.ok(!sample.everything().includes("ember_pk_"));
-  await sample.stop();
 });
 
 test("the recorded sample data holds no key, and only made-up people", () => {

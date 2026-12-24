@@ -130,6 +130,24 @@ test("a template's hidden example link is ignored", async () => {
   assert.equal(quiet.writes.length, 0);
 });
 
+test("a huge description made to be slow is still read quickly", async () => {
+  const size = 800_000;
+  const fill = (part) => part.repeat(size / part.length);
+  const slow = ["<!--", "<!-- --", "<!-->", "http://", "http://a/s/", `http://a/s/${"0".repeat(31)}`, "https://a.", " ", "\u200b\n"];
+  const link = data.link("verified");
+  await Promise.all(
+    slow.map(async (part) => {
+      const started = Date.now();
+      const r = await run({ body: `${link} ${fill(part)}` });
+      assert.equal(r.outputs.status, "verified", `${JSON.stringify(part)} ${r.log}`);
+      // The regex this replaced took over 30 seconds.
+      assert.ok(Date.now() - started < 10_000, JSON.stringify(part));
+    }),
+  );
+  const mixed = await run({ body: `<!-- ${data.link("held")} --> ${link} <!-- never closed` });
+  assert.equal(mixed.outputs.status, "verified");
+});
+
 test("a project name can't add links, mentions, HTML or workflow commands", async () => {
   const token = await ember.signup("sample-hal");
   const project = "x` @octocat ![a](http://evil.example/a.png) <img src=x> #1";

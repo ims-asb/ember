@@ -69,7 +69,10 @@ export interface Receipt {
   holds: string[];
   /** For a reviewer to read. They never stop time. Escape before showing. */
   notes: string[];
-  /** Null when no program key is set. */
+  /**
+   * Null when no program key is set. For your organizers only: anyone can paste
+   * anyone's link, so build a submitter's page from a check without a key.
+   */
   program: ProgramView | null;
 }
 

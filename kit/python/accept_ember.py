@@ -120,6 +120,8 @@ class Receipt:
     holds: List[str] = field(default_factory=list)
     #: For a reviewer to read. They never stop time. Escape before showing.
     notes: List[str] = field(default_factory=list)
+    #: None without a program key. For your organizers only: anyone can paste
+    #: anyone's link, so build a submitter's page from a check without a key.
     program: Optional[ProgramView] = None
 
 

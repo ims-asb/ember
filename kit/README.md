@@ -13,6 +13,10 @@ submissions:
 To see it working first, run the [sample site](#sample-site). It needs only
 Node 20 or newer.
 
+**The Airtable script and the GitHub Action have never run on the real Airtable or
+GitHub.** They were only tested against stand-ins, so try them on a few submissions
+of your own first.
+
 Nothing here is published to npm, PyPI or the GitHub Marketplace. You use it from
 this folder.
 
@@ -53,8 +57,14 @@ A program key can read your roster and approve hours. So:
 - The GitHub Action doesn't take one. It doesn't need it.
 - If it gets out, have it revoked with `ember-server keys revoke <name>`.
 
-With a program key you also see the real names of projects people made **private**.
-Show those to your organizers only. That includes Airtable views you share.
+**What a check with a program key returns is for your organizers only.** It has your
+decisions, releases and roster in it, and the real names of projects people made
+**private**. Anyone can paste anyone's link, so a page for the person who submitted
+can't know whose receipt it is. Make that page from a second check with no key, which
+returns only what is public. The sample site does it this way.
+
+In Airtable the same goes for views, forms and interfaces you share: with a program
+key, leave out Ember status, message, verified hours, holds, notes and project.
 
 ## Airtable
 
@@ -135,6 +145,7 @@ TypeScript types included) or [`python/accept_ember.py`](python/accept_ember.py)
 ```js
 import { Ember, EmberError, statusText } from "./accept-ember/index.js";
 
+// With the key, the answer is for organizers. Leave the key out for a submitter's page.
 const ember = new Ember({
   server: "https://ember.example.org",
   program: process.env.EMBER_PROGRAM, // optional, with the key
@@ -157,6 +168,7 @@ try {
 import os
 from accept_ember import Ember, EmberError, status_text
 
+# With the key, the answer is for organizers. Leave the key out for a submitter's page.
 ember = Ember(
     "https://ember.example.org",
     program=os.environ.get("EMBER_PROGRAM"),  # optional, with the key
@@ -190,9 +202,10 @@ except EmberError as e:
 node kit/sample-site/server.mjs
 ```
 
-It shows the whole flow: a form, the result for the person who submitted, and a list for
-organizers. With nothing set it uses made-up data, and every page says so. The people and
-projects aren't real, but the answers were recorded from a real `ember-server`.
+It shows the whole flow: a form, a page for the person who submitted with only what is
+public, and a list for organizers with your program's own view. With nothing set it uses
+made-up data, and every page says so. The people and projects aren't real, but the
+answers were recorded from a real `ember-server`.
 
 To try it with your own server, set `EMBER_SERVER`, and `EMBER_PROGRAM` with
 `EMBER_PROGRAM_KEY` if you have a key. Set `ORGANIZER_PASSWORD` too, or it makes one up

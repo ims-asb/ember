@@ -6,7 +6,13 @@
 import { duration, statusText } from "../js/index.js";
 
 /** @typedef {import("../js/index.js").Receipt} Receipt */
-/** @typedef {{ token: string, name: string, project: string, link: string, receipt: Receipt | null, problem: string | null, checkedAt: number }} Submission */
+/**
+ * `receipt` is what anyone can see. `forOrganizers` has the program's own view
+ * in it, so only the organizers' page may use it.
+ *
+ * @typedef {{ token: string, name: string, project: string, link: string, receipt: Receipt | null, problem: string | null,
+ *   forOrganizers: Receipt | null, organizerProblem: string | null, checkedAt: number }} Submission
+ */
 
 class Safe {
   constructor(/** @type {string} */ text) {
@@ -34,9 +40,9 @@ const LABEL = {
 };
 
 const NOT_LISTED = {
-  not_on_roster: "This Ember account isn't on the program's roster yet. Ask an organizer to add it.",
-  other_project: "The roster has a different project linked for this account. Ask an organizer to change it.",
-  not_found: "It isn't on the program's review list yet.",
+  not_on_roster: "This Ember account isn't on your program's roster.",
+  other_project: "Your roster has a different project linked for this account.",
+  not_found: "It isn't on your program's review list.",
 };
 
 export const STYLE = `
@@ -115,14 +121,14 @@ ${
   );
 }
 
-/** What the submitter sees. */
+/**
+ * What the submitter sees. Anyone can paste anyone's receipt link, so this page
+ * can't know whose it is and shows only what the public receipt shows.
+ */
 export function statusPage(/** @type {{ sample: boolean }} */ site, /** @type {Submission} */ s) {
   const r = s.receipt;
-  // With a program key the library can see a private project's name. This page
-  // can't tell who is looking, so a private receipt's name, holds and notes stay out.
   const list = (/** @type {string} */ title, /** @type {string[]} */ items) =>
     items.length > 0 && html`<h2>${title}</h2><ul>${items.map((i) => html`<li>${i}</li>`)}</ul>`;
-  const why = r?.program?.notListedBecause;
   return page(
     `${s.project}: ${r ? LABEL[r.status] : "Not checked yet"}`,
     html`<h1>${r ? LABEL[r.status] : "Not checked yet"}</h1>
@@ -140,10 +146,9 @@ ${
 <div><dt>AI working alone</dt><dd>${duration(r.time.aiAloneSecs)}</dd></div>
 </dl>`
 }
-${r.private ? r.holds.length + r.notes.length > 0 && html`<p>This project is private on Ember. Open your receipt to read its holds and notes.</p>` : [list("Holds", r.holds), list("Notes", r.notes)]}
-${r.program?.state === "approved" && html`<p>The program approved ${duration(r.program.approvedSecs ?? 0)}.</p>`}
-${r.program?.state === "rejected" && html`<p>The program didn't approve this one. Ask an organizer why.</p>`}
-${why && r.status !== "suspended" && html`<p>${NOT_LISTED[why]}</p>`}
+${list("Holds", r.holds)}
+${list("Notes", r.notes)}
+<p>What the organizers decide doesn't show here. They'll tell you.</p>
 <p><a href="${r.url}">Open the receipt</a></p>`
     : html`<p>${s.problem} Your submission is saved.</p>`
 }
@@ -153,7 +158,7 @@ ${why && r.status !== "suspended" && html`<p>${NOT_LISTED[why]}</p>`}
   );
 }
 
-/** What the organizers see. */
+/** What the organizers see, behind their password. */
 export function organizersPage(/** @type {{ sample: boolean, server: string, program: string | null }} */ site, /** @type {Submission[]} */ all) {
   return page(
     "Submissions",
@@ -166,16 +171,17 @@ ${
     : html`<div class="scroll"><table>
 <thead><tr><th scope="col">Submitted by</th><th scope="col">Ember account and project</th><th scope="col">Receipt</th><th scope="col">Verified</th><th scope="col">Person</th><th scope="col">AI alone</th><th scope="col">Holds and notes</th></tr></thead>
 <tbody>${all.map((s) => {
-        const r = s.receipt;
+        const r = s.forOrganizers ?? s.receipt;
         const why = r?.program?.notListedBecause;
+        const remarks = r ? [...r.holds, ...r.notes, why && NOT_LISTED[why], s.organizerProblem].filter(Boolean) : [];
         return html`<tr>
 <td>${s.name}<br><span class="soft">${s.project}</span></td>
 ${
   r
     ? html`<td>${r.username}<br><span class="soft">${r.project}${r.private && " (private)"}</span></td>
-<td><a href="${r.url}">${LABEL[r.status]}</a>${r.program?.listed && html`<br><span class="soft">${r.program.state}</span>`}</td>
+<td><a href="${r.url}">${LABEL[r.status]}</a>${r.program?.listed && html`<br><span class="soft">${r.program.state}${r.program.state === "approved" && ` ${duration(r.program.approvedSecs ?? 0)}`}</span>`}</td>
 <td class="time">${duration(r.time.verifiedSecs)}</td><td class="time">${duration(r.time.personSecs)}</td><td class="time">${duration(r.time.aiAloneSecs)}</td>
-<td>${[...r.holds, ...r.notes, ...(why ? [NOT_LISTED[why]] : [])].map((n) => html`<div>${n}</div>`)}</td>`
+<td>${remarks.map((n) => html`<div>${n}</div>`)}</td>`
     : html`<td colspan="6">${s.problem}</td>`
 }
 </tr>`;
