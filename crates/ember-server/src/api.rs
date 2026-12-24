@@ -3058,6 +3058,25 @@ fn not_set_up() -> (StatusCode, String) {
 struct LoginQuery {
     /// The code `ember login --browser` shows, when the sign-in is for a terminal.
     device: Option<String>,
+    /// Set on the redirect from another address of this server.
+    moved: Option<String>,
+}
+
+/// Where to send a sign-in that started on another address of this server (an
+/// old domain, say). Hack Club returns to the public address, which never sees a
+/// cookie set elsewhere. `moved` stops a loop behind a proxy that rewrites Host.
+fn sign_in_elsewhere(s: &AppState, headers: &HeaderMap, q: &LoginQuery) -> Option<String> {
+    s.hackclub.as_ref()?;
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let (_, public_host) = s.public_url.split_once("://")?;
+    if q.moved.is_some() || host.eq_ignore_ascii_case(public_host) {
+        return None;
+    }
+    let mut to = format!("{}/auth/login?moved=1", s.public_url);
+    if let Some(code) = &q.device {
+        to = format!("{to}&device={}", ember_core::encode(code));
+    }
+    Some(to)
 }
 
 const DEVICE_COOKIE: &str = "ember_device";
@@ -3073,7 +3092,14 @@ fn cookie_flags(s: &AppState) -> &'static str {
 /// Send the browser to Hack Club to sign in. For a terminal sign-in
 /// (`?device=CODE`) it first asks the person to check the code, so a link
 /// someone else made can't sign you in to their terminal without you looking.
-async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult {
+async fn login(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> ApiResult {
+    if let Some(to) = sign_in_elsewhere(&s, &headers, &q) {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, to)]).into_response());
+    }
     let Some(code) = q.device.as_deref() else {
         return begin_signin(&s, None);
     };
@@ -5083,6 +5109,40 @@ mod tests {
             AppState::new(db::open(":memory:").unwrap(), false)
                 .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/"),
         )
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_on_an_old_address_moves_to_the_public_one() {
+        let app = hc_app();
+        let go = |uri: &'static str, host: &'static str| {
+            let app = app.clone();
+            async move {
+                let req = Request::get(uri).header(header::HOST, host);
+                let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let loc = res.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                (loc, res.headers().contains_key(header::SET_COOKIE))
+            }
+        };
+        let (loc, cookie) = go("/auth/login", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1");
+        assert!(!cookie);
+        let (loc, _) = go("/auth/login?device=AB-CD", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1&device=AB-CD");
+        // On the public address, or already moved once, sign-in starts.
+        for (uri, host) in [
+            ("/auth/login", "ember.example"),
+            ("/auth/login?moved=1", "old.example"),
+        ] {
+            let (loc, cookie) = go(uri, host).await;
+            assert!(
+                !loc.starts_with("https://ember.example/auth/login"),
+                "{loc}"
+            );
+            assert!(cookie);
+        }
     }
 
     /// Start a sign-in; returns the state and the cookie header to send back.
