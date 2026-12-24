@@ -23,9 +23,23 @@
   } catch {}
   if (!arch && os === 'linux') arch = /aarch64|arm64/i.test(ua) ? 'arm64' : /x86_64|amd64/i.test(ua) ? 'x86_64' : null;
 
+  // The big button: the desktop app for this computer. A Mac browser doesn't
+  // always say which chip it has, so that one gets the Apple file and a link to
+  // the other. No file for this computer leaves the plain button.
+  let get = os === 'mac' && arch === 'x86_64' ? 'mac-x86_64' : os;
+  if (arch === 'arm64' && (os === 'win' || os === 'linux')) get = null;
+  const button = get && document.getElementById(`dl-get-${get}`);
+  if (button) {
+    button.hidden = false;
+    document.getElementById('dl-get-any').hidden = true;
+    const intel = button.querySelector('.dl-intel');
+    if (intel && arch === 'arm64') intel.hidden = true;
+  }
+
   const NAMES = { mac: 'a Mac', win: 'Windows', linux: 'Linux' };
   if (os === 'phone') {
     note.textContent = 'Ember runs on Mac, Windows and Linux computers. Open this page on the computer you build on.';
+    document.getElementById('dl-get-any').hidden = true;
     return;
   }
   if (!os) return;
@@ -50,4 +64,6 @@
     msg += which;
   }
   note.textContent = msg;
+  // The button says it all, unless there's something about another tab to add.
+  note.hidden = !!button && !(saved && saved !== os);
 })();

@@ -233,6 +233,39 @@ APP_FILES = [
 ]
 
 
+# The one big button: which installer each computer gets, and what happens next.
+# (id, button text, asset name, what to do with the file)
+APP_GET = [
+    ("mac", "Download Ember for Mac", "ember-app-macos-arm64.dmg",
+     "Open the file and drag Ember into Applications. The first time, macOS says it can't check Ember: "
+     "click <b>Done</b>, open <b>System Settings, Privacy &amp; Security</b> and click <b>Open Anyway</b>."),
+    ("mac-x86_64", "Download Ember for an Intel Mac", "ember-app-macos-x86_64.dmg",
+     "Open the file and drag Ember into Applications. The first time, macOS says it can't check Ember: "
+     "click <b>Done</b>, open <b>System Settings, Privacy &amp; Security</b> and click <b>Open Anyway</b>."),
+    ("win", "Download Ember for Windows", "ember-app-windows-x86_64.msi",
+     "Open the file. If Windows says it protected your PC, click <b>More info</b>, then <b>Run anyway</b>."),
+    ("linux", "Download Ember for Linux", "ember-app-linux-x86_64.AppImage",
+     "Make the file runnable (<code>chmod +x</code>) and open it. It needs FUSE 2 (<code>libfuse2</code>)."),
+]
+
+
+def app_button(rel):
+    """A button per computer, all hidden until the page knows which one you're
+    on. Without that (or without a file for yours) the list below is offered."""
+    have = {a["name"]: a for a in rel["assets"]}
+    out = ['<div class="dl-get" id="dl-get-any"><p><a class="h-btn" href="#dl-app">Download Ember</a></p></div>']
+    for key, text, name, after in APP_GET:
+        a = have.get(name)
+        if not a:
+            continue
+        intel = have.get("ember-app-macos-x86_64.dmg")
+        other = (f' <span class="dl-intel">Older Mac with an Intel chip (Apple menu, About This Mac)? <a href="{esc(intel["url"])}">Get this one</a>.</span>'
+                 if key == "mac" and intel else "")
+        out.append(f'<div class="dl-get" id="dl-get-{key}" hidden><p><a class="h-btn" href="{esc(a["url"])}">{esc(text)}</a></p>'
+                   f'<p class="dl-after">{after}{other}</p></div>')
+    return "".join(out)
+
+
 def app_files(rel):
     """The desktop app's installers: links once the release has them."""
     have = {a["name"]: a for a in rel["assets"]}
@@ -244,7 +277,7 @@ def app_files(rel):
         else:
             rows.append(f'<li class="dl-missing"><span>{esc(label)}</span> <span class="dl-meta">{esc(name)}</span></li>')
     lead = "" if any(n in have for _, n in APP_FILES) else f"<p>Not in {esc(rel['tag'])}. The next release has these files.</p>"
-    return f'<p>The same Ember in a window, with no terminal needed. <a href="docs/app.html">What it does</a>.</p>{lead}<ul class="dl-files">{"".join(rows)}</ul>'
+    return f'{lead}<ul class="dl-files">{"".join(rows)}</ul>'
 
 
 def download():
@@ -272,17 +305,25 @@ def download():
  <div class="p-in">
   <h1 id="dl-title">Download Ember</h1>
   <p class="p-lead">{esc(rel["name"])}, released {day}. <a href="{esc(rel["url"])}">Release page on GitHub</a>.</p>
-  <p class="dl-detect" id="dl-detect" aria-live="polite">Pick your computer below.</p>
+  <p class="dl-detect" id="dl-detect" aria-live="polite">The desktop app for Mac, Windows and Linux. No terminal needed.</p>
+  {app_button(rel)}
  </div>
 </section>
 <div class="p-in p-body">
+<section aria-labelledby="dl-app">
+<h2 id="dl-app" class="p-h2">All desktop app files</h2>
+{app_files(rel)}
+<p>The installers aren't signed with a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>. <a href="docs/app.html">What the app does</a>.</p>
+</section>
+
 <section aria-labelledby="dl-pick">
-<h2 id="dl-pick" class="p-h2">Your computer</h2>
+<h2 id="dl-pick" class="p-h2">Or use the terminal</h2>
+<p>The command-line program on its own. Installed this way, your system shows no warning.</p>
 {os_tabs("dl", mac, win, linux)}
 </section>
 
 <section aria-labelledby="dl-next">
-<h2 id="dl-next" class="p-h2">After it's installed</h2>
+<h2 id="dl-next" class="p-h2">After a terminal install</h2>
 <ol class="p-steps">
 <li><p>Connect the AI tools Ember finds. Without <code>--write</code> it only shows what it would change.</p>{cmd("ember setup all --write")}</li>
 <li><p>Check that everything is in place. Each problem comes with a fix.</p>{cmd("ember doctor")}</li>
@@ -308,12 +349,6 @@ def download():
 <section aria-labelledby="dl-update">
 <h2 id="dl-update" class="p-h2">Update or remove</h2>
 <p><code>ember update</code> downloads the newest release, checks its fingerprint and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
-</section>
-
-<section aria-labelledby="dl-app">
-<h2 id="dl-app" class="p-h2">Desktop app</h2>
-{app_files(rel)}
-<p>It installs without a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>.</p>
 </section>
 </div>
 </main>'''
