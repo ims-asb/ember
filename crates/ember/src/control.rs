@@ -61,7 +61,7 @@ pub fn load(dir: &Path) -> Result<Control, String> {
 }
 
 fn save(dir: &Path, control: &Control) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(control).expect("json");
     store::write_private(&path(dir), &text)
 }

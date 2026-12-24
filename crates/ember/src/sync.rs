@@ -131,7 +131,7 @@ fn seals_path(dir: &Path) -> PathBuf {
 /// the ones that fall inside their run of entries.
 pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
     use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let path = seals_path(dir);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
