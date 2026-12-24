@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! Runs Ember's opencode and Kilo plugin in Node, with the events both tools
+//! really send, and checks what it reports. Skipped where Node isn't installed.
+
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+const SCRIPT: &str = r#"
+const { EmberPlugin } = await import(process.argv[2])
+const later = (ms) => new Promise((done) => setTimeout(done, ms))
+const client = { session: { get: async ({ path }) =>
+  ({ data: path.id === "old-child" ? { parentID: "me" } : {} }) } }
+const p = await EmberPlugin({ directory: "/w/game", client })
+const say = async (id, ...parts) => {
+  await p["chat.message"]({ sessionID: id }, { parts })
+  await later(150)
+}
+const on = async (type, properties) => {
+  await p.event({ event: { type, properties } })
+  await later(150)
+}
+const typed = (text) => ({ type: "text", text })
+await on("session.created", { info: { id: "me" } })
+await say("me", typed("one"))
+await on("session.created", { info: { id: "child", parentID: "me" } })
+await say("child", typed("from the agent"))
+await on("session.idle", { sessionID: "child" })
+await say("old-child", typed("from the agent"))
+await on("question.asked", { sessionID: "me" })
+await later(2100)
+await on("question.replied", { sessionID: "me", answers: [["Red"], ["Blue"]] })
+await on("question.asked", { sessionID: "me" })
+await on("question.replied", { sessionID: "me", answers: [["Red"]] })
+await on("session.status", { sessionID: "me", status: { type: "idle" } })
+await on("session.idle", { sessionID: "me" })
+await say("me", { type: "text", text: "task finished", synthetic: true })
+await say("me", { type: "file" })
+"#;
+
+#[test]
+fn only_what_you_typed_or_answered_is_reported_as_yours() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ember-plugin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("log");
+    let exe = dir.join("ember");
+    let script = format!("#!/bin/sh\n{{ cat; echo; }} >> '{}'\n", log.display());
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let plugin = dir.join("ember.mjs");
+    let text = ember::setup::opencode_plugin(None, exe.to_str().unwrap()).unwrap();
+    std::fs::write(&plugin, text).unwrap();
+    let run = dir.join("run.mjs");
+    std::fs::write(&run, SCRIPT).unwrap();
+
+    let out = Command::new("node")
+        .arg(&run)
+        .arg(&plugin)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let seen: Vec<(String, String)> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let get = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            (get("event"), get("prompt"))
+        })
+        .collect();
+    let want = [
+        ("prompt", "one"),
+        ("tool", ""),
+        ("tool", ""),
+        ("stop", ""),
+        ("answer", "Red\nBlue"),
+        ("stop", ""),
+        ("stop", ""),
+        ("tool", ""),
+        ("prompt", ""),
+    ]
+    .map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(seen, want);
+    std::fs::remove_dir_all(dir).unwrap();
+}

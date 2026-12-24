@@ -70,9 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
-    goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
-    remote, setup, store, sync, taskui, tokens, tz, update, wakatime,
+    args, claude_code, codex, commits, control, device, diffstat, doctor, editors, explain,
+    explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves,
+    native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz,
+    update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -310,37 +311,48 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let mut earlier = Vec::new();
     let event = match tool {
+        // Cursor also runs these hooks. If its own hooks are set up, they log it.
+        "claude-code"
+            if setup::home().is_ok_and(|home| editors::logged_by_cursor_hooks(&input, &home)) =>
+        {
+            None
+        }
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
-            claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?
+            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            earlier.pop()
         }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
             if let Some(reply) = hooks::cursor_reply(&input) {
                 println!("{reply}");
             }
-            hooks::from_cursor(&input, store::now())?
+            editors::from_cursor(&input, store::now(), &store::data_dir()?)?
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
-            hooks::from_copilot(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "gemini" => {
             // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
             println!("{}", hooks::gemini_reply());
-            hooks::from_gemini(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
         "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
-            hooks::from_qwen(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
-            hooks::from_antigravity(&input, store::now())?
+            editors::from_antigravity(&input, store::now(), &store::data_dir()?)?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
         // Droid reads hook stdout like Claude Code does: print nothing.
@@ -351,12 +363,43 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event.clone())?;
+        earlier.push(event.clone());
+        // Only tools checked to name the same session in every hook. The others
+        // share one session, as before.
+        if SESSION_TOOLS.contains(&tool) {
+            if let Some(id) = session_notes::id_in(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+                earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        } else if matches!(tool, "cursor" | "antigravity") {
+            if let Some(id) = editors::chat_id(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+            }
+        }
+        // A stop that is only found out later is logged after what came in
+        // between. Going back past that would look like a changed clock.
+        if earlier.iter().any(|e| e.ts < store::now()) {
+            let last = store::last_ts().unwrap_or(i64::MIN);
+            for e in &mut earlier {
+                e.ts = e.ts.max(last);
+            }
+        }
+        store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
     }
     Ok(())
 }
+
+/// Tools whose hooks were seen to name the same session from prompt to stop.
+const SESSION_TOOLS: &[&str] = &[
+    "claude-code",
+    "copilot",
+    "gemini",
+    "qwen",
+    "opencode",
+    "kilo",
+];
 
 /// Tools `ember setup all` looks for: the name, and the folder whose presence
 /// means it is installed. `git` is left out: it is per repository.
@@ -815,6 +858,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         tool,
         kind,
         diff,
+        session: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -1092,7 +1136,7 @@ fn import_codex() -> Result<usize, String> {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1126,7 +1170,9 @@ fn import_taskui() -> Result<usize, String> {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match taskui::read_new(file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => {
+                    events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
             }
         }
@@ -2126,6 +2172,7 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

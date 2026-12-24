@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::logread::{self, env_dir, event, home};
-use crate::store;
+use crate::{session_notes, store};
 
 const TOOL: &str = "freebuff";
 const MESSAGES: &str = "chat-messages.json";
@@ -89,7 +89,8 @@ pub fn import() -> Result<usize, String> {
                     .chats
                     .entry(dir.to_string_lossy().into_owned())
                     .or_default();
-                events.extend(read_chat_at(now, &dir, st));
+                let found = read_chat_at(now, &dir, st);
+                events.extend(session_notes::tagged(found, &dir.to_string_lossy()));
             }
         }
         events.sort_by_key(|e| e.ts);

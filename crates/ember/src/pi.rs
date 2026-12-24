@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::logread::{self, env_dir, event, home};
-use crate::store;
+use crate::{session_notes, store};
 
 const TOOL: &str = "pi";
 
@@ -61,7 +61,9 @@ pub fn import() -> Result<usize, String> {
                 let key = file.to_string_lossy().into_owned();
                 let st = progress.files.entry(key).or_default();
                 match read_new_at(now, &file, st) {
-                    Ok(found) => events.extend(found),
+                    Ok(found) => {
+                        events.extend(session_notes::tagged(found, &file.to_string_lossy()))
+                    }
                     Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
                 }
             }

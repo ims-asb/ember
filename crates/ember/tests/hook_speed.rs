@@ -48,6 +48,7 @@ fn event(i: u64) -> Event {
             EventKind::AgentTool
         },
         diff: None,
+        session: None,
     }
 }
 

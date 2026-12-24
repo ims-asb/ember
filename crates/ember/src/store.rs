@@ -345,6 +345,12 @@ pub fn recent(bytes: u64) -> Result<Vec<Event>, String> {
         .collect())
 }
 
+/// When the newest entry in the log happened.
+pub fn last_ts() -> Option<i64> {
+    let mut file = fs::File::open(ledger_path().ok()?).ok()?;
+    Some(last_entry(&mut file).ok()??.event.ts)
+}
+
 /// Read only the end of the file to find the last entry, so appends stay fast
 /// as the log grows.
 fn last_entry(file: &mut fs::File) -> Result<Option<Entry>, String> {
@@ -467,8 +473,13 @@ fn started_after(_pid: u32, _since: i64) -> bool {
 
 /// Whether the holder named in a lock is still running (None: can't tell).
 fn holder_alive(holder: Holder) -> Option<bool> {
-    match process_alive(holder.pid) {
-        Some(true) if started_after(holder.pid, holder.since) => Some(false),
+    still_runs(holder.pid, holder.since)
+}
+
+/// Whether the process that had id `pid` at `since` still runs (None: can't tell).
+pub(crate) fn still_runs(pid: u32, since: i64) -> Option<bool> {
+    match process_alive(pid) {
+        Some(true) if started_after(pid, since) => Some(false),
         other => other,
     }
 }
@@ -541,6 +552,15 @@ impl Drop for Lock {
     }
 }
 
+/// A salted hash of a prompt, to know it again without keeping it.
+pub(crate) fn text_hash(dir: &std::path::Path, text: &str) -> Option<String> {
+    let salt: String = load_or_create_salt(dir)?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(crate::handedits::short_hash(&[&salt, text.trim()]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,6 +586,7 @@ mod tests {
 
     fn event(i: i64) -> Event {
         Event {
+            session: None,
             ts: i,
             project: "p".into(),
             tool: "t".into(),

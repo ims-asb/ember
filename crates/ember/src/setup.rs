@@ -155,12 +155,13 @@ pub fn claude_has_turn_hooks(home: &Path) -> bool {
 }
 
 /// Hooks that say when Claude stopped without a normal `Stop`: it asked you
-/// something, you interrupted it, or the turn failed. `PermissionRequest`
+/// something, you interrupted it, the turn failed, or you closed it. `PermissionRequest`
 /// matches `*` because naming `ExitPlanMode` changes how `/plan` works.
 const CLAUDE_TURN_HOOKS: &[(&str, bool)] = &[
     ("PermissionRequest", true),
     ("Interrupt", false),
     ("StopFailure", false),
+    ("SessionEnd", false),
 ];
 
 /// Whether Ember is in the text of `~/.claude/settings.json` but not on all of
@@ -175,6 +176,24 @@ pub fn claude_turn_hooks_missing(text: &str) -> bool {
         commands.iter().any(|c| is_ember_command(c, "claude-code"))
     };
     has("Stop") && !CLAUDE_TURN_HOOKS.iter().all(|(event, _)| has(event))
+}
+
+/// Whether Ember is in the text of this tool's hooks file, but was set up
+/// before it listened to `Notification` (how these say they asked you something)
+/// and `SessionEnd` (you closed them).
+pub fn notification_hook_missing(text: &str, tool: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let has = |v: &Value| {
+        let mut commands = Vec::new();
+        collect_commands(v, &mut commands);
+        commands.iter().any(|c| is_ember_command(c, tool))
+    };
+    has(&v)
+        && !["Notification", "SessionEnd"]
+            .iter()
+            .all(|event| has(&v["hooks"][*event]))
 }
 
 /// Merge Ember's hooks into the text of `~/.claude/settings.json`.
@@ -228,7 +247,7 @@ pub fn merge_cursor_hooks(existing: Option<&str>, exe: &str) -> Result<String, S
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Cursor hooks.json is not an object")?;
     let cmd = hook_cmd(exe, "cursor");
-    for event in ["beforeSubmitPrompt", "stop", "afterFileEdit"] {
+    for event in ["beforeSubmitPrompt", "stop", "afterFileEdit", "sessionEnd"] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -254,7 +273,13 @@ pub fn merge_copilot_hooks(existing: Option<&str>, exe: &str) -> Result<String, 
         .ok_or("the \"hooks\" entry in the Copilot hooks file is not an object")?;
     let cmd = hook_cmd(exe, "copilot");
     // PascalCase names make Copilot send `hook_event_name` in each payload.
-    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+    for event in [
+        "UserPromptSubmit",
+        "Stop",
+        "PostToolUse",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -284,7 +309,13 @@ pub fn merge_gemini_settings(existing: Option<&str>, exe: &str) -> Result<String
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Gemini CLI settings is not an object")?;
     let cmd = hook_cmd(exe, "gemini");
-    for event in ["BeforeAgent", "AfterAgent", "AfterTool"] {
+    for event in [
+        "BeforeAgent",
+        "AfterAgent",
+        "AfterTool",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -310,7 +341,13 @@ pub fn merge_qwen_settings(existing: Option<&str>, exe: &str) -> Result<String, 
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Qwen Code settings is not an object")?;
     let cmd = hook_cmd(exe, "qwen");
-    for event in ["UserPromptSubmit", "Stop", "PostToolUse"] {
+    for event in [
+        "UserPromptSubmit",
+        "Stop",
+        "PostToolUse",
+        "Notification",
+        "SessionEnd",
+    ] {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -638,8 +675,10 @@ pub fn opencode_state(text: &str, exe: &str) -> Install {
     if !text.starts_with(OPENCODE_MARKER) {
         return Install::No;
     }
-    let quoted = serde_json::to_string(&portable(exe)).expect("json");
-    if text.contains(&quoted) {
+    let current = [opencode_plugin, kilo_plugin, amp_plugin]
+        .iter()
+        .any(|plugin| plugin(None, exe).is_ok_and(|new| new == text));
+    if current {
         Install::Current
     } else {
         Install::Stale
@@ -996,7 +1035,13 @@ mod tests {
         let new = merge_claude_settings(Some(&old), EXE, true).unwrap();
         assert!(!claude_turn_hooks_missing(&new));
         let v: Value = serde_json::from_str(&new).unwrap();
-        for event in ["Stop", "PermissionRequest", "Interrupt", "StopFailure"] {
+        for event in [
+            "Stop",
+            "PermissionRequest",
+            "Interrupt",
+            "StopFailure",
+            "SessionEnd",
+        ] {
             assert_eq!(v["hooks"][event].as_array().unwrap().len(), 1, "{event}");
         }
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
@@ -1449,6 +1494,27 @@ mod tests {
             serde_json::from_str(&merge_copilot_hooks(Some(theirs), EXE).unwrap()).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert!(merge_copilot_hooks(Some("[1]"), EXE).is_err());
+    }
+
+    #[test]
+    fn a_setup_from_before_questions_were_heard_is_noticed() {
+        for (tool, new) in [
+            ("copilot", merge_copilot_hooks(None, EXE)),
+            ("gemini", merge_gemini_settings(None, EXE)),
+            ("qwen", merge_qwen_settings(None, EXE)),
+        ] {
+            let new = new.unwrap();
+            assert!(!notification_hook_missing(&new, tool), "{tool}");
+            let mut old: Value = serde_json::from_str(&new).unwrap();
+            old["hooks"].as_object_mut().unwrap().remove("Notification");
+            assert!(notification_hook_missing(&old.to_string(), tool), "{tool}");
+            assert!(!notification_hook_missing("{}", tool), "{tool}");
+        }
+        // A plugin from an older Ember is out of date, wherever it points.
+        let plugin = kilo_plugin(None, EXE).unwrap();
+        assert_eq!(opencode_state(&plugin, EXE), Install::Current);
+        let old = plugin.replace("question.asked", "x");
+        assert_eq!(opencode_state(&old, EXE), Install::Stale);
     }
 
     #[test]

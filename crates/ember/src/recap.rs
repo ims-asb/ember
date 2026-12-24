@@ -113,6 +113,7 @@ mod tests {
         [0, 60]
             .iter()
             .map(|s| Event {
+                session: None,
                 ts: day * DAY + 43_200 + s,
                 project: "game".into(),
                 tool: "vscode".into(),

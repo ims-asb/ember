@@ -278,6 +278,7 @@ fn hook_checks(env: &Env) -> Vec<Check> {
         ));
     }
     out.extend(claude_turn_check(env));
+    out.extend(question_checks(env));
     out.push(git_check(env));
     out
 }
@@ -296,6 +297,28 @@ fn claude_turn_check(env: &Env) -> Option<Check> {
     )
 }
 
+/// `ember setup` ran before Ember listened to when these tools ask you something.
+fn question_checks(env: &Env) -> Vec<Check> {
+    [
+        ("copilot", "Copilot"),
+        ("gemini", "Gemini CLI"),
+        ("qwen", "Qwen Code"),
+    ]
+    .into_iter()
+    .filter(|(tool, _)| {
+        std::fs::read_to_string(hook_file(env, tool))
+            .is_ok_and(|text| setup::notification_hook_missing(&text, tool))
+    })
+    .map(|(tool, name)| {
+        Check::skip(
+            &format!("{name} questions"),
+            format!("time spent answering {name}'s questions isn't counted yet"),
+        )
+        .with_fix(&format!("run `ember setup {tool} --write`"))
+    })
+    .collect()
+}
+
 /// Same places `ember setup` writes to, but under the given home folder.
 fn hook_file(env: &Env, tool: &str) -> PathBuf {
     setup::hook_file_under(&env.home, tool)
@@ -308,7 +331,7 @@ fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> In
         Install::Current => Check::ok(&label, "installed"),
         Install::Stale => Check::bad(
             &label,
-            "installed, but it points at an old ember location",
+            "installed, but out of date or pointing at an old ember location",
             format!("run `{fix_cmd}`"),
         )
         .essential(),
@@ -888,6 +911,7 @@ mod tests {
                 tool: "t".into(),
                 kind: ember_core::EventKind::HumanEdit,
                 diff: None,
+                session: None,
             },
         );
         let line = serde_json::to_string(&e1).unwrap();
