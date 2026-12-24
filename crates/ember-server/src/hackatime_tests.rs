@@ -445,7 +445,11 @@ async fn program_reads_get_one_total_and_the_split() {
     assert!((3_400..=3_600).contains(&extra), "{extra}");
     let total = 1_800 + extra;
 
-    let v = get_json(&app, "/api/v1/users/luke/stats?features=projects").await;
+    let v = get_json(
+        &app,
+        "/api/v1/users/luke/stats?features=projects&hackatime=true",
+    )
+    .await;
     assert_eq!(v["data"]["total_seconds"], total);
     assert_eq!(v["data"]["ember"]["ember_seconds"], 1_800);
     assert_eq!(v["data"]["ember"]["hackatime_seconds"], extra);
@@ -459,20 +463,33 @@ async fn program_reads_get_one_total_and_the_split() {
     assert!(!v.to_string().contains("secret"));
 
     // Asking about it by name finds nothing, as for any private project.
-    let v = get_json(&app, "/api/v1/users/luke/stats?filter_by_project=secret").await;
+    let v = get_json(
+        &app,
+        "/api/v1/users/luke/stats?filter_by_project=secret&hackatime=true",
+    )
+    .await;
     assert_eq!(v["data"]["total_seconds"], 0);
 
     // Every route agrees on the total.
     let day = date(ten());
-    let v = get_json(&app, "/api/v1/users/luke/stats?total_seconds=true").await;
+    let v = get_json(
+        &app,
+        "/api/v1/users/luke/stats?total_seconds=true&hackatime=true",
+    )
+    .await;
     assert_eq!(v["total_seconds"], total);
-    let uri = format!("/api/hackatime/v1/users/luke/summaries?start={day}&end={day}");
+    let uri =
+        format!("/api/hackatime/v1/users/luke/summaries?start={day}&end={day}&hackatime=true");
     let v = get_json(&app, &uri).await;
     assert_eq!(v["data"][0]["grand_total"]["total_seconds"], total);
     assert_eq!(v["data"][0]["hackatime_seconds"], extra);
     assert_eq!(v["cumulative_total"]["ember_seconds"], 1_800);
     assert_eq!(v["cumulative_total"]["hackatime_seconds"], extra);
-    let v = get_json(&app, "/api/summary?user=luke&interval=all_time").await;
+    let v = get_json(
+        &app,
+        "/api/summary?user=luke&interval=all_time&hackatime=true",
+    )
+    .await;
     let sum: i64 = v["projects"]
         .as_array()
         .unwrap()
@@ -485,15 +502,21 @@ async fn program_reads_get_one_total_and_the_split() {
     let (_, body) = call(
         &app,
         "GET",
-        "/api/v1/programs/users/stats?usernames=luke",
+        "/api/v1/programs/users/stats?usernames=luke&hackatime=true",
         Some("key"),
     )
     .await;
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["users"][0]["total_seconds"], total);
-    let (_, body) = call(&app, "GET", "/api/v1/stats?username=luke", Some("key")).await;
-    assert_eq!(body, "1800", "a bare number is Ember's own time");
-    let uri = "/api/v1/stats?username=luke&format=json";
+    let (_, body) = call(
+        &app,
+        "GET",
+        "/api/v1/stats?username=luke&hackatime=true",
+        Some("key"),
+    )
+    .await;
+    assert_eq!(body, total.to_string());
+    let uri = "/api/v1/stats?username=luke&format=json&hackatime=true";
     let (_, body) = call(&app, "GET", uri, Some("key")).await;
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["total_seconds"], total);
@@ -502,7 +525,7 @@ async fn program_reads_get_one_total_and_the_split() {
     let (_, body) = call(
         &app,
         "GET",
-        "/api/v1/users/luke/heartbeats/spans",
+        "/api/v1/users/luke/heartbeats/spans?hackatime=true",
         Some("key"),
     )
     .await;
@@ -512,9 +535,34 @@ async fn program_reads_get_one_total_and_the_split() {
     assert_eq!(sum, total);
     assert!(spans.iter().any(|x| x["source"] == "hackatime"));
 
-    // And a program that reads Hackatime on its own can leave it out.
-    let uri = "/api/v1/users/luke/stats?hackatime=false&total_seconds=true";
-    assert_eq!(get_json(&app, uri).await, json!({"total_seconds": 1_800}));
+    // A program that doesn't ask for it gets Ember's own time and nothing else.
+    for more in ["", "&hackatime=false", "&hackatime=1"] {
+        for uri in [
+            "/api/v1/users/luke/stats?features=projects",
+            "/api/v1/users/luke/stats?total_seconds=true",
+            "/api/v1/users/luke/projects/details?",
+            "/api/v1/users/luke/project/game?",
+            "/api/summary?user=luke&interval=all_time",
+            &format!("/api/hackatime/v1/users/luke/summaries?start={day}&end={day}"),
+            "/api/v1/programs/users/stats?usernames=luke",
+            "/api/v1/stats?username=luke",
+            "/api/v1/stats?username=luke&format=json",
+            "/api/v1/users/luke/heartbeats/spans?",
+        ] {
+            let uri = format!("{uri}{more}");
+            let (code, body) = call(&app, "GET", &uri, Some("key")).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert!(body == "1800" || body.contains(":1800"), "{uri}: {body}");
+            for leak in [
+                "hackatime".to_string(),
+                "ember_seconds".into(),
+                format!(":{total}"),
+                format!(":{extra}"),
+            ] {
+                assert!(!body.contains(&leak), "{uri} has {leak}: {body}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -585,7 +633,7 @@ async fn the_server_wide_off_switch_hides_it_at_once() {
         .unwrap()
         .is_none());
     assert_eq!(added_secs(&s), 0);
-    let v = get_json(&app, "/api/v1/users/luke/stats").await;
+    let v = get_json(&app, "/api/v1/users/luke/stats?hackatime=true").await;
     assert_eq!(v["data"]["total_seconds"], 0);
     assert!(v["data"].get("ember").is_none());
     let code = call(&app, "PUT", "/api/hackatime", Some("tok")).await.0;
@@ -955,11 +1003,11 @@ async fn why_nothing_is_added_is_not_public() {
         "/u/luke",
         "/u/luke/game",
         "/api/users/luke/projects/game",
-        "/api/v1/users/luke/stats",
-        "/api/v1/users/luke/stats?total_seconds=true",
-        "/api/v1/users/luke/projects/details",
-        "/api/summary?user=luke&interval=all_time",
-        "/api/hackatime/v1/users/luke/summaries?start=2026-01-01&end=2026-01-02",
+        "/api/v1/users/luke/stats?hackatime=true",
+        "/api/v1/users/luke/stats?total_seconds=true&hackatime=true",
+        "/api/v1/users/luke/projects/details?hackatime=true",
+        "/api/summary?user=luke&interval=all_time&hackatime=true",
+        "/api/hackatime/v1/users/luke/summaries?start=2026-01-01&end=2026-01-02&hackatime=true",
     ];
     let (app, s) = setup();
     day(&s, ten(), "game", 60, 0);
@@ -980,7 +1028,7 @@ async fn why_nothing_is_added_is_not_public() {
         public.push(seen);
         // The person and a program with a key get the reason.
         let (_, own) = call(&app, "GET", "/api/hackatime", Some("tok")).await;
-        let uri = "/api/v1/programs/users/stats?usernames=luke";
+        let uri = "/api/v1/programs/users/stats?usernames=luke&hackatime=true";
         let (_, program) = call(&app, "GET", uri, Some("key")).await;
         for body in [own, program] {
             assert!(body.contains(&format!("\"{}\"", status.as_str())), "{body}");
@@ -991,7 +1039,7 @@ async fn why_nothing_is_added_is_not_public() {
             assert_eq!(got, first, "{uri} differs for {status:?}");
         }
     }
-    let v = get_json(&app, "/api/v1/users/luke/stats").await;
+    let v = get_json(&app, "/api/v1/users/luke/stats?hackatime=true").await;
     assert_eq!(v["data"]["ember"]["hackatime"], Status::PUBLIC);
 }
 

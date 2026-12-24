@@ -8,9 +8,9 @@
 //! from). Time is always Ember's human-credited time, never the AI's time alone.
 //! `verified_secs` (time backed by clean receipts) is an extra field.
 //!
-//! For people who turned that on, totals also hold the Hackatime time Ember
-//! didn't see (see `hackatime.rs`). An `ember` field then says how much came
-//! from each, and `hackatime=false` leaves it out.
+//! With `hackatime=true`, totals also hold the Hackatime time Ember didn't see,
+//! for people who turned that on (see `hackatime.rs`). An `ember` field then
+//! says how much came from each. Without it, all time is Ember's own.
 //!
 //! Per-user routes are public, like public profiles. Routes that read many
 //! users need `Authorization: Bearer <program key>` (see `ember-server keys`).
@@ -321,7 +321,7 @@ struct Combined {
     /// Hackatime's part of each row that has one.
     added: HashMap<String, i64>,
     /// How the person's Hackatime reading stands. `None`: not turned on, or
-    /// the caller asked for Ember's time only.
+    /// the caller didn't ask for it.
     link: Option<crate::hackatime::Link>,
 }
 
@@ -360,13 +360,15 @@ impl Combined {
     }
 }
 
-/// The person's Hackatime link, unless the caller said `hackatime=false`.
+/// The person's Hackatime link, if the caller said `hackatime=true`. Without
+/// that every answer is Ember's own time, so no program approves Hackatime
+/// hours by accident.
 fn hackatime_link(
     conn: &Connection,
     user: i64,
     param: &Option<String>,
 ) -> Result<Option<crate::hackatime::Link>, (StatusCode, Json<Value>)> {
-    if param.as_deref() == Some("false") {
+    if param.as_deref() != Some("true") {
         return Ok(None);
     }
     crate::hackatime::link(conn, user).map_err(internal)
@@ -467,7 +469,7 @@ async fn user_trust(State(s): State<AppState>, Path(username): Path<String>) -> 
 
 #[derive(Deserialize)]
 struct StatsQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
@@ -592,7 +594,7 @@ async fn user_projects(State(s): State<AppState>, Path(username): Path<String>) 
 
 #[derive(Deserialize)]
 struct DetailsQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
@@ -669,7 +671,7 @@ async fn user_project(
 
 #[derive(Deserialize)]
 struct SummaryQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     user: Option<String>,
     user_id: Option<String>,
@@ -790,7 +792,7 @@ async fn summary(State(s): State<AppState>, Query(q): Query<SummaryQuery>) -> Re
 
 #[derive(Deserialize)]
 struct DailyQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     start: Option<String>,
     end: Option<String>,
@@ -991,7 +993,7 @@ fn identity_fields(conn: &Connection, user: i64) -> Result<Value, (StatusCode, J
 
 #[derive(Deserialize)]
 struct TotalQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
@@ -1019,13 +1021,6 @@ async fn total_stats(
     let range = range_from(q.start_date.as_deref(), q.end_date.as_deref())?;
     let conn = db::lock(&s.conn);
     let mut who = json!({});
-    let as_json = q.format.as_deref() == Some("json");
-    // A bare number can't say which part is Hackatime's, so it is Ember's own.
-    let hackatime = if as_json {
-        q.hackatime.clone()
-    } else {
-        Some("false".to_string())
-    };
     let total = match q.username.as_deref().filter(|u| !u.is_empty()) {
         Some(name) => {
             let (user, username) = user_by_any_id(&conn, name)?;
@@ -1036,14 +1031,14 @@ async fn total_stats(
                 who["suspended"] = json!(true);
                 0
             } else {
-                let time = combined(&conn, user, &range, &[], &hackatime)?;
+                let time = combined(&conn, user, &range, &[], &q.hackatime)?;
                 time.label(&mut who, true);
                 time.total()
             }
         }
         None => db::all_secs_between(&conn, &range.from, &range.to).map_err(internal)?,
     };
-    if as_json {
+    if q.format.as_deref() == Some("json") {
         who["total_seconds"] = json!(total);
         return Ok(Json(who).into_response());
     }
@@ -1093,7 +1088,7 @@ async fn lookup_email(
 
 #[derive(Deserialize)]
 struct SpansQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
@@ -1180,7 +1175,7 @@ async fn user_spans(
 
 #[derive(Deserialize)]
 struct BulkQuery {
-    /// `false` leaves out the time Hackatime adds.
+    /// `true` adds the Hackatime time Ember didn't see.
     hackatime: Option<String>,
     usernames: Option<String>,
     start_date: Option<String>,

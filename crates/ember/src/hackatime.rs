@@ -804,7 +804,7 @@ fn total_consent(server_host: &str) -> String {
          \x20 add only the time Ember didn't see. No minute is counted twice\n\
          \x20 leave out what Hackatime calls AI coding\n\
          \x20 show your Ember and Hackatime hours, and the sum, on your profile and\n\
-         \x20   to programs that read your hours\n\
+         \x20   to programs that ask for both\n\
          \n\
          It will not:\n\
          \x20 use or send your Hackatime key\n\

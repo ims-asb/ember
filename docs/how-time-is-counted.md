@@ -106,7 +106,8 @@ you type by hand with no AI around counts too. It is off until you say yes. The
 Ember server asks Hackatime itself, by the Slack id you signed in with. Nothing
 your computer says is used.
 
-The profile and the program API then show Ember's hours, Hackatime's part and the sum.
+Your profile then shows Ember's hours, Hackatime's part and the sum. Programs that read
+your hours get Ember's own, and the sum only if they ask for it (`hackatime=true`).
 What is left out of Hackatime's part:
 
 - **Any minute Ember already judged.** Time Ember credited, time the AI ran alone and

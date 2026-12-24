@@ -529,24 +529,23 @@ Ember keeps time per day (a person's own day, UTC if they never sent an offset),
 UTC day is used). With no start the range reaches back 10 years; with no end it
 stops today.
 
-**Hackatime time is already in the total.** For people who
-[turned that on](how-time-is-counted.md#one-total-with-hackatime), `total_seconds`,
-project rows, daily summaries and spans also hold the Hackatime time Ember didn't see.
-**Don't add Hackatime's hours to it again.** Add `hackatime=false` to any of these routes
-to leave it out. An `ember` field next to the total says what came from where:
+**These hours are Ember's own.** For people who
+[turned on one total](how-time-is-counted.md#one-total-with-hackatime), add `hackatime=true`
+to any of these routes to also get the Hackatime time Ember didn't see. It is then in
+`total_seconds`, project rows, daily summaries and spans, and an `ember` field next to the
+total says what came from where:
 
 ```json
 {"total_seconds": 7200, "ember": {"ember_seconds": 5400, "hackatime_seconds": 1800,
   "hackatime": "on", "hackatime_partial": false, "hackatime_checked_at": 1766546000}}
 ```
 
-With a program key, `hackatime` is the exact status from the table below, such as `ok` or `banned`.
-Rows and days have `hackatime_seconds`, and a span from Hackatime has `"source": "hackatime"`.
-With no `ember` field, all of the time is Ember's. `verified_secs` and `streak` never include
-Hackatime, and neither does `/api/v1/stats` with no `username`, or without `format=json`: a bare
-number can't say what came from where, so it is Ember's own. **If your program only takes hours
-tracked by Ember, use `ember_seconds` or `hackatime=false`.** The text a reviewer copies from a
-receipt never has Hackatime time in it.
+**Don't use it if you also read Hackatime**, or those hours count twice. Hackatime counted that
+part, not Ember: `verified_secs` and `streak` never include it, and neither does the text a
+reviewer copies from a receipt. Rows and days have `hackatime_seconds`, and a span from Hackatime
+has `"source": "hackatime"`. With a program key, `hackatime` in the `ember` field is the
+[exact status](#one-total-with-hackatime), such as `ok` or `banned`. `/api/v1/stats` as a bare number has no room for the
+split, so use `format=json` there.
 
 **Public, no key** (public profiles are already public; Hackatime's stats
 lookups are public too). Public routes take a **username only**

@@ -63,7 +63,7 @@ components:
     hackatime:
       name: hackatime
       in: query
-      description: "`false` leaves out the Hackatime time that is otherwise in the total for people who turned that on."
+      description: "`true` adds the Hackatime time Ember did not see, for people who turned that on. Without it, all time is Ember's own."
       schema: { type: string, enum: ["true", "false"] }
   responses:
     Error:
@@ -88,7 +88,7 @@ components:
         trust_value: { type: integer, enum: [0, 1, 2] }
     Sources:
       type: object
-      description: What the total is made of. Missing when all of it is Ember's.
+      description: What the total is made of. Only with `hackatime=true`, for people who turned that on.
       required: [ember_seconds, hackatime_seconds, hackatime]
       properties:
         ember_seconds: { type: integer }
