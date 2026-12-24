@@ -26,8 +26,10 @@ macro_rules! source_url {
 /// names it, where reviewers work. Hack Club's sync jobs copy it into the
 /// Unified YSWS DB as "Override Hours Spent Justification" (checked in
 /// hackclub/stardance, summer-of-making, flavortown and forge on 2026-12-09).
-/// Hours go in "Optional - Override Hours Spent" as a decimal.
 pub const JUSTIFICATION_FIELD: &str = "Optional - Override Hours Spent Justification";
+
+/// The field the hours go in, as a decimal.
+pub const HOURS_FIELD: &str = "Optional - Override Hours Spent";
 
 /// How many actions the rhythm check needs (it looks at 20 gaps).
 const RHYTHM_NEEDS: usize = 21;
@@ -292,10 +294,40 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
     out
 }
 
+/// A program's approval of more than the verified time, with its reason. The
+/// reason was written for the program, so it never goes on a public page.
+struct Override<'a> {
+    approved_secs: i64,
+    reason: &'a str,
+    at: i64,
+}
+
 /// The text a reviewer can paste into the Unified YSWS DB. None when the time
 /// is held, or for a review stored before cards existed.
 pub fn paste_text(i: &Input) -> Option<String> {
-    if i.held() || i.card().is_none() {
+    text(i, None)
+}
+
+/// The paste text for one program, given its latest decision on the receipt
+/// (`Null` for none). None for a rejected receipt. A held receipt the program
+/// approved anyway, with a reason, gets a text that says both.
+pub fn program_text(i: &Input, decision: &Value) -> Option<String> {
+    if decision["decision"] == "rejected" {
+        return None;
+    }
+    let over = decision["override_reason"]
+        .as_str()
+        .filter(|_| decision["decision"] == "approved")
+        .map(|reason| Override {
+            approved_secs: decision["approved_secs"].as_i64().unwrap_or(0),
+            reason,
+            at: decision["at"].as_i64().unwrap_or(0),
+        });
+    text(i, over)
+}
+
+fn text(i: &Input, over: Option<Override>) -> Option<String> {
+    if i.card().is_none() || (i.held() && over.is_none()) {
         return None;
     }
     let repo = source_url!().trim_start_matches("https://");
@@ -316,6 +348,17 @@ pub fn paste_text(i: &Input) -> Option<String> {
             s.push('\n');
             s
         }
+        _ if i.held() => {
+            let holds = review_list(i.review(), "flags");
+            let word = if holds.len() == 1 { "hold" } else { "holds" };
+            let mut s = format!("held by Ember, {} {word} not released:", holds.len());
+            for h in holds {
+                s.push_str("\n- ");
+                s.push_str(h);
+            }
+            s.push('\n');
+            s
+        }
         _ => "no holds; ".to_string(),
     };
     if notes.is_empty() {
@@ -327,6 +370,19 @@ pub fn paste_text(i: &Input) -> Option<String> {
             checks.push_str("\n- ");
             checks.push_str(n);
         }
+    }
+    if let Some(o) = over {
+        let how = if i.held() {
+            "although Ember held it"
+        } else {
+            "more than the verified time"
+        };
+        checks.push_str(&format!(
+            "\nApproved by a reviewer of this program on {} (UTC): {}, {how}.\nReason: {}",
+            ember_core::utc_date(o.at),
+            dec(o.approved_secs),
+            o.reason
+        ));
     }
     let link = if i.public_url.is_empty() {
         format!("Receipt id: {}", i.id)
@@ -365,7 +421,11 @@ pub fn rows_html(rows: &[(String, String)]) -> String {
 
 /// The paste text in a read-only box, or nothing.
 pub fn paste_html(i: &Input) -> String {
-    match paste_text(i) {
+    box_html(i, paste_text(i))
+}
+
+fn box_html(i: &Input, text: Option<String>) -> String {
+    match text {
         Some(text) => {
             let eid = escape(i.id);
             format!(
@@ -395,12 +455,17 @@ pub fn card_html(i: &Input) -> String {
 }
 
 /// The card folded, for the program reviewer page (held and notes are shown
-/// above it there).
-pub fn details_html(i: &Input) -> String {
+/// above it there). `decision` is that program's latest, or `Null`.
+pub fn details_html(i: &Input, decision: &Value) -> String {
+    let text = program_text(i, decision);
+    let mut rows = rows(i);
+    if text.is_some() {
+        rows.retain(|(k, v)| !(k == "Paste text" && v == "none (held)"));
+    }
     format!(
         "<details><summary>Reviewer card</summary>{}{}</details>",
-        rows_html(&rows(i)),
-        paste_html(i)
+        rows_html(&rows),
+        box_html(i, text)
     )
 }
 

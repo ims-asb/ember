@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "accept-ember"
+version = "0.1.0"
+description = "Check an Ember receipt from your own server: status, person time vs AI time, holds and notes."
+requires-python = ">=3.9"
+license = "AGPL-3.0-only"
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.setuptools]
+py-modules = ["accept_ember"]

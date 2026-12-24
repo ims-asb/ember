@@ -345,6 +345,9 @@ pub struct Why {
     /// time after a long gap (rule 6) is not capped: the gap alone earns nothing.
     pub uncapped: i64,
     pub reason: Reason,
+    /// Whether what it earned is reading after the AI finished: the time
+    /// `ember report` shows as inferred. A cap can change `reason` but not this.
+    pub inferred: bool,
 }
 
 /// Every human action in `events` with what it earned and the rule that
@@ -453,6 +456,7 @@ pub(crate) fn credit_spans<E: Filing>(
                     earned: 0,
                     uncapped: 0,
                     reason: Reason::EmptyEdit,
+                    inferred: false,
                 });
             }
             continue;
@@ -667,6 +671,7 @@ pub(crate) fn credit_spans<E: Filing>(
                 earned,
                 uncapped,
                 reason,
+                inferred,
             });
         }
         state.last_human = Some(e.ts);

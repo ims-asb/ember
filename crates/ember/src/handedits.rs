@@ -108,7 +108,7 @@ fn repos_dir(dir: &Path) -> PathBuf {
     dir.join("hand-edits")
 }
 
-fn short_hash(parts: &[&str]) -> String {
+pub(crate) fn short_hash(parts: &[&str]) -> String {
     let mut h = Sha256::new();
     for p in parts {
         h.update(p.as_bytes());
