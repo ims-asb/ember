@@ -5,6 +5,7 @@
 
 pub mod appctl;
 pub mod args;
+pub mod claude_code;
 pub mod cli;
 pub mod cline_cli;
 pub mod codex;

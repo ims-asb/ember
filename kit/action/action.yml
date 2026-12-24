@@ -1,0 +1,30 @@
+name: Check Ember receipt
+description: Finds the Ember receipt linked in a submission pull request, checks it, and comments the result.
+author: Ember contributors
+
+inputs:
+  server:
+    description: Your Ember server, like https://ember.example.org. Links to any other server are not opened.
+    required: true
+  github-token:
+    description: Used to read the pull request and write the comment. The workflow's own token is enough.
+    default: ${{ github.token }}
+  look-in-files:
+    description: Also look for a link in the lines the pull request adds, not only in its description.
+    default: "true"
+  comment-when-missing:
+    description: Comment when there is no receipt link too.
+    default: "true"
+  fail-on:
+    description: When to fail the check. "never", "problem" (no readable receipt), or "held" (that, or a hold).
+    default: never
+
+outputs:
+  status:
+    description: verified, held, unverified, suspended, missing or problem. With several receipts, the one that needs the most attention.
+  receipts:
+    description: The receipts found, as JSON. It holds names from the pull request's author, so treat it as untrusted text.
+
+runs:
+  using: node24
+  main: main.mjs

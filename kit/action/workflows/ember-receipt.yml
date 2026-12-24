@@ -1,0 +1,29 @@
+# Goes in your own repo as .github/workflows/ember-receipt.yml
+#
+# GitHub always runs this copy from your default branch, so a pull request
+# can't change it. Never add a checkout of the pull request here: this
+# workflow can write comments.
+name: Ember receipt
+
+on:
+  workflow_run:
+    workflows: [Submission opened]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: ember-receipt-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Use the full commit id of the version you looked at, not a branch.
+      - uses: ims-asb/ember/kit/action@COMMIT_ID
+        with:
+          server: https://ember.example.org

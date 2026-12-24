@@ -79,11 +79,10 @@ pub fn render(
         return out;
     }
     let counted: i64 = whys.iter().map(|w| w.earned).sum();
-    let working: i64 = whys
-        .iter()
-        .filter(|w| w.reason == Reason::Working)
-        .map(|w| w.earned)
-        .sum();
+    // Split the way `ember report` does: inferred time is reading after the
+    // AI, everything else is time you worked, capped or not.
+    let reading: i64 = whys.iter().filter(|w| w.inferred).map(|w| w.earned).sum();
+    let working = counted - reading;
     out.push_str(&format!(
         "Counted: {} from {} action{}\n",
         long(counted),
@@ -91,10 +90,7 @@ pub fn render(
         plural(whys.len())
     ));
     out.push_str(&format!("  while you worked       {}\n", long(working)));
-    out.push_str(&format!(
-        "  reading after the AI   {}\n",
-        long(counted - working)
-    ));
+    out.push_str(&format!("  reading after the AI   {}\n", long(reading)));
 
     let breaks = whys
         .iter()
@@ -220,6 +216,7 @@ mod tests {
             earned,
             uncapped,
             reason,
+            inferred: matches!(reason, Reason::Reading | Reason::ReadCap),
         }
     }
 
@@ -284,5 +281,87 @@ mod tests {
         ] {
             assert!(!sentence(r, &rules).is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod reading_split {
+    use super::*;
+    use ember_core::{credit, DiffStat, Event, EventKind, PromptStats};
+
+    fn ev(ts: i64, tool: &str, kind: EventKind, diff: Option<DiffStat>) -> Event {
+        Event {
+            ts,
+            project: "game".into(),
+            tool: tool.into(),
+            kind,
+            diff,
+        }
+    }
+
+    /// Hand edits, each followed 100 s later by "continue" to the agent, which
+    /// never finishes in between. No time is "reading after the AI": `ember
+    /// report` says inferred 0, so `ember explain` must say 0 too.
+    #[test]
+    fn a_capped_working_gap_is_not_reading_after_the_ai() {
+        let rules = Rules::default();
+        let mut events = Vec::new();
+        for i in 0..10 {
+            let t = i * 200;
+            let lines = DiffStat {
+                added: 5 + i as u32,
+                removed: 1,
+                bytes: 120,
+                ..Default::default()
+            };
+            events.push(ev(t, "vscode", EventKind::HumanEdit, Some(lines)));
+            events.push(ev(
+                t + 100,
+                "claude-code",
+                EventKind::Prompt(PromptStats::from_text("continue")),
+                None,
+            ));
+        }
+        let t = &credit(&events, rules)["game"];
+        assert_eq!(t.inferred, 0, "ember report: nothing inferred");
+        let text = render(
+            &ember_core::explain(&events, rules),
+            0,
+            "d",
+            0,
+            false,
+            &rules,
+        );
+        assert!(
+            text.contains("reading after the AI   0m"),
+            "credited {}s, inferred {}s\n{text}",
+            t.credited,
+            t.inferred
+        );
+    }
+
+    /// The same with no AI at all: a long run of unmeasured edits (rule 10).
+    #[test]
+    fn unmeasured_edits_are_not_reading_after_the_ai() {
+        let rules = Rules::default();
+        let events: Vec<Event> = (0..25)
+            .map(|i| ev(i * 100, "vscode", EventKind::HumanEdit, None))
+            .collect();
+        let t = &credit(&events, rules)["game"];
+        assert_eq!(t.inferred, 0, "ember report: nothing inferred");
+        let text = render(
+            &ember_core::explain(&events, rules),
+            0,
+            "d",
+            0,
+            false,
+            &rules,
+        );
+        assert!(
+            text.contains("reading after the AI   0m"),
+            "credited {}s, inferred {}s\n{text}",
+            t.credited,
+            t.inferred
+        );
     }
 }
