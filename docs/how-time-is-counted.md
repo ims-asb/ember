@@ -142,6 +142,32 @@ Editor time from a WakaTime plugin, and Hackatime totals, stay on their own line
 are never added to this, so Ember does not count the same minutes twice. They
 overlap: do not add them together.
 
+## Art apps
+
+Drawing and modelling have no prompts or commits. Pick the apps you work in with
+`ember apps add blender` (or under "art apps" in the desktop app), and time counts
+while that app is in front and you are using the keyboard or mouse. `ember apps`
+lists them: Blender, Krita, Aseprite, Figma (the desktop app), Blockbench, GIMP,
+Inkscape, Photoshop, Illustrator, Clip Studio Paint, Affinity, Pixelorama,
+LibreSprite, MediBang Paint, FireAlpaca, Paint.NET, MagicaVoxel, KiCad and FreeCAD.
+The list is fixed, so a game can't be added.
+
+- The time goes to a project named after the app. `--project NAME` picks another,
+  and `ember move` can move time later.
+- A pause of more than 2 minutes with no key or mouse use doesn't count.
+- After 3 hours of art app time with no break of 10 minutes, it stops counting until
+  you take one (rule 14). All art apps share this.
+- No second is counted twice, and nothing here needs an AI tool.
+- A receipt with more than 30 minutes of it tells the reviewer to ask for the art
+  files. The time isn't held for that.
+- While any app is chosen, Ember starts with your computer (one entry for your user:
+  a LaunchAgent, an `autostart` file or a `Run` value). Removing the last app removes
+  it, and so does `ember setup all --remove --write`.
+- It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
+  or inside a browser tab (so not Figma on the web).
+- Update the server before a client release with this: an older one doesn't know
+  these tool names.
+
 ## Seeing it for your own time
 
 `ember explain --web` opens a page with your last 7 days: each stretch of time,

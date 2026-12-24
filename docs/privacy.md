@@ -58,6 +58,15 @@ doesn't contain anything you wouldn't want on a public page.
 Ember also edits the hook files of the tools you ask it to set up (for example
 `~/.claude/settings.json`) and keeps a `.ember-backup` copy of the old file.
 
+## Art apps (only the ones you choose)
+
+For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+last used the keyboard or mouse and whether that app is in front. It logs stretches of
+time with the app's name and your project for it. It never reads keys, window titles,
+file names or what is on screen, and it logs nothing while another app is in front.
+The app's name is part of a receipt you submit, like any tool's name. `ember apps
+remove` stops it.
+
 ## What leaves your computer
 
 Nothing leaves until you run `ember login`. After that:
