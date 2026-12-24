@@ -144,6 +144,7 @@ fn test_run(ts: i64, project: &str) -> Event {
         tool: "claude-code".into(),
         kind: EventKind::TestRun,
         diff: None,
+        session: None,
     }
 }
 

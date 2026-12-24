@@ -83,34 +83,49 @@ fn parse_ps(line: &str) -> Option<(u32, &str)> {
     Some((pid.parse().ok()?, args.trim()))
 }
 
-/// Whether this hook was started by a headless run, looking up to six
-/// processes up the tree.
+/// The first of the processes above this one, up to six, whose command line
+/// `wanted` accepts.
 #[cfg(unix)]
-pub fn detect() -> bool {
-    if ci_env(std::env::var("CI").ok().as_deref()) {
-        return true;
-    }
+fn above(wanted: impl Fn(&str) -> bool) -> Option<u32> {
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..6 {
         if pid <= 1 {
-            return false;
+            return None;
         }
         let Ok(out) = std::process::Command::new("ps")
             .args(["-o", "ppid=", "-o", "args=", "-p", &pid.to_string()])
             .output()
         else {
-            return false;
+            return None;
         };
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let Some((parent, args)) = parse_ps(&text) else {
-            return false;
-        };
-        if is_headless_command(args) {
-            return true;
+        let (parent, args) = parse_ps(&text)?;
+        if wanted(args) {
+            return Some(pid);
         }
         pid = parent;
     }
-    false
+    None
+}
+
+/// Whether this hook was started by a headless run.
+#[cfg(unix)]
+pub fn detect() -> bool {
+    ci_env(std::env::var("CI").ok().as_deref()) || above(is_headless_command).is_some()
+}
+
+/// The process of the AI tool that runs this hook.
+#[cfg(unix)]
+pub fn agent_pid() -> Option<u32> {
+    above(|args| {
+        let mut program = args.split_whitespace().take(3);
+        program.any(|t| tool_of(t).is_some())
+    })
+}
+
+#[cfg(not(unix))]
+pub fn agent_pid() -> Option<u32> {
+    None
 }
 
 #[cfg(not(unix))]

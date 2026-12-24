@@ -178,6 +178,7 @@ mod tests {
 
     fn edit(ts: i64, project: &str) -> Event {
         Event {
+            session: None,
             ts,
             project: project.into(),
             tool: "vscode".into(),

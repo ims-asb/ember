@@ -236,6 +236,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     )?;
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
     conn.execute_batch(crate::program_board::SCHEMA)?;
+    conn.execute_batch(crate::hackatime::SCHEMA)?;
     // Every sync reads this user's highest entry count; without the index that
     // is a full scan, and a month of syncs at scale slows the server ~100x.
     conn.execute(
@@ -927,6 +928,29 @@ pub fn submitted_windows(conn: &Connection, user: i64) -> rusqlite::Result<Vec<S
         })
     })?;
     rows.collect()
+}
+
+/// The clock time claimed on any of this user's receipts between two times,
+/// held or not. Receipts from before stretches were kept give their whole span.
+pub fn receipt_intervals(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT intervals, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND win_from < ?3 AND win_to > ?2",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| {
+        Ok((r.get(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (text, span) = row?;
+        all.extend(parse_intervals(text).unwrap_or_else(|| vec![span]));
+    }
+    Ok(all)
 }
 
 /// The clock time credited on this user's earlier receipts for projects other
@@ -2409,6 +2433,8 @@ mod prune_tests {
                  INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
                  INSERT INTO external_days VALUES ({id}, 'hackatime', '2026-12-01', 'p', 45, 500);
                  INSERT INTO external_accounts VALUES ({id}, 'hackatime', '77{id}');
+                 INSERT INTO hackatime_links (user_id, since) VALUES ({id}, 1);
+                 INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
@@ -2443,6 +2469,8 @@ mod prune_tests {
         assert_eq!(v["editor_days"][0]["secs"], 30);
         assert_eq!(v["external_days"][0]["secs"], 45);
         assert_eq!(v["external_accounts"][0]["account"], "771");
+        assert_eq!(v["hackatime_spans"][0]["end_ts"], 20);
+        assert_eq!(v["hackatime_links"][0]["since"], 1);
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
         // Tables without their own section still come out, minus user_id.
@@ -2461,7 +2489,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 18);
+        assert_eq!(gone, 20);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'

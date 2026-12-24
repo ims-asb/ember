@@ -5,8 +5,12 @@
 //! your WakaTime config. The key goes to Hackatime and nowhere else: not to
 //! the Ember server, not into a URL, not into an error message.
 //!
-//! Hackatime numbers are reported by this computer and not checked by Ember.
+//! Numbers read here are reported by this computer and not checked by Ember.
 //! They are never added to any Ember total.
+//!
+//! `ember auto on hackatime` asks a newer server to read Hackatime itself and
+//! make one total with no minute counted twice. Then nothing is read or sent
+//! from here. Reading here is what's left for servers that can't do that.
 
 use std::fmt;
 use std::io::BufRead;
@@ -428,6 +432,9 @@ pub struct State {
     pub history_oldest: Option<String>,
     #[serde(default)]
     pub history_done: bool,
+    /// The server reads Hackatime itself and adds it to the total.
+    #[serde(default)]
+    pub total: bool,
 }
 
 pub fn load_state(dir: &Path) -> State {
@@ -452,6 +459,12 @@ fn ago(now: i64, then: i64) -> String {
     }
 }
 
+/// Make the server forget all it has from Hackatime.
+fn forget(cfg: &Config) -> Result<(), String> {
+    sync::delete_external(cfg)?;
+    sync::hackatime_total_off(cfg)
+}
+
 /// At each sync, after the sync itself worked. Never fails and never slows
 /// anything: a Hackatime problem is written down for `ember auto` to show.
 pub fn sync_step(
@@ -463,14 +476,14 @@ pub fn sync_step(
 ) {
     let mut st = load_state(dir);
     if st.delete_pending {
-        if sync::delete_external(cfg).is_ok() {
+        if forget(cfg).is_ok() {
             st.delete_pending = false;
             save_state(dir, &st);
         }
         return;
     }
     let Ok(c) = control::load(dir) else { return };
-    if c.hackatime != Some(true) || c.paused {
+    if c.hackatime != Some(true) || c.paused || st.total {
         return;
     }
     if st.last_read.is_some_and(|t| now - t < READ_EVERY) || st.retry_until.is_some_and(|t| now < t)
@@ -638,6 +651,7 @@ pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> St
     let st = load_state(dir);
     let now = store::now();
     match c.hackatime {
+        Some(true) if st.total => "Hackatime: on, in one total with Ember".into(),
         Some(true) if st.stats_off == Some(true) => {
             "Hackatime: on, not sent: Hackatime public stats off".into()
         }
@@ -666,15 +680,23 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
     let cfg = sync::load_config().ok();
     match words.as_slice() {
         [] => {
-            print!("{}", auto_list(&dir, cfg.as_ref(), store::now()));
+            let total = match &cfg {
+                Some(c) if load_state(&dir).total => Some(sync::hackatime_total(c)),
+                _ => None,
+            };
+            print!("{}", auto_list(&dir, cfg.as_ref(), store::now(), total));
             Ok(())
         }
         ["on", "hackatime"] => {
             let cfg = cfg.ok_or("not logged in yet: run `ember login` first")?;
-            let src = source(Some(&cfg)).ok_or("no Hackatime key found on this computer")?;
             store::ensure_dir()?;
             let stdin = std::io::stdin();
             let mut out = std::io::stdout();
+            if sync::hackatime_total(&cfg)?.is_some() {
+                let tty = stdin.is_terminal();
+                return total_on(&cfg, &dir, yes, tty, &mut stdin.lock(), &mut out);
+            }
+            let src = source(Some(&cfg)).ok_or("no Hackatime key found on this computer")?;
             auto_on(
                 &cfg,
                 &src,
@@ -695,13 +717,47 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
     }
 }
 
-fn auto_list(dir: &Path, cfg: Option<&Config>, now: i64) -> String {
+/// What the server said about its reading, in plain words.
+fn total_words(said: &Result<Option<serde_json::Value>, String>) -> String {
+    let v = match said {
+        Err(e) => return format!("on    in one total with Ember. Could not ask the server: {e}"),
+        Ok(None) => return "on    but this server no longer reads Hackatime".into(),
+        Ok(Some(v)) => v,
+    };
+    if v["on"] == false {
+        return "off   turned off from another computer. Turn on: ember auto on hackatime".into();
+    }
+    let how = match v["status"].as_str().unwrap_or("") {
+        "ok" => "Ember adds the Hackatime time it didn't see",
+        "waiting" => "not read yet, it takes a few minutes",
+        "private" => "nothing added: your Hackatime public stats are off",
+        "not_found" => "nothing added: no Hackatime account has your Slack id",
+        "banned" => "nothing added: Hackatime banned your account",
+        "shared" => "nothing added: another Ember account has your Slack id",
+        "no_slack_id" => "nothing added: sign in with Hack Club first",
+        _ => "Hackatime didn't answer, Ember tries again soon",
+    };
+    let some = if v["partial"] == true {
+        " (some time was left out: too much to check)"
+    } else {
+        ""
+    };
+    format!("on    in one total with Ember: {how}{some}")
+}
+
+fn auto_list(
+    dir: &Path,
+    cfg: Option<&Config>,
+    now: i64,
+    total: Option<Result<Option<serde_json::Value>, String>>,
+) -> String {
     let c = control::load(dir).unwrap_or_default();
     let st = load_state(dir);
     let src = source(cfg);
     let mut out = String::new();
     let host = src.as_ref().map(Source::host).unwrap_or_default();
     let line = match (c.hackatime, &src) {
+        (Some(true), _) if total.is_some() => total.as_ref().map(total_words).unwrap_or_default(),
         (Some(true), _) if st.stats_off == Some(true) => {
             "on    not sent: Hackatime public stats off".to_string()
         }
@@ -735,6 +791,92 @@ fn auto_list(dir: &Path, cfg: Option<&Config>, now: i64) -> String {
     out.push_str(&crate::handedits::auto_line(dir));
     out.push_str("Turn one off:  ember auto off NAME\n");
     out
+}
+
+fn total_consent(server_host: &str) -> String {
+    format!(
+        "Ember can add your Hackatime time to your Ember total, so code you type by\n\
+         hand counts too.\n\
+         \n\
+         If you turn this on, {server_host} will:\n\
+         \x20 ask Hackatime for your public time, by your Slack id, now and then\n\
+         \x20   (the last year, then what is new)\n\
+         \x20 add only the time Ember didn't see. No minute is counted twice\n\
+         \x20 leave out what Hackatime calls AI coding\n\
+         \x20 show your Ember and Hackatime hours, and the sum, on your profile and\n\
+         \x20   to programs that ask for both\n\
+         \n\
+         It will not:\n\
+         \x20 use or send your Hackatime key\n\
+         \x20 change anything in Hackatime or in your editor\n\
+         \x20 count Hackatime hours as verified, or put them on leaderboards\n\
+         \n\
+         Anyone can see on your profile: your Hackatime hours per project. To hide\n\
+         a project's name: ember private on NAME (`ember exclude` doesn't hide it).\n\
+         Your Hackatime public stats must be on.\n\
+         \n\
+         Turn off: ember auto off hackatime (also deletes it from {server_host})\n"
+    )
+}
+
+fn total_on(
+    cfg: &Config,
+    dir: &Path,
+    yes: bool,
+    tty: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    can_ask(yes, tty)?;
+    if !agreed(
+        &total_consent(&wakatime::host_of(&cfg.server)),
+        yes,
+        input,
+        out,
+    ) {
+        return Ok(());
+    }
+    sync::hackatime_total_on(cfg)?;
+    control::set_hackatime(dir, true)?;
+    save_state(
+        dir,
+        &State {
+            total: true,
+            ..State::default()
+        },
+    );
+    let _ = writeln!(
+        out,
+        "On. Your profile shows one total in a few minutes. See how it went: ember auto"
+    );
+    Ok(())
+}
+
+fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
+    if yes || tty {
+        return Ok(());
+    }
+    Err(
+        "not turned on: there is no terminal to ask you, and --yes was not given.\n\
+         Run it in a terminal, or add --yes to turn it on without being asked."
+            .into(),
+    )
+}
+
+/// Show what will happen and ask. Only a clear yes counts.
+fn agreed(text: &str, yes: bool, input: &mut dyn BufRead, out: &mut dyn std::io::Write) -> bool {
+    let _ = write!(out, "{text}");
+    if yes {
+        return true;
+    }
+    let _ = write!(out, "Turn on? [y/N] ");
+    let _ = out.flush();
+    let mut answer = String::new();
+    if input.read_line(&mut answer).is_err() || !preview::is_yes(&answer) {
+        let _ = writeln!(out, "Not turned on.");
+        return false;
+    }
+    true
 }
 
 fn consent_text(hackatime_host: &str, server_host: &str) -> String {
@@ -776,32 +918,16 @@ fn auto_on(
     timeout: Duration,
     now: i64,
 ) -> Result<(), String> {
-    if !yes && !tty {
-        return Err(
-            "not turned on: there is no terminal to ask you, and --yes was not given.\n\
-             Run it in a terminal, or add --yes to turn it on without being asked."
-                .into(),
-        );
-    }
+    can_ask(yes, tty)?;
     let id = account(src, timeout).map_err(|e| e.msg)?;
     match public_stats_off(src, &id, timeout) {
         Some(true) => return Err("Hackatime public stats: off. Not turned on.".into()),
         None => return Err("Hackatime public stats: could not check. Not turned on.".into()),
         Some(false) => {}
     }
-    let _ = write!(
-        out,
-        "{}",
-        consent_text(&src.host(), &wakatime::host_of(&cfg.server))
-    );
-    if !yes {
-        let _ = write!(out, "Turn on? [y/N] ");
-        let _ = out.flush();
-        let mut answer = String::new();
-        if input.read_line(&mut answer).is_err() || !preview::is_yes(&answer) {
-            let _ = writeln!(out, "Not turned on.");
-            return Ok(());
-        }
+    let text = consent_text(&src.host(), &wakatime::host_of(&cfg.server));
+    if !agreed(&text, yes, input, out) {
+        return Ok(());
     }
     control::set_hackatime(dir, true)?;
     save_state(
@@ -830,7 +956,7 @@ fn auto_off(cfg: Option<&Config>, dir: &Path) -> Result<String, String> {
         return Ok("Off.".into());
     };
     let host = wakatime::host_of(&cfg.server);
-    match sync::delete_external(cfg) {
+    match forget(cfg) {
         Ok(()) => {
             let _ = std::fs::remove_file(dir.join(STATE_FILE));
             Ok(format!("Off. Hackatime totals deleted from {host}."))
@@ -1364,6 +1490,82 @@ mod tests {
         h.join().unwrap();
         assert!(!load_state(&r.dir).delete_pending);
         assert!(r.requests()[0].starts_with("DELETE "));
+    }
+
+    #[test]
+    fn one_total_needs_a_clear_yes_and_then_reads_nothing_here() {
+        let r = rig("total");
+        let on = |yes, tty, answer: &str| {
+            let mut out = Vec::new();
+            let res = total_on(&r.cfg, &r.dir, yes, tty, &mut answer.as_bytes(), &mut out);
+            (res, String::from_utf8(out).unwrap())
+        };
+        assert!(on(false, false, "").0.is_err());
+        for answer in ["\n", "n\n", "maybe\n"] {
+            let (res, out) = on(false, true, answer);
+            assert!(res.is_ok() && out.contains("Not turned on."), "{answer:?}");
+        }
+        assert!(r.requests().is_empty());
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, None);
+
+        let (res, out) = on(false, true, "y\n");
+        assert!(res.is_ok() && out.contains("No minute is counted twice"));
+        assert!(r.requests()[0].starts_with("PUT /api/hackatime "));
+        assert_eq!(control::load(&r.dir).unwrap().hackatime, Some(true));
+        // A sync asks Hackatime nothing and sends nothing about it.
+        r.step(&fake_src("http://127.0.0.1:1"), NOW);
+        assert!(r.requests().is_empty());
+        let c = control::load(&r.dir).unwrap();
+        assert!(status_line(&r.dir, &c, Some(&r.cfg)).contains("one total"));
+        // Off makes the server forget both kinds.
+        auto_off(Some(&r.cfg), &r.dir).unwrap();
+        let sent = r.requests();
+        assert!(sent[0].starts_with("DELETE /api/external/hackatime "));
+        assert!(sent[1].starts_with("DELETE /api/hackatime "));
+        assert!(!load_state(&r.dir).total);
+    }
+
+    #[test]
+    fn a_refused_switch_changes_nothing_and_old_servers_are_told_apart() {
+        let dir = rig("total2").dir;
+        let cfg = |url: &str| Config {
+            server: url.into(),
+            token: "t".into(),
+        };
+        let (url, h) = fake_server_seq(vec![("409 Conflict", "sign in with Hack Club first")]);
+        let res = total_on(
+            &cfg(&url),
+            &dir,
+            true,
+            false,
+            &mut &b""[..],
+            &mut Vec::new(),
+        );
+        h.join().unwrap();
+        assert!(res.unwrap_err().contains("sign in with Hack Club first"));
+        assert_eq!(control::load(&dir).unwrap().hackatime, None);
+
+        let (url, h) = fake_server_seq(vec![
+            ("404 Not Found", "nothing here"),
+            ("200 OK", r#"{"on":false}"#),
+            ("500 Server Error", ""),
+        ]);
+        let c = cfg(&url);
+        assert_eq!(sync::hackatime_total(&c), Ok(None));
+        assert!(sync::hackatime_total(&c).unwrap().is_some());
+        assert!(sync::hackatime_total(&c).is_err());
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn the_list_says_why_nothing_is_added() {
+        let say = |v: serde_json::Value| total_words(&Ok(Some(v)));
+        let status = |s: &str| say(serde_json::json!({"on": true, "status": s}));
+        assert!(status("ok").contains("time it didn't see"));
+        assert!(status("private").contains("public stats are off"));
+        assert!(status("unreachable").contains("tries again"));
+        assert!(say(serde_json::json!({"on": false})).starts_with("off"));
+        assert!(total_words(&Ok(None)).contains("no longer"));
     }
 
     // ---- history ----

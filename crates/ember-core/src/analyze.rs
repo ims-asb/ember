@@ -820,6 +820,7 @@ mod tests {
 
     fn ev(ts: i64, kind: EventKind) -> Event {
         Event {
+            session: None,
             diff: None,
             ts,
             project: "game".into(),
@@ -1064,6 +1065,7 @@ mod tests {
         events.insert(
             3,
             Event {
+                session: None,
                 diff: None,
                 ts: T0 + 3_600 * 9 + 30,
                 project: "secret-project".into(),

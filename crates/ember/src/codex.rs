@@ -56,6 +56,9 @@ pub struct FileProgress {
     /// Newer Codex versions log each prompt twice (as an event and as an
     /// item); once we've seen the item form we ignore the other.
     pub items: bool,
+    /// A question Codex asked that you haven't answered yet: its id and time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<(String, i64)>,
 }
 
 /// Find every rollout file under `dir`. Symlinks are skipped, so a link can't
@@ -209,11 +212,43 @@ fn parse_line(
                 .collect();
             prompt(ts, &text.join("\n"), fp, project_of)
         }
-        // A finished turn. An interrupted one (`turn_aborted`) logs nothing,
-        // the same as stopping Claude Code mid-run.
-        ("event_msg", "task_complete") => Some(event(ts, EventKind::AgentStop, fp, project_of)),
+        // A turn that finished, or that you interrupted.
+        ("event_msg", "task_complete" | "turn_aborted") => {
+            fp.asked = None;
+            Some(event(ts, EventKind::AgentStop, fp, project_of))
+        }
+        // Codex asks you something and waits.
+        ("response_item", "function_call")
+            if p.get("name").and_then(Value::as_str) == Some("request_user_input") =>
+        {
+            fp.asked = Some((p.get("call_id")?.as_str()?.into(), ts));
+            Some(event(ts, EventKind::AgentStop, fp, project_of))
+        }
+        ("response_item", "function_call_output") => {
+            let id = p.get("call_id").and_then(Value::as_str);
+            let (_, asked) = fp.asked.take_if(|(asked, _)| Some(asked.as_str()) == id)?;
+            let stats = answer(p.get("output")?.as_str()?)?;
+            (ts - asked >= crate::hooks::MIN_ANSWER_SECS)
+                .then(|| event(ts, EventKind::Prompt(stats), fp, project_of))
+        }
         _ => None,
     }
+}
+
+/// Your answers, as prompt counts:
+/// `{"answers":{"colour":{"answers":["Red"]}}}`.
+fn answer(output: &str) -> Option<ember_core::PromptStats> {
+    let v: Value = serde_json::from_str(output).ok()?;
+    let said: Vec<&str> = v
+        .get("answers")?
+        .as_object()?
+        .values()
+        .filter_map(|a| a.get("answers")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let said = said.join("\n");
+    (!said.trim().is_empty()).then(|| crate::hooks::answer_stats(crate::store::prompt_stats(&said)))
 }
 
 fn prompt(
@@ -252,6 +287,7 @@ fn event(
         tool: "codex".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 
@@ -327,6 +363,40 @@ mod tests {
         assert_eq!(second.unwrap().len(), 2);
     }
 
+    /// Lines as Codex 0.180.0 writes them, with the text changed.
+    #[test]
+    fn a_question_ends_the_run_and_the_answer_is_yours() {
+        let dir = tmp("question");
+        let file = dir.join("rollout-2026-11-19T09-59-59-s1.jsonl");
+        let line = |at: &str, payload: &str| {
+            format!(
+                r#"{{"timestamp":"2026-11-19T{at}Z","type":"response_item","payload":{payload}}}"#
+            )
+        };
+        let ask = r#"{"type":"function_call","name":"request_user_input","namespace":"message_user","call_id":"c1","arguments":"{}"}"#;
+        let reply = r#"{"type":"function_call_output","call_id":"c1","output":"{\"answers\":{\"colour\":{\"answers\":[\"dark red\"]}}}"}"#;
+        let other = r#"{"type":"function_call_output","call_id":"c0","output":"ok"}"#;
+        write(
+            &file,
+            &[
+                META,
+                &line("10:10:00", ask),
+                &line("10:10:05", other),
+                &line("10:10:40", reply),
+                // Answered faster than a person can.
+                &line("10:11:00", ask),
+                &line("10:11:01", reply),
+            ],
+        );
+        let events = read_new_at(NOW, &file, &mut FileProgress::default(), &name).unwrap();
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(matches!(events[0].kind, EventKind::AgentStop));
+        assert!(matches!(&events[1].kind, EventKind::Prompt(s) if s.words == 2 && !s.generic));
+        assert_eq!(events[1].ts - events[0].ts, 40);
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn reads_prompts_and_finished_turns_once() {
         let dir = tmp("once");
@@ -336,7 +406,7 @@ mod tests {
 
         let mut fp = FileProgress::default();
         let events = read_new_at(NOW, &file, &mut fp, &name).unwrap();
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].project, "game");
         assert_eq!(events[0].tool, "codex");
         match &events[0].kind {
@@ -345,6 +415,8 @@ mod tests {
         }
         assert!(matches!(events[1].kind, EventKind::AgentStop));
         assert_eq!(events[1].ts - events[0].ts, 60);
+        // You interrupted the next turn, so it stopped there.
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
 
         // Nothing new: nothing logged again.
         assert!(read_new_at(NOW, &file, &mut fp, &name).unwrap().is_empty());
