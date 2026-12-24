@@ -280,6 +280,7 @@ dependencies = [
  "http-body-util",
  "resvg",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

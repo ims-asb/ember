@@ -145,6 +145,22 @@ pub fn replace_in(
     Ok(())
 }
 
+/// How many more blocks this device has after [`replace_in`] with `count` blocks.
+pub fn added(
+    conn: &Connection,
+    user: i64,
+    device: &str,
+    from: i64,
+    count: usize,
+) -> rusqlite::Result<usize> {
+    let replaced: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM blocks WHERE user_id = ?1 AND device = ?2 AND end_ts > ?3",
+        params![user, device, from],
+        |r| r.get(0),
+    )?;
+    Ok(count.saturating_sub(replaced as usize))
+}
+
 /// [`replace_in`] in its own transaction.
 #[cfg(test)]
 pub fn replace(

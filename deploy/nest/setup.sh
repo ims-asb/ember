@@ -45,6 +45,7 @@ cp deploy/nest/ember.service deploy/nest/ember-backup.service deploy/nest/ember-
 systemctl daemon-reload
 systemctl enable --now ember-backup.timer ember.service
 systemctl restart ember.service
+systemctl restart ember-backup.timer
 health=""
 for _ in $(seq 30); do
   health="$(curl -s localhost:8787/healthz || true)"
@@ -57,6 +58,9 @@ if [ "$health" != ok ]; then
   exit 1
 fi
 echo "healthz: ok"
+# Make one backup the way the timer does, so a broken one shows up now.
+if systemctl start ember-backup.service; then echo "backups: ok, every 6 hours"
+else echo "The backup failed. Look at: journalctl -u ember-backup -n 20" >&2; fi
 echo "running: $(git -C "$SRC" log -1 --format='%h %s')"
 grep -q '^EMBER_HC_CLIENT_ID=.' /etc/ember/ember.env ||
   echo "Next: set EMBER_HC_CLIENT_ID / EMBER_HC_CLIENT_SECRET in /etc/ember/ember.env, then: systemctl restart ember"

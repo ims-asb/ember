@@ -36,6 +36,11 @@ const MAX_BUCKETS: usize = 100_000;
 impl Limiter {
     /// True if `key` may make one more request at time `now` (seconds).
     pub fn allow(&self, key: &str, rate: Rate, now: f64) -> bool {
+        self.take(key, 1.0, rate, now)
+    }
+
+    /// Like `allow`, for something that costs more than one (such as bytes).
+    pub fn take(&self, key: &str, cost: f64, rate: Rate, now: f64) -> bool {
         let mut b = crate::db::lock(&self.buckets);
         if b.len() >= MAX_BUCKETS {
             // A full bucket after an hour idle is the same as no bucket.
@@ -44,8 +49,8 @@ impl Limiter {
         let (tokens, last) = b.entry(key.to_string()).or_insert((rate.burst, now));
         *tokens = (*tokens + (now - *last).max(0.0) * rate.per_sec).min(rate.burst);
         *last = now;
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
+        if *tokens >= cost {
+            *tokens -= cost;
             true
         } else {
             false
@@ -56,6 +61,19 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_costly_request_uses_up_more() {
+        let l = Limiter::default();
+        let r = Rate {
+            burst: 100.0,
+            per_sec: 1.0,
+        };
+        assert!(l.take("a", 80.0, r, 0.0));
+        assert!(!l.take("a", 30.0, r, 0.0));
+        assert!(l.take("a", 20.0, r, 0.0), "a refusal costs nothing");
+        assert!(l.take("a", 30.0, r, 30.0));
+    }
 
     #[test]
     fn bursts_then_refills() {

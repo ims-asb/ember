@@ -1074,8 +1074,9 @@ pub(crate) mod tests {
     fn sign_in_is_rate_limited_like_other_sign_ins() {
         let (class, ..) = crate::api::rates_for("/p/afterglow/login");
         assert_eq!(class, "signin");
+        // Not the same allowance: this one takes a key someone could guess.
         let (class, ..) = crate::api::rates_for("/auth/login");
-        assert_eq!(class, "signin");
+        assert_eq!(class, "browser-signin");
         let (class, ..) = crate::api::rates_for("/p/afterglow");
         assert_ne!(class, "signin");
     }

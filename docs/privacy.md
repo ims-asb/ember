@@ -210,6 +210,10 @@ transaction (program payout records stay, see the table above), and the command 
 you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
 
+The server's backups still hold the account until they are deleted, at most 14 days
+later. If one has to be restored in that time, accounts deleted since are deleted
+again, unless the database that knew about it was lost too.
+
 You can turn your token off without deleting data: `ember logout` forgets it on
 this computer, `ember logout --revoke` turns it off on the server, and
 `ember token rotate` swaps it for a new one. Taking a project private does not
