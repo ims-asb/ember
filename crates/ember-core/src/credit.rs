@@ -650,9 +650,25 @@ pub(crate) fn typing_without_work<E: Filing>(events: &[E], rules: Rules) -> Vec<
 
 /// The time rule 13 added for `project`, as merged intervals.
 pub(crate) fn active_time<E: Filing>(events: &[E], project: &str, rules: Rules) -> Vec<(i64, i64)> {
+    earned_by(events, project, rules, |w| w.reason == Reason::Active)
+}
+
+/// The time test runs earned for `project`, browser ticks left out.
+pub(crate) fn test_time<E: Filing>(events: &[E], project: &str, rules: Rules) -> Vec<(i64, i64)> {
+    earned_by(events, project, rules, |w| {
+        w.action == "test" && crate::event::base_tool(&w.tool) != "browser"
+    })
+}
+
+fn earned_by<E: Filing>(
+    events: &[E],
+    project: &str,
+    rules: Rules,
+    which: impl Fn(&Why) -> bool,
+) -> Vec<(i64, i64)> {
     let pieces = explain(events, rules)
         .into_iter()
-        .filter(|w| w.reason == Reason::Active && w.project == project)
+        .filter(|w| w.earned > 0 && w.project == project && which(w))
         .map(|w| (w.ts - w.earned, w.ts))
         .collect();
     crate::intervals::merge(pieces)

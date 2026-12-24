@@ -40,7 +40,9 @@ the receipt with the project's repository and with what was actually made.
   a person. With a coding app in front it gets up to 2 hours in a project without an
   edit, test or commit, and it stops 30 minutes after the last prompt or agent stop. A
   script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
-  nothing else behind them, and holds over 2 hours of it in a day.
+  nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
+  time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
+  a long receipt is active time. A person who only used the AI in another project can trip that hold.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
@@ -82,6 +84,9 @@ the receipt with the project's repository and with what was actually made.
 - **Claude Code older than 2.1.335.** It can't say when it asked you something or
   was stopped, so answering its questions earns nothing and pressing Esc can leave
   your next prompt undercounted.
+- **Made-up time on Hackatime.** Someone who fakes heartbeats there can show those hours on their Ember
+  profile, up to 24 a day. They are on their own line, marked as not checked by Ember, and never in
+  verified time, approvals or leaderboards.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
