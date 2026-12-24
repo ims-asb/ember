@@ -674,6 +674,27 @@ pub fn save_sync(
     tx.commit()
 }
 
+/// How many of these rows are for a project and day this computer hasn't sent
+/// before. The others replace what is stored.
+pub fn new_day_rows(
+    conn: &Connection,
+    user: i64,
+    device: &str,
+    rows: &[DayRow],
+) -> rusqlite::Result<usize> {
+    let mut known = conn.prepare_cached(
+        "SELECT 1 FROM device_days
+         WHERE user_id = ?1 AND device = ?2 AND project = ?3 AND date = ?4",
+    )?;
+    let mut new = 0;
+    for r in rows {
+        if !known.exists(params![user, device, r.project, r.date])? {
+            new += 1;
+        }
+    }
+    Ok(new)
+}
+
 /// One computer an account has synced from.
 #[derive(Debug, serde::Serialize, PartialEq)]
 pub struct Device {

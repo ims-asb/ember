@@ -57,6 +57,11 @@ pub struct AppState {
     pub(crate) project_cards: Arc<crate::project_card::Cache>,
     /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
     pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
+    /// How much each account has stored lately, in bytes.
+    stored: Arc<crate::limit::Limiter>,
+    /// Where the database is, and how much free disk uploads must leave there.
+    pub(crate) data_dir: Option<std::path::PathBuf>,
+    pub(crate) min_free: u64,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
     pub(crate) reviewer_token: Option<String>,
 }
@@ -68,7 +73,11 @@ impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
         crate::live::init(&conn).expect("goals table can be created");
+        let data_dir = conn.path().and_then(crate::storage::dir_of);
         AppState {
+            stored: Arc::default(),
+            data_dir,
+            min_free: crate::storage::MIN_FREE,
             conn: Arc::new(Mutex::new(conn)),
             hub: Arc::new(crate::live::Hub::new()),
             open_signup,
@@ -97,6 +106,30 @@ impl AppState {
     pub fn with_max_devices(mut self, max: i64) -> Self {
         self.max_devices = max.max(1);
         self
+    }
+
+    /// Change how much free disk uploads must leave.
+    pub fn with_min_free(mut self, bytes: u64) -> Self {
+        self.min_free = bytes;
+        self
+    }
+
+    /// Refuse when this account has stored too much in the last day. `bytes` is
+    /// about what this request will add.
+    fn charge_storage(&self, user: i64, bytes: usize) -> Result<(), (StatusCode, String)> {
+        let ok = self.stored.take(
+            &user.to_string(),
+            bytes as f64,
+            crate::storage::PER_ACCOUNT,
+            now() as f64,
+        );
+        if ok {
+            return Ok(());
+        }
+        Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "this account has sent more data than one account can store in a day; try again tomorrow",
+        ))
     }
 
     pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
@@ -156,7 +189,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
         .route("/", get(landing))
-        .route("/healthz", get(|| async { "ok" }))
+        .merge(crate::storage::routes())
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         // Blocks make a sync bigger than the usual body limit allows.
@@ -212,6 +245,10 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::blue::routes())
         .merge(crate::hackatime::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::storage::refuse_when_full,
+        ))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
@@ -256,10 +293,16 @@ async fn openapi_yaml() -> Response {
 /// address limit always applies, so making up new tokens doesn't help.
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
-        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
-        | "/api/me" | "/api/me/export" | "/api/device/start" | "/auth/login/device" => {
+        "/api/signup" | "/api/token/rotate" | "/api/token" | "/api/me/export" => {
             ("signin", Rate::per_minute(10), None)
         }
+        // One person signing in asks for about five of these. A club or a
+        // classroom signs up at the same moment from one address, and nothing
+        // here can be guessed: Hack Club does the signing in.
+        "/auth/login" | "/auth/login/device" | "/auth/callback" | "/api/me" => {
+            ("browser-signin", Rate::per_minute(120), None)
+        }
+        "/api/device/start" => ("device-start", Rate::per_minute(30), None),
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         // The terminal polls every 2 seconds for up to 10 minutes.
@@ -342,7 +385,7 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
-    let ip = s.client_addr.visitor(peer, req.headers());
+    let ip = s.client_addr.limit_key(peer, req.headers());
     if s.client_addr.is_direct() && req.headers().contains_key("x-forwarded-for") {
         // Every visitor will share one allowance until the proxy is trusted.
         if let Some(p) = peer.filter(|_| !s.proxy_hint.swap(true, Ordering::Relaxed)) {
@@ -989,6 +1032,19 @@ async fn sync(
     };
     let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
 
+    // Sending the same days again costs nothing: only what's new takes room.
+    let days = db::new_day_rows(&conn, user, &device, &body.days).map_err(internal)?;
+    let added = match blocks {
+        Some((from, list)) => {
+            crate::blocks::added(&conn, user, &device, from, list.len()).map_err(internal)?
+        }
+        None => 0,
+    };
+    s.charge_storage(
+        user,
+        days * crate::storage::DAY_ROW_COST + added * crate::storage::BLOCK_COST,
+    )?;
+
     let at = now();
     // This log state now belongs to this account. A receipt from another
     // account that carries the same hash is a copy (see `submit`).
@@ -1148,6 +1204,7 @@ async fn put_external_hackatime(
         .filter(|r| r.secs > 0)
         .map(|r| (r.date.clone(), r.project.clone(), r.secs))
         .collect();
+    s.charge_storage(user, rows.len() * crate::storage::EXTERNAL_ROW_COST)?;
     db::put_external(
         &mut conn,
         user,
@@ -1218,6 +1275,7 @@ fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, &token)?;
     let items = heartbeats::parse_body(body).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    s.charge_storage(user, items.len() * crate::storage::HEARTBEAT_COST)?;
 
     // Like sync: nothing from before the account existed (one day of slack) or
     // from over a month back. A little slack for clocks running ahead.
@@ -2497,6 +2555,7 @@ async fn submit(
         ));
     }
     let span = r.event_span();
+    let receipt_text = serde_json::to_string(&r).map_err(internal)?;
     let (user, username, heads, earlier, earlier_verified, around) = {
         let conn = db::lock(&s.conn);
         let (user, username) = writer(&conn, token)?;
@@ -2511,6 +2570,7 @@ async fn submit(
             ));
         }
         let device = device_name(Some(&r.device))?;
+        s.charge_storage(user, receipt_text.len())?;
         let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -2648,7 +2708,6 @@ async fn submit(
         "card": card,
         "analysis": analysis,
     });
-    let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
     let new = db::NewSubmission {
         id: &id,
@@ -3060,6 +3119,25 @@ fn not_set_up() -> (StatusCode, String) {
 struct LoginQuery {
     /// The code `ember login --browser` shows, when the sign-in is for a terminal.
     device: Option<String>,
+    /// Set on the redirect from another address of this server.
+    moved: Option<String>,
+}
+
+/// Where to send a sign-in that started on another address of this server (an
+/// old domain, say). Hack Club returns to the public address, which never sees a
+/// cookie set elsewhere. `moved` stops a loop behind a proxy that rewrites Host.
+fn sign_in_elsewhere(s: &AppState, headers: &HeaderMap, q: &LoginQuery) -> Option<String> {
+    s.hackclub.as_ref()?;
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let (_, public_host) = s.public_url.split_once("://")?;
+    if q.moved.is_some() || host.eq_ignore_ascii_case(public_host) {
+        return None;
+    }
+    let mut to = format!("{}/auth/login?moved=1", s.public_url);
+    if let Some(code) = &q.device {
+        to = format!("{to}&device={}", ember_core::encode(code));
+    }
+    Some(to)
 }
 
 const DEVICE_COOKIE: &str = "ember_device";
@@ -3075,7 +3153,14 @@ fn cookie_flags(s: &AppState) -> &'static str {
 /// Send the browser to Hack Club to sign in. For a terminal sign-in
 /// (`?device=CODE`) it first asks the person to check the code, so a link
 /// someone else made can't sign you in to their terminal without you looking.
-async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult {
+async fn login(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> ApiResult {
+    if let Some(to) = sign_in_elsewhere(&s, &headers, &q) {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, to)]).into_response());
+    }
     let Some(code) = q.device.as_deref() else {
         return begin_signin(&s, None);
     };
@@ -3474,8 +3559,87 @@ mod tests {
 
     #[test]
     fn account_routes_use_the_signin_rate_class() {
-        assert_eq!(rates_for("/api/me").0, "signin");
+        assert_eq!(rates_for("/api/me").0, "browser-signin");
         assert_eq!(rates_for("/api/me/export").0, "signin");
+    }
+
+    #[test]
+    fn a_club_can_sign_in_together_from_one_address() {
+        let l = limit::Limiter::default();
+        for _person in 0..20 {
+            for path in [
+                "/api/device/start",
+                "/auth/login",
+                "/auth/login/device",
+                "/auth/callback",
+                "/api/me",
+            ] {
+                let (class, rate, _) = rates_for(path);
+                assert!(l.allow(class, rate, 0.0), "{path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_rows_in_a_sync_count_toward_what_an_account_stores() {
+        use crate::storage::{BLOCK_COST, DAY_ROW_COST};
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let token = signup_token(&app, "ann").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &token)
+            .unwrap()
+            .unwrap();
+        let today = ember_core::utc_date(now());
+        // Empty rows with made-up names take room too.
+        let body = |name: &str, blocks: i64| {
+            let days: Vec<_> = (0..100)
+                .map(|i| {
+                    json!({"project": format!("{name}{i}"), "date": today, "credited_secs": 0,
+                           "inferred_secs": 0, "agent_alone_secs": 0, "prompts": 0,
+                           "generic_prompts": 0})
+                })
+                .collect();
+            let from = now() - 3_600;
+            let blocks: Vec<_> = (0..blocks)
+                .map(|i| {
+                    json!({"start": from + i * 60, "end": from + i * 60 + 30, "project": "p",
+                           "tool": "codex", "kind": "agent"})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days,
+                   "blocks_from": from, "blocks": blocks})
+        };
+        // Room for exactly one sync like this.
+        let cost = 100 * DAY_ROW_COST + 20 * BLOCK_COST;
+        s.charge_storage(user, 100_000_000 - cost).unwrap();
+        let send = |b| call(&app, "POST", "/api/sync", Some(&token), b);
+        for _ in 0..5 {
+            let (code, text) = send(body("a", 20)).await;
+            assert_eq!(code, StatusCode::OK, "{text}");
+        }
+        for more in [body("b", 20), body("a", 21)] {
+            let (code, text) = send(more).await;
+            assert_eq!(code, StatusCode::TOO_MANY_REQUESTS, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_account_can_only_store_so_much_a_day() {
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let a = signup_token(&app, "hoarder").await;
+        let b = signup_token(&app, "calm").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &a).unwrap().unwrap();
+        s.charge_storage(user, 99_998_500).unwrap();
+        let url = "/api/v1/users/current/heartbeats";
+        let beat = json!({"time": now(), "project": "p"});
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+        assert!(text.contains("try again tomorrow"), "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&b), beat).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
     }
 
     #[tokio::test]
@@ -5085,6 +5249,40 @@ mod tests {
             AppState::new(db::open(":memory:").unwrap(), false)
                 .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/"),
         )
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_on_an_old_address_moves_to_the_public_one() {
+        let app = hc_app();
+        let go = |uri: &'static str, host: &'static str| {
+            let app = app.clone();
+            async move {
+                let req = Request::get(uri).header(header::HOST, host);
+                let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let loc = res.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                (loc, res.headers().contains_key(header::SET_COOKIE))
+            }
+        };
+        let (loc, cookie) = go("/auth/login", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1");
+        assert!(!cookie);
+        let (loc, _) = go("/auth/login?device=AB-CD", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1&device=AB-CD");
+        // On the public address, or already moved once, sign-in starts.
+        for (uri, host) in [
+            ("/auth/login", "ember.example"),
+            ("/auth/login?moved=1", "old.example"),
+        ] {
+            let (loc, cookie) = go(uri, host).await;
+            assert!(
+                !loc.starts_with("https://ember.example/auth/login"),
+                "{loc}"
+            );
+            assert!(cookie);
+        }
     }
 
     /// Start a sign-in; returns the state and the cookie header to send back.

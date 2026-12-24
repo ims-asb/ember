@@ -19,6 +19,7 @@
 //! use, and its stretches do carry the app's name (rule 14). Choosing one is its
 //! own yes, so it doesn't depend on the switch above.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -38,6 +39,9 @@ const WORK_WINDOW: i64 = 30 * 60;
 /// waiting for the AI counted as reading; with half a minute, slow reading was
 /// lost (scripts/accuracy).
 const AWAY: i64 = 60;
+/// The same while the AI works and has given you nothing new to read: a touch now
+/// and then is only watching it. Coding by hand meanwhile touches more often.
+const AWAY_WATCHING: i64 = 30;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
 /// ...or when nothing happened for this long, so its time is never far behind
@@ -229,6 +233,16 @@ fn counts_after(target: &Target, in_excluded: bool) -> bool {
     !in_excluded || is_art_tool(&target.tool)
 }
 
+/// How long without a key or the mouse before you were gone from `target`. An art
+/// app keeps the full minute even while the AI works: its time goes to the app,
+/// and pausing to look at a drawing is part of making it.
+fn away_after(target: Option<&Target>, log: &[Event], now: i64) -> i64 {
+    match target {
+        Some(t) if !is_art_tool(&t.tool) && only_working(log, &t.project, now) => AWAY_WATCHING,
+        _ => AWAY,
+    }
+}
+
 fn is_ai(e: &Event) -> bool {
     matches!(
         e.kind,
@@ -247,6 +261,30 @@ fn allowed(c: &Control) -> bool {
     !c.paused && (is_on(c) || !c.apps.is_empty())
 }
 
+/// Whether the AI is working in `project` and nothing finished there since you
+/// last did something. With two agents, one that finished is there to be read.
+fn only_working(log: &[Event], project: &str, now: i64) -> bool {
+    let mut running = BTreeMap::new();
+    let (mut you, mut finished) = (None, None);
+    for e in log.iter().filter(|e| e.project == project) {
+        let session = (e.tool.as_str(), e.session);
+        match e.kind {
+            EventKind::Prompt(_) | EventKind::AgentTool => {
+                running.insert(session, e.ts);
+            }
+            EventKind::AgentStop => {
+                running.remove(&session);
+                finished = Some(e.ts);
+            }
+            _ => {}
+        }
+        if e.kind.is_human() {
+            you = Some(e.ts);
+        }
+    }
+    you > finished && running.values().any(|seen| now - seen <= WORK_WINDOW)
+}
+
 /// On unless you turned it off, but only once you were told about it.
 pub fn is_on(c: &Control) -> bool {
     c.activity.unwrap_or(c.activity_told)
@@ -263,10 +301,11 @@ struct Stretch {
 
 impl Stretch {
     /// The keyboard or mouse was used at `at`, with an app in front that time
-    /// counts in or not. Returns what ended there.
-    fn input(&mut self, at: i64, target: Option<Target>) -> Option<Event> {
+    /// counts in or not. After more than `away` seconds without, you were gone.
+    /// Returns what ended there.
+    fn input(&mut self, at: i64, target: Option<Target>, away: i64) -> Option<Event> {
         if let (Some((of, _, last)), Some(t)) = (&mut self.open, &target) {
-            if of == t && at - *last <= AWAY {
+            if of == t && at - *last <= away {
                 *last = at;
                 return None;
             }
@@ -391,9 +430,12 @@ pub fn watch() -> Result<(), String> {
                 if at > last_input {
                     last_input = at;
                     let app = desk::front_app();
-                    let away = in_excluded(&dir, &log, now);
-                    let to = app.and_then(|a| target(&c, &a, &log, now));
-                    save(stretch.input(at, to.filter(|t| counts_after(t, away))));
+                    let excluded = in_excluded(&dir, &log, now);
+                    let target = app
+                        .and_then(|a| target(&c, &a, &log, now))
+                        .filter(|t| counts_after(t, excluded));
+                    let away = away_after(target.as_ref(), &log, now);
+                    save(stretch.input(at, target, away));
                 }
             }
             save(stretch.due(now));
@@ -527,6 +569,10 @@ mod tests {
 
     /// Play inputs at these times, polling every 5 s until `end`.
     fn play(inputs: &[(i64, bool)], end: i64) -> Vec<(i64, i64)> {
+        play_with(inputs, end, AWAY)
+    }
+
+    fn play_with(inputs: &[(i64, bool)], end: i64, away: i64) -> Vec<(i64, i64)> {
         let mut s = Stretch::default();
         let mut out = Vec::new();
         let mut last = -1;
@@ -534,7 +580,7 @@ mod tests {
             let seen = inputs.iter().rev().find(|(t, _)| *t <= now);
             if let Some(&(at, work)) = seen.filter(|(t, _)| *t > last) {
                 last = at;
-                out.extend(s.input(at, game().filter(|_| work)));
+                out.extend(s.input(at, game().filter(|_| work), away));
             }
             out.extend(s.due(now));
         }
@@ -617,6 +663,17 @@ mod tests {
     }
 
     #[test]
+    fn an_art_app_keeps_the_full_minute_while_the_ai_works() {
+        let mut c = told();
+        c.apps.insert("blender".into(), "game".into());
+        let log = [prompt(0, "game")];
+        let art = target(&c, "blender", &log, 10).unwrap();
+        let work = target(&c, "code", &log, 10).unwrap();
+        assert_eq!(away_after(Some(&work), &log, 10), AWAY_WATCHING);
+        assert_eq!(away_after(Some(&art), &log, 10), AWAY);
+    }
+
+    #[test]
     fn work_in_an_excluded_folder_goes_nowhere() {
         let dir = std::env::temp_dir().join(format!("ember-activity-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -662,6 +719,45 @@ mod tests {
         assert!(play(&[(0, true), (65, true)], 200).is_empty());
         let got = play(&[(0, true), (20, true), (800, true), (820, true)], 900);
         assert_eq!(got, vec![(0, 20), (800, 820)]);
+    }
+
+    #[test]
+    fn a_touch_now_and_then_while_the_ai_works_is_not_you_working() {
+        let rare = [(0, true), (45, true), (90, true)];
+        assert_eq!(play(&rare, 200), vec![(0, 45), (45, 90)]);
+        assert!(play_with(&rare, 200, AWAY_WATCHING).is_empty());
+        // Coding by hand meanwhile still counts.
+        let coding: Vec<_> = (0..=10).map(|i| (i * 10, true)).collect();
+        let got = play_with(&coding, 200, AWAY_WATCHING);
+        assert_eq!((got[0].0, got[got.len() - 1].1), (0, 100));
+    }
+
+    #[test]
+    fn only_working_until_something_finished() {
+        let of = |session: u32, e: Event| Event {
+            session: Some(session),
+            ..e
+        };
+        let stop = |ts| ev(ts, "game", EventKind::AgentStop);
+        let tool = |ts| ev(ts, "game", EventKind::AgentTool);
+        let mut log = vec![of(1, prompt(0, "game"))];
+        assert!(only_working(&log, "game", 10));
+        assert!(!only_working(&log, "site", 10));
+        // Two at work, and one of them is done: that is there to be read.
+        log.push(of(2, prompt(20, "game")));
+        log.push(of(1, stop(100)));
+        assert!(!only_working(&log, "game", 110));
+        // You did something else, so you are done reading.
+        log.push(ev(130, "game", EventKind::Commit));
+        assert!(only_working(&log, "game", 140));
+        log.push(of(2, stop(200)));
+        log.push(ev(210, "game", EventKind::Commit));
+        assert!(!only_working(&log, "game", 220));
+        // It goes on by itself. Your last action was after its last answer.
+        log.push(of(2, tool(230)));
+        assert!(only_working(&log, "game", 240));
+        // No sign of it for long: it probably crashed.
+        assert!(!only_working(&log, "game", 231 + WORK_WINDOW));
     }
 
     #[test]

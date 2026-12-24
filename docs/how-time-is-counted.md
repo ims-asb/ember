@@ -76,8 +76,9 @@ So while you use an AI tool, and for 30 minutes after, Ember checks every 5 seco
 - how long ago you last used the keyboard or mouse, and
 - whether a terminal, code editor or AI coding app is in front.
 
-Uses at most a minute apart make a stretch, which ends at the last one. Nothing is added
-after it. Waiting for the AI for over a minute with your hands off doesn't count, and
+Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
+nothing has finished since your last action, they have to be at most 30 seconds apart: a touch
+now and then is only watching it. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
 neither does a browser, a game or any app Ember doesn't know as a coding app.
 
 - **It is on by default, but not before you were told.** `ember setup`, `ember report`,

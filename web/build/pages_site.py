@@ -76,53 +76,13 @@ def _tool_list(items):
 def home():
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in h-top">
-  <div>
-   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+ <div class="h-top">
+  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+  <div class="h-intro">
    <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
   {week_strips()}
- </div>
-</section>
-
-<section class="h-play" id="try" aria-labelledby="try-title">
- <div class="h-in">
-  <div class="h-play-head">
-   <h2 id="try-title">Play with an hour.</h2>
-   <p>This strip runs Ember's real counting rules in your browser. Add things you'd do, drag them around, and watch what gets counted.</p>
-  </div>
-  <div id="strip" class="strip" data-noindex>
-   <div class="strip-tools" role="group" aria-label="Add to the hour">
-    <button type="button" data-add="prompt"><i class="k-prompt"></i>Prompt</button>
-    <button type="button" data-add="short"><i class="k-prompt"></i>"continue"</button>
-    <button type="button" data-add="stop"><i class="k-stop"></i>AI finishes</button>
-    <button type="button" data-add="edit"><i class="k-edit"></i>Your edit</button>
-    <button type="button" data-add="test"><i class="k-test"></i>Test run</button>
-    <button type="button" data-add="commit"><i class="k-commit"></i>Commit</button>
-   </div>
-   <div class="strip-board">
-    <div class="strip-lane" aria-hidden="true"></div>
-    <div class="strip-track" role="group" aria-label="The hour from 9:00 to 10:00. Each marker is a button: arrow keys move it, Delete removes it."></div>
-    <div class="strip-axis" aria-hidden="true"><span>9:00</span><span>9:15</span><span>9:30</span><span>9:45</span><span>10:00</span></div>
-   </div>
-   <div class="strip-out">
-    <p class="strip-big"><b id="s-counted">0 min</b><span>counted for you</span></p>
-    <p class="strip-small"><b id="s-inferred">0 min</b><span>of it inferred, reading what the AI did</span></p>
-    <p class="strip-small"><b id="s-agent">0 min</b><span>the AI worked alone, never counted</span></p>
-   </div>
-   <p class="strip-why" id="s-why" aria-live="polite"></p>
-   <div class="strip-legend" aria-hidden="true"><span><i class="l-you"></i>You</span><span><i class="l-inf"></i>Inferred</span><span><i class="l-agent"></i>AI alone</span></div>
-   <div class="strip-presets" role="group" aria-label="Start from">
-    <span>Start from:</span>
-    <button type="button" data-preset="normal">A normal hour</button>
-    <button type="button" data-preset="alone">AI runs alone</button>
-    <button type="button" data-preset="spam">Prompts only</button>
-    <button type="button" data-preset="empty">Nothing</button>
-   </div>
-   <noscript><p class="strip-why">The strip needs JavaScript. <a href="docs/time.html">How time counts</a> explains the same rules in words.</p></noscript>
-  </div>
-  <p class="h-more">The rules, one by one: <a href="docs/time.html">how time counts</a>.</p>
  </div>
 </section>
 
@@ -148,9 +108,9 @@ def home():
   <h2 id="receipt-title">Every hour gets a receipt.</h2>
   <div>
    <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>Your hour above</span><span>receipt preview</span></div>
-    <div id="t-rows"><p class="t-empty">Add something to the hour to fill this in.</p></div>
-    <div class="t-t"><span>Counted</span><span id="t-total">0 min</span></div>
+    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
+    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
+    <div class="t-t"><span>Counted</span><span>13 min</span></div>
    </div>
    <ul class="h-ticks">
     <li><code>ember receipt --submit</code> sends it and prints a link</li>
@@ -179,7 +139,7 @@ def home():
  <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
   <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0. <a href="whats-new.html">What's new</a>.</p>
+  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. <span class="tag later">newer than v0.1.1</span> On <code>main</code>, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -190,7 +150,7 @@ def home():
 </main>'''
     return frame("index.html", "Ember: show you did it",
                  "Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.",
-                 content, share="home", css=("assets/pages.css",), js=("assets/credit.js", "assets/home.js"),
+                 content, share="home", css=("assets/pages.css",),
                  body_class="page-home")
 
 
@@ -375,6 +335,7 @@ V010 = [
 SINCE_RELEASE = [
     ("Counting", [
         ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
+        ("Reading and coding by hand", "Using the keyboard or mouse in a terminal, editor or AI app counts while you use an AI tool and for 30 minutes after. It's on by default once Ember has told you, and <code>ember auto off activity</code> turns it off. <a href=\"docs/privacy.html#activity\">What it looks at</a>.", [193]),
         ("Claude Code counted more exactly", "Messages it sends to itself no longer count as your prompts, answering its questions and plans counts as your time, Esc ends the run, and work in a git worktree goes to the real project.", [174]),
         ("Other AI tools counted more exactly", "The same kind of fixes for Copilot, Codex, Gemini CLI, Qwen Code, opencode, Kilo, Hermes, Cline, Cursor and Antigravity, with a benchmark anyone can rerun.", [186]),
         ("One total with Hackatime", "If you also code by hand, <code>ember auto on hackatime</code> adds the Hackatime time Ember didn't see and shows one total, with no minute counted twice. It's off until you say yes, and it's never verified time.", [177]),

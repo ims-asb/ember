@@ -28,7 +28,9 @@ account or money are marked **(Luke)**. Details are in [hosting.md](hosting.md).
 - [ ] Sign in with Hack Club in a browser, then `ember login --browser` from a terminal.
 - [ ] `ember sync` from a test account, then open its receipt page.
 - [ ] `systemctl list-timers ember-backup.timer` shows a next run, and `ls -l /var/lib/ember/backups` has a recent file.
-- [ ] Restore test, once: restore a backup to a scratch path and open it with `sqlite3 <file> "PRAGMA integrity_check"` (should say `ok`).
+- [ ] Restore test, once: `EMBER_DB=/tmp/practice.db ember-server restore <backup>` says how many accounts it holds. Then delete `/tmp/practice.db`.
+- [ ] `curl https://<your address>/healthz/full` says `"ok":true`, with `"backup":"ok"`.
+- [ ] `df -h /var/lib/ember` shows the space you expect.
 
 ## Release
 

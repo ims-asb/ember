@@ -104,7 +104,7 @@ a username made from the first name are kept; the name is not.
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.
-- Account deletion, data export from the server: **not built.** Operator task.
+- Account deletion (`ember account delete`) and export (`ember account export`) are built. Backups keep a deleted account for up to 14 more days.
 
 ## Open items
 
@@ -119,8 +119,8 @@ questions for a Hack Club adult or lawyer.
    guessed from context.
 3. **Receipts are listed on public project pages**, so they are not "only if
    you have the link". (They are for private projects.)
-4. **No account deletion or export, no retention limit.** "Delete my data"
-   currently means emailing an operator.
+4. **No retention limit** for accounts nobody uses any more. (People can export
+   and delete their own account.)
 5. **Username comes from the user's first name** and the profile is public by
    default. Minors: needs a notice at sign-in and possibly a different default.
 6. **Project name is the folder name**, or the home folder name outside a git

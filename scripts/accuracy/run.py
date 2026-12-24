@@ -5,6 +5,7 @@
     python3 scripts/accuracy/run.py                      # v0.1.1 against this folder
     python3 scripts/accuracy/run.py --versions v0.1.1 main .
     python3 scripts/accuracy/run.py --check              # fail if results.md is out of date
+    python3 scripts/accuracy/run.py --messy              # the same sessions on messy days, only printed
 """
 import argparse
 import concurrent.futures
@@ -19,12 +20,15 @@ import tempfile
 from pathlib import Path
 
 import desk
+import mess
 import sessions
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CACHE = REPO / "target" / "accuracy"
 MIXED = 60  # mixed sessions, shared out over the tools
+MESSY = 180  # messy ones
+MESSY_TOOLS = ["claude-code", "codex", "copilot"]
 
 # The only changes made to Ember, in a copy that is thrown away: it takes
 # the time from the session instead of the clock, and prints whole seconds.
@@ -105,7 +109,7 @@ SETTINGS = {
 }
 
 
-def play(ember, session, tool, seed):
+def play(ember, session, tool, seed, messy=None, seconds=False):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
     programs, watch, plugin = {}, None, None
@@ -115,6 +119,8 @@ def play(ember, session, tool, seed):
         (home / ".claude.json").write_text('{"lastReleaseNotesSeen":"2.1.357"}')
         day = sessions.Day(root, home, seed)
         session(day, tool)
+        if messy is not None:
+            mess.make(day, messy)
         keep = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
         env = {**keep, "HOME": str(home), "USERPROFILE": str(home), "TZ": "UTC"}
 
@@ -207,6 +213,8 @@ def play(ember, session, tool, seed):
         lines = re.findall(r"^  @(\d+)\s+game\s+\S+\s+\S+\s+(\d+)s(?: of \d+s)?  ", why, re.M)
         counted = {t for at, secs in lines for t in range(int(at) - int(secs), int(at))}
         assert len(counted) == got[0], f"explain says {len(counted)} s, report {got[0]} s"
+        if seconds:
+            return day, got, counted
         return day.truth(), (*got, len(counted - day.present()))
     finally:
         for program in [*programs.values(), plugin, watch and watch.watcher]:
@@ -282,12 +290,37 @@ def write_up(versions, results):
     return "\n".join(out)
 
 
+def measure_messy(versions, seed):
+    """The mixed sessions again, with a messy person (mess.py) in front of the screen."""
+    embers = {v: build(v) for v in versions}
+    jobs = {}
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        for v, ember in embers.items():
+            jobs[v] = [pool.submit(play, ember, sessions.mixed, MESSY_TOOLS[n % len(MESSY_TOOLS)], seed + n, seed + n)
+                       for n in range(MESSY)]
+    rows = []
+    for v in versions:
+        results = [j.result() for j in jobs[v]]
+        miss = [[abs(got[i] - true[i]) / true[i] for true, got in results if true[i]] for i in (0, 1)]
+        true, count, away = (sum(x) for x in zip(*((t[0], g[0], g[2]) for t, g in results)))
+        rows.append(["this version" if v == "." else v, f"{statistics.mean(miss[0]) * 100:.0f}%",
+                     f"{max(miss[0]) * 100:.0f}%", off(count, true), f"{(1 - (count - away) / true) * 100:.0f}%",
+                     f"{away / count * 100:.0f}%", f"{statistics.mean(miss[1]) * 100:.0f}%"])
+    return table(["Version", "Your time, average miss", "Worst session", "Total", "Your real time it missed",
+                  "Share of its count that wasn't your time", "AI alone, average miss"], rows)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--versions", nargs="+", default=["v0.1.1", "."],
                     help='git tags, branches or commits; "." is this folder as it is now')
     ap.add_argument("--check", action="store_true", help="compare with results.md instead of writing it")
+    ap.add_argument("--messy", nargs="?", type=int, const=1000, metavar="SEED",
+                    help="print the result for messy days instead; another number gives other days")
     args = ap.parse_args()
+    if args.messy is not None:
+        print(measure_messy(args.versions, args.messy))
+        return
     text = write_up(args.versions, measure(args.versions))
     saved = HERE / "results.md"
     if args.check:

@@ -36,6 +36,18 @@ Ember is changed in three ways for this, in a copy that is thrown away: it takes
 time from the session instead of the clock, it prints whole seconds, and it asks
 `desk.py` when the keyboard or mouse was last used.
 
+## Messy days
+
+`python3 scripts/accuracy/run.py --messy` plays 180 sessions with a person who behaves less neatly
+([mess.py](mess.py)): switching windows, a video or chat while the AI works, a bumped mouse, breaks with the
+window still open, two screens, reading without touching anything, and closing the laptop. Its result is only
+printed, and CI doesn't check it.
+
+- Only watching the AI work is not your time here. That is a choice, and it moves the numbers a lot.
+- The mess is a guess about people, written down before any score was seen. Don't change it to get a better one.
+- To choose a rule, look at some days (`--messy 1000`), then judge it once on days you haven't looked at
+  (`--messy` with another number).
+
 ## What the numbers mean
 
 - **Your time**: every second you were typing, reading, testing or coding. Ember is
