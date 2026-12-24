@@ -2353,7 +2353,7 @@ impl Around {
                 continue;
             };
             nearby.typing.extend(receipt::typing_only(&other));
-            nearby.active.extend(receipt::active_only(&other));
+            nearby.active.extend(receipt::doubted(&other));
             for (hash, event) in receipt::counted_events(&other) {
                 if seen.insert(hash) {
                     nearby.events.push(event);
