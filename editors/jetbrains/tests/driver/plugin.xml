@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) Ember contributors. See LICENSE. -->
+<idea-plugin>
+  <id>ember-test-driver</id>
+  <name>Ember test driver</name>
+  <version>0.1.0</version>
+  <idea-version since-build="242"/>
+  <vendor>Ember contributors</vendor>
+  <depends>com.intellij.modules.platform</depends>
+  <applicationListeners>
+    <listener class="ember.driver.Driver" topic="com.intellij.ide.AppLifecycleListener"/>
+  </applicationListeners>
+  <extensions defaultExtensionNs="com.intellij">
+    <configurationType implementation="ember.driver.TestRun$Type"/>
+  </extensions>
+</idea-plugin>
