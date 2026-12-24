@@ -237,6 +237,11 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         "CREATE INDEX IF NOT EXISTS syncs_user ON syncs(user_id, ledger_entries)",
         [],
     )?;
+    // Every profile page adds up its account's receipts.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS submissions_user ON submissions(user_id)",
+        [],
+    )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
     let has_hc: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'hc_id'")?
@@ -2104,6 +2109,15 @@ pub fn project_daily(
         })
     })?;
     rows.collect()
+}
+
+/// Everything an account ever logged. Not verified.
+pub fn logged_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
 }
 
 /// Everything ever credited to one project, or `None` if the project is
