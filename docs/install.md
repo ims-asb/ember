@@ -62,6 +62,12 @@ Only continue if you got the file from
 - **Linux:** no warning. Run `chmod +x ember-app-linux-x86_64.AppImage`, then
   start it. It needs FUSE 2 (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04 and later).
 
+The first time it opens (from the release after v0.1.2), Ember says what it
+records, including reading and hand coding, before any of that starts. **start
+counting** sets up every AI tool it found, and **sign in with Hack Club** already
+has the server's address. A program with its own server gives you that address:
+change it under **server**.
+
 Keep the app (or AppImage file) where it is after you set up your tools: their
 hooks point at it. If you move it, run setup again. The app does not update
 itself; download the newer installer. An AppImage starts more slowly than the

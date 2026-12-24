@@ -42,12 +42,20 @@
  <div class="p-in">
   <h1 id="dl-title">Download Ember</h1>
   <p class="p-lead">Ember v0.1.1, released 2026-12-24. <a href="https://github.com/ims-asb/ember/releases/tag/v0.1.1">Release page on GitHub</a>.</p>
-  <p class="dl-detect" id="dl-detect" aria-live="polite">Pick your computer below.</p>
+  <p class="dl-detect" id="dl-detect" aria-live="polite">The desktop app for Mac, Windows and Linux. No terminal needed.</p>
+  <div class="dl-get" id="dl-get-any"><p><a class="h-btn" href="#dl-app">Download Ember</a></p></div><div class="dl-get" id="dl-get-mac" hidden><p><a class="h-btn" href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-arm64.dmg">Download Ember for Mac</a></p><p class="dl-after">Open the file and drag Ember into Applications. The first time, macOS says it can't check Ember: click <b>Done</b>, open <b>System Settings, Privacy &amp; Security</b> and click <b>Open Anyway</b>. <span class="dl-intel">Older Mac with an Intel chip (Apple menu, About This Mac)? <a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-x86_64.dmg">Get this one</a>.</span></p></div><div class="dl-get" id="dl-get-mac-x86_64" hidden><p><a class="h-btn" href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-x86_64.dmg">Download Ember for an Intel Mac</a></p><p class="dl-after">Open the file and drag Ember into Applications. The first time, macOS says it can't check Ember: click <b>Done</b>, open <b>System Settings, Privacy &amp; Security</b> and click <b>Open Anyway</b>.</p></div><div class="dl-get" id="dl-get-win" hidden><p><a class="h-btn" href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-windows-x86_64.msi">Download Ember for Windows</a></p><p class="dl-after">Open the file. If Windows says it protected your PC, click <b>More info</b>, then <b>Run anyway</b>.</p></div><div class="dl-get" id="dl-get-linux" hidden><p><a class="h-btn" href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-linux-x86_64.AppImage">Download Ember for Linux</a></p><p class="dl-after">Make the file runnable (<code>chmod +x</code>) and open it. It needs FUSE 2 (<code>libfuse2</code>).</p></div>
  </div>
 </section>
 <div class="p-in p-body">
+<section aria-labelledby="dl-app">
+<h2 id="dl-app" class="p-h2">All desktop app files</h2>
+<ul class="dl-files"><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-arm64.dmg">Mac with an Apple chip</a> <span class="dl-meta">ember-app-macos-arm64.dmg, 7.2 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-x86_64.dmg">Mac with an Intel chip</a> <span class="dl-meta">ember-app-macos-x86_64.dmg, 7.8 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-windows-x86_64.msi">Windows, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-windows-x86_64.msi, 7.0 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-linux-x86_64.AppImage">Linux, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-linux-x86_64.AppImage, 87.3 MB</span></li></ul>
+<p>The installers aren't signed with a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>. <a href="docs/app.html">What the app does</a>.</p>
+</section>
+
 <section aria-labelledby="dl-pick">
-<h2 id="dl-pick" class="p-h2">Your computer</h2>
+<h2 id="dl-pick" class="p-h2">Or use the terminal</h2>
+<p>The command-line program on its own. Installed this way, your system shows no warning.</p>
 <div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="dl-mac" data-os="mac" aria-controls="dl-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="dl-win" data-os="win" aria-controls="dl-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="dl-linux" data-os="linux" aria-controls="dl-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="dl-mac-p" aria-labelledby="dl-mac" tabindex="0"><h3>Install with one command</h3>
 <p>Open Terminal and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p>It downloads the right file for your Mac, checks it against the release's fingerprints, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no admin rights. Read the script first if you like: it's short.</p>
@@ -63,7 +71,7 @@
 </section>
 
 <section aria-labelledby="dl-next">
-<h2 id="dl-next" class="p-h2">After it's installed</h2>
+<h2 id="dl-next" class="p-h2">After a terminal install</h2>
 <ol class="p-steps">
 <li><p>Connect the AI tools Ember finds. Without <code>--write</code> it only shows what it would change.</p><div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div></li>
 <li><p>Check that everything is in place. Each problem comes with a fix.</p><div class="cmd"><pre><code>ember doctor</code></pre><button type="button" aria-label="Copy command">Copy</button></div></li>
@@ -89,12 +97,6 @@
 <section aria-labelledby="dl-update">
 <h2 id="dl-update" class="p-h2">Update or remove</h2>
 <p><code>ember update</code> downloads the newest release, checks its fingerprint and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
-</section>
-
-<section aria-labelledby="dl-app">
-<h2 id="dl-app" class="p-h2">Desktop app</h2>
-<p>The same Ember in a window, with no terminal needed. <a href="docs/app.html">What it does</a>.</p><ul class="dl-files"><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-arm64.dmg">Mac with an Apple chip</a> <span class="dl-meta">ember-app-macos-arm64.dmg, 7.2 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-macos-x86_64.dmg">Mac with an Intel chip</a> <span class="dl-meta">ember-app-macos-x86_64.dmg, 7.8 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-windows-x86_64.msi">Windows, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-windows-x86_64.msi, 7.0 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.1/ember-app-linux-x86_64.AppImage">Linux, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-linux-x86_64.AppImage, 87.3 MB</span></li></ul>
-<p>It installs without a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>.</p>
 </section>
 </div>
 </main>
