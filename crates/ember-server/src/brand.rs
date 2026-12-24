@@ -68,8 +68,46 @@ svg{max-width:100%}svg.chart,figure svg{display:block;width:100%;height:auto}svg
 .daystrip{margin:1.5rem 0}.axis{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-top:4px}\
 .key{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:.9rem;margin:.3rem 0}.key i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px}\
 ul{padding-left:1.2rem;margin:.5rem 0}li{margin:.3rem 0;overflow-wrap:anywhere}\
-.board td:first-child{width:2.5em;color:var(--muted)}.board td:nth-child(2),.board th:nth-child(2){text-align:left;white-space:normal}\
+.board td{padding-top:18px;padding-bottom:18px;vertical-align:top;font-size:1.15rem;font-weight:800}\
+.board td:first-child{width:2.5em;color:var(--muted)}.board td:nth-child(2),.board th:nth-child(2){text-align:left;white-space:normal}.board td:last-child{width:5.5em}\
+.meter{display:block;height:18px;margin-top:8px;background:var(--track);border-radius:4px;overflow:hidden}.meter i{display:block;height:100%;background:var(--bar)}\
+.board .open td{font-weight:600;color:var(--muted);font-size:1rem}.open .meter{background:none;border:2px dashed var(--line)}\
 @media(max-width:480px){.chart .lbl{font-size:20px}td,th{padding-left:10px}}";
+
+/// A board lists at least this many places, so a new one isn't a blank page.
+const BOARD_PLACES: usize = 7;
+
+/// One place on a board: rank, username, the amount shown and its size.
+pub struct Place<'a> {
+    pub rank: i64,
+    pub username: &'a str,
+    pub shown: String,
+    pub size: i64,
+}
+
+/// A board table with a bar for each person, then the places nobody has taken.
+/// `column` names the amounts. No made-up people: open places say they are open.
+pub fn board(column: &str, places: &[Place]) -> String {
+    let top = places.iter().map(|p| p.size).max().unwrap_or(0).max(1);
+    let mut rows = String::new();
+    for p in places {
+        let name = crate::api::escape(p.username);
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td><a href='/u/{name}'>{name}</a><span class=meter><i style='width:{}%'></i></span></td><td>{}</td></tr>",
+            p.rank,
+            p.size * 100 / top,
+            p.shown,
+        ));
+    }
+    for i in places.len()..BOARD_PLACES {
+        let label = if i == places.len() { "Open place" } else { "" };
+        rows.push_str(&format!(
+            "<tr class=open><td>{}</td><td>{label}<span class=meter></span></td><td></td></tr>",
+            i + 1,
+        ));
+    }
+    format!("<table class=board><tr><th>#</th><th>Who</th><th>{column}</th></tr>{rows}</table>")
+}
 
 /// `2026-12-23` as `Dec 23`, with the year when it isn't this one. Anything
 /// that isn't a date comes back as it is (not escaped).

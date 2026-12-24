@@ -144,7 +144,11 @@ fn body(username: &str, week: &Week, before: i64, monday: i64, today: i64, offse
         })
         .collect();
     let detail = if own == 0 && alone == 0 {
-        "<p>Nothing synced for this week.</p>".to_string()
+        format!(
+            "<p>Nothing synced for this week.</p>\
+             <table class=recap aria-label='Time per day'>{days}</table>\
+             <p class=muted>Time shows here after <code>ember sync</code>.</p>"
+        )
     } else {
         format!(
             "<p>{active} active {}. The AI ran alone for {} (not counted).</p>\
