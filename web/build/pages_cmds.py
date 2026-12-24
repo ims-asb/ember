@@ -120,8 +120,8 @@ CMDS = [
       ("--yes-delete-USERNAME", "Delete without the typed question, with your username in the flag, like <code>--yes-delete-maya</code>.")]),
 
     # Other sources
-    ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime", "ember auto on hand-edits", "ember auto off hand-edits"],
-     "Lists the automatic things and turns each on or off. <code>hackatime</code> shows your Hackatime totals next to Ember's, never added in (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>).",
+    ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime", "ember auto on hand-edits", "ember auto off hand-edits", "ember auto on activity", "ember auto off activity"],
+     "Lists the automatic things and turns each on or off. <code>hackatime</code> shows your Hackatime totals next to Ember's, never added in (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>). <span class=\"tag later\">newer than v0.1.1</span> <code>activity</code> counts keyboard and mouse use around your AI sessions, and is on by default (<a href=\"privacy.html#activity\">more</a>).",
      [("--yes", "Turn it on without asking.")]),
     ("wakatime", "Other time sources", ["ember wakatime [status]", "ember wakatime on [--yes]", "ember wakatime off"],
      "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",

@@ -1,6 +1,6 @@
 # Ember website
 
-One static site about Ember: a home page with a playable hour, download steps
+One static site about Ember: a home page, download steps
 for each computer, what's new, the help site, the reviewer demo and Ember
 Wrapped. Nothing here is built into Ember itself, and no workflow deploys it.
 To serve it on Hack Club Nest, see `deploy/nest/website.sh`.
@@ -25,7 +25,7 @@ the right address (the default is a guess: `https://ims-asb.github.io/ember/`).
 - `assets/`: shared styles (`site.css`, `pages.css`), the theme switch
   (`theme.js`), search (`site.js`, `search-index.js`), fonts, the logo, the
   share pictures, and `credit.js`, a port of Ember's counting rules that drives
-  the playable hour.
+  the timeline demo on `docs/time.html`.
 - `build/release.json`: the latest release and its files. The download page
   only links files listed here. `python3 web/build/fetch_release.py` refreshes
   it, then rebuild.
