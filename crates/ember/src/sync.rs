@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
+/// Where "sign in" goes unless you say otherwise. A program that runs its own
+/// server gives you that address instead.
+pub const DEFAULT_SERVER: &str = "https://ember.luke1i.hackclub.app";
+
 #[derive(Serialize, Deserialize)]
 pub struct Config {
     pub server: String,
@@ -59,7 +63,7 @@ pub fn print_revoked_hint() {
 pub fn load_config() -> Result<Config, String> {
     let path = config_path()?;
     let text = std::fs::read_to_string(&path).map_err(|_| {
-        "not logged in yet: run `ember login --server URL --browser` (tracking on this computer works without it)".to_string()
+        "not logged in yet: run `ember login --browser` (tracking on this computer works without it)".to_string()
     })?;
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }

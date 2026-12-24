@@ -18,6 +18,7 @@
 //! Freebuff) are matched on their project name only: where `ember` happens to
 //! run says nothing about the folder those sessions ran in.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ember_core::Event;
@@ -51,6 +52,10 @@ pub struct Control {
     /// You were shown what `activity` sees and how to turn it off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity_told: bool,
+    /// Art apps whose active time is counted (`ember apps`): id to project,
+    /// empty for the app's own name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, String>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -67,7 +72,7 @@ pub fn load(dir: &Path) -> Result<Control, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path(dir).display()))
 }
 
-fn save(dir: &Path, control: &Control) -> Result<(), String> {
+pub(crate) fn save(dir: &Path, control: &Control) -> Result<(), String> {
     store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(control).expect("json");
     store::write_private(&path(dir), &text)

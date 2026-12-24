@@ -114,6 +114,16 @@ fn include_folder(path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn art_apps() -> Result<serde_json::Value, String> {
+    json(ember::appctl::art_apps()?)
+}
+
+#[tauri::command]
+async fn set_art_app(id: String, on: bool, project: Option<String>) -> Result<(), String> {
+    blocking(move || ember::appctl::set_art_app(&id, on, project.as_deref())).await
+}
+
+#[tauri::command]
 fn reminders_on() -> Result<bool, String> {
     ember::reminder::is_on()
 }
@@ -185,6 +195,8 @@ fn main() -> std::process::ExitCode {
             open_explain,
             exclude_folder,
             include_folder,
+            art_apps,
+            set_art_app,
             reminders_on,
             set_reminders,
             update_notice,

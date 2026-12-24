@@ -65,6 +65,8 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     It only adds seconds no other rule counted. It stops 30 minutes after your last
     action or the agent's last stop, and after **2 hours** with no edit of yours, test or
     commit. A break of 4 hours starts those 2 hours again.
+14. In an [art app you chose](#art-apps) the same use counts with no action near it, up to
+    **3 hours** without a break of 10 minutes.
 
 ## Reading and coding by hand
 
@@ -224,6 +226,39 @@ badges, share cards or the server's public totals.
 | Ember credits 10:00 to 10:30, your editor sent heartbeats 10:00 to 11:00 | 30 min |
 | Your editor sends heartbeats while Claude runs alone for 40 min | 0 |
 | Hackatime has 3 hours of "ai coding" | 0 |
+
+## Art apps
+
+Drawing and modelling have no prompts or commits. Pick the apps you work in with
+`ember apps add blender` (or under "art apps" in the desktop app), and time counts
+while that app is in front and you are using the keyboard or mouse. `ember apps`
+lists them: Blender, Krita, Aseprite, Figma (the desktop app), Blockbench, GIMP,
+Inkscape, Photoshop, Illustrator, Clip Studio Paint, Affinity, Pixelorama,
+LibreSprite, MediBang Paint, FireAlpaca, Paint.NET, MagicaVoxel, KiCad and FreeCAD.
+The list is fixed, so a game can't be added.
+
+- The time goes to a project named after the app. `--project NAME` picks another,
+  and `ember move` can move time later.
+- A pause of more than 1 minute with no key or mouse use doesn't count.
+- After 3 hours of art app time with no break of 10 minutes, it stops counting until
+  you take one (rule 14). All art apps share this.
+- No second is counted twice, and nothing here needs an AI tool.
+- A receipt with more than 30 minutes of it tells the reviewer to ask for the art
+  files.
+- More than 3 hours of it on one date, added up over your receipts from around then, is
+  held out of verified time until a program's reviewer has seen the files and released
+  it. Your own totals still have it.
+- While any app is chosen, Ember starts with your computer (one entry for your user:
+  a LaunchAgent, an `autostart` file or a `Run` value). Removing the last app removes
+  it, and so does `ember setup all --remove --write`.
+- Deleting Ember or the desktop app doesn't remove that entry. Run `ember setup all
+  --remove --write` first (the desktop app's program takes the same words), or delete it
+  yourself: the `Run` value named Ember, `ember-apps.desktop` or
+  `com.hackclub.ember.apps.plist`.
+- It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
+  or inside a browser tab (so not Figma on the web).
+- Update the server before a client release with this: an older one doesn't know
+  these tool names.
 
 ## Seeing it for your own time
 

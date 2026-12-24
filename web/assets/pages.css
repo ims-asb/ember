@@ -123,6 +123,9 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 .p-steps p{margin-bottom:8px}
 
 .dl-detect{font-weight:700;font-size:18px;background:var(--site-ink);color:var(--site-cream);display:inline-block;border-radius:6px;padding:10px 16px;margin:6px 0 0;max-width:62ch}
+.dl-get{margin-top:22px}
+.p-hero .dl-get a.h-btn{color:var(--site-cream);min-height:64px;font-size:clamp(20px,2.4vw,26px);padding:16px 32px;background:#17171d;border-color:#17171d}
+.dl-after{font-weight:600;max-width:60ch;margin:10px 0 0}
 .dl-files{list-style:none;padding:0;margin:0 0 16px;border-top:1px solid var(--site-line)}
 .dl-files li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:12px 0;border-bottom:1px solid var(--site-line)}
 .dl-files a{font-weight:800}

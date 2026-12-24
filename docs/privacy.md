@@ -59,6 +59,15 @@ doesn't contain anything you wouldn't want on a public page.
 Ember also edits the hook files of the tools you ask it to set up (for example
 `~/.claude/settings.json`) and keeps a `.ember-backup` copy of the old file.
 
+## Art apps (only the ones you choose)
+
+For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+last used the keyboard or mouse and whether that app is in front. It logs stretches of
+time with the app's name and your project for it. It never reads keys, window titles,
+file names or what is on screen, and it logs nothing while another app is in front.
+The app's name is part of a receipt you submit, like any tool's name. `ember apps
+remove` stops it.
+
 ## What leaves your computer
 
 Nothing leaves until you run `ember login`. After that:
@@ -242,7 +251,8 @@ after, a process on your computer asks the system two things every 5 seconds:
 - **Which app is in front.** Its name is compared with a list of terminals, editors and AI
   coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
 
-Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was.
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
+(art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
 They go where your other events go: into your daily totals when you sync, and into a receipt you
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
 

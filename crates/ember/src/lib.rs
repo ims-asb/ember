@@ -5,7 +5,9 @@
 
 pub mod activity;
 pub mod appctl;
+pub mod apps;
 pub mod args;
+pub mod autostart;
 pub mod claude_code;
 pub mod cli;
 pub mod cline_cli;

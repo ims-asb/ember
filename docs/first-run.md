@@ -40,7 +40,7 @@ Then check that tracking works:
   ember doctor
 
 Later, inside each project:  ember setup git --write
-To sign in (optional):       ember login --server URL --browser
+To sign in (optional):       ember login --browser
 ```
 
 ## 2. The whole walkthrough
@@ -62,13 +62,13 @@ $ ember setup claude-code --write
 Installed Ember into ~/.claude/settings.json. Restart Claude Code (or run /hooks) to pick it up.
 
 Next step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;
-to get a profile and receipts, run `ember login --server URL --browser` later.
+to get a profile and receipts, run `ember login --browser` later.
 
 $ ember setup cursor --write
 Installed Ember into ~/.cursor/hooks.json. Restart Cursor to pick it up.
 
 Next step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;
-to get a profile and receipts, run `ember login --server URL --browser` later.
+to get a profile and receipts, run `ember login --browser` later.
 
 $ ember setup all
 Found: claude-code, cursor.
@@ -107,7 +107,7 @@ Ember is already installed in ~/.cursor/hooks.json.
 Codex needs no setup, and `ember setup git --write` adds the git hook for one repository.
 
 Next step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;
-to get a profile and receipts, run `ember login --server URL --browser` later.
+to get a profile and receipts, run `ember login --browser` later.
 
 $ ember setup nonsense
 ember: unknown setup target `nonsense`. Pick one of: all, claude-code, cursor, copilot, gemini, opencode, qwen, amp, antigravity, droid, windsurf, junie, git, browser
@@ -136,7 +136,7 @@ Installed Ember into ~/.cursor/hooks.json. Restart Cursor to pick it up.
 Codex needs no setup, and `ember setup git --write` adds the git hook for one repository.
 
 Next step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;
-to get a profile and receipts, run `ember login --server URL --browser` later.
+to get a profile and receipts, run `ember login --browser` later.
 
 # Before signing in
 $ ember report
@@ -144,7 +144,7 @@ No tracked time yet.
 
 $ ember doctor
 – Login: not signed in (tracking still works on this computer; signing in adds your profile and receipts)
-    Fix: run `ember login --server URL --browser` (the Ember site shows the server address)
+    Fix: run `ember login --browser` (add `--server URL` if your program has its own server)
 ✓ Tracking: at least one tool is being tracked
 ✓ Claude Code hook: installed
 ✓ Cursor hook: installed

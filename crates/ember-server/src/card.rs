@@ -252,6 +252,12 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
                 ),
             );
         }
+        if c("art_secs") > 0 {
+            row(
+                "In art apps, counted from keyboard and mouse use alone",
+                hours(c("art_secs") as i64),
+            );
+        }
         row(
             "Test runs with a duration or changed files (from the submitter's computer)",
             format!("{} of {}", c("test_runs_with_evidence"), c("test_runs")),

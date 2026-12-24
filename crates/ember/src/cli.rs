@@ -23,7 +23,7 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
-//!   ember login --server URL --browser   (sign in with Hack Club in your browser)
+//!   ember login [--server URL] --browser   (sign in with Hack Club in your browser)
 //!   ember login --server URL [--token TOKEN]
 //!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
@@ -90,7 +90,7 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
-  ember login --server URL --browser
+  ember login [--server URL] --browser
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
@@ -133,7 +133,7 @@ fn overview(next: &str) -> String {
          \x20 ember report              see your time\n\
          \n\
          When you want a profile and receipts\n\
-         \x20 ember login --server URL --browser   sign in (URL is your Ember server's address)\n\
+         \x20 ember login --browser                sign in (add --server URL for your program's own server)\n\
          \x20 ember sync                           send your daily totals\n\
          \x20 ember receipt --submit               send a receipt a reviewer can check\n\
          \n\
@@ -155,7 +155,7 @@ fn next_step() -> String {
     } else if log_empty {
         "use your AI tool as usual, then run `ember report`".into()
     } else if sync::load_config().is_err() {
-        "run `ember report`. To sign in later: `ember login --server URL --browser`".into()
+        "run `ember report`. To sign in later: `ember login --browser`".into()
     } else {
         "run `ember report`, or `ember doctor` if something looks off".into()
     }
@@ -244,6 +244,7 @@ pub fn run() -> ExitCode {
             update::refresh();
             ExitCode::SUCCESS
         }
+        ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
@@ -474,7 +475,7 @@ fn after_setup_hint() -> String {
         "\nNext step: use your AI tool as usual, then run `ember report` (or `ember doctor` to check everything).".into()
     } else {
         "\nNext step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;\n\
-         to get a profile and receipts, run `ember login --server URL --browser` later."
+         to get a profile and receipts, run `ember login --browser` later."
             .into()
     }
 }
@@ -498,6 +499,26 @@ fn remove_all(write: bool) -> Result<(), String> {
         if let Err(e) = remove_setup(tool, write) {
             eprintln!("{tool}: {e}");
             failed.push(*tool);
+        }
+    }
+    // The startup entry art apps add, and the choices that need it.
+    if let Ok(dir) = store::data_dir() {
+        let chosen: Vec<String> = crate::control::load(&dir)?.apps.into_keys().collect();
+        if !chosen.is_empty() {
+            any = true;
+            println!(
+                "== art apps ==\nstop counting {} and starting with your computer",
+                chosen.join(", ")
+            );
+            if write {
+                for id in chosen {
+                    if let Err(e) = crate::apps::turn_off(&dir, &id) {
+                        eprintln!("art apps: {e}");
+                        failed.push("art apps");
+                        break;
+                    }
+                }
+            }
         }
     }
     match native_host::remove(write) {
@@ -1642,6 +1663,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
     let server = login_server(
         flag(rest, "--server")?,
         sync::load_config().ok().map(|c| c.server),
+        rest.contains(&"--browser"),
     )?;
     if rest.contains(&"--browser") {
         let token = sync::browser_login(&server)?;
@@ -1689,14 +1711,22 @@ fn login(rest: &[&str]) -> Result<(), String> {
 }
 
 /// The server to sign in to: `--server`, or the one you used before (so "run
-/// `ember login` again" works). A bare `ember.example.com` means https.
-fn login_server(flag: Option<&str>, saved: Option<String>) -> Result<String, String> {
+/// `ember login` again" works). A browser sign-in with neither goes to the
+/// usual server. A pasted token never does: it belongs to whichever server made
+/// it, and mustn't be sent anywhere else. A bare `ember.example.com` means https.
+fn login_server(
+    flag: Option<&str>,
+    saved: Option<String>,
+    browser: bool,
+) -> Result<String, String> {
     let server = match flag {
         Some(s) => s.trim().to_string(),
-        None => saved.ok_or(
-            "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
-             (the Ember site shows the address; tracking works without signing in)",
-        )?,
+        None => saved
+            .or_else(|| browser.then(|| sync::DEFAULT_SERVER.to_string()))
+            .ok_or(
+                "a token needs the address of the server it came from, for example:\n  ember login --server https://YOUR-SERVER --token TOKEN\n\
+                 (or `ember login --browser`, which needs no address)",
+            )?,
     };
     let server = server.trim_end_matches('/');
     Ok(if server.contains("://") {
@@ -2050,6 +2080,10 @@ fn parse_on_off(mode: &str) -> Result<bool, String> {
 
 fn pause(on: bool) -> Result<(), String> {
     let changed = control::set_paused(&store::data_dir()?, on)?;
+    if !on {
+        // The watcher ended when you paused.
+        activity::start();
+    }
     match (on, changed) {
         (true, true) => println!("Paused. Nothing is recorded until you run `ember resume`."),
         (true, false) => println!("Already paused."),
@@ -2135,6 +2169,9 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     println!("{}", activity::status_line(&c));
+    if let Some(line) = crate::apps::status_line(&c) {
+        println!("{line}");
+    }
     println!("{}", handedits::status_line(&dir, c.hand_edits));
     import_quietly();
     for line in remote::status_lines() {
@@ -2217,14 +2254,25 @@ mod tests {
 
     #[test]
     fn login_takes_a_bare_host_and_remembers_the_server() {
-        let ok = |flag, saved: Option<&str>| login_server(flag, saved.map(String::from)).unwrap();
+        let ok =
+            |flag, saved: Option<&str>| login_server(flag, saved.map(String::from), false).unwrap();
         assert_eq!(ok(Some("ember.example/"), None), "https://ember.example");
         assert_eq!(
             ok(Some("http://127.0.0.1:8787"), Some("https://old")),
             "http://127.0.0.1:8787"
         );
         assert_eq!(ok(None, Some("https://old.example")), "https://old.example");
-        assert!(login_server(None, None).is_err());
+        assert!(login_server(None, None, false).is_err());
+        // A browser sign-in needs no address; a pasted token is never sent to
+        // the usual server, since another server may have made it.
+        assert_eq!(
+            login_server(None, None, true).unwrap(),
+            sync::DEFAULT_SERVER
+        );
+        assert_eq!(
+            login_server(None, Some("https://old.example".into()), true).unwrap(),
+            "https://old.example"
+        );
     }
 
     #[test]

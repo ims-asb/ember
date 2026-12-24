@@ -42,6 +42,12 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             short(rules.commit_gap)
         ),
         Reason::Active => "you were using the keyboard or mouse in a terminal, editor or AI app".into(),
+        Reason::Art => "you were using the keyboard or mouse in an art app you chose".into(),
+        Reason::ArtSpent => format!(
+            "{} in art apps with no break of {}, so it stopped counting",
+            short(rules.art_allowance),
+            short(rules.art_break)
+        ),
         Reason::ActiveSpent => format!(
             "at the keyboard, but over {} of that with no edit, test or commit",
             short(rules.active_allowance)
@@ -59,6 +65,7 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
         Reason::Blind => Some("unmeasured edits"),
         Reason::CommitTooSoon => Some("commits too close together"),
         Reason::ActiveSpent => Some("time at the keyboard with no hand work"),
+        Reason::ArtSpent => Some("art app time with no break"),
         _ => None,
     }
 }
@@ -66,7 +73,10 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
 /// Whether a line is worth showing without `--all`: something other than
 /// plain counted work decided it.
 fn notable(w: &Why) -> bool {
-    !matches!(w.reason, Reason::Working | Reason::Reading | Reason::Active)
+    !matches!(
+        w.reason,
+        Reason::Working | Reason::Reading | Reason::Active | Reason::Art
+    )
 }
 
 /// The whole report. `whys` are one day's actions, already filtered to the
@@ -287,6 +297,8 @@ mod tests {
             Reason::CommitTooSoon,
             Reason::Active,
             Reason::ActiveSpent,
+            Reason::Art,
+            Reason::ArtSpent,
         ] {
             assert!(!sentence(r, &rules).is_empty());
         }

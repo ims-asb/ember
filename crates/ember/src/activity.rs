@@ -14,16 +14,20 @@
 //! and nothing else: no key, no window, and not which app it was. A stretch ends
 //! at the last key or mouse use. What it is worth is for the credit rules to say
 //! (rule 13).
+//!
+//! An art app you chose (`ember apps`) is watched whether or not an AI tool is in
+//! use, and its stretches do carry the app's name (rule 14). Choosing one is its
+//! own yes, so it doesn't depend on the switch above.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use ember_core::{Event, EventKind, ACTIVITY_TOOL};
+use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
-use crate::{control, desk, store, sync};
+use crate::{apps, control, desk, store, sync};
 
 /// The background process's lock, in the data folder.
 const LOCK: &str = "activity-watch";
@@ -179,8 +183,14 @@ struct Target {
 
 /// `log` is the newest part of the log, in order. The time goes to the project
 /// you last did something in: Ember doesn't look at which one a window shows.
-fn target(app: &str, log: &[Event], now: i64) -> Option<Target> {
-    if !counts(app) {
+fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
+    if let Some((art, project)) = apps::chosen(c, [app]) {
+        return Some(Target {
+            project,
+            tool: art.id.into(),
+        });
+    }
+    if !is_on(c) || !counts(app) {
         return None;
     }
     let recent = || log.iter().rev().filter(|e| now - e.ts <= WORK_WINDOW);
@@ -216,6 +226,23 @@ fn in_excluded(dir: &Path, log: &[Event], now: i64) -> bool {
     excluded_at(dir).is_some_and(|at| now - at <= WORK_WINDOW && Some(at) >= logged)
 }
 
+/// Whether time for `target` still counts when your last prompt was `in_excluded`
+/// folder. An art app's time goes to the project you gave it, not to the folder, so
+/// it does; excluding that project drops it where events are written.
+fn counts_after(target: &Target, in_excluded: bool) -> bool {
+    !in_excluded || is_art_tool(&target.tool)
+}
+
+/// How long without a key or the mouse before you were gone from `target`. An art
+/// app keeps the full minute even while the AI works: its time goes to the app,
+/// and pausing to look at a drawing is part of making it.
+fn away_after(target: Option<&Target>, log: &[Event], now: i64) -> i64 {
+    match target {
+        Some(t) if !is_art_tool(&t.tool) && only_working(log, &t.project, now) => AWAY_WATCHING,
+        _ => AWAY,
+    }
+}
+
 fn is_ai(e: &Event) -> bool {
     matches!(
         e.kind,
@@ -223,9 +250,15 @@ fn is_ai(e: &Event) -> bool {
     )
 }
 
-/// Whether there is anything to watch for: an AI tool was used lately.
-fn wanted(log: &[Event], now: i64) -> bool {
-    log.iter().any(|e| is_ai(e) && now - e.ts <= WORK_WINDOW)
+/// Whether there is anything to watch for: an art app is chosen, or an AI tool
+/// was used lately.
+fn wanted(c: &Control, log: &[Event], now: i64) -> bool {
+    !c.apps.is_empty() || (is_on(c) && log.iter().any(|e| is_ai(e) && now - e.ts <= WORK_WINDOW))
+}
+
+/// Whether anything may be watched at all.
+fn allowed(c: &Control) -> bool {
+    !c.paused && (is_on(c) || !c.apps.is_empty())
 }
 
 /// Whether the AI is working in `project` and nothing finished there since you
@@ -315,15 +348,21 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 /// hook must never fail over this.
 pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
-    let on = desk::supported() && control::load(&dir).is_ok_and(|c| is_on(&c) && !c.paused);
+    let on = desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c));
     on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
-/// in use. This is how it starts for tools that have no hooks.
+/// in use or an art app is chosen. This is how it starts for tools that have no
+/// hooks.
 pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now: i64) {
     let used = |e: &Event| is_ai(e) && now - e.ts <= WORK_WINDOW;
-    if log.rev().take(2_000).any(used) {
+    let art = || {
+        store::data_dir()
+            .and_then(|d| control::load(&d))
+            .is_ok_and(|c| !c.apps.is_empty())
+    };
+    if log.rev().take(2_000).any(used) || art() {
         // The app stays open, so it has to collect it when it ends.
         start().map(sync::reap);
     }
@@ -370,7 +409,7 @@ pub fn watch() -> Result<(), String> {
         // Nobody looked which app was in front for a key pressed before now.
         let mut last_input = store::now();
         // A damaged control file stops it too: when in doubt, don't record.
-        while control::load(&dir).is_ok_and(|c| is_on(&c) && !c.paused) {
+        while let Some(c) = control::load(&dir).ok().filter(allowed) {
             let now = store::now();
             if (now - imported_at).abs() >= IMPORT_EVERY {
                 imported_at = now;
@@ -380,9 +419,9 @@ pub fn watch() -> Result<(), String> {
             if (now - read_at).abs() >= READ_EVERY {
                 read_at = now;
                 log = store::recent(LOG_TAIL_BYTES)?;
-                if !wanted(&log, now) {
-                    break;
-                }
+            }
+            if !wanted(&c, &log, now) {
+                break;
             }
             if let Some(idle) = desk::idle_secs() {
                 let at = now - idle;
@@ -390,12 +429,12 @@ pub fn watch() -> Result<(), String> {
                 last_input = last_input.min(now);
                 if at > last_input {
                     last_input = at;
-                    let app = desk::front_app().filter(|_| !in_excluded(&dir, &log, now));
-                    let target = app.and_then(|a| target(&a, &log, now));
-                    let away = match &target {
-                        Some(t) if only_working(&log, &t.project, now) => AWAY_WATCHING,
-                        _ => AWAY,
-                    };
+                    let app = desk::front_app();
+                    let excluded = in_excluded(&dir, &log, now);
+                    let target = app
+                        .and_then(|a| target(&c, &a, &log, now))
+                        .filter(|t| counts_after(t, excluded));
+                    let away = away_after(target.as_ref(), &log, now);
                     save(stretch.input(at, target, away));
                 }
             }
@@ -403,7 +442,7 @@ pub fn watch() -> Result<(), String> {
             std::thread::sleep(Duration::from_secs(POLL as u64));
         }
         // Dropped by the log if you paused or turned it off meanwhile.
-        if control::load(&dir).is_ok_and(|c| is_on(&c)) {
+        if control::load(&dir).is_ok_and(|c| is_on(&c) || !c.apps.is_empty()) {
             save(stretch.close());
         }
         Ok(())
@@ -454,10 +493,17 @@ pub fn tell() {
 
 /// `ember auto on|off activity`.
 pub fn set(on: bool) -> Result<(), String> {
-    control::set_activity(&store::ensure_dir()?, on)?;
+    let dir = store::ensure_dir()?;
+    control::set_activity(&dir, on)?;
     if !on {
         // A running watcher sees the switch within seconds and ends.
-        println!("Activity: off. Ember no longer looks at the keyboard, mouse or app in front.");
+        if control::load(&dir)?.apps.is_empty() {
+            println!(
+                "Activity: off. Ember no longer looks at the keyboard, mouse or app in front."
+            );
+        } else {
+            println!("Activity: off. Art apps you chose are still counted: see `ember apps`.");
+        }
     } else if desk::supported() {
         println!("Activity: on.\n{WHAT}\nIt starts with your next prompt. Turn off: ember auto off activity");
     } else {
@@ -510,8 +556,15 @@ mod tests {
         ev(ts, project, EventKind::Prompt(PromptStats::default()))
     }
 
+    fn told() -> Control {
+        Control {
+            activity_told: true,
+            ..Default::default()
+        }
+    }
+
     fn game() -> Option<Target> {
-        target("cursor.exe", &[prompt(0, "game")], 0)
+        target(&told(), "cursor.exe", &[prompt(0, "game")], 0)
     }
 
     /// Play inputs at these times, polling every 5 s until `end`.
@@ -573,15 +626,51 @@ mod tests {
             ev(200, "site", EventKind::AgentStop),
             ev(260, "site", EventKind::Active { secs: 60 }),
         ];
-        let at = |now| target("code", &log, now).map(|t| t.project);
+        let at = |now| target(&told(), "code", &log, now).map(|t| t.project);
         assert_eq!(at(300).as_deref(), Some("game"));
         // A run longer than the window: whatever the AI is working on.
         assert_eq!(at(100 + WORK_WINDOW + 1).as_deref(), Some("site"));
         assert_eq!(at(300 + WORK_WINDOW), None);
-        assert_eq!(target("firefox", &log, 300), None);
-        assert!(wanted(&log, 200 + WORK_WINDOW));
+        assert_eq!(target(&told(), "firefox", &log, 300), None);
+        assert!(wanted(&told(), &log, 200 + WORK_WINDOW));
         // Its own events don't keep it running.
-        assert!(!wanted(&log, 201 + WORK_WINDOW));
+        assert!(!wanted(&told(), &log, 201 + WORK_WINDOW));
+    }
+
+    #[test]
+    fn a_chosen_art_app_needs_no_ai_and_no_switch() {
+        let mut c = Control {
+            activity: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(target(&c, "blender", &[], 0), None);
+        assert!(!allowed(&c) && !wanted(&c, &[], 0));
+        c.apps.insert("blender".into(), "my game".into());
+        let got = target(&c, "blender.exe", &[], 0).unwrap();
+        assert_eq!(
+            (got.project.as_str(), got.tool.as_str()),
+            ("my game", "blender")
+        );
+        assert!(allowed(&c) && wanted(&c, &[], 0));
+        // Turning it off still holds for everything else.
+        assert_eq!(target(&c, "code", &[prompt(0, "game")], 0), None);
+        c.paused = true;
+        assert!(!allowed(&c));
+        // A prompt in an excluded folder stops work apps, not art apps.
+        assert!(counts_after(&got, true));
+        assert!(!counts_after(&game().unwrap(), true));
+        assert!(counts_after(&game().unwrap(), false));
+    }
+
+    #[test]
+    fn an_art_app_keeps_the_full_minute_while_the_ai_works() {
+        let mut c = told();
+        c.apps.insert("blender".into(), "game".into());
+        let log = [prompt(0, "game")];
+        let art = target(&c, "blender", &log, 10).unwrap();
+        let work = target(&c, "code", &log, 10).unwrap();
+        assert_eq!(away_after(Some(&work), &log, 10), AWAY_WATCHING);
+        assert_eq!(away_after(Some(&art), &log, 10), AWAY);
     }
 
     #[test]

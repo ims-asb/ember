@@ -62,6 +62,8 @@ pub struct Snapshot {
     pub paused: bool,
     /// Whether to tell the person about active time before it starts.
     pub tell_activity: bool,
+    /// Nothing set up or recorded yet: open on the welcome screen.
+    pub first_run: bool,
     pub signed_in: bool,
     pub you: i64,
     pub ai: i64,
@@ -215,6 +217,7 @@ pub fn build<E: Filing + Clone>(
         now,
         paused: control.paused,
         tell_activity: crate::activity::must_tell(control),
+        first_run: false,
         signed_in,
         you: t.you,
         ai: t.ai,
@@ -243,6 +246,8 @@ pub fn snapshot() -> Result<Snapshot, String> {
     );
     if snap.actions == 0 {
         snap.connected = crate::appctl::connected()?;
+        let tools = crate::appctl::tools_at(&crate::setup::home()?, &store::self_path());
+        snap.first_run = crate::appctl::first_run(snap.actions, snap.signed_in, &c, &tools);
     }
     Ok(snap)
 }

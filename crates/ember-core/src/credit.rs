@@ -70,10 +70,14 @@
 //!     [`Rules::active_allowance`] of it with no hand work (rule 8 says what
 //!     counts) or a break of [`Rules::typing_break`]. It is not an action: it
 //!     starts nothing and lifts no other rule's limit.
+//! 14. In an art app you chose (`ember apps`, [`is_art_tool`]) there are no
+//!     prompts or commits, so the same keyboard and mouse use counts with no
+//!     action near it. After [`Rules::art_allowance`] of it with no break of
+//!     [`Rules::art_break`] it stops until you take one.
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, EventKind, PromptStats};
+use crate::event::{is_art_tool, Event, EventKind, PromptStats};
 use crate::moves::Filing;
 
 /// Tunable limits, in seconds.
@@ -149,6 +153,10 @@ pub struct Rules {
     /// What active time can add to a project before some hand work, or a break
     /// of `typing_break`, is needed again.
     pub active_allowance: i64,
+    /// Rule 14: art app time that counts before a break is needed.
+    pub art_allowance: i64,
+    /// Rule 14: how long a pause has to be to count as that break.
+    pub art_break: i64,
 }
 
 impl Run {
@@ -332,6 +340,43 @@ fn active_pieces<'a>(
     out
 }
 
+/// Count one piece of rules 13 and 14, or note that it went uncounted.
+fn add_piece(
+    piece: Active,
+    reason: Reason,
+    spans: &mut Vec<crate::blocks::Span>,
+    totals: &mut BTreeMap<String, ProjectTotals>,
+    by_tool: &mut BTreeMap<String, i64>,
+    whys: &mut Option<&mut Vec<Why>>,
+) {
+    let secs = piece.end - piece.start;
+    let earned = matches!(reason, Reason::Active | Reason::Art);
+    if earned {
+        let total = totals.entry(piece.owner.clone()).or_default();
+        total.credited = total.credited.saturating_add(secs);
+        *by_tool.entry(piece.tool.to_string()).or_default() += secs;
+        spans.push(crate::blocks::Span {
+            start: piece.start,
+            end: piece.end,
+            project: piece.owner.clone(),
+            tool: piece.tool.to_string(),
+            kind: crate::blocks::BlockKind::Human,
+        });
+    }
+    if let Some(w) = whys.as_deref_mut() {
+        w.push(Why {
+            ts: piece.end,
+            project: piece.owner,
+            tool: piece.tool.to_string(),
+            action: "active",
+            earned: if earned { secs } else { 0 },
+            uncapped: secs,
+            reason,
+            inferred: false,
+        });
+    }
+}
+
 /// Take the time you got credit for out of the agent's time alone.
 fn cut_alone(spans: &mut Vec<crate::blocks::Span>, totals: &mut BTreeMap<String, ProjectTotals>) {
     use crate::blocks::{BlockKind, Span};
@@ -367,7 +412,8 @@ fn cut_alone(spans: &mut Vec<crate::blocks::Span>, totals: &mut BTreeMap<String,
 fn settle_whys(whys: &mut [Why], rules: &Rules) {
     whys.sort_by_key(|w| w.ts);
     let mut counted: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
-    for w in whys.iter().filter(|w| w.reason == Reason::Active) {
+    let counts = |w: &&Why| matches!(w.reason, Reason::Active | Reason::Art);
+    for w in whys.iter().filter(counts) {
         let of = counted.entry(w.project.clone()).or_default();
         of.push((w.ts - w.earned, w.ts));
     }
@@ -438,6 +484,8 @@ impl Default for Rules {
             active_span: 180,
             active_reach: 1_800,
             active_allowance: 2 * 3_600,
+            art_allowance: 3 * 3_600,
+            art_break: 10 * 60,
         }
     }
 }
@@ -626,6 +674,16 @@ fn earned_by<E: Filing>(
     crate::intervals::merge(pieces)
 }
 
+/// The time rule 14 counted for `project`, as merged intervals.
+pub(crate) fn art_time<E: Filing>(events: &[E], project: &str, rules: Rules) -> Vec<(i64, i64)> {
+    let pieces = explain(events, rules)
+        .into_iter()
+        .filter(|w| w.reason == Reason::Art && w.project == project)
+        .map(|w| (w.ts - w.earned, w.ts))
+        .collect();
+    crate::intervals::merge(pieces)
+}
+
 /// When there was hand work in `events` (rule 8 says what counts).
 pub(crate) fn hand_work_times(events: &[Event], rules: &Rules) -> Vec<i64> {
     events
@@ -681,6 +739,10 @@ pub enum Reason {
     Active,
     /// Rule 13: the same, but too long with no hand work.
     ActiveSpent,
+    /// Rule 14: you were using the keyboard or mouse in an art app you chose.
+    Art,
+    /// Rule 14: the same, but too long without a break.
+    ArtSpent,
 }
 
 /// What one human action earned and why, for `explain`.
@@ -749,6 +811,9 @@ pub(crate) fn credit_spans<E: Filing>(
     let mut last_human_anywhere: Option<i64> = None;
     let mut worked: Vec<Worked> = Vec::new();
     let mut active: Vec<Active> = Vec::new();
+    // Rule 14, and when the art app time so far ends.
+    let mut art: Vec<Active> = Vec::new();
+    let mut art_until: Option<i64> = None;
 
     for filed in sorted {
         let e: &Event = filed.event();
@@ -843,6 +908,20 @@ pub(crate) fn credit_spans<E: Filing>(
                     None if run.stopped.is_some() => run.resumed = Some(e.ts),
                     None => {}
                 }
+                continue;
+            }
+            EventKind::Active { secs } if is_art_tool(&e.tool) => {
+                let start = e.ts.saturating_sub(i64::from(*secs).min(rules.active_span));
+                art.push(Active {
+                    start,
+                    end: e.ts,
+                    // One allowance for all art apps, whatever their projects.
+                    project: "",
+                    owner: owner.to_string(),
+                    tool: e.tool.as_str(),
+                    rested: art_until.is_some_and(|t| start.saturating_sub(t) >= rules.art_break),
+                });
+                art_until = art_until.max(Some(e.ts));
                 continue;
             }
             EventKind::Active { secs } => {
@@ -1119,38 +1198,28 @@ pub(crate) fn credit_spans<E: Filing>(
         last_human_anywhere = Some(e.ts);
     }
 
-    let had_active = !active.is_empty();
+    let had_active = !active.is_empty() || !art.is_empty();
     let budgets = states.iter().map(|(p, s)| (*p, s.budget)).collect();
     for (piece, earned) in active_pieces(active, spans, budgets, &rules) {
-        let (start, end) = (piece.start, piece.end);
-        if earned {
-            let total = totals.entry(piece.owner.clone()).or_default();
-            total.credited = total.credited.saturating_add(end - start);
-            *by_tool.entry(piece.tool.to_string()).or_default() += end - start;
-            spans.push(Span {
-                start,
-                end,
-                project: piece.owner.clone(),
-                tool: piece.tool.to_string(),
-                kind: BlockKind::Human,
-            });
-        }
-        if let Some(w) = whys.as_deref_mut() {
-            w.push(Why {
-                ts: end,
-                project: piece.owner,
-                tool: piece.tool.to_string(),
-                action: "active",
-                earned: if earned { end - start } else { 0 },
-                uncapped: end - start,
-                reason: if earned {
-                    Reason::Active
-                } else {
-                    Reason::ActiveSpent
-                },
-                inferred: false,
-            });
-        }
+        let reason = if earned {
+            Reason::Active
+        } else {
+            Reason::ActiveSpent
+        };
+        add_piece(piece, reason, spans, &mut totals, &mut by_tool, &mut whys);
+    }
+    // After rule 13, so the two can't count one second twice.
+    let art_rules = Rules {
+        active_allowance: rules.art_allowance,
+        ..rules
+    };
+    for (piece, earned) in active_pieces(art, spans, BTreeMap::new(), &art_rules) {
+        let reason = if earned {
+            Reason::Art
+        } else {
+            Reason::ArtSpent
+        };
+        add_piece(piece, reason, spans, &mut totals, &mut by_tool, &mut whys);
     }
     if had_active {
         cut_alone(spans, &mut totals);
@@ -1793,6 +1862,12 @@ mod tests {
                 x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 ts += (x >> 40) as i64 % 400;
                 events.push(active(ts, (x >> 50) as u32 % 300));
+                if x >> 61 == 5 {
+                    events.push(Event {
+                        tool: "krita".into(),
+                        ..active(ts + 7, 60)
+                    });
+                }
                 if x >> 60 == 0 {
                     events.push(edit(ts, "b"));
                 }
@@ -1815,6 +1890,56 @@ mod tests {
                 assert_eq!(total, t.credited + t.agent_alone, "seed {seed}");
             }
         }
+    }
+
+    fn art(from: i64, to: i64) -> impl Iterator<Item = Event> {
+        active_from(from, to).map(|e| Event {
+            tool: "blender".into(),
+            ..e
+        })
+    }
+
+    #[test]
+    fn art_app_time_counts_with_nothing_else() {
+        let events: Vec<Event> = art(0, 3_600).collect();
+        let (t, by_tool) = credit_with_tools(&events, Rules::default());
+        assert_eq!((t["a"].credited, by_tool["blender"]), (3_600, 3_600));
+        let whys = explain(&events, Rules::default());
+        assert!(whys.iter().all(|w| w.reason == Reason::Art), "{whys:?}");
+        // The same events from the work-app watcher need an action near them.
+        let events: Vec<Event> = active_from(0, 3_600).collect();
+        assert!(credit(&events, Rules::default()).is_empty());
+    }
+
+    #[test]
+    fn art_app_time_stops_without_a_break() {
+        // Something moves the mouse over Blender all day.
+        let mut events: Vec<Event> = art(0, 36_000).collect();
+        assert_eq!(credit(&events, Rules::default())["a"].credited, 3 * 3_600);
+        // Renaming the project part way doesn't start it again.
+        for e in events.iter_mut().skip(200) {
+            e.project = "b".into();
+        }
+        let all = |events: &[Event]| -> i64 {
+            credit(events, Rules::default())
+                .values()
+                .map(|t| t.credited)
+                .sum()
+        };
+        assert_eq!(all(&events), 3 * 3_600);
+        // A ten minute break does.
+        let events: Vec<Event> = art(0, 4 * 3_600)
+            .chain(art(4 * 3_600 + 600, 5 * 3_600 + 600))
+            .collect();
+        assert_eq!(all(&events), 4 * 3_600);
+    }
+
+    #[test]
+    fn art_app_time_adds_no_second_twice() {
+        let mut events = vec![prompt(0, "a"), stop(30, "a"), prompt(120, "a")];
+        events.extend(art(0, 600));
+        let t = credit(&events, Rules::default())["a"];
+        assert_eq!((t.credited, t.agent_alone), (600, 0));
     }
 
     #[test]
