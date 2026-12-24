@@ -2,6 +2,10 @@
 # backups stopped. It opens one issue per outage (GitHub then tells everyone who
 # watches the repository) and closes it when the server is well again.
 #
+# A second look only: GitHub starts scheduled jobs late, by hours in this
+# repository, or skips them. The first alarm is an outside uptime monitor
+# (docs/hosting.md, "When something is wrong").
+#
 # Another server: set the repository variable EMBER_SERVER_URL.
 name: Uptime
 

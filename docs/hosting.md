@@ -229,8 +229,13 @@ looks at the disk and the backups, and answers 503 when one of them needs you:
 | `"disk":"low"` | Uploads are refused until there is room (people's time is safe on their computers). See what is big: `du -xh / \| sort -h \| tail -20`. `rm -rf /opt/ember/target` is always safe |
 | `"backup":"old"` or `"none"` | `systemctl start ember-backup`, then `journalctl -u ember-backup -n 20` |
 
-`.github/workflows/uptime.yml` asks for `/healthz/full` about every 15 minutes and
-opens a GitHub issue when it fails for three minutes, so whoever watches the repository gets an email.
+To be told when that happens, point an outside uptime monitor (many are free) at
+`https://<your address>/healthz/full` and let it email you when the answer isn't 200.
+Something on the server itself can't tell you the server is gone.
+
+`.github/workflows/uptime.yml` is only a second look: it asks for the same page and opens a
+GitHub issue when it fails for three minutes. It is set to every 15 minutes, but GitHub
+starts scheduled jobs late, by hours in this repository, or skips them, so don't rely on it alone.
 
 ## Limits on what people can store
 
