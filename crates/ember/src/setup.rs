@@ -467,7 +467,7 @@ fn is_ember_hook_line(line: &str) -> bool {
 
 /// The text of a git `post-commit` hook with Ember's line added.
 pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
-    let line = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
+    let line = post_commit_line(exe);
     match existing {
         // Already installed: take ours out and put it back, so the line is
         // fresh if the binary moved, and an older install that sat after
@@ -500,6 +500,33 @@ pub fn merge_post_commit(existing: Option<&str>, exe: &str) -> String {
         }
         _ => format!("#!/bin/sh\n# Added by Ember: log this commit as your own work.\n{line}\n"),
     }
+}
+
+/// The line Ember adds to a `post-commit` hook, for someone adding it by hand.
+pub fn post_commit_line(exe: &str) -> String {
+    format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)))
+}
+
+/// Whether git would run this hook with a shell that understands Ember's line.
+/// A hook with no `#!` line is run with `sh`; one that names Python, Ruby,
+/// Node or any other interpreter would choke on it.
+pub fn is_shell_hook(text: &str) -> bool {
+    let Some(rest) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
+        return true;
+    };
+    let mut words = rest.split_whitespace();
+    let mut program = words.next().unwrap_or("");
+    let name = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+    if name(program) == "env" {
+        // `#!/usr/bin/env sh`, or `#!/usr/bin/env -S bash -e`.
+        program = words.find(|w| !w.starts_with('-')).unwrap_or("");
+    }
+    let program = name(program);
+    let program = program.strip_suffix(".exe").unwrap_or(&program);
+    matches!(
+        program,
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "mksh" | "ash"
+    )
 }
 
 /// Whether a hook is in place, as `ember doctor` sees it.
@@ -973,6 +1000,29 @@ mod tests {
             .status
             .success();
         assert!(ok, "git {args:?} failed");
+    }
+
+    #[test]
+    fn only_shell_hooks_take_embers_line() {
+        for yes in [
+            "",
+            "echo hi\n",
+            "#!/bin/sh\n",
+            "#!/usr/bin/env bash\nset -e\n",
+            "#!/usr/bin/env -S bash -e\n",
+            "#! /bin/zsh\n",
+            "#!/usr/bin/sh.exe\n",
+        ] {
+            assert!(is_shell_hook(yes), "{yes:?}");
+        }
+        for no in [
+            "#!/usr/bin/env python3\n",
+            "#!/usr/bin/ruby\n",
+            "#!/usr/bin/env node\n",
+            "#!/usr/bin/perl -w\n",
+        ] {
+            assert!(!is_shell_hook(no), "{no:?}");
+        }
     }
 
     #[test]

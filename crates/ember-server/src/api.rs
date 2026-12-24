@@ -4202,6 +4202,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn program_totals_count_a_resubmitted_receipts_new_time() {
+        // Two `ember receipt --submit` runs on one day: the second 24-hour
+        // window overlaps the first. The account's verified time is the whole
+        // 30 minutes; the program's verified column should be too.
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        crate::programs::run(&db::lock(&conn), &args(&["create", "glow", "Glow"]), 1).unwrap();
+        let out = crate::programs::run(&db::lock(&conn), &args(&["key", "glow"]), 2).unwrap();
+        let key = out
+            .lines()
+            .find(|l| l.starts_with("ember_pk_"))
+            .unwrap()
+            .to_string();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=30).map(|m| ("p", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        // Each receipt right after its own sync, as `ember receipt --submit` does.
+        let first = &ledger[..21];
+        sync_ledger(&app, &token, first).await;
+        submit_ok(&app, &token, receipt_for(first, "p", base, base + 1_230)).await;
+        let after_first = verified_of(&app, "/api/users/luke/projects/p").await;
+        sync_ledger(&app, &token, &ledger).await;
+        submit_ok(&app, &token, receipt_for(&ledger, "p", base, base + 1_800)).await;
+        let after_second = verified_of(&app, "/api/users/luke/projects/p").await;
+        assert!(
+            after_first > 1_000 && after_second > after_first + 500,
+            "{after_first} {after_second}"
+        );
+
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/programs/glow/crews",
+            Some(&key),
+            json!({"name": "Owls", "team": "Sun"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let crew = reply(&body)["id"].as_i64().unwrap();
+        let (code, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/programs/glow/crews/{crew}/members/luke"),
+            Some(&key),
+            json!({"project": "p"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let week = ember_core::utc_date(base + 1_800);
+        // The two receipts end ten minutes apart. If a week starts between
+        // them they fall in different weeks and this check means nothing.
+        let monday = |t: i64| (t.div_euclid(86_400) + 3).div_euclid(7);
+        if monday(base + 1_200) != monday(base + 1_800) {
+            return;
+        }
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/programs/glow/totals?week={week}"),
+            Some(&key),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let t = reply(&body);
+        assert_eq!(
+            t["crews"][0]["members"][0]["verified_secs"], after_second,
+            "{t}"
+        );
+    }
+
+    #[tokio::test]
     async fn partly_overlapping_receipts_get_only_the_remainder() {
         // a covers minutes 0-20, b covers 10-30: b keeps its last ten minutes.
         let app = app();
@@ -8172,6 +8246,59 @@ mod tests {
         let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "device": device,
             "utc_offset_minutes": offset, "window_from": now() - 3 * 86_400, "days": rows});
         call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn offset_change_keeps_the_day_before_the_window() {
+        let (app, conn) = app_and_conn();
+        let t = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        // What the client sends (cli.rs window_start and credit_by_day_at).
+        let window_start =
+            |days: i64, off: i64| (now() + off - days * 86_400).div_euclid(86_400) * 86_400 - off;
+        let sync_at = |minutes: i32, days: i64| {
+            let off = i64::from(minutes) * 60;
+            let from = window_start(days, off);
+            let rows: Vec<_> = (0..=days)
+                .map(|i| {
+                    json!({"date": ember_core::utc_date(from + off + i * 86_400),
+                           "project": "game", "credited_secs": 60, "inferred_secs": 0,
+                           "agent_alone_secs": 0, "prompts": 1, "generic_prompts": 0})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "device": "aaaa",
+                   "utc_offset_minutes": minutes, "window_from": from, "days": rows})
+        };
+        let stored = |date: &str| -> i64 {
+            db::lock(&conn)
+                .query_row(
+                    "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date = ?1",
+                    rusqlite::params![date],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        // East of UTC (UTC+8): a week of days synced.
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(480, 6)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        // The offset moves an hour (travel, or summer time), and the usual
+        // automatic sync (`--days 2`) runs.
+        let new_off = 540 * 60;
+        let from = window_start(2, new_off);
+        let before_window = ember_core::utc_date(from + new_off - 86_400);
+        assert_eq!(stored(&before_window), 60);
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(540, 2)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        assert_eq!(
+            stored(&before_window),
+            60,
+            "{before_window} is outside the new sync's window but was deleted"
+        );
     }
 
     #[tokio::test]

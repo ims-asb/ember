@@ -673,7 +673,34 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                     path.display()
                 ));
             }
+            // A linked hook is often one script shared by every hook name
+            // (Overcommit) or a team script tracked in the repository. Writing
+            // through the link would change that script for every hook, or
+            // change a tracked file, so leave it to the user.
+            let by_hand = || {
+                format!(
+                    "To have Ember log your commits, make that hook run this \
+                     command after each commit:\n\n    {}",
+                    setup::post_commit_line(&exe)
+                )
+            };
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "Ember won't add itself to {}: it is a link to another file, which \
+                     other hooks or other people may share. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let old = std::fs::read_to_string(&path).ok();
+            if old.as_deref().is_some_and(|t| !setup::is_shell_hook(t)) {
+                return Err(format!(
+                    "Ember won't add itself to {}: that hook isn't a shell script, and \
+                     Ember's line is a shell command. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let new = setup::merge_post_commit(old.as_deref(), &exe);
             (
                 path,
@@ -985,8 +1012,9 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     let since = now - hours * 3_600;
     let events: Vec<Filed> = store::load_filed()?
         .into_iter()
-        .filter(|e| e.ts >= since && e.project == project)
+        .filter(|e| e.ts >= since)
         .collect();
+    // Credit the whole window, then pick the project (rule 11).
     let totals = credit(&events, Rules::default())
         .remove(&project)
         .ok_or(format!(
@@ -1316,35 +1344,21 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let since = window_start(store::now(), days, offset);
     // `filed` gives every entry but the moves, in log order.
     let logged = entries.iter().filter(|e| !e.event.kind.is_move());
-    let events: Vec<Filed> = ember_core::moves::filed(&entries)
+    let own = ember_core::moves::filed(&entries)
         .into_iter()
         .zip(logged)
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
-        .map(|(f, _)| f)
-        .filter(|e| e.ts >= since)
-        .collect();
-    let mut totals = ember_core::credit_by_day_at(&events, Rules::default(), offset);
+        .map(|(f, _)| f);
+    let events = sendable_events(own, since);
+    let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
     for (date, project) in emptied_by_moves(&entries, since, offset) {
-        totals.entry((date, project)).or_default();
+        emptied.push((date, sendable_project(&project)));
     }
     let (blocks_from, blocks) = block_window(&events, since);
-    let rows: Vec<serde_json::Value> = totals
-        .into_iter()
-        .map(|((date, project), t)| {
-            serde_json::json!({
-                "date": date,
-                "project": project,
-                "credited_secs": t.credited,
-                "inferred_secs": t.inferred,
-                "agent_alone_secs": t.agent_alone,
-                "prompts": t.prompts,
-                "generic_prompts": t.generic_prompts,
-            })
-        })
-        .collect();
+    let rows = day_rows(&events, offset, emptied);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -1380,6 +1394,60 @@ fn emptied_by_moves(
         }
     }
     out
+}
+
+/// The longest project name the server takes, in bytes.
+const MAX_PROJECT_BYTES: usize = 100;
+
+/// A project name cut to what the server takes, on a character boundary. A
+/// project is named after its folder, and a long folder name (35 Japanese
+/// characters is already 105 bytes) would otherwise get every sync refused.
+/// Names are cut before crediting, so two that end up the same become one row.
+fn sendable_project(name: &str) -> String {
+    let mut end = name.len().min(MAX_PROJECT_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
+}
+
+/// The events a sync covers, from `since` on, with names the server takes.
+fn sendable_events(events: impl Iterator<Item = Filed>, since: i64) -> Vec<Filed> {
+    events
+        .filter(|e| e.ts >= since)
+        .map(|mut e| {
+            e.event.project = sendable_project(&e.event.project);
+            e.project = sendable_project(&e.project);
+            e
+        })
+        .collect()
+}
+
+/// One row per day and project, as the server's `days` takes them. Days and
+/// projects in `emptied` get a row even when nothing is left there.
+fn day_rows(
+    events: &[Filed],
+    offset: i64,
+    emptied: Vec<(String, String)>,
+) -> Vec<serde_json::Value> {
+    let mut totals = ember_core::credit_by_day_at(events, Rules::default(), offset);
+    for key in emptied {
+        totals.entry(key).or_default();
+    }
+    totals
+        .into_iter()
+        .map(|((date, project), t)| {
+            serde_json::json!({
+                "date": date,
+                "project": project,
+                "credited_secs": t.credited,
+                "inferred_secs": t.inferred,
+                "agent_alone_secs": t.agent_alone,
+                "prompts": t.prompts,
+                "generic_prompts": t.generic_prompts,
+            })
+        })
+        .collect()
 }
 
 /// The most blocks one sync carries. The server refuses more.
@@ -2034,6 +2102,37 @@ mod tests {
             kind: EventKind::HumanEdit,
             diff: None,
         }
+    }
+
+    #[test]
+    fn long_project_names_are_cut_to_what_the_server_takes() {
+        // 35 Japanese characters, 105 bytes: a folder name the server refused.
+        let long = "\u{3042}".repeat(35);
+        let cut = sendable_project(&long);
+        assert_eq!(cut, "\u{3042}".repeat(33));
+        assert!(cut.len() <= MAX_PROJECT_BYTES);
+        assert_eq!(sendable_project("game"), "game");
+
+        // Two names that only differ past the cut become one row, so the
+        // server never sees the same day and project twice.
+        let a = format!("{}a", "x".repeat(100));
+        let b = format!("{}b", "x".repeat(100));
+        let events = sendable_events(
+            [edit_at(10, &a), edit_at(1000, &a), edit_at(1060, &b)]
+                .into_iter()
+                .map(|event| Filed {
+                    project: event.project.clone(),
+                    event,
+                    budget: None,
+                }),
+            500,
+        );
+        assert_eq!(events.len(), 2);
+        let (_, blocks) = block_window(&events, 500);
+        assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
+        let rows = day_rows(&events, 0, vec![("1970-01-01".into(), "x".repeat(100))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["project"], "x".repeat(100));
     }
 
     #[test]

@@ -310,6 +310,17 @@ fn git_check(env: &Env) -> Check {
         return Check::skip(label, "you're not inside a git repository");
     };
     let path = hooks.join("post-commit");
+    // An older `ember setup git` put its shell line into hooks written in
+    // other languages, which breaks them and logs nothing.
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if !setup::is_shell_hook(&text) && setup::post_commit_state(&text, &env.exe) != Install::No {
+        return Check::bad(
+            label,
+            "Ember's line is in a hook that isn't a shell script, so the hook fails",
+            format!("remove the Ember line from {}", path.display()),
+        )
+        .essential();
+    }
     hook_check("Git commit", "ember setup git --write", &path, |text| {
         setup::post_commit_state(text, &env.exe)
     })
