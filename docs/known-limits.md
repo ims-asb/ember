@@ -2,14 +2,20 @@
 
 Ember makes inflating hours harder and leaves a trail. It does not make it
 impossible. This page lists what it cannot do, what is not proven yet, and what is
-not finished. Each line was checked against `main`.
+not finished. Last checked on 2026-12-24 against `main` (`948b29e`).
+
+Ember is one thing a reviewer can look at. It should not be the only one: compare
+the receipt with the project's repository and with what was actually made.
 
 ## What it cannot stop
 
 - **Faking work on your own machine.** The log is hash-chained and the server seals
   it at each sync, so nobody can edit or backdate it afterwards. But a log of
-  made-up activity, written live, looks like a log of real activity. No tracker
-  that runs on the person's computer can fix that.
+  made-up activity, written live, looks like a log of real activity. Ember takes
+  your computer's word for what happened, including that a test ran. A script
+  that reports activity as it goes can get verified time with no hold, and the
+  reviewer may see only a mild note. No tracker that runs on the person's computer
+  can fully fix that.
 - **A script that really changes a file each time.** Rule 9 ignores edits that
   change zero lines, so the plain "touch a file every two minutes" cron earns
   nothing. A cron that really edits a file each time (with a bit of random timing)
@@ -54,6 +60,17 @@ not finished. Each line was checked against `main`.
   hour count once in the rhythm check, so a script that pauses every hour is not
   held. Over 30 minutes of ticks that are also over half a receipt's credit get a
   note for the reviewer.
+- **A very small or short piece of scripted work.** Several checks need a minimum
+  number of prompts, edits or actions before they can judge, so a little can pass.
+- **The same hours in two programs.** One program's approval limits only that
+  program. Verified time counts in every program the person is in, and a reviewer
+  is not told that another program already approved the same receipt.
+- **Messages Claude Code sends to itself.** A finished background job, a `/loop` or
+  scheduled prompt, or a message from another session is logged as a prompt you
+  typed, and can earn time. A fix is in review
+  ([#174](https://github.com/ims-asb/ember/pull/174)). Until then it is also true
+  that answering Claude's questions earns nothing, and that pressing Esc can leave
+  your next prompt undercounted.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
@@ -82,15 +99,19 @@ that made it, can be undone, and is logged both times.
 
 - Nobody has used it on a real program. No program has adopted it.
 - The credit rules have never been calibrated against a large group of real people.
+  The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
   Hermes and the git hook are run for real against a fake model
-  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS
-  Code extensions need a sign-in or a screen, so they are only tested against fixtures.
-- It has not been run on a real Windows laptop or an old machine.
-- Hack Club sign-in has not been shown against the real Hack Club Auth.
-- The server's cost and speed numbers come from a load test whose write-up is in an
-  open pull request (#22), not in `main`. No running server is confirmed yet, so
-  there is no production number.
+  (`scripts/real-tools/run.py`) on Linux, macOS and Windows test machines. Cursor,
+  Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS Code
+  extensions need a sign-in or a screen, so they are
+  only tested against fixtures.
+- It has not been tried on a real Windows laptop or an old machine.
+- A server runs at <https://luke1i.hackclub.app>, run by the author on Hack Club's
+  Nest. As of 2026-12-24 Hack Club sign-in is not switched on there, so nobody has
+  an account, and sign-in has never been shown against the real Hack Club Auth.
+- Speed with many users comes from a load test on a shared cloud machine
+  ([stress-tests.md](stress-tests.md)), not from the live server.
 - Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
   It was tested on a virtual screen with no window manager, not on a real desktop.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
@@ -100,20 +121,23 @@ that made it, can be undone, and is logged both times.
 
 ## Not finished
 
-- **Kindle needs v0.1.1 or newer.** `ember update` gets the latest release.
+- **Kindle and the desktop app need v0.1.1 or newer.** `ember update` gets the
+  latest release. The desktop app's installers are not signed, so your system warns
+  you, and the app does not update itself.
 - **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
   summary (counts, times and a hash) to a receipt, never pictures or video. The
   server cannot check that summary, and it changes no hours. If a program wants to
   see the timelapse, you share the video by hand. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
-- **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
-  and Windows). Run the same checks by hand before a pull request:
-  `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
-  and `cargo test --workspace`.
-- Editor tracking through Ember replaces Hackatime. Ember can instead read your daily totals from Hackatime (`ember auto on hackatime`). They are shown apart and not checked by Ember.
+- A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
+  can also read your daily totals from Hackatime (`ember auto on hackatime`). Those
+  are shown apart, are not checked by Ember and are never added to Ember's totals.
 - The browser extension works on macOS and Linux only.
-- Plain syncs are self-reported: they show on the public profile as logged time.
+- Plain syncs are self-reported: they show on the public profile as logged time,
+  and streaks, the heatmap, leaderboards, program boards and the server's public
+  total hours are built from them. Days can be filled in after the fact, back to
+  about when the account was made and at most about a month.
   Only a receipt (with its checks) adds *verified* time.
 - Receipts include commit subjects. Receipt pages hide your other projects.
 - Reviewer sign-in uses a shared program key, not a login per reviewer.
