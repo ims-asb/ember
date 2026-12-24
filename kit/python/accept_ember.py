@@ -108,6 +108,8 @@ class Receipt:
     status: str
     #: Whose receipt it is on Ember. Nothing ties this name to your submitter.
     username: str
+    #: With a program key this is a private project's real name, so when
+    #: ``private`` is true show it to your organizers only.
     project: str = ""
     private: bool = False
     submitted_at: Optional[datetime] = None

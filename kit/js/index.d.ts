@@ -55,7 +55,10 @@ export interface Receipt {
   status: ReceiptStatus;
   /** Whose receipt it is on Ember. Nothing ties this name to your submitter: compare it yourself. */
   username: string;
-  /** "Private project" for a private one, unless your program key can see its name. */
+  /**
+   * "Private project" for a private one. With a program key it is the real
+   * name, so when `private` is true show it to your organizers only.
+   */
   project: string;
   private: boolean;
   submittedAt: Date | null;

@@ -74,7 +74,7 @@ async function textOf(/** @type {any} */ pull) {
 }
 
 /** Receipt ids for this server, and how many receipt links point elsewhere. */
-export function findLinks(/** @type {string} */ text, /** @type {string} */ server) {
+function findLinks(/** @type {string} */ text, /** @type {string} */ server) {
   // Comments are often a template's own example link.
   const visible = text.replace(/<!--[\s\S]*?-->/g, "");
   const ids = new Set();
@@ -97,7 +97,7 @@ export function findLinks(/** @type {string} */ text, /** @type {string} */ serv
  * Text from a stranger, as inline code. In code GitHub makes no links, images,
  * mentions or issue references, and only a backtick could end it.
  */
-export function plain(/** @type {string} */ text, max = 300) {
+function plain(/** @type {string} */ text, max = 300) {
   const clean = [...text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").replace(/`/g, "'").trim()];
   const short = clean.length > max ? `${clean.slice(0, max).join("")}…` : clean.join("");
   return `\`${short || "(empty)"}\``;
@@ -111,7 +111,7 @@ const HEADLINE = {
 };
 
 /** One receipt as Markdown. */
-export function section(/** @type {import("../js/index.js").Receipt} */ r) {
+function section(/** @type {import("../js/index.js").Receipt} */ r) {
   const title = `### Ember receipt: ${HEADLINE[/** @type {keyof typeof HEADLINE} */ (r.status)]}`;
   if (r.status === "suspended") return `${title}\n\n${statusText(r)}`;
   const list = (/** @type {string} */ name, /** @type {string[]} */ items) =>
@@ -216,10 +216,8 @@ async function main() {
   }
 }
 
-if (env.GITHUB_EVENT_PATH) {
-  main().catch((e) => {
-    // Only this action's own messages get here. Keep them to one line all the same.
-    console.log(`::error::${String(e?.message ?? e).replace(/%/g, "%25").replace(/\s+/g, " ")}`);
-    process.exitCode = 1;
-  });
-}
+main().catch((e) => {
+  // Kept to one line, so a message can't start another workflow command.
+  console.log(`::error::${String(e?.message ?? e).replace(/%/g, "%25").replace(/\s+/g, " ")}`);
+  process.exitCode = 1;
+});
