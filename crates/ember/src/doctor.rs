@@ -277,8 +277,23 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             },
         ));
     }
+    out.extend(claude_turn_check(env));
     out.push(git_check(env));
     out
+}
+
+/// Claude Code was updated since `ember setup` ran, and can now say more.
+fn claude_turn_check(env: &Env) -> Option<Check> {
+    let text = std::fs::read_to_string(hook_file(env, "claude-code")).ok()?;
+    (setup::claude_turn_hooks_missing(&text) && setup::claude_has_turn_hooks(&env.home)).then(
+        || {
+            Check::skip(
+                "Claude Code questions",
+                "time spent answering Claude's questions isn't counted yet",
+            )
+            .with_fix("run `ember setup claude-code --write`")
+        },
+    )
 }
 
 /// Same places `ember setup` writes to, but under the given home folder.
@@ -604,7 +619,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let checks = run(&env);
@@ -699,7 +714,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let cursor = hook_file(&env, "cursor");

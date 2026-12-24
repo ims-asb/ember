@@ -10,7 +10,7 @@ Only actions by you start a stretch of credit:
 
 | Event | Source |
 | --- | --- |
-| prompt | Claude Code, Cursor, Codex |
+| prompt | Claude Code, Cursor, Codex. Answering a question Claude Code asks you, or approving its plan, counts as a prompt too |
 | hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
@@ -114,6 +114,33 @@ writes it somewhere else without opening it (some Linux browsers can't read
 If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
 guess.
+
+## Claude Code: what is you and what is not
+
+Claude Code runs its prompt hook for more than what you type, so Ember sorts them:
+
+- **Not you:** a background job that finished, a message from another session, and a
+  `/loop` or scheduled prompt firing. They count as the agent working. If you type
+  exactly the same text as a prompt that is scheduled in that session, it isn't
+  counted either.
+- **You:** answering a question Claude asks, or approving its plan. While it waits,
+  the agent is not running, so the wait is not AI alone time. Your answer follows
+  the same rules as a prompt sent after the agent stops: 60 s plus 3 s per word of
+  the answer at most, and rule 8. An answer within 2 seconds came from a program
+  and is ignored. Approving a command ("allow this?") earns nothing.
+- **Stopped:** pressing Esc, or a turn that fails with an error, ends the run, so your
+  next prompt counts as one sent after the agent stopped.
+
+Questions, plans and Esc need Claude Code 2.1.335 or newer. After updating Claude
+Code, run `ember setup claude-code --write` once (`ember doctor` tells you when).
+
+## Which project it goes to
+
+The project is the name of the git repository's folder. A linked git worktree goes
+to the repository it was made from. Before this, each worktree was a project of its
+own; `ember move --from WORKTREE --to PROJECT` puts older time in the right place.
+Outside git, Claude Code time goes to the folder you started it in, even when
+Claude moves to another one.
 
 ## Why it is built this way
 

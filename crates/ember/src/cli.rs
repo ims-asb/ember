@@ -70,9 +70,9 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, codex, commits, control, device, diffstat, doctor, explain, explain_page, goals,
-    hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview, remote,
-    setup, store, sync, taskui, tokens, tz, update, wakatime,
+    args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
+    goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
+    remote, setup, store, sync, taskui, tokens, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -307,7 +307,11 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
     let event = match tool {
-        "claude-code" => hooks::from_claude_code(&input, store::now())?,
+        "claude-code" => {
+            let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
+            let start = start.as_ref().map(std::path::Path::new);
+            claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?
+        }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
             if let Some(reply) = hooks::cursor_reply(&input) {
@@ -570,9 +574,11 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
-            let path = setup::home()?.join(".claude").join("settings.json");
+            let home = setup::home()?;
+            let path = home.join(".claude").join("settings.json");
             let old = std::fs::read_to_string(&path).ok();
-            let new = setup::merge_claude_settings(old.as_deref(), &exe)?;
+            let newer = setup::claude_has_turn_hooks(&home);
+            let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
             (
                 path,
                 new,

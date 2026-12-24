@@ -134,8 +134,57 @@ pub fn claude_keep_days_note(existing: Option<&str>) -> Option<String> {
     })
 }
 
+/// The first Claude Code with an `Interrupt` hook. Older versions complain
+/// about hook names they don't know, or skip the whole settings file.
+const CLAUDE_TURN_HOOKS_SINCE: (u64, u64, u64) = (2, 1, 335);
+
+/// Whether the Claude Code used under `home` has every hook in
+/// [`CLAUDE_TURN_HOOKS`], from the version it notes in `~/.claude.json`.
+pub fn claude_has_turn_hooks(home: &Path) -> bool {
+    let version = || {
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).ok()?).ok()?;
+        let mut parts = v
+            .get("lastReleaseNotesSeen")?
+            .as_str()?
+            .split('.')
+            .map(|n| n.parse::<u64>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    };
+    version().is_some_and(|v| v >= CLAUDE_TURN_HOOKS_SINCE)
+}
+
+/// Hooks that say when Claude stopped without a normal `Stop`: it asked you
+/// something, you interrupted it, or the turn failed. `PermissionRequest`
+/// matches `*` because naming `ExitPlanMode` changes how `/plan` works.
+const CLAUDE_TURN_HOOKS: &[(&str, bool)] = &[
+    ("PermissionRequest", true),
+    ("Interrupt", false),
+    ("StopFailure", false),
+];
+
+/// Whether Ember is in the text of `~/.claude/settings.json` but not on all of
+/// [`CLAUDE_TURN_HOOKS`].
+pub fn claude_turn_hooks_missing(text: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let has = |event: &str| {
+        let mut commands = Vec::new();
+        collect_commands(&v["hooks"][event], &mut commands);
+        commands.iter().any(|c| is_ember_command(c, "claude-code"))
+    };
+    has("Stop") && !CLAUDE_TURN_HOOKS.iter().all(|(event, _)| has(event))
+}
+
 /// Merge Ember's hooks into the text of `~/.claude/settings.json`.
-pub fn merge_claude_settings(existing: Option<&str>, exe: &str) -> Result<String, String> {
+/// `turn_hooks`: also the ones only newer versions have (see
+/// [`claude_has_turn_hooks`]).
+pub fn merge_claude_settings(
+    existing: Option<&str>,
+    exe: &str,
+    turn_hooks: bool,
+) -> Result<String, String> {
     let mut root = parse_object(existing, "Claude Code settings")?;
     if let Some(days) = claude_keep_days_change(&root) {
         root.insert("cleanupPeriodDays".into(), json!(days));
@@ -145,11 +194,13 @@ pub fn merge_claude_settings(existing: Option<&str>, exe: &str) -> Result<String
         .as_object_mut()
         .ok_or("the \"hooks\" entry in Claude Code settings is not an object")?;
     let cmd = hook_cmd(exe, "claude-code");
-    for (event, matcher) in [
+    let newer = if turn_hooks { CLAUDE_TURN_HOOKS } else { &[] };
+    let always = [
         ("UserPromptSubmit", false),
         ("Stop", false),
         ("PostToolUse", true),
-    ] {
+    ];
+    for &(event, matcher) in always.iter().chain(newer) {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list
             .as_array_mut()
@@ -894,20 +945,22 @@ mod tests {
     #[test]
     fn claude_transcript_retention_is_added_never_changed() {
         let low = r#"{"cleanupPeriodDays":7}"#;
-        let merged = merge_claude_settings(Some(low), EXE).unwrap();
+        let merged = merge_claude_settings(Some(low), EXE, false).unwrap();
         assert!(merged.contains("\"cleanupPeriodDays\": 7"), "{merged}");
         assert!(claude_keep_days_note(Some(low)).unwrap().contains("7 days"));
         let high = r#"{"cleanupPeriodDays":9999}"#;
-        assert!(merge_claude_settings(Some(high), EXE)
+        assert!(merge_claude_settings(Some(high), EXE, false)
             .unwrap()
             .contains("9999"));
         assert!(claude_keep_days_note(Some(high)).is_none());
-        assert!(merge_claude_settings(None, EXE).unwrap().contains("365"));
+        assert!(merge_claude_settings(None, EXE, false)
+            .unwrap()
+            .contains("365"));
     }
 
     #[test]
     fn claude_settings_from_nothing() {
-        let out = merge_claude_settings(None, EXE).unwrap();
+        let out = merge_claude_settings(None, EXE, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
@@ -919,7 +972,7 @@ mod tests {
     #[test]
     fn claude_settings_keep_existing_things() {
         let existing = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
-        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let out = merge_claude_settings(Some(existing), EXE, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["model"], "opus");
         let stop = v["hooks"]["Stop"].as_array().unwrap();
@@ -929,21 +982,66 @@ mod tests {
 
     #[test]
     fn claude_settings_merge_twice_is_the_same() {
-        let once = merge_claude_settings(None, EXE).unwrap();
-        let twice = merge_claude_settings(Some(&once), EXE).unwrap();
+        let once = merge_claude_settings(None, EXE, false).unwrap();
+        let twice = merge_claude_settings(Some(&once), EXE, false).unwrap();
         assert_eq!(once, twice);
     }
 
     #[test]
+    fn newer_claude_versions_get_the_turn_hooks() {
+        let old = merge_claude_settings(None, EXE, false).unwrap();
+        assert!(!old.contains("Interrupt"));
+        assert!(claude_turn_hooks_missing(&old));
+        // Setup again after Claude Code was updated only adds what is new.
+        let new = merge_claude_settings(Some(&old), EXE, true).unwrap();
+        assert!(!claude_turn_hooks_missing(&new));
+        let v: Value = serde_json::from_str(&new).unwrap();
+        for event in ["Stop", "PermissionRequest", "Interrupt", "StopFailure"] {
+            assert_eq!(v["hooks"][event].as_array().unwrap().len(), 1, "{event}");
+        }
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+        assert_eq!(
+            merge_claude_settings(Some(&new), EXE, true).unwrap(),
+            new,
+            "safe to run twice"
+        );
+        let Removal::Rewrite(gone) = remove_json_hooks(&new, "settings.json").unwrap() else {
+            panic!("Ember was there");
+        };
+        assert!(!gone.contains("hook claude-code"));
+        // Someone who doesn't use Ember with Claude Code isn't missing anything.
+        assert!(!claude_turn_hooks_missing("{}"));
+        assert!(!claude_turn_hooks_missing("not json"));
+    }
+
+    #[test]
+    fn the_claude_version_is_read_from_its_own_notes() {
+        let home = std::env::temp_dir().join(format!("ember-ccver-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        assert!(!claude_has_turn_hooks(&home), "unknown means no");
+        for (text, want) in [
+            (r#"{"lastReleaseNotesSeen":"2.1.335"}"#, true),
+            (r#"{"lastReleaseNotesSeen":"2.2.0"}"#, true),
+            (r#"{"lastReleaseNotesSeen":"2.1.334"}"#, false),
+            (r#"{"lastReleaseNotesSeen":"new"}"#, false),
+            (r#"{"numStartups":3}"#, false),
+        ] {
+            fs::write(home.join(".claude.json"), text).unwrap();
+            assert_eq!(claude_has_turn_hooks(&home), want, "{text}");
+        }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn broken_settings_are_left_alone() {
-        assert!(merge_claude_settings(Some("{ not json"), EXE).is_err());
-        assert!(merge_claude_settings(Some("[1,2]"), EXE).is_err());
+        assert!(merge_claude_settings(Some("{ not json"), EXE, false).is_err());
+        assert!(merge_claude_settings(Some("[1,2]"), EXE, false).is_err());
     }
 
     #[test]
     fn moved_binary_is_updated_not_duplicated() {
-        let old = merge_claude_settings(None, "/old/place/ember").unwrap();
-        let new = merge_claude_settings(Some(&old), EXE).unwrap();
+        let old = merge_claude_settings(None, "/old/place/ember", false).unwrap();
+        let new = merge_claude_settings(Some(&old), EXE, false).unwrap();
         assert!(!new.contains("/old/place"));
         let v: Value = serde_json::from_str(&new).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
@@ -965,7 +1063,7 @@ mod tests {
     #[test]
     fn windows_paths_use_forward_slashes() {
         let exe = r"C:\Users\luke\.ember\ember.exe";
-        let out = merge_claude_settings(None, exe).unwrap();
+        let out = merge_claude_settings(None, exe, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
@@ -1184,7 +1282,7 @@ mod tests {
         let existing = r#"{"hooks":{"Stop":[{"hooks":[
             {"type":"command","command":"my-wrapper.sh \"/x/ember\" hook claude-code"},
             {"type":"command","command":"\"/old/ember\" hook claude-code && echo hi"}]}]}}"#;
-        let out = merge_claude_settings(Some(existing), EXE).unwrap();
+        let out = merge_claude_settings(Some(existing), EXE, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         let stop = v["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2, "we add our own group instead");
@@ -1229,7 +1327,7 @@ mod tests {
 
     #[test]
     fn install_states() {
-        let ok = merge_claude_settings(None, EXE).unwrap();
+        let ok = merge_claude_settings(None, EXE, false).unwrap();
         assert_eq!(json_hook_state(&ok, "claude-code", EXE), Install::Current);
         assert_eq!(
             json_hook_state(&ok, "claude-code", "/moved/ember"),
@@ -1253,9 +1351,9 @@ mod tests {
 
     #[test]
     fn removing_claude_hooks_keeps_the_users_own() {
-        let mine = merge_claude_settings(None, EXE).unwrap();
+        let mine = merge_claude_settings(None, EXE, false).unwrap();
         let theirs = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
-        let both = merge_claude_settings(Some(theirs), EXE).unwrap();
+        let both = merge_claude_settings(Some(theirs), EXE, false).unwrap();
         // Only Ember's: everything empties out.
         let Removal::Rewrite(out) = remove_json_hooks(&mine, "settings.json").unwrap() else {
             panic!()
