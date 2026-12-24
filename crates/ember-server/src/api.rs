@@ -203,6 +203,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
+        .merge(crate::review_queue::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
         .merge(crate::program_board::routes())
@@ -1425,7 +1426,7 @@ pub(crate) fn hours(secs: i64) -> String {
     }
 }
 
-fn ago(secs: i64) -> String {
+pub(crate) fn ago(secs: i64) -> String {
     match secs.max(0) {
         s if s < 90 => "just now".into(),
         s if s < 5_400 => format!("{} min ago", s / 60),
@@ -2860,6 +2861,39 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     out
 }
 
+/// What a receipt says was done: time by tool, the timelapse summary and the
+/// commits. A private project's commits are counted, not shown.
+pub(crate) fn work_html(receipt: &Receipt, private: bool, repo: Option<&str>) -> String {
+    let commits: String = receipt
+        .commits
+        .iter()
+        .filter(|_| !private)
+        .map(|c| {
+            format!(
+                "<li>{} {}</li>",
+                commit_hash(repo, &c.hash),
+                escape(&c.subject)
+            )
+        })
+        .collect();
+    let commits = if private && !receipt.commits.is_empty() {
+        format!(
+            "<p>{} hidden: this is a private project.</p>",
+            receipt.commits.len()
+        )
+    } else if commits.is_empty() {
+        "<p>None in this window.</p>".to_string()
+    } else {
+        format!("<ul>{commits}</ul>")
+    };
+    format!(
+        "{}{}<h2>Commits</h2>\
+         <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
+        tools_html(receipt),
+        timelapse_html(receipt)
+    )
+}
+
 async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
@@ -2893,28 +2927,6 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             escape(&sub.project)
         )
     };
-    let commits: String = receipt
-        .commits
-        .iter()
-        .filter(|_| !private)
-        .map(|c| {
-            format!(
-                "<li>{} {}</li>",
-                commit_hash(repo.as_deref(), &c.hash),
-                escape(&c.subject)
-            )
-        })
-        .collect();
-    let commits = if private && !receipt.commits.is_empty() {
-        format!(
-            "<p>{} hidden: this is a private project.</p>",
-            receipt.commits.len()
-        )
-    } else if commits.is_empty() {
-        "<p>None in this window.</p>".to_string()
-    } else {
-        format!("<ul>{commits}</ul>")
-    };
     let card = crate::card::card_html(&crate::card::Input {
         id: &id,
         project: &sub.project,
@@ -2933,8 +2945,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>by <a href='/u/{user_enc}'>{user}</a>, {from} to {to} (UTC)</p>\
          <p class=today>{verified}</p><p class=muted>{state} The server re-ran the credit rules on this log.</p>\
          {strip}{card}\
-         {tools}{timelapse}<h2>Commits</h2>\
-         <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}{SOURCE_FOOTER}",
+         {work}{SOURCE_FOOTER}",
         verified = hours(sub.verified_secs),
         state = if db::review_held(&review) {
             format!("verified of {} claimed. Held.", hours(claimed))
@@ -2944,8 +2955,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         from = brand::short_date(&ember_core::utc_date(sub.win_from)),
         to = brand::short_date(&ember_core::utc_date(sub.win_to)),
         head = brand::head("Ember receipt"),
-        tools = tools_html(&receipt),
-        timelapse = timelapse_html(&receipt),
+        work = work_html(&receipt, private, repo.as_deref()),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),

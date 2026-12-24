@@ -589,50 +589,74 @@ struct Sub {
     review: String,
 }
 
+/// Which submissions to list: those whose window ends in a week, or every one
+/// the program hasn't decided yet.
+#[derive(Clone, Copy)]
+pub(crate) enum Span<'a> {
+    Week(&'a Week),
+    Waiting,
+}
+
+const SUB_COLUMNS: &str = "id, created_at, claimed_secs, win_from, win_to, review";
+
+fn sub_row(r: &rusqlite::Row) -> rusqlite::Result<Sub> {
+    Ok(Sub {
+        id: r.get(0)?,
+        created_at: r.get(1)?,
+        claimed: r.get(2)?,
+        win_from: r.get(3)?,
+        win_to: r.get(4)?,
+        review: r.get(5)?,
+    })
+}
+
 fn submissions_for(
     conn: &Connection,
+    slug: &str,
     user: i64,
     project: &str,
-    week: &Week,
+    span: Span,
 ) -> rusqlite::Result<Vec<Sub>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, created_at, claimed_secs, win_from, win_to, review
-         FROM submissions WHERE user_id = ?1 AND project = ?2 AND win_to >= ?3 AND win_to <= ?4
-         ORDER BY created_at, id",
-    )?;
-    let rows = stmt.query_map(
-        params![user, project, week.start_ts(), week.end_ts()],
-        |r| {
-            Ok(Sub {
-                id: r.get(0)?,
-                created_at: r.get(1)?,
-                claimed: r.get(2)?,
-                win_from: r.get(3)?,
-                win_to: r.get(4)?,
-                review: r.get(5)?,
-            })
-        },
-    )?;
-    rows.collect()
+    match span {
+        Span::Week(week) => conn
+            .prepare_cached(&format!(
+                "SELECT {SUB_COLUMNS} FROM submissions
+                 WHERE user_id = ?1 AND project = ?2 AND win_to >= ?3 AND win_to <= ?4
+                 ORDER BY created_at, id"
+            ))?
+            .query_map(
+                params![user, project, week.start_ts(), week.end_ts()],
+                sub_row,
+            )?
+            .collect(),
+        Span::Waiting => conn
+            .prepare_cached(&format!(
+                "SELECT {SUB_COLUMNS} FROM submissions s
+                 WHERE user_id = ?1 AND project = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM approvals WHERE program = ?3 AND submission_id = s.id)
+                 ORDER BY created_at, id"
+            ))?
+            .query_map(params![user, project, slug], sub_row)?
+            .collect(),
+    }
 }
 
 /// The latest decision on a submission, if any.
 fn decision(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT decision, approved_secs, note, reviewer, override_reason, at FROM approvals
          WHERE program = ?1 AND submission_id = ?2 ORDER BY id DESC LIMIT 1",
-        params![slug, id],
-        |r| {
-            Ok(json!({
-                "decision": r.get::<_, String>(0)?,
-                "approved_secs": r.get::<_, i64>(1)?,
-                "note": r.get::<_, String>(2)?,
-                "reviewer": r.get::<_, String>(3)?,
-                "override_reason": r.get::<_, Option<String>>(4)?,
-                "at": r.get::<_, i64>(5)?,
-            }))
-        },
-    )
+    )?
+    .query_row(params![slug, id], |r| {
+        Ok(json!({
+            "decision": r.get::<_, String>(0)?,
+            "approved_secs": r.get::<_, i64>(1)?,
+            "note": r.get::<_, String>(2)?,
+            "reviewer": r.get::<_, String>(3)?,
+            "override_reason": r.get::<_, Option<String>>(4)?,
+            "at": r.get::<_, i64>(5)?,
+        }))
+    })
     .optional()
 }
 
@@ -645,18 +669,24 @@ async fn list_submissions(
     let week = Week::parse(q.week.as_deref())?;
     let conn = db::lock(&s.conn);
     authorize(&conn, &headers, &slug)?;
-    let v = queue(&conn, &slug, &week, q.crew, q.status.as_deref())?;
-    Ok(Json(v).into_response())
+    let subs = queue(&conn, &slug, Span::Week(&week), q.crew, q.status.as_deref())?;
+    Ok(Json(json!({
+        "program": slug,
+        "week_start": week.start_date(),
+        "week_end": week.end_date(),
+        "submissions": subs,
+    }))
+    .into_response())
 }
 
-/// Submissions from roster members for their linked projects, in one week.
+/// Submissions from roster members for their linked projects.
 pub(crate) fn queue(
     conn: &Connection,
     slug: &str,
-    week: &Week,
+    span: Span,
     crew: Option<i64>,
     status: Option<&str>,
-) -> Result<Value, (StatusCode, Json<Value>)> {
+) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
     if let Some(st) = status {
         if !["pending", "approved", "rejected"].contains(&st) {
             return Err(fail(
@@ -665,6 +695,11 @@ pub(crate) fn queue(
             ));
         }
     }
+    // One read transaction for the whole list, not one for each small query.
+    let _read = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction().map_err(internal)?),
+        false => None,
+    };
     let mut out = Vec::new();
     for m in members(conn, slug).map_err(internal)? {
         // Suspended people are out, and so is anyone with no linked project.
@@ -674,21 +709,40 @@ pub(crate) fn queue(
         if crew.is_some_and(|c| c != m.crew_id) {
             continue;
         }
+        let subs = submissions_for(conn, slug, m.user, project, span).map_err(internal)?;
+        if subs.is_empty() {
+            continue;
+        }
         let releases = Releases::load(conn, slug, m.user).map_err(internal)?;
-        for sub in submissions_for(conn, m.user, project, week).map_err(internal)? {
-            let dec = decision(conn, slug, &sub.id).map_err(internal)?;
-            let state = match dec.as_ref().and_then(|d| d["decision"].as_str()) {
-                Some("approved") => "approved",
-                Some(_) => "rejected",
-                None => "pending",
-            };
-            if status.is_some_and(|st| st != state) {
-                continue;
+        for sub in subs {
+            let v = sub_json(conn, slug, &m, &releases, &sub).map_err(internal)?;
+            if status.is_none_or(|st| v["state"] == st) {
+                out.push(v);
             }
-            let mut review: Value = serde_json::from_str(&sub.review).unwrap_or_default();
-            releases.apply(&sub.id, &mut review);
-            let verified = releases.verified(conn, &sub.id).map_err(internal)?;
-            out.push(json!({
+        }
+    }
+    Ok(out)
+}
+
+/// One submission as the review list and pages show it.
+fn sub_json(
+    conn: &Connection,
+    slug: &str,
+    m: &Member,
+    releases: &Releases,
+    sub: &Sub,
+) -> rusqlite::Result<Value> {
+    let project = m.project.as_deref().unwrap_or("");
+    let dec = decision(conn, slug, &sub.id)?;
+    let state = match dec.as_ref().and_then(|d| d["decision"].as_str()) {
+        Some("approved") => "approved",
+        Some(_) => "rejected",
+        None => "pending",
+    };
+    let mut review: Value = serde_json::from_str(&sub.review).unwrap_or_default();
+    releases.apply(&sub.id, &mut review);
+    let verified = releases.verified(conn, &sub.id)?;
+    Ok(json!({
                 "id": sub.id,
                 "url": format!("/s/{}", sub.id),
                 "username": m.username,
@@ -711,22 +765,120 @@ pub(crate) fn queue(
                 "can_release": release::can_release(&review),
                 "released_at": release::released_at(&review),
                 // This program's last release or undo. Another program's never shows.
-                "release": release::latest(conn, slug, &sub.id).map_err(internal)?,
+                "release": release::latest(conn, slug, &sub.id)?,
                 "card": crate::card::public_card(
                     &review,
-                    crate::db::is_private(conn, m.user, project).map_err(internal)?,
+                    crate::db::is_private(conn, m.user, project)?,
                 ),
                 "state": state,
                 "decision": dec,
-            }));
-        }
-    }
-    Ok(json!({
-        "program": slug,
-        "week_start": week.start_date(),
-        "week_end": week.end_date(),
-        "submissions": out,
     }))
+}
+
+/// One submission of a roster member, as in `queue`.
+pub(crate) fn queue_item(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let (member, _, _) = roster_submission(conn, slug, id)?;
+    let sub = conn
+        .query_row(
+            &format!("SELECT {SUB_COLUMNS} FROM submissions WHERE id = ?1"),
+            params![id],
+            sub_row,
+        )
+        .map_err(internal)?;
+    let releases = Releases::load(conn, slug, member.user).map_err(internal)?;
+    sub_json(conn, slug, &member, &releases, &sub).map_err(internal)
+}
+
+/// The id of the latest decision on a submission here, or 0. A review form
+/// carries it, so a decision made since the form was opened is noticed.
+pub(crate) fn last_decision(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM approvals WHERE program = ?1 AND submission_id = ?2",
+        params![slug, id],
+        |r| r.get(0),
+    )
+}
+
+/// Seconds already approved for a receipt's owner in the receipt's week, not
+/// counting the receipt itself, and that week.
+pub(crate) fn approved_beside(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> Result<(i64, Week), (StatusCode, Json<Value>)> {
+    let (member, win_to, _) = roster_submission(conn, slug, id)?;
+    let start = Week::of_ts(win_to);
+    let secs = approved_in_week(conn, slug, member.user, &start, Some(id)).map_err(internal)?
+        + manual_in_week(conn, slug, member.user, &start).map_err(internal)?;
+    Ok((secs, Week::parse(Some(&start))?))
+}
+
+/// A receipt's owner's other receipts for the same project, newest first, with
+/// this program's decision on each.
+pub(crate) fn other_receipts(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT o.id, o.win_from, o.win_to FROM submissions s
+         JOIN submissions o ON o.user_id = s.user_id AND o.project = s.project AND o.id != s.id
+         WHERE s.id = ?1 ORDER BY o.created_at DESC, o.id LIMIT ?2",
+    )?;
+    let rows: Vec<(String, i64, i64)> = stmt
+        .query_map(params![id, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(id, from, to)| {
+            Ok(json!({
+                "window_from": from,
+                "window_to": to,
+                "decision": decision(conn, slug, &id)?,
+                "id": id,
+            }))
+        })
+        .collect()
+}
+
+/// The repository linked to a receipt's project, unless the project is private.
+pub(crate) fn public_repo(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached(
+        "SELECT r.repo_url FROM submissions s
+         JOIN project_repos r ON r.user_id = s.user_id AND r.project = s.project
+         WHERE s.id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM private_projects p
+             WHERE p.user_id = s.user_id AND p.project = s.project)",
+    )?
+    .query_row(params![id], |r| r.get(0))
+    .optional()
+}
+
+/// A program's crews, as (id, name).
+pub(crate) fn crew_names(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<(i64, String)>> {
+    conn.prepare("SELECT id, name FROM crews WHERE program = ?1 ORDER BY team, name")?
+        .query_map(params![slug], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// The notes a reviewer wrote last with their decisions, newest first.
+pub(crate) fn recent_notes(
+    conn: &Connection,
+    slug: &str,
+    reviewer: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(
+        "SELECT note FROM approvals WHERE program = ?1 AND reviewer = ?2
+         GROUP BY note ORDER BY MAX(id) DESC LIMIT 8",
+    )?
+    .query_map(params![slug, reviewer], |r| r.get(0))?
+    .collect()
 }
 
 // ---- approving ---------------------------------------------------------------------
@@ -920,11 +1072,6 @@ fn roster_submission(
         .and_then(|r| r.verified(conn, id))
         .map_err(internal)?;
     Ok((member, win_to, verified))
-}
-
-/// A receipt's verified seconds in this program, for the review page's form.
-pub(crate) fn verified_here(conn: &Connection, slug: &str, id: &str) -> Option<i64> {
-    roster_submission(conn, slug, id).ok().map(|(_, _, v)| v)
 }
 
 // ---- releasing a hold --------------------------------------------------------------
