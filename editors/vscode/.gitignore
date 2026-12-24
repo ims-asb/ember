@@ -1,0 +1,5 @@
+node_modules/
+*.vsix
+LICENSE
+.vscode-test/
+test/.tmp/
