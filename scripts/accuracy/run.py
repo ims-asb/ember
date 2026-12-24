@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 import desk
+import mess
 import sessions
 
 HERE = Path(__file__).resolve().parent
@@ -105,7 +106,7 @@ SETTINGS = {
 }
 
 
-def play(ember, session, tool, seed):
+def play(ember, session, tool, seed, messy=None, seconds=False):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
     programs, watch, plugin = {}, None, None
@@ -115,6 +116,8 @@ def play(ember, session, tool, seed):
         (home / ".claude.json").write_text('{"lastReleaseNotesSeen":"2.1.357"}')
         day = sessions.Day(root, home, seed)
         session(day, tool)
+        if messy is not None:
+            mess.make(day, messy)
         keep = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
         env = {**keep, "HOME": str(home), "USERPROFILE": str(home), "TZ": "UTC"}
 
@@ -207,6 +210,8 @@ def play(ember, session, tool, seed):
         lines = re.findall(r"^  @(\d+)\s+game\s+\S+\s+\S+\s+(\d+)s(?: of \d+s)?  ", why, re.M)
         counted = {t for at, secs in lines for t in range(int(at) - int(secs), int(at))}
         assert len(counted) == got[0], f"explain says {len(counted)} s, report {got[0]} s"
+        if seconds:
+            return day, got, counted
         return day.truth(), (*got, len(counted - day.present()))
     finally:
         for program in [*programs.values(), plugin, watch and watch.watcher]:
