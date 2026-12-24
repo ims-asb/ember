@@ -1,0 +1,17 @@
+# Goes in your own repo as .github/workflows/submission-opened.yml
+#
+# It only tells GitHub that a submission changed. It has no permissions and
+# runs nothing from the pull request. ember-receipt.yml does the check.
+name: Submission opened
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  note:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ember-receipt.yml checks the receipt next."
