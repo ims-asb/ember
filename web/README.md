@@ -3,6 +3,7 @@
 One static site about Ember: a home page with a playable hour, download steps
 for each computer, what's new, the help site, the reviewer demo and Ember
 Wrapped. Nothing here is built into Ember itself, and no workflow deploys it.
+To serve it on Hack Club Nest, see `deploy/nest/website.sh`.
 
 ```
 python3 web/build/build.py          # writes the pages

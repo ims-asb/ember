@@ -60,6 +60,8 @@ td+td,th+th{white-space:nowrap;text-align:right}\
 dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin:1rem 0}\
 dt,dd{margin:0;padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}dt{color:var(--muted);padding-right:16px}\
 .today{font-size:3rem;font-weight:800;letter-spacing:-.04em;line-height:1;margin:1.2rem 0 .3rem}.muted{color:var(--muted);font-size:.9rem}\
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:1.2rem 0 .6rem;padding-top:.8rem;border-top:2px solid var(--fg)}\
+.facts p{margin:0;font-size:.95rem;color:var(--muted)}.facts b{display:block;font-size:1.6rem;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:var(--fg)}\
 .tabs{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px}.tabs b,.tabs a{padding:4px 0}.tabs b{border-bottom:3px solid var(--bar)}\
 svg{max-width:100%}svg.chart,figure svg{display:block;width:100%;height:auto}svg.chart{margin:1rem 0}.lbl{font-size:12px;fill:var(--muted)}.chart .lbl{font-size:14px}.bar{fill:var(--bar)}.alone{fill:#338eda}\
 .daystrip{margin:1.5rem 0}.axis{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-top:4px}\

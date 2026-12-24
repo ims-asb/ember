@@ -1,0 +1,726 @@
+{
+  "note": "Sample data: made-up people and projects. Recorded by test/record-sample.mjs.",
+  "slug": "sample-jam",
+  "receipts": {
+    "verified": {
+      "anchored_heads": 1,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 87,
+        "headless_prompts": 0,
+        "human_events": 89,
+        "prompts": 2,
+        "rhythm_checked": true,
+        "rhythm_found": false,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": false,
+      "id": "0c3955de31851a9ff1b1f731174695c3",
+      "private": false,
+      "project": "tide-clock",
+      "receipt": {
+        "claimed_secs": 5400,
+        "commits": [
+          {
+            "hash": "2c060565fd078e12c49ce5ebee4428b0d089c9c9",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "73627f241ce6512fb90be702e6e24d09495ab26a",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "1d6b27658af10ccb322ddf6f6859ecf1689516ac",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "tide-clock",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 1484,
+        "chain_ok": true,
+        "claimed_secs": 5400,
+        "commits": 3,
+        "events": 91,
+        "flags": [],
+        "generic_prompts": 0,
+        "inferred_secs": 150,
+        "notes": [],
+        "prompts": 2,
+        "recomputed_secs": 5664
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 5664,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-ada",
+      "verified_secs": 5400,
+      "witnessed_secs": 5664
+    },
+    "held": {
+      "anchored_heads": 1,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 72,
+        "headless_prompts": 0,
+        "human_events": 72,
+        "prompts": 0,
+        "rhythm_checked": true,
+        "rhythm_found": true,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": true,
+      "id": "7a397f26eb5709a4af703d8ca5e04398",
+      "private": false,
+      "project": "pixel-garden",
+      "receipt": {
+        "claimed_secs": 1800,
+        "commits": [
+          {
+            "hash": "76608298422274c62062e123fbbf19847c26621c",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "43ee3c7c588d8292b3287c5a0d2f7042107a460d",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "71f983ab624e0c8300f9acf9fbf93b010e322815",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "pixel-garden",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 0,
+        "chain_ok": true,
+        "claimed_secs": 1800,
+        "commits": 3,
+        "events": 72,
+        "flags": [
+          "Activity is unusually regular (72 events about 100 s apart): this looks scripted. Held out of verified time."
+        ],
+        "generic_prompts": 0,
+        "inferred_secs": 0,
+        "notes": [],
+        "prompts": 0,
+        "recomputed_secs": 1915
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 1915,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-bo",
+      "verified_secs": 0,
+      "witnessed_secs": 1915
+    },
+    "released": {
+      "anchored_heads": 1,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 72,
+        "headless_prompts": 0,
+        "human_events": 72,
+        "prompts": 0,
+        "rhythm_checked": true,
+        "rhythm_found": true,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": true,
+      "id": "f677387e0358c08f0adf9890b6c2486b",
+      "private": false,
+      "project": "bus-times",
+      "receipt": {
+        "claimed_secs": 1800,
+        "commits": [
+          {
+            "hash": "624b5eb270744892ac976bac9a9035e4fcf50119",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "98d67a7dd7bc0aceb3e03866dcaf6c5480ae9cb7",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "72101c0cae2d62373971d4bf7885f0f4bc8e5f81",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "bus-times",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 0,
+        "chain_ok": true,
+        "claimed_secs": 1800,
+        "commits": 3,
+        "events": 72,
+        "flags": [
+          "Activity is unusually regular (72 events about 100 s apart): this looks scripted. Held out of verified time."
+        ],
+        "generic_prompts": 0,
+        "inferred_secs": 0,
+        "notes": [],
+        "prompts": 0,
+        "recomputed_secs": 1915
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 1915,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-cy",
+      "verified_secs": 0,
+      "witnessed_secs": 1915
+    },
+    "unverified": {
+      "anchored_heads": 0,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 88,
+        "headless_prompts": 0,
+        "human_events": 90,
+        "prompts": 2,
+        "rhythm_checked": true,
+        "rhythm_found": false,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": false,
+      "id": "10804119d68846cab6c945edfd4c7f72",
+      "private": false,
+      "project": "recipe-box",
+      "receipt": {
+        "claimed_secs": 5400,
+        "commits": [
+          {
+            "hash": "a8a1235a7627f3590e627d00c78364526ae4a02d",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "d951566abef9b0c66a26ac7b592bc40bd5767969",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "3c4afe3287709b4ab979e7a886adf9fc531eb4f7",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "recipe-box",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 1272,
+        "chain_ok": true,
+        "claimed_secs": 5400,
+        "commits": 3,
+        "events": 92,
+        "flags": [],
+        "generic_prompts": 0,
+        "inferred_secs": 206,
+        "notes": [
+          "92 entries had not been synced to the server when this receipt was submitted, or no sync in the receipt covers them: they are unwitnessed and not counted as verified time.",
+          "Nothing in this receipt was seen by the server before it was submitted."
+        ],
+        "prompts": 2,
+        "recomputed_secs": 5899
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 5899,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-dee",
+      "verified_secs": 0,
+      "witnessed_secs": 0
+    },
+    "suspended": {
+      "id": "e29a090cce78fcaf5e9fc250cf6a6973",
+      "message": "This account is suspended",
+      "suspended": true,
+      "username": "sample-eli"
+    },
+    "private": {
+      "anchored_heads": 1,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 89,
+        "headless_prompts": 0,
+        "human_events": 91,
+        "prompts": 2,
+        "rhythm_checked": true,
+        "rhythm_found": false,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": false,
+      "id": "e6c9b5a026ba63cca9f88f14653f1418",
+      "private": true,
+      "project": "Private project",
+      "receipt": null,
+      "review": {
+        "agent_alone_secs": 1332,
+        "chain_ok": true,
+        "claimed_secs": 5400,
+        "commits": 3,
+        "events": 93,
+        "flags": [],
+        "generic_prompts": 0,
+        "inferred_secs": 106,
+        "notes": [],
+        "prompts": 2,
+        "recomputed_secs": 5840
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 5840,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-fay",
+      "verified_secs": 5400,
+      "witnessed_secs": 5840
+    },
+    "offRoster": {
+      "anchored_heads": 1,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 88,
+        "headless_prompts": 0,
+        "human_events": 90,
+        "prompts": 2,
+        "rhythm_checked": true,
+        "rhythm_found": false,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": false,
+      "id": "90b6698e2e8865566d754004548c457e",
+      "private": false,
+      "project": "moon-phase",
+      "receipt": {
+        "claimed_secs": 5400,
+        "commits": [
+          {
+            "hash": "d72e710876da138bb553afbe2acd06edd9c23c19",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "02a4d31ec69849ea54ad1eb9908322904243b078",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "e4af93f4ec2d8ee36d2e8c95d446c976b5bd8e6b",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "moon-phase",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 1296,
+        "chain_ok": true,
+        "claimed_secs": 5400,
+        "commits": 3,
+        "events": 92,
+        "flags": [],
+        "generic_prompts": 0,
+        "inferred_secs": 102,
+        "notes": [],
+        "prompts": 2,
+        "recomputed_secs": 5887
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 5887,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-gus",
+      "verified_secs": 5400,
+      "witnessed_secs": 5887
+    },
+    "otherProject": {
+      "anchored_heads": 0,
+      "card": {
+        "commit_events": 0,
+        "days": 1,
+        "hand_edits": 87,
+        "headless_prompts": 0,
+        "human_events": 89,
+        "prompts": 2,
+        "rhythm_checked": true,
+        "rhythm_found": false,
+        "test_runs": 0,
+        "test_runs_with_evidence": 0
+      },
+      "created_at": 1798081421,
+      "held": false,
+      "id": "f8d4b6be906cdfcacf13df7903612e7b",
+      "private": false,
+      "project": "side-quest",
+      "receipt": {
+        "claimed_secs": 5400,
+        "commits": [
+          {
+            "hash": "ceafa2ab8f937db414e40a045253ffc5b9d9faf8",
+            "subject": "Sketch the page",
+            "time": 1798075721
+          },
+          {
+            "hash": "2584f104c50bde962b4dc8c451812e7a9fca4d02",
+            "subject": "Save scores",
+            "time": 1798077521
+          },
+          {
+            "hash": "d919504affce87dc00690c016c1ec47b788bbbd9",
+            "subject": "Fix the timer",
+            "time": 1798079321
+          }
+        ],
+        "device": "",
+        "entries": [],
+        "from": 1798073921,
+        "project": "side-quest",
+        "seals": [],
+        "to": 1798081121,
+        "version": 3
+      },
+      "review": {
+        "agent_alone_secs": 1402,
+        "chain_ok": true,
+        "claimed_secs": 5400,
+        "commits": 3,
+        "events": 91,
+        "flags": [],
+        "generic_prompts": 0,
+        "inferred_secs": 106,
+        "notes": [
+          "91 entries had not been synced to the server when this receipt was submitted, or no sync in the receipt covers them: they are unwitnessed and not counted as verified time.",
+          "Nothing in this receipt was seen by the server before it was submitted."
+        ],
+        "prompts": 2,
+        "recomputed_secs": 5784
+      },
+      "sealed": 0,
+      "tools": [
+        {
+          "known": true,
+          "secs": 5784,
+          "tool": "claude-code"
+        }
+      ],
+      "username": "sample-dee",
+      "verified_secs": 0,
+      "witnessed_secs": 0
+    }
+  },
+  "program": {
+    "submissions": {
+      "program": "sample-jam",
+      "submissions": [
+        {
+          "can_release": false,
+          "card": {
+            "commit_events": 0,
+            "days": 1,
+            "hand_edits": 87,
+            "headless_prompts": 0,
+            "human_events": 89,
+            "prompts": 2,
+            "rhythm_checked": true,
+            "rhythm_found": false,
+            "test_runs": 0,
+            "test_runs_with_evidence": 0
+          },
+          "claimed_secs": 5400,
+          "created_at": 1798081421,
+          "crew": "Sample crew",
+          "decision": null,
+          "flags": [],
+          "held": false,
+          "id": "0c3955de31851a9ff1b1f731174695c3",
+          "notes": [],
+          "project": "tide-clock",
+          "release": null,
+          "released_at": null,
+          "state": "pending",
+          "supported_secs": 5664,
+          "team": "Sample team",
+          "url": "/s/0c3955de31851a9ff1b1f731174695c3",
+          "username": "sample-ada",
+          "verified_secs": 5400,
+          "window_from": 1798073921,
+          "window_to": 1798081121
+        },
+        {
+          "can_release": true,
+          "card": {
+            "commit_events": 0,
+            "days": 1,
+            "hand_edits": 72,
+            "headless_prompts": 0,
+            "human_events": 72,
+            "prompts": 0,
+            "rhythm_checked": true,
+            "rhythm_found": true,
+            "test_runs": 0,
+            "test_runs_with_evidence": 0
+          },
+          "claimed_secs": 1800,
+          "created_at": 1798081421,
+          "crew": "Sample crew",
+          "decision": null,
+          "flags": [
+            "Activity is unusually regular (72 events about 100 s apart): this looks scripted. Held out of verified time."
+          ],
+          "held": true,
+          "id": "7a397f26eb5709a4af703d8ca5e04398",
+          "notes": [],
+          "project": "pixel-garden",
+          "release": null,
+          "released_at": null,
+          "state": "pending",
+          "supported_secs": 1915,
+          "team": "Sample team",
+          "url": "/s/7a397f26eb5709a4af703d8ca5e04398",
+          "username": "sample-bo",
+          "verified_secs": 0,
+          "window_from": 1798073921,
+          "window_to": 1798081121
+        },
+        {
+          "can_release": false,
+          "card": {
+            "commit_events": 0,
+            "days": 1,
+            "hand_edits": 72,
+            "headless_prompts": 0,
+            "human_events": 72,
+            "prompts": 0,
+            "rhythm_checked": true,
+            "rhythm_found": true,
+            "test_runs": 0,
+            "test_runs_with_evidence": 0
+          },
+          "claimed_secs": 1800,
+          "created_at": 1798081421,
+          "crew": "Sample crew",
+          "decision": null,
+          "flags": [
+            "Activity is unusually regular (72 events about 100 s apart): this looks scripted. Held out of verified time."
+          ],
+          "held": false,
+          "id": "f677387e0358c08f0adf9890b6c2486b",
+          "notes": [],
+          "project": "bus-times",
+          "release": {
+            "action": "release",
+            "at": 1798081421,
+            "reason": "Watched the build video, the pace is real",
+            "reviewer": "Sample Reviewer"
+          },
+          "released_at": 1798081421,
+          "state": "pending",
+          "supported_secs": 1915,
+          "team": "Sample team",
+          "url": "/s/f677387e0358c08f0adf9890b6c2486b",
+          "username": "sample-cy",
+          "verified_secs": 1800,
+          "window_from": 1798073921,
+          "window_to": 1798081121
+        },
+        {
+          "can_release": false,
+          "card": {
+            "commit_events": 0,
+            "days": 1,
+            "hand_edits": 88,
+            "headless_prompts": 0,
+            "human_events": 90,
+            "prompts": 2,
+            "rhythm_checked": true,
+            "rhythm_found": false,
+            "test_runs": 0,
+            "test_runs_with_evidence": 0
+          },
+          "claimed_secs": 5400,
+          "created_at": 1798081421,
+          "crew": "Sample crew",
+          "decision": null,
+          "flags": [],
+          "held": false,
+          "id": "10804119d68846cab6c945edfd4c7f72",
+          "notes": [
+            "92 entries had not been synced to the server when this receipt was submitted, or no sync in the receipt covers them: they are unwitnessed and not counted as verified time.",
+            "Nothing in this receipt was seen by the server before it was submitted."
+          ],
+          "project": "recipe-box",
+          "release": null,
+          "released_at": null,
+          "state": "pending",
+          "supported_secs": 5899,
+          "team": "Sample team",
+          "url": "/s/10804119d68846cab6c945edfd4c7f72",
+          "username": "sample-dee",
+          "verified_secs": 0,
+          "window_from": 1798073921,
+          "window_to": 1798081121
+        },
+        {
+          "can_release": false,
+          "card": {
+            "commit_events": 0,
+            "days": 1,
+            "hand_edits": 89,
+            "headless_prompts": 0,
+            "human_events": 91,
+            "prompts": 2,
+            "rhythm_checked": true,
+            "rhythm_found": false,
+            "test_runs": 0,
+            "test_runs_with_evidence": 0
+          },
+          "claimed_secs": 5400,
+          "created_at": 1798081421,
+          "crew": "Sample crew",
+          "decision": null,
+          "flags": [],
+          "held": false,
+          "id": "e6c9b5a026ba63cca9f88f14653f1418",
+          "notes": [],
+          "project": "secret-map",
+          "release": null,
+          "released_at": null,
+          "state": "pending",
+          "supported_secs": 5840,
+          "team": "Sample team",
+          "url": "/s/e6c9b5a026ba63cca9f88f14653f1418",
+          "username": "sample-fay",
+          "verified_secs": 5400,
+          "window_from": 1798073921,
+          "window_to": 1798081121
+        }
+      ],
+      "week_end": "2026-12-27",
+      "week_start": "2026-12-21"
+    },
+    "crews": {
+      "crews": [
+        {
+          "id": 1,
+          "members": [
+            {
+              "project": "tide-clock",
+              "suspended": false,
+              "username": "sample-ada"
+            },
+            {
+              "project": "pixel-garden",
+              "suspended": false,
+              "username": "sample-bo"
+            },
+            {
+              "project": "bus-times",
+              "suspended": false,
+              "username": "sample-cy"
+            },
+            {
+              "project": "recipe-box",
+              "suspended": false,
+              "username": "sample-dee"
+            },
+            {
+              "project": "quiz-night",
+              "suspended": true,
+              "username": "sample-eli"
+            },
+            {
+              "project": "secret-map",
+              "suspended": false,
+              "username": "sample-fay"
+            }
+          ],
+          "name": "Sample crew",
+          "team": "Sample team"
+        }
+      ],
+      "program": "sample-jam"
+    }
+  }
+}

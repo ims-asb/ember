@@ -1061,9 +1061,13 @@ async fn the_text_reviewers_copy_has_no_hackatime_time() {
         rest.split_once("</textarea>").unwrap().0.to_string()
     };
     let uri = format!("/s/{id}");
+    let json = format!("/api/submissions/{id}");
+    let text = get_json(&app, &json).await["justification"].clone();
     let (_, before) = call(&app, "GET", &uri, None).await;
     read_all(&s, &Fake::default().beat(ten(), 120, "game", "coding"));
     let (_, after) = call(&app, "GET", &uri, None).await;
     assert!(after.contains("Also on Hackatime"));
     assert_eq!(copied(&before), copied(&after));
+    assert!(text.is_string());
+    assert_eq!(get_json(&app, &json).await["justification"], text);
 }

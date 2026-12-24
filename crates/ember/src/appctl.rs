@@ -195,7 +195,7 @@ mod tests {
         let cursor = t.iter().find(|t| t.tool == "cursor").unwrap();
         assert_eq!((cursor.found, cursor.state), (false, "off"));
 
-        let new = setup::merge_claude_settings(None, exe).unwrap();
+        let new = setup::merge_claude_settings(None, exe, false).unwrap();
         std::fs::write(home.join(".claude").join("settings.json"), new).unwrap();
         let t = tools_at(&home, exe);
         assert_eq!(

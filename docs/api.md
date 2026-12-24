@@ -67,6 +67,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/u/{username}/{project}/card.png` | no | a project's share card (1200x630). 404 for a private or unknown project |
 | GET | `/recap/{username}?date=YYYY-MM-DD` | no | public page for one week (Monday to Sunday, the user's own dates). `date` is any day in the week, today or up to 400 days back. Without it: last week, or this week when last week is empty |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
@@ -138,6 +139,9 @@ Body is the receipt `ember receipt --out FILE` writes. The server checks the cha
 recomputes the hours, compares with earlier sync heads and returns the review.
 The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
 See [reviewing-receipts.md](reviewing-receipts.md).
+
+`GET /api/submissions/{id}` also has `justification`: the receipt page's text for the
+"Override Hours Spent Justification" field, or `null` when the receipt is held.
 
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
 per tool, most first. `verified_secs` is the receipt's verified time now (it drops to
@@ -217,19 +221,30 @@ A suspended account has no badge.
 
 Two pictures made of bars, drawn on the server as SVG. Neither runs script.
 
-- **Day strip.** Profile pages (`/u/<name>`) show the newest of the last seven days
-  that has credited time. Receipt pages (`/s/<id>`) show the day the receipt's window
+- **Day strip.** Profile pages (`/u/<name>`) show the last seven days, one strip each,
+  today last. Receipt pages (`/s/<id>`) show the day the receipt's window
   ends, for that project only. Each bar is a credited stretch, coloured by tool
   (claude-code orange, codex red, cursor blue, git yellow, anything else slate). The
   axis is the account's own clock (the UTC offset its last sync sent). The strip is
   inline SVG, so the page's content security policy is unchanged.
 - **Fingerprint card.** `GET /u/<name>/fingerprint.svg` is a 1200x630 card: seven day
-  strips stacked, the ember wordmark, the total of server-verified time for those
-  seven days, and the tagline. `GET /u/<name>/fingerprint.png` is the same card as a PNG
+  strips stacked, the ember wordmark, one big number, the current streak (from 2 days)
+  and the tagline. The number is the server-verified time for those seven days; if there
+  is none, all server-verified time; if there is none of that either, the count of days
+  with time logged. Unverified hours are never on a card. After a week with no bars it
+  draws the last week that had some, with its dates. `GET /u/<name>/fingerprint.png` is the same card as a PNG
   (link previews in Slack, Discord and X don't draw SVG), drawn with `resvg` and the
   bundled Figtree Bold and ExtraBold fonts (SIL Open Font License, `crates/ember-server/assets/`). Profile
   pages point `og:image` (the PNG) and `twitter:card=summary_large_image` at it. See
   `docs/fingerprint-sample.svg` and `docs/fingerprint-sample.png`.
+- **Project card.** `GET /u/<name>/<project>/card.png` (PNG only) has the project's name,
+  its linked repo, its verified time (or its days, as above) and a bar of logged time for
+  each of up to 60 days, ending on the last active one. Project pages point `og:image` at
+  it. A name with characters outside printable ASCII is left off, because the bundled font
+  can't draw it. Privacy and suspension are checked on every request, before the cache.
+
+Profile and project pages have a **Share** button that opens the card with a copy-link
+button, an image download and the README badge's Markdown.
 
 Where the bars come from: the same session blocks as `GET /api/users/<name>/blocks`
 (credited stretches only; the agent's own time is never drawn). These are what the
