@@ -1,7 +1,7 @@
 // Ember app main screen. All data comes from the snapshot command (ember::live).
 const NAMES = {
   "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
-  gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
+  "clip-studio": "clip studio", gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
 };
 const name = (t) => NAMES[t] || t;
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -161,6 +161,8 @@ async function loadSettings() {
 
   $("notices").checked = s.update_notices;
 
+  await loadArtApps();
+
   $("excluded").replaceChildren(...s.excluded.map((x) => {
     const r = el("div", "row");
     const p = el("span", "cut", x.path);
@@ -169,6 +171,36 @@ async function loadSettings() {
     b.onclick = async () => { await call("include_folder", { path: x.path }); loadSettings(); };
     r.append(p, b);
     return r;
+  }));
+}
+
+async function setArtApp(id, on, project) {
+  const msg = $("art-msg");
+  msg.classList.remove("bad"); msg.textContent = "";
+  try { await call("set_art_app", { id, on, project }); }
+  catch (e) { msg.classList.add("bad"); msg.textContent = String(e); }
+  await loadArtApps();
+}
+
+async function loadArtApps() {
+  let apps;
+  try { apps = await call("art_apps"); } catch (e) { $("art-msg").textContent = String(e); return; }
+  $("art-rows").replaceChildren(...apps.filter((a) => a.on).map((a) => {
+    const r = el("div", "row on");
+    const project = el("input", "project");
+    project.value = a.project;
+    project.maxLength = 100;
+    project.setAttribute("aria-label", "project for " + a.name);
+    project.onchange = () => setArtApp(a.id, true, project.value);
+    const b = el("button", "x", "remove");
+    b.onclick = () => setArtApp(a.id, false);
+    r.append(el("span", "bar"), el("span", "cut", a.name), project, b);
+    return r;
+  }));
+  $("art-others").replaceChildren(...apps.filter((a) => !a.on).map((a) => {
+    const b = el("button", "btn small", a.name);
+    b.onclick = () => setArtApp(a.id, true);
+    return b;
   }));
 }
 

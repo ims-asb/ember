@@ -20,6 +20,12 @@ struct Command {
 
 const COMMANDS: &[Command] = &[
     Command {
+        name: "apps",
+        positional: &["[add|remove]", "[APP]"],
+        valued: &[("--project", "NAME")],
+        switches: &[],
+    },
+    Command {
         name: "hook",
         positional: &["<tool>"],
         valued: &[],

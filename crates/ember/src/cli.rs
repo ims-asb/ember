@@ -244,6 +244,7 @@ pub fn run() -> ExitCode {
             update::refresh();
             ExitCode::SUCCESS
         }
+        ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
@@ -429,6 +430,26 @@ fn remove_all(write: bool) -> Result<(), String> {
         if let Err(e) = remove_setup(tool, write) {
             eprintln!("{tool}: {e}");
             failed.push(*tool);
+        }
+    }
+    // The startup entry art apps add, and the choices that need it.
+    if let Ok(dir) = store::data_dir() {
+        let chosen: Vec<String> = crate::control::load(&dir)?.apps.into_keys().collect();
+        if !chosen.is_empty() {
+            any = true;
+            println!(
+                "== art apps ==\nstop counting {} and starting with your computer",
+                chosen.join(", ")
+            );
+            if write {
+                for id in chosen {
+                    if let Err(e) = crate::apps::turn_off(&dir, &id) {
+                        eprintln!("art apps: {e}");
+                        failed.push("art apps");
+                        break;
+                    }
+                }
+            }
         }
     }
     match native_host::remove(write) {

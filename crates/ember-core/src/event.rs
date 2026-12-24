@@ -85,6 +85,36 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "cli",
 ];
 
+/// Art and design apps a person can choose to have counted (`ember apps`).
+/// Each is the tool name on its events. There are no prompts, edits or commits
+/// behind them, so reviewers see them by name.
+pub const ART_TOOLS: &[&str] = &[
+    "blender",
+    "krita",
+    "aseprite",
+    "figma",
+    "blockbench",
+    "gimp",
+    "inkscape",
+    "photoshop",
+    "illustrator",
+    "clip-studio",
+    "affinity",
+    "pixelorama",
+    "libresprite",
+    "medibang",
+    "firealpaca",
+    "paint.net",
+    "magicavoxel",
+    "kicad",
+    "freecad",
+];
+
+/// Whether `tool` is one of [`ART_TOOLS`].
+pub fn is_art_tool(tool: &str) -> bool {
+    ART_TOOLS.contains(&tool)
+}
+
 /// AI chat sites the browser extension can count time on.
 pub const CHAT_TOOLS: &[&str] = &["chatgpt-web", "claude-web"];
 
@@ -125,7 +155,8 @@ pub fn is_imported_tool(tool: &str) -> bool {
 
 /// Whether `tool` is one of [`KNOWN_TOOLS`], here or on a server over SSH.
 pub fn is_known_tool(tool: &str) -> bool {
-    KNOWN_TOOLS.contains(&base_tool(tool))
+    // Art apps are watched on this computer only, never over SSH.
+    KNOWN_TOOLS.contains(&base_tool(tool)) || is_art_tool(tool)
 }
 
 /// What happened. Human events earn credit; agent events never do.
@@ -813,6 +844,10 @@ mod tests {
         for t in all {
             assert!(is_known_tool(t), "{t}");
         }
+        for t in ART_TOOLS {
+            assert!(is_known_tool(t) && !KNOWN_TOOLS.contains(t), "{t}");
+        }
+        assert!(!is_known_tool("blender@ssh"));
         assert!(!is_known_tool("Claude-Code"));
         assert!(!is_known_tool("<script>"));
         assert!(!is_known_tool(""));

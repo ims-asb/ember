@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
 use crate::{cli, store, sync};
@@ -103,7 +104,7 @@ pub fn setup_all() -> Result<Vec<String>, String> {
 /// Whether macOS is running the app from a place that goes away: straight from
 /// the .dmg, or from the read-only copy it makes of a downloaded app. Hooks
 /// pointing there would stop working.
-fn temporary_mac_location(exe: &str) -> bool {
+pub(crate) fn temporary_mac_location(exe: &str) -> bool {
     cfg!(target_os = "macos")
         && (exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/"))
 }
@@ -157,6 +158,50 @@ pub fn profile_url() -> Result<String, String> {
     match sync::whoami(&cfg, std::time::Duration::from_secs(5)) {
         sync::Who::User(name) => Ok(format!("{}/u/{name}", cfg.server.trim_end_matches('/'))),
         _ => Err("couldn't reach the server".into()),
+    }
+}
+
+/// One row of the art apps list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtApp {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub on: bool,
+    /// The project its time goes to.
+    pub project: String,
+}
+
+/// Every app `ember apps` knows, and which are chosen.
+pub fn art_apps() -> Result<Vec<ArtApp>, String> {
+    let chosen = control::load(&store::data_dir()?)?.apps;
+    Ok(apps::CATALOG
+        .iter()
+        .map(|a| {
+            let project = chosen.get(a.id);
+            ArtApp {
+                id: a.id,
+                name: a.name,
+                on: project.is_some(),
+                project: project
+                    .filter(|p| !p.is_empty())
+                    .map_or(a.name, String::as_str)
+                    .to_string(),
+            }
+        })
+        .collect())
+}
+
+/// Tick or untick an art app, or change its project.
+pub fn set_art_app(id: &str, on: bool, project: Option<&str>) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    if !on {
+        return apps::turn_off(&dir, id).map(|_| ());
+    }
+    match apps::turn_on(&dir, id, project)?.2 {
+        None => Ok(()),
+        Some(e) => Err(format!(
+            "counted, but it won't start with your computer: {e}"
+        )),
     }
 }
 
