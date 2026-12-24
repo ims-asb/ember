@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{api_token, bearer, now, AppState};
 use crate::db;
+use crate::hackatime::Status;
 
 type Reply = Result<Response, (StatusCode, Json<Value>)>;
 
@@ -333,14 +334,20 @@ impl Combined {
         self.added.values().sum()
     }
 
-    /// Say on `v` which part of its `total_seconds` came from Hackatime.
-    fn label(&self, v: &mut Value) {
+    /// Say on `v` which part of its `total_seconds` came from Hackatime. Only a
+    /// caller with a program key is told why there may be none (`exact`).
+    fn label(&self, v: &mut Value, exact: bool) {
         let Some(link) = &self.link else { return };
         let added = self.added_total();
+        let status = if exact {
+            link.status.as_str()
+        } else {
+            Status::PUBLIC
+        };
         v["ember"] = json!({
             "ember_seconds": self.total() - added,
             "hackatime_seconds": added,
-            "hackatime": link.status.as_str(),
+            "hackatime": status,
             "hackatime_partial": link.partial,
             "hackatime_checked_at": link.checked_at,
         });
@@ -506,7 +513,7 @@ async fn user_stats(
     let total = time.total();
     if q.total_seconds.as_deref() == Some("true") {
         let mut one = json!({ "total_seconds": total });
-        time.label(&mut one);
+        time.label(&mut one, false);
         return Ok(Json(one).into_response());
     }
 
@@ -543,7 +550,7 @@ async fn user_stats(
         "verified_secs": db::verified_secs_in(&conn, user, &only, range.start_ts(), range.end_ts())
             .map_err(internal)?,
     });
-    time.label(&mut data);
+    time.label(&mut data, false);
     if has("projects") {
         let limit = q.limit.filter(|l| *l > 0).unwrap_or(usize::MAX);
         data["projects"] = json!(project_rows(&conn, user, &time, &private, limit)?);
@@ -1017,7 +1024,7 @@ async fn total_stats(
                 0
             } else {
                 let time = combined(&conn, user, &range, &[], &q.hackatime)?;
-                time.label(&mut who);
+                time.label(&mut who, true);
                 time.total()
             }
         }
@@ -1218,7 +1225,7 @@ async fn bulk_stats(
         let mut one = identity_fields(&conn, user)?;
         one["username"] = json!(username);
         one["total_seconds"] = json!(time.total());
-        time.label(&mut one);
+        time.label(&mut one, true);
         one["verified_secs"] = json!(verified);
         one["trust_factor"] = trust_factor(&conn, user)?;
         one["projects"] = json!(project_rows(&conn, user, &time, &private, usize::MAX)?);

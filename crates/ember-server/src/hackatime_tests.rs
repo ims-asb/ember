@@ -167,12 +167,23 @@ fn block(s: &AppState, start: i64, end: i64, project: &str, kind: &str) {
 }
 
 fn day(s: &AppState, ts: i64, project: &str, credited: i64, alone: i64) {
-    db::lock(&s.conn)
-        .execute(
-            "INSERT INTO days VALUES (1, ?1, ?2, ?3, 0, ?4, 1, 0)",
+    let conn = db::lock(&s.conn);
+    for table in ["days (user_id,", "device_days (device, user_id,"] {
+        let device = if table.starts_with("device") {
+            "'default',"
+        } else {
+            ""
+        };
+        conn.execute(
+            &format!(
+                "INSERT INTO {table} project, date, credited_secs, inferred_secs,
+                     agent_alone_secs, prompts, generic_prompts)
+                 VALUES ({device} 1, ?1, ?2, ?3, 0, ?4, 1, 0)"
+            ),
             params![project, date(ts), credited, alone],
         )
         .unwrap();
+    }
 }
 
 /// Read until nothing is due, as the server would over the next minutes.
@@ -438,7 +449,7 @@ async fn program_reads_get_one_total_and_the_split() {
     assert_eq!(v["data"]["total_seconds"], total);
     assert_eq!(v["data"]["ember"]["ember_seconds"], 1_800);
     assert_eq!(v["data"]["ember"]["hackatime_seconds"], extra);
-    assert_eq!(v["data"]["ember"]["hackatime"], "ok");
+    assert_eq!(v["data"]["ember"]["hackatime"], "on");
     assert_eq!(v["data"]["verified_secs"], 0, "Hackatime is never verified");
     let rows = v["data"]["projects"].as_array().unwrap();
     assert_eq!(rows[0]["name"], "game");
@@ -752,4 +763,224 @@ fn the_minutes_shown_add_up() {
         html.contains("1h 00m from Ember and 2h 00m from Hackatime"),
         "{html}"
     );
+}
+
+#[test]
+fn ai_time_left_out_of_the_blocks_still_comes_off() {
+    let (_, s) = setup();
+    // The day says an hour credited and an hour of AI alone. The blocks only
+    // own up to the credited hour.
+    block(&s, ten(), ten() + 3_600, "game", "human");
+    day(&s, ten(), "game", 3_600, 3_600);
+    let fake = Fake::default().beat(ten() + 3_600, 120, "game", "coding");
+    read_all(&s, &fake);
+    assert_eq!(added_secs(&s), 7_200 - 3_600);
+    // Half of it sent: only the other half comes off on top.
+    block(&s, ten() + 3_600, ten() + 5_400, "game", "agent");
+    assert_eq!(added_secs(&s), 7_200 - 1_800 - 1_800);
+}
+
+#[test]
+fn hidden_ai_time_in_several_projects_all_comes_off() {
+    let (_, s) = setup();
+    block(&s, ten() - 600, ten(), "notes", "human");
+    day(&s, ten(), "notes", 600, 0);
+    day(&s, ten(), "a", 0, 3_600);
+    day(&s, ten(), "b", 0, 3_600);
+    read_all(&s, &Fake::default().beat(ten(), 180, "game", "coding"));
+    // Ten minutes of each could have been during the work on notes.
+    assert_eq!(added_secs(&s), 3 * 3_600 - 2 * 3_000);
+}
+
+#[test]
+fn agents_side_by_side_take_off_no_more_than_the_clock() {
+    let (_, s) = setup();
+    // Two agents run for the same hour while the person works in a third
+    // project for half of it. The blocks hold that hour once.
+    block(&s, ten(), ten() + 1_800, "notes", "human");
+    block(&s, ten() + 1_800, ten() + 3_600, "a", "agent");
+    day(&s, ten(), "notes", 1_800, 0);
+    day(&s, ten(), "a", 0, 3_600);
+    day(&s, ten(), "b", 0, 3_600);
+    read_all(&s, &Fake::default().beat(ten(), 120, "game", "coding"));
+    assert_eq!(
+        added(&s),
+        vec![(ten() + 3_600, ten() + 7_200, "game".into())]
+    );
+}
+
+#[test]
+fn a_real_log_with_agents_side_by_side_loses_nothing() {
+    use ember_core::{Event, EventKind, Rules};
+    let (_, s) = setup();
+    let ev = |mins: i64, project: &str, kind: EventKind| Event {
+        ts: ten() + mins * 60,
+        project: project.into(),
+        tool: "claude-code".into(),
+        kind,
+        diff: None,
+    };
+    let prompt = |mins, project| ev(mins, project, EventKind::Prompt(Default::default()));
+    let events = vec![
+        prompt(0, "a"),
+        prompt(1, "b"),
+        ev(3, "notes", EventKind::TestRun),
+        ev(4, "notes", EventKind::TestRun),
+        ev(30, "a", EventKind::AgentStop),
+        prompt(31, "a"),
+        ev(50, "b", EventKind::AgentStop),
+        ev(60, "a", EventKind::AgentStop),
+        ev(61, "a", EventKind::TestRun),
+    ];
+    for b in ember_core::blocks(&events, Rules::default()) {
+        block(&s, b.start, b.end, &b.project, b.kind.as_str());
+    }
+    let mut alone = 0;
+    for ((_, project), t) in ember_core::credit_by_day_at(&events, Rules::default(), 0) {
+        day(&s, ten(), &project, t.credited, t.agent_alone);
+        alone += t.agent_alone;
+    }
+    assert!(
+        alone > 90 * 60,
+        "both agents count the same minutes: {alone}"
+    );
+    // Two hours by hand afterwards: all of it is added.
+    let fake = Fake::default().beat(ten() + 7_200, 120, "game", "coding");
+    read_all(&s, &fake);
+    assert_eq!(added_secs(&s), 7_200);
+}
+
+fn rows(s: &AppState) -> i64 {
+    db::lock(&s.conn)
+        .query_row("SELECT COUNT(*) FROM hackatime_spans", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Sixty made-up projects, each full of two-minute stretches.
+struct Flood;
+
+impl Source for Flood {
+    fn get(&self, path: &str) -> Result<(u16, Value), String> {
+        let (lo, hi) = match path.contains("start_date=") {
+            true => (Fake::time(path, "start_date"), Fake::time(path, "end_date")),
+            false => (0.0, 0.0),
+        };
+        let (lo, hi) = (lo as i64, hi as i64);
+        let body = if path.ends_with("trust_factor") {
+            json!({"trust_level": "blue"})
+        } else if path.contains("/projects?") {
+            json!({"projects": (0..MAX_PROJECTS).map(|i| format!("p{i:02}")).collect::<Vec<_>>()})
+        } else if path.contains("/spans?") {
+            let project = Fake::param(path, "project").unwrap();
+            let shift = project[1..].parse::<i64>().unwrap() * 4;
+            let spans: Vec<Value> = (0..(hi - lo - shift) / 241)
+                .map(|i| lo + shift + i * 241)
+                .map(|at| json!({"start_time": at, "end_time": at + 120}))
+                .collect();
+            json!({ "spans": spans })
+        } else {
+            json!({ "total_seconds": hi - lo })
+        };
+        Ok((200, body))
+    }
+}
+
+#[test]
+fn a_flood_of_projects_stays_small_and_quick() {
+    let (_, s) = setup();
+    let mut at = now();
+    let mut slowest = Duration::ZERO;
+    for _ in 0..7 {
+        let due = next_due(&db::lock(&s.conn), at).unwrap().unwrap();
+        let found = read(&Flood, &due, at);
+        for (_, list) in &found.as_ref().ok().unwrap().windows {
+            assert!(list.len() <= MAX_WINDOW_ROWS);
+            assert!(list.windows(2).all(|w| w[0].1 .1 <= w[1].1 .0), "overlap");
+        }
+        let began = std::time::Instant::now();
+        save(&mut db::lock(&s.conn), &due, found, at).unwrap();
+        slowest = slowest.max(began.elapsed());
+        at += 61;
+        make_due(&s);
+        assert!(rows(&s) <= MAX_ROWS as i64);
+    }
+    assert_eq!(rows(&s), MAX_ROWS as i64);
+    assert!(link(&db::lock(&s.conn), 1).unwrap().unwrap().partial);
+    assert!(slowest < Duration::from_secs(1), "saving took {slowest:?}");
+    let began = std::time::Instant::now();
+    assert!(added_secs(&s) > 0);
+    let took = began.elapsed();
+    println!("save {slowest:?}, read {took:?}");
+    assert!(took < Duration::from_secs(1), "reading took {took:?}");
+    // The newest time is what stays.
+    let newest = added(&s).last().unwrap().1;
+    assert!(now() - newest < 600, "{newest}");
+}
+
+#[test]
+fn time_left_out_in_one_step_of_the_walk_stays_marked() {
+    let (_, s) = setup();
+    let due = |s: &AppState| next_due(&db::lock(&s.conn), i64::MAX).unwrap().unwrap();
+    let found = |partial, walk_at| {
+        Ok(Read {
+            windows: vec![],
+            oldest: 0,
+            walk_at,
+            done: true,
+            partial,
+        })
+    };
+    for (partial, walk, want) in [(true, 5, true), (false, 5, true), (false, 6, false)] {
+        let d = due(&s);
+        save(&mut db::lock(&s.conn), &d, found(partial, walk), 10).unwrap();
+        let got = link(&db::lock(&s.conn), 1).unwrap().unwrap().partial;
+        assert_eq!(got, want, "{partial} {walk}");
+    }
+}
+
+#[tokio::test]
+async fn why_nothing_is_added_is_not_public() {
+    let every_page = [
+        "/api/users/luke",
+        "/u/luke",
+        "/u/luke/game",
+        "/api/users/luke/projects/game",
+        "/api/v1/users/luke/stats",
+        "/api/v1/users/luke/stats?total_seconds=true",
+        "/api/v1/users/luke/projects/details",
+        "/api/summary?user=luke&interval=all_time",
+        "/api/hackatime/v1/users/luke/summaries?start=2026-01-01&end=2026-01-02",
+    ];
+    let (app, s) = setup();
+    day(&s, ten(), "game", 60, 0);
+    let mut public: Vec<Vec<String>> = Vec::new();
+    for status in Status::ALL {
+        db::lock(&s.conn)
+            .execute(
+                "UPDATE hackatime_links SET status = ?1",
+                params![status.as_str()],
+            )
+            .unwrap();
+        let mut seen = Vec::new();
+        for uri in every_page {
+            let (code, body) = call(&app, "GET", uri, None).await;
+            assert_eq!(code, StatusCode::OK, "{uri}");
+            seen.push(body);
+        }
+        public.push(seen);
+        // The person and a program with a key get the reason.
+        let (_, own) = call(&app, "GET", "/api/hackatime", Some("tok")).await;
+        let uri = "/api/v1/programs/users/stats?usernames=luke";
+        let (_, program) = call(&app, "GET", uri, Some("key")).await;
+        for body in [own, program] {
+            assert!(body.contains(&format!("\"{}\"", status.as_str())), "{body}");
+        }
+    }
+    for (status, seen) in Status::ALL.iter().zip(&public) {
+        for (uri, (got, first)) in every_page.iter().zip(seen.iter().zip(&public[0])) {
+            assert_eq!(got, first, "{uri} differs for {status:?}");
+        }
+    }
+    let v = get_json(&app, "/api/v1/users/luke/stats").await;
+    assert_eq!(v["data"]["ember"]["hackatime"], Status::PUBLIC);
 }

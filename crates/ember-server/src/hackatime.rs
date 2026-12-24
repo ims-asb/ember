@@ -13,8 +13,8 @@
 //! - every stretch Ember already judged: credited, AI alone, or on a receipt;
 //! - time Hackatime calls "ai coding", browsing, meetings or chat;
 //! - time in a second Hackatime project at the same moment;
-//! - on days where Ember's total isn't fully placed on the clock, as much
-//!   Hackatime time as Ember has unplaced.
+//! - on days where Ember's time (credited or AI alone) isn't fully placed on
+//!   the clock, as much Hackatime time as Ember has unplaced.
 //!
 //! It stays its own number next to Ember's and is never "verified". Receipts,
 //! approvals, leaderboards, streaks and the public totals file don't read it.
@@ -54,7 +54,13 @@ const HISTORY_STEP_DAYS: i64 = 30;
 /// All of it is read again this often, so time deleted on Hackatime goes here too.
 const REREAD_EVERY: i64 = 7 * DAY;
 const MAX_PROJECTS: usize = 60;
-const MAX_SPANS: usize = 20_000;
+/// Stretches taken from one answer.
+const MAX_SPANS: usize = 4_000;
+/// Rows kept from one window and for one account. A person can put anything on
+/// Hackatime, and these are written and read with the database locked. Heavy
+/// real use is about a thousand a month.
+const MAX_WINDOW_ROWS: usize = 4_000;
+const MAX_ROWS: usize = 20_000;
 /// Requests one run may make. What it can't check for AI time is left out.
 const MAX_REQUESTS: u32 = 400;
 /// A single stretch with AI time in it is not split finer than this.
@@ -173,6 +179,10 @@ impl Status {
             Status::Shared => "shared",
         }
     }
+
+    /// What anyone may see. Why nothing is added (a ban, a second account) is
+    /// only for the person and for programs with a key.
+    pub const PUBLIC: &'static str = "on";
 
     fn parse(s: &str) -> Status {
         *Status::ALL
@@ -347,8 +357,33 @@ impl Reader<'_> {
                     .map(|iv| (project.clone(), iv)),
             );
         }
+        let mut out = once(out);
+        if out.len() > MAX_WINDOW_ROWS {
+            out.drain(..out.len() - MAX_WINDOW_ROWS);
+            self.partial = true;
+        }
         Ok(out)
     }
+}
+
+/// Two projects at the same moment: the one that started first has it. What is
+/// left never overlaps, oldest first, with touching stretches of a project joined.
+fn once(mut list: Vec<(String, Iv)>) -> Vec<(String, Iv)> {
+    list.sort_unstable_by(|a, b| (a.1 .0, &a.0).cmp(&(b.1 .0, &b.0)));
+    let mut out: Vec<(String, Iv)> = Vec::new();
+    let mut free = i64::MIN;
+    for (project, (start, end)) in list {
+        let start = start.max(free);
+        if start >= end {
+            continue;
+        }
+        free = end;
+        match out.last_mut() {
+            Some(last) if last.0 == project && last.1 .1 == start => last.1 .1 = end,
+            _ => out.push((project, (start, end))),
+        }
+    }
+    out
 }
 
 // ---- keeping it up to date ------------------------------------------------
@@ -468,17 +503,26 @@ fn save(
                     add.execute(params![due.user, project, s, e])?;
                 }
             }
+            // The newest stay.
+            let dropped = tx.execute(
+                "DELETE FROM hackatime_spans WHERE rowid IN (
+                     SELECT rowid FROM hackatime_spans WHERE user_id = ?1
+                     ORDER BY start_ts DESC LIMIT -1 OFFSET ?2)",
+                params![due.user, MAX_ROWS as i64],
+            )?;
             let wait = if read.done {
                 Status::Ok.wait(active)
             } else {
                 60
             };
             tx.execute(
-                "UPDATE hackatime_links SET status = 'ok', partial = ?2, checked_at = ?3,
+                // What one step of a walk left out stays left out until the next walk.
+                "UPDATE hackatime_links SET status = 'ok',
+                     partial = ?2 OR (partial AND walk_at IS ?6), checked_at = ?3,
                      next_at = ?4, oldest = ?5, walk_at = ?6 WHERE user_id = ?1",
                 params![
                     due.user,
-                    read.partial,
+                    read.partial || dropped > 0,
                     now,
                     now + wait,
                     read.oldest,
@@ -630,6 +674,16 @@ fn minus(list: Vec<(String, Iv)>, holes: &[Iv]) -> Vec<(String, Iv)> {
     out
 }
 
+/// Seconds of `list` (merged) between two times.
+fn secs_in(list: &[Iv], (lo, hi): Iv) -> i64 {
+    let first = list.partition_point(|iv| iv.1 <= lo);
+    list[first..]
+        .iter()
+        .take_while(|iv| iv.0 < hi)
+        .map(|iv| iv.1.min(hi) - iv.0.max(lo))
+        .sum()
+}
+
 /// The time Hackatime adds to Ember's between two of the person's own days
 /// (both included), oldest first. Pieces never overlap each other or anything
 /// Ember has. Empty when this is off.
@@ -657,33 +711,53 @@ pub fn pieces(conn: &Connection, user: i64, from: &str, to: &str) -> rusqlite::R
     if theirs.is_empty() {
         return Ok(Vec::new());
     }
-    // Two projects at the same moment: the one that started first has it.
-    let mut free = lo;
-    let mut once = Vec::with_capacity(theirs.len());
-    for (project, (s, e)) in theirs {
-        let (s, e) = (s.max(free), e.min(hi));
-        if s < e {
-            once.push((project, (s, e)));
-            free = e;
-        }
-    }
+    let theirs: Vec<(String, Iv)> = once(theirs)
+        .into_iter()
+        .map(|(project, (s, e))| (project, (s.max(lo), e.min(hi))))
+        .collect();
+    // Only the days Hackatime has something on matter from here.
+    let day_of = |ts: i64| (ts + offset).div_euclid(DAY);
+    let first = day_of(theirs.first().map_or(lo, |p| p.1 .0));
+    let last = day_of(theirs.last().map_or(hi, |p| p.1 .1) - 1);
+    let (lo, hi) = (first * DAY - offset, (last + 1) * DAY - offset);
 
     // Everything Ember has judged, AI alone too: that never counts, however
     // many heartbeats an editor sent meanwhile.
     let mut credited: Vec<Iv> = Vec::new();
     let mut seen: Vec<Iv> = Vec::new();
+    // Seconds each computer's blocks cover on a day, and the part it credited
+    // to each project. One computer's blocks never overlap.
+    let mut covered: HashMap<(i64, String), i64> = HashMap::new();
+    let mut own: HashMap<(i64, String, String), i64> = HashMap::new();
     let mut stmt = conn.prepare(
-        "SELECT start_ts, end_ts, kind FROM blocks
+        "SELECT start_ts, end_ts, kind, device, project FROM blocks
          WHERE user_id = ?1 AND start_ts < ?3 AND end_ts > ?2",
     )?;
     let rows = stmt.query_map(params![user, lo, hi], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+        Ok((
+            (r.get(0)?, r.get(1)?),
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
     })?;
     for row in rows {
-        let (s, e, kind): (i64, i64, String) = row?;
+        let ((s, e), kind, device, project): (Iv, String, String, String) = row?;
+        let is_credited = kind != BlockKind::Agent.as_str();
         seen.push((s, e));
-        if kind != BlockKind::Agent.as_str() {
+        if is_credited {
             credited.push((s, e));
+        }
+        let mut at = s.max(lo);
+        while at < e.min(hi) {
+            let day = day_of(at);
+            let cut = e.min((day + 1) * DAY - offset);
+            *covered.entry((day, device.clone())).or_default() += cut - at;
+            if is_credited {
+                let key = (day, device.clone(), project.clone());
+                *own.entry(key).or_default() += cut - at;
+            }
+            at = cut;
         }
     }
     // Receipts say where their time was on their own, so sending wrong blocks
@@ -693,9 +767,9 @@ pub fn pieces(conn: &Connection, user: i64, from: &str, to: &str) -> rusqlite::R
 
     // Cut at the person's midnights.
     let mut by_day: BTreeMap<i64, Vec<(String, Iv)>> = BTreeMap::new();
-    for (project, (mut s, e)) in minus(once, &seen) {
+    for (project, (mut s, e)) in minus(theirs, &seen) {
         while s < e {
-            let day = (s + offset).div_euclid(DAY);
+            let day = day_of(s);
             let cut = e.min((day + 1) * DAY - offset);
             by_day
                 .entry(day)
@@ -705,26 +779,57 @@ pub fn pieces(conn: &Connection, user: i64, from: &str, to: &str) -> rusqlite::R
         }
     }
 
+    let dates = (
+        ember_core::utc_date(first * DAY),
+        ember_core::utc_date(last * DAY),
+    );
     let mut stmt = conn.prepare(
-        "SELECT date, SUM(credited_secs), SUM(agent_alone_secs) FROM days
+        "SELECT date, SUM(credited_secs) FROM days
          WHERE user_id = ?1 AND date >= ?2 AND date <= ?3 GROUP BY date",
     )?;
-    let ember: HashMap<String, Iv> = stmt
-        .query_map(params![user, from, to], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+    let ember: HashMap<String, i64> = stmt
+        .query_map(params![user, dates.0, dates.1], |r| {
+            Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+
+    // AI-alone time the blocks don't account for. In one project on one
+    // computer the AI is alone only while the person did nothing there, so
+    // all of it lies inside that computer's other blocks: the AI's own, or
+    // work in another project meanwhile. Whatever can't fit there was left
+    // out. Judged per project, because agents running side by side each count
+    // the same minutes, and those are one stretch in the blocks.
+    let mut hidden: HashMap<i64, i64> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT date, device, project, agent_alone_secs FROM device_days
+         WHERE user_id = ?1 AND date >= ?2 AND date <= ?3 AND agent_alone_secs > 0",
+    )?;
+    let rows = stmt.query_map(params![user, dates.0, dates.1], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (date, device, project, alone) = row?;
+        let Some(day) = day_number(&date) else {
+            continue;
+        };
+        let all = covered.get(&(day, device.clone())).copied().unwrap_or(0);
+        let mine = own.get(&(day, device, project)).copied().unwrap_or(0);
+        *hidden.entry(day).or_default() += (alone - (all - mine)).max(0);
+    }
 
     let mut out = Vec::new();
     for (day, list) in by_day {
         let date = ember_core::utc_date(day * DAY);
-        let (counted, alone) = ember.get(&date).copied().unwrap_or_default();
-        let (start, end) = (day * DAY - offset, (day + 1) * DAY - offset);
-        let inside = |v: &[Iv]| intervals::overlap(&[(start, end)], v);
+        let counted = ember.get(&date).copied().unwrap_or(0);
+        let placed = secs_in(&credited, (day * DAY - offset, (day + 1) * DAY - offset));
         // Older clients sent no times, only totals. Any of that may be the
         // same minutes, so all of it comes off.
-        let known = inside(&seen) > 0;
-        let unplaced = (counted - inside(&credited)).max(0) + if known { 0 } else { alone.max(0) };
+        let unplaced = (counted - placed).max(0) + hidden.get(&day).copied().unwrap_or(0);
         let free: i64 = list.iter().map(|(_, (s, e))| e - s).sum();
         let mut left = (free - unplaced).min(DAY - counted).max(0);
         for (project, (s, e)) in list {
@@ -817,7 +922,7 @@ pub fn profile_json(
         "ember_secs": ember_secs,
         "hackatime_secs": added,
         "projects": projects,
-        "status": link.status.as_str(),
+        "status": Status::PUBLIC,
         "partial": link.partial,
         "checked_at": link.checked_at,
     }))

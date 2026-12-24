@@ -93,7 +93,7 @@ components:
       properties:
         ember_seconds: { type: integer }
         hackatime_seconds: { type: integer, description: Hackatime time Ember did not see. Not verified. }
-        hackatime: { type: string, enum: [ok, waiting, unreachable, private, not_found, banned, shared, no_slack_id] }
+        hackatime: { type: string, enum: ["on", ok, waiting, unreachable, private, not_found, banned, shared, no_slack_id], description: "Always `on` without a program key. With one, how the last read of Hackatime went." }
         hackatime_partial: { type: boolean }
         hackatime_checked_at: { type: [integer, "null"] }
     Project:

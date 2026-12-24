@@ -537,9 +537,10 @@ to leave it out. An `ember` field next to the total says what came from where:
 
 ```json
 {"total_seconds": 7200, "ember": {"ember_seconds": 5400, "hackatime_seconds": 1800,
-  "hackatime": "ok", "hackatime_partial": false, "hackatime_checked_at": 1766546000}}
+  "hackatime": "on", "hackatime_partial": false, "hackatime_checked_at": 1766546000}}
 ```
 
+With a program key, `hackatime` is the exact status from the table below, such as `ok` or `banned`.
 Rows and days have `hackatime_seconds`, and a span from Hackatime has `"source": "hackatime"`.
 With no `ember` field, all of the time is Ember's. `verified_secs` and `streak` never include
 Hackatime, and neither does `/api/v1/stats` with no `username`.
@@ -883,6 +884,10 @@ three days each time, walks back one year in 30-day steps the first time, and wa
 again each week. It keeps start, end and project of each stretch (`hackatime_spans`).
 What is added is worked out on every read from those and what Ember has at that
 moment, so a late sync or a move can't leave a minute counted twice.
+
+Only `GET /api/hackatime` (the person) and program-key routes give the exact `status`.
+Public pages and routes always say `on`, so nobody else learns that an account is banned
+or that someone has a second one.
 
 | `status` | Meaning | Time read before |
 |---|---|---|

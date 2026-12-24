@@ -738,7 +738,7 @@ fn total_words(said: &Result<Option<serde_json::Value>, String>) -> String {
         _ => "Hackatime didn't answer, Ember tries again soon",
     };
     let some = if v["partial"] == true {
-        " (some mixed AI and hand coding was left out)"
+        " (some time was left out: too much to check)"
     } else {
         ""
     };

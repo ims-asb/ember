@@ -117,9 +117,11 @@ What is left out of Hackatime's part:
   of it and never adds more than Hackatime's own count without AI. What it can't check
   in one go is left out, and the total says it is partial.
 - **A second project at the same moment.** The one that started first has it.
-- **As much time as Ember can't place on the clock.** Old versions of `ember` sent
-  totals with no times. On those days that many minutes come off, in case they are
-  the same ones.
+- **As much time as Ember can't place on the clock.** If a computer's totals for a day,
+  credited or AI alone, are more than the times it sent can hold, the rest comes off, in
+  case it is the same minutes. Old versions of `ember` sent totals with no times.
+- **More than 4,000 stretches in 30 days, or 20,000 in all.** The newest stay, and the
+  total says it is partial. Heavy real use is about a thousand a month.
 - Projects Kairos copied to Hackatime (`kairos - NAME`), and names with a comma, which
   Hackatime can't be asked about.
 

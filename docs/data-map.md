@@ -70,7 +70,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `heartbeats` | editor plugin only: time, project, category, is_write |
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
-| `hackatime_links`, `hackatime_spans` | only if you turned on one total: when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out |
+| `hackatime_links`, `hackatime_spans` | only if you turned on one total: when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
