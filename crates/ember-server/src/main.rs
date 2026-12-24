@@ -46,6 +46,7 @@ mod programs;
 mod proxy;
 mod recap;
 mod release;
+mod review_queue;
 mod seal;
 mod trackertracker;
 mod users;

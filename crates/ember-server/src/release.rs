@@ -1128,7 +1128,12 @@ mod tests {
         let cookie = cookie.split(';').next().unwrap().to_string();
         let signed_in = [form, ("cookie", cookie.as_str())];
         let (_, _, page) = r
-            .send("GET", "/p/afterglow", &signed_in[1..], String::new())
+            .send(
+                "GET",
+                &format!("/p/afterglow/review/{id}"),
+                &signed_in[1..],
+                String::new(),
+            )
             .await;
         assert!(page.contains("Release hold"), "{page}");
         let csrf = page.split("name=csrf value='").nth(1).unwrap();
@@ -1140,26 +1145,34 @@ mod tests {
         assert_eq!(code, StatusCode::SEE_OTHER, "not signed in");
         assert_eq!(r.releases(), 0);
         let body = format!("csrf={csrf}&reason=%3Cb%3Elong+day%3C%2Fb%3E");
-        let (code, _, page) = r.send("POST", &uri, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &uri, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
         assert!(page.contains("Released the hold for ada."), "{page}");
         assert!(page.contains("by Mara: &lt;b&gt;long day&lt;/b&gt;"));
-        assert!(page.contains("1 released · "));
+        assert!(page.contains("1 released"));
         assert!(!page.contains("Release hold</button>"));
         assert!(page.contains("1 hold, released by a reviewer of this program on"));
 
         // Approved, it can still be undone, and the page says the hours stay.
         let body = format!("csrf={csrf}&decision=approve&note=ok");
         let review = format!("/p/afterglow/review/{id}");
-        let (code, _, page) = r.send("POST", &review, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &review, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
+        assert!(page.contains("Approved"), "{page}");
+        let (_, _, page) = r.send("GET", &review, &signed_in[1..], String::new()).await;
         assert!(page.contains("Undo release</button>"), "{page}");
         let undo = format!("{uri}/undo");
         let (code, _, _) = r.send("POST", &undo, &signed_in, "reason=x".into()).await;
         assert_eq!(code, StatusCode::FORBIDDEN, "no token");
         let body = format!("csrf={csrf}&reason=wrong+receipt");
-        let (code, _, page) = r.send("POST", &undo, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &undo, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
         assert!(page.contains("Undid the release for ada."), "{page}");
         assert!(page.contains("is still approved"));
         assert!(page.contains("Release undone on") && page.contains("by Mara: wrong receipt"));

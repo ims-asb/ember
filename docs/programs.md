@@ -184,14 +184,28 @@ cap, suspended accounts, and the audit table.
   your name and an 8-hour expiry. The key itself is never in the cookie. Revoking
   the key ends every session made with it. Sign-in is rate-limited like other
   sign-ins.
-- `/p/<slug>`: this week's pending submissions by crew, with claimed, verified
-  held and note counts and a link to each receipt (`/s/<id>`). Each one has an
-  approve form (hours start at the verified time, plus a note) and a reject form.
-  Approving above the verified time needs the override reason, as in the API.
+- `/p/<slug>`: every receipt waiting for a decision, from any week, oldest first.
+  Show all, only those with no holds or notes, with notes, or held; search by
+  name, project or crew; pick a crew or a week; sort by age, hours or crew. Each
+  row has the verified and claimed hours, the first hold or note, and the repo.
+- `/p/<slug>/review/<id>`: one receipt. Its holds and notes, the person's time
+  next to the time the AI ran alone, the reviewer card, the commits, their other
+  receipts, and what is left of the weekly cap. Approve or reject with a note
+  (hours start at the verified time; your last notes are offered as you type).
+  Approving above the verified time needs a reason, as in the API. Deciding opens
+  the next receipt in the same list. If another reviewer decided it after you
+  opened it, yours is not saved and the page shows theirs.
   A held receipt has a "Release hold" form with a reason, or says why it can't be released.
   A released one has an "Undo release" form, also after it was decided.
-  Errors, such as going over the weekly cap, show at the top of the page.
-- A hardware-hours form on the same page: member, week, hours, evidence link, note.
+- "No holds or notes" also has tick boxes: tick receipts, write one note, and
+  approve them together at their verified hours. Each one still goes through the
+  weekly cap and is saved as its own decision. One that was held, decided or
+  changed since the page loaded is left out, and the page says which.
+- `/p/<slug>/decided`: the week's decisions, and a CSV of the approved ones
+  (`/p/<slug>/approved.csv?week=YYYY-MM-DD`) with the hours as a decimal and the
+  text for "Optional - Override Hours Spent Justification". A receipt that is
+  still held has no text, and a private project's name and repo are left out.
+- `/p/<slug>/hardware`: add hardware hours: member, week, hours, evidence link, note.
 - `/p/<slug>/totals`: the week by crew and team. `?week=YYYY-MM-DD` picks a week.
 - `/p/<slug>/logout` ends the session.
 

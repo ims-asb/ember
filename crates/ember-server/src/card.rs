@@ -26,8 +26,10 @@ macro_rules! source_url {
 /// names it, where reviewers work. Hack Club's sync jobs copy it into the
 /// Unified YSWS DB as "Override Hours Spent Justification" (checked in
 /// hackclub/stardance, summer-of-making, flavortown and forge on 2026-12-09).
-/// Hours go in "Optional - Override Hours Spent" as a decimal.
 pub const JUSTIFICATION_FIELD: &str = "Optional - Override Hours Spent Justification";
+
+/// The field the hours go in, as a decimal.
+pub const HOURS_FIELD: &str = "Optional - Override Hours Spent";
 
 /// How many actions the rhythm check needs (it looks at 20 gaps).
 const RHYTHM_NEEDS: usize = 21;
