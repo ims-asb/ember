@@ -277,8 +277,23 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             },
         ));
     }
+    out.extend(claude_turn_check(env));
     out.push(git_check(env));
     out
+}
+
+/// Claude Code was updated since `ember setup` ran, and can now say more.
+fn claude_turn_check(env: &Env) -> Option<Check> {
+    let text = std::fs::read_to_string(hook_file(env, "claude-code")).ok()?;
+    (setup::claude_turn_hooks_missing(&text) && setup::claude_has_turn_hooks(&env.home)).then(
+        || {
+            Check::skip(
+                "Claude Code questions",
+                "time spent answering Claude's questions isn't counted yet",
+            )
+            .with_fix("run `ember setup claude-code --write`")
+        },
+    )
 }
 
 /// Same places `ember setup` writes to, but under the given home folder.
@@ -310,6 +325,17 @@ fn git_check(env: &Env) -> Check {
         return Check::skip(label, "you're not inside a git repository");
     };
     let path = hooks.join("post-commit");
+    // An older `ember setup git` put its shell line into hooks written in
+    // other languages, which breaks them and logs nothing.
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if !setup::is_shell_hook(&text) && setup::post_commit_state(&text, &env.exe) != Install::No {
+        return Check::bad(
+            label,
+            "Ember's line is in a hook that isn't a shell script, so the hook fails",
+            format!("remove the Ember line from {}", path.display()),
+        )
+        .essential();
+    }
     hook_check("Git commit", "ember setup git --write", &path, |text| {
         setup::post_commit_state(text, &env.exe)
     })
@@ -593,7 +619,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let checks = run(&env);
@@ -688,7 +714,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let cursor = hook_file(&env, "cursor");

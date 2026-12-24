@@ -22,6 +22,7 @@ Not legal advice.
 | Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
+| Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, when Claude last asked you something, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |

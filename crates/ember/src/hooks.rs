@@ -97,16 +97,40 @@ fn cursor_edit_diff(v: &Value) -> Option<DiffStat> {
 }
 
 /// The project a folder belongs to: the name of the nearest folder holding `.git`,
-/// or the folder's own name when it is not in a git repository.
+/// or the folder's own name when it is not in a git repository. A linked git
+/// worktree belongs to the repository it was made from, so work in
+/// `game/.claude/worktrees/fix-jump` is work on `game`.
 pub fn project_name(dir: &Path) -> String {
-    let mut cur = Some(dir);
-    while let Some(d) = cur {
-        if d.join(".git").exists() {
-            return folder_name(d);
-        }
-        cur = d.parent();
+    git_project_name(dir).unwrap_or_else(|| folder_name(dir))
+}
+
+/// [`project_name`] for a folder inside a git repository, else `None`.
+pub(crate) fn git_project_name(dir: &Path) -> Option<String> {
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    Some(worktree_repo_name(root).unwrap_or_else(|| folder_name(root)))
+}
+
+/// The name of the repository `root` is a linked worktree of. A worktree's
+/// `.git` is a file that says `gitdir: <repository>/worktrees/<name>`. A
+/// submodule's points into `modules/` instead, and keeps its own name.
+fn worktree_repo_name(root: &Path) -> Option<String> {
+    // Reading a normal repository's `.git` folder as a file fails here.
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let worktrees = Path::new(gitdir).parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
     }
-    folder_name(dir)
+    // The path can be relative (`git worktree add --relative-paths`).
+    let repo = root.join(worktrees.parent()?);
+    let repo = repo.canonicalize().unwrap_or(repo);
+    let name = repo.file_name()?.to_str()?;
+    if name.starts_with('.') {
+        // `game/.git`, or a bare repository kept in `game/.bare`.
+        return Some(folder_name(repo.parent()?));
+    }
+    // A bare repository: `game.git`.
+    Some(name.strip_suffix(".git").unwrap_or(name).to_string())
 }
 
 fn folder_name(d: &Path) -> String {
@@ -636,6 +660,41 @@ mod tests {
         std::fs::create_dir_all(root.join("repo-name").join(".git")).unwrap();
         assert_eq!(project_name(&nested), "repo-name");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_its_repository() {
+        let base = std::env::temp_dir().join(format!("ember-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let linked = |at: &str, gitdir: &str| {
+            let dir = base.join(at);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+            project_name(&dir.join("src"))
+        };
+        let main = base.join("game").join(".git");
+        std::fs::create_dir_all(main.join("worktrees").join("fix")).unwrap();
+        std::fs::create_dir_all(base.join("tool.git").join("worktrees").join("a")).unwrap();
+        std::fs::create_dir_all(base.join("site").join(".bare").join("worktrees")).unwrap();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+
+        let inside = "game/.claude/worktrees/fix";
+        assert_eq!(linked(inside, &at("game/.git/worktrees/fix")), "game");
+        assert_eq!(linked("fix2", &at("game/.git/worktrees/fix2")), "game");
+        assert_eq!(linked("fix3", "../game/.git/worktrees/fix3"), "game");
+        // Bare repositories.
+        assert_eq!(linked("a", &at("tool.git/worktrees/a")), "tool");
+        assert_eq!(linked("b", &at("site/.bare/worktrees/b")), "site");
+        // A submodule is its own project, also inside a worktree.
+        assert_eq!(linked("game/lib", "../.git/modules/lib"), "lib");
+        let nested = at("game/.git/worktrees/fix/modules/lib");
+        assert_eq!(linked("fix2/lib2", &nested), "lib2");
+        // The repository was moved away: its name is still in the path.
+        assert_eq!(linked("lost", &at("gone/.git/worktrees/lost")), "gone");
+        // Something else in `.git`.
+        std::fs::write(base.join("lost").join(".git"), "hello").unwrap();
+        assert_eq!(project_name(&base.join("lost")), "lost");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -89,6 +89,15 @@ pub fn agent_alone<E: Filing>(events: &[E], rules: Rules) -> Vec<Block> {
     spans
 }
 
+/// The same stretches as [`blocks`], not joined. Joining fills gaps of up to
+/// [`MERGE_GAP`] seconds that no rule credited, so sum these, not blocks,
+/// when a total has to match the credited (and agent-alone) seconds.
+pub fn pieces<E: Filing>(events: &[E], rules: Rules) -> Vec<Block> {
+    let mut spans = Vec::new();
+    credit_spans(events, rules, &mut spans, None);
+    remove_overlaps(spans)
+}
+
 /// Credited stretches go first, then the agent's fills what is left.
 fn remove_overlaps(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_by_key(|s| (!s.kind.is_credited(), s.start, s.end));

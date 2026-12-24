@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use ember_core::{blocks, BlockKind, Event, EventKind, Filing, Rules};
+use ember_core::{BlockKind, Event, EventKind, Filing, Rules};
 use serde::Serialize;
 
 use crate::{control, store, sync, tz};
@@ -136,7 +136,9 @@ pub fn build<E: Filing + Clone>(
         .filter(|e| e.event().ts >= first - 3600)
         .cloned()
         .collect();
-    let all = blocks(&recent, Rules::default());
+    // Unjoined stretches: joining fills short gaps no rule credited, and the
+    // totals here must match `ember report`.
+    let all = ember_core::pieces(&recent, Rules::default());
 
     let mut week: Vec<DayTotal> = (0..7)
         .map(|i| DayTotal {
@@ -306,5 +308,57 @@ mod tests {
         let s = build::<Event>(&[], &control::Control::default(), false, 5 * DAY + 5, 3600);
         assert_eq!((s.you, s.ai), (0, 0));
         assert!(s.agents.is_empty() && s.today.is_empty() && s.tools.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod totals_match_report {
+    use super::*;
+    use ember_core::{credit, DiffStat, PromptStats};
+
+    fn ev(ts: i64, tool: &str, kind: EventKind, diff: Option<DiffStat>) -> Event {
+        Event {
+            ts,
+            project: "game".into(),
+            tool: tool.into(),
+            kind,
+            diff,
+        }
+    }
+
+    /// The app's "today" must match `ember report`'s credited time for today.
+    #[test]
+    fn todays_time_matches_the_credited_time() {
+        let day = 20_000 * DAY;
+        let now = day + 12 * 3600;
+        // From 10:00: a hand edit, then "continue" to the agent 90 s later,
+        // ten times over. Each "continue" is capped at 60 s (rule 5).
+        let mut events = Vec::new();
+        for i in 0..10 {
+            let t = day + 10 * 3600 + i * 200;
+            let lines = DiffStat {
+                added: 5 + i as u32,
+                removed: 1,
+                bytes: 100,
+                ..Default::default()
+            };
+            events.push(ev(t, "vscode", EventKind::HumanEdit, Some(lines)));
+            events.push(ev(
+                t + 90,
+                "claude-code",
+                EventKind::Prompt(PromptStats::from_text("continue")),
+                None,
+            ));
+        }
+        let credited: i64 = credit(&events, Rules::default())
+            .values()
+            .map(|t| t.credited)
+            .sum();
+        let s = build(&events, &control::Control::default(), false, now, 0);
+        assert_eq!(
+            s.you, credited,
+            "app shows {}s, report credits {}s",
+            s.you, credited
+        );
     }
 }
