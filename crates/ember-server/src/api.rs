@@ -1032,6 +1032,19 @@ async fn sync(
     };
     let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
 
+    // Sending the same days again costs nothing: only what's new takes room.
+    let days = db::new_day_rows(&conn, user, &device, &body.days).map_err(internal)?;
+    let added = match blocks {
+        Some((from, list)) => {
+            crate::blocks::added(&conn, user, &device, from, list.len()).map_err(internal)?
+        }
+        None => 0,
+    };
+    s.charge_storage(
+        user,
+        days * crate::storage::DAY_ROW_COST + added * crate::storage::BLOCK_COST,
+    )?;
+
     let at = now();
     // This log state now belongs to this account. A receipt from another
     // account that carries the same hash is a copy (see `submit`).
@@ -1191,6 +1204,7 @@ async fn put_external_hackatime(
         .filter(|r| r.secs > 0)
         .map(|r| (r.date.clone(), r.project.clone(), r.secs))
         .collect();
+    s.charge_storage(user, rows.len() * crate::storage::EXTERNAL_ROW_COST)?;
     db::put_external(
         &mut conn,
         user,
@@ -3561,6 +3575,49 @@ mod tests {
                 let (class, rate, _) = rates_for(path);
                 assert!(l.allow(class, rate, 0.0), "{path}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_rows_in_a_sync_count_toward_what_an_account_stores() {
+        use crate::storage::{BLOCK_COST, DAY_ROW_COST};
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let token = signup_token(&app, "ann").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &token)
+            .unwrap()
+            .unwrap();
+        let today = ember_core::utc_date(now());
+        // Empty rows with made-up names take room too.
+        let body = |name: &str, blocks: i64| {
+            let days: Vec<_> = (0..100)
+                .map(|i| {
+                    json!({"project": format!("{name}{i}"), "date": today, "credited_secs": 0,
+                           "inferred_secs": 0, "agent_alone_secs": 0, "prompts": 0,
+                           "generic_prompts": 0})
+                })
+                .collect();
+            let from = now() - 3_600;
+            let blocks: Vec<_> = (0..blocks)
+                .map(|i| {
+                    json!({"start": from + i * 60, "end": from + i * 60 + 30, "project": "p",
+                           "tool": "codex", "kind": "agent"})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days,
+                   "blocks_from": from, "blocks": blocks})
+        };
+        // Room for exactly one sync like this.
+        let cost = 100 * DAY_ROW_COST + 20 * BLOCK_COST;
+        s.charge_storage(user, 100_000_000 - cost).unwrap();
+        let send = |b| call(&app, "POST", "/api/sync", Some(&token), b);
+        for _ in 0..5 {
+            let (code, text) = send(body("a", 20)).await;
+            assert_eq!(code, StatusCode::OK, "{text}");
+        }
+        for more in [body("b", 20), body("a", 21)] {
+            let (code, text) = send(more).await;
+            assert_eq!(code, StatusCode::TOO_MANY_REQUESTS, "{text}");
         }
     }
 

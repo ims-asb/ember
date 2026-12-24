@@ -96,7 +96,8 @@ const USAGE: &str = "usage:
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
   ember-server backup <file>        write a consistent copy of the database (safe while the server runs)
   ember-server backup --into <dir>  the same, named by time, then tidy old backups in <dir>
-  ember-server restore <file>       put a backup in place of the database (stop the server first)";
+  ember-server restore <file>       put a backup in place of the database (stop the server first;
+                                    see `ember-server restore`)";
 
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {

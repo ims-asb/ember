@@ -36,6 +36,11 @@ pub const PER_ACCOUNT: Rate = Rate {
 /// What one heartbeat counts for: 100,000 a day is far more than anyone types.
 pub const HEARTBEAT_COST: usize = 1_000;
 
+/// About what a new row takes, with its indexes and the longest name allowed.
+pub const DAY_ROW_COST: usize = 1_000;
+pub const BLOCK_COST: usize = 500;
+pub const EXTERNAL_ROW_COST: usize = 300;
+
 /// Backups run every 6 hours; older than this, one was missed.
 const BACKUP_MAX_AGE: Duration = Duration::from_secs(13 * 3_600);
 

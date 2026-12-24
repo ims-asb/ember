@@ -170,7 +170,8 @@ Per minute, per client address (and per token where noted):
 | everything else | 240 | |
 
 Bodies are capped at 256 KB, receipts at 16 MB. IPv6 visitors are counted by /64. One
-account can store about 100 MB a day in receipts and heartbeats (then 429). When the
+account can store about 100 MB a day in receipts, heartbeats and new synced
+rows (then 429). When the
 server's disk is nearly full, uploads get 507 until there is room. Behind Fly, the client address
 comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
 request arrives from one of those addresses, the client address is the first entry

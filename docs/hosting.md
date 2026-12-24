@@ -198,14 +198,16 @@ It checks the backup, stops the server for a few seconds, puts the backup in pla
 starts the server again. If the backup is bad, nothing changes. The replaced database
 stays in `/var/lib/ember/` as `ember.db.replaced-<time>`: delete it once all is well.
 
-If the replaced database can still be read, what people undid since the backup stays
-undone: deleted accounts stay deleted, revoked tokens stay revoked, suspended accounts
-stay suspended and private projects stay private. Otherwise it says so.
+If the replaced database can still be read, only tracked time (daily totals, blocks,
+editor time) goes back to how it was. What people did since the backup is kept: new and
+deleted accounts, revoked tokens, privacy choices, receipts, approvals, programs. To get
+everything exactly as in the backup, for example because accounts were wiped by mistake, add
+`--exact`. The command says which of the two it did.
 
 Time synced since the backup comes back by itself if the backup is at most two days
 old: every sync sends the last days again. For an older one, ask people to run
-`ember sync --days 14`. Accounts made since then have to sign in again. Receipts,
-approvals and other settings from after the backup are gone.
+`ember sync --days 14`. When nothing could be kept, accounts made since the backup have
+to sign in again, and receipts and approvals from after it are gone.
 
 To practise without touching the server, restore to a scratch path:
 
@@ -232,7 +234,8 @@ opens a GitHub issue when it fails for three minutes, so whoever watches the rep
 
 ## Limits on what people can store
 
-One account can store about 100 MB a day in receipts and heartbeats. When less than
+One account can store about 100 MB a day in receipts, heartbeats and
+new synced rows (sending the same days again costs nothing). When less than
 `EMBER_MIN_FREE_MB` (500) is free, all uploads get a 507 until there is room; pages, sign-in
 and account deletion keep working.
 
