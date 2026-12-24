@@ -21,6 +21,9 @@ Tell your members what that is in their own time zone.
 
 ## Four kinds of hours, kept apart
 
+Time added from Hackatime is in none of these. A receipt's page shows it on its own
+line ("Also on Hackatime"), for the reviewer to judge.
+
 | Name in the JSON | What it is |
 |---|---|
 | `credited_secs` | What Ember counted by its rules: human time only, never the AI's time alone. Linked project only. |

@@ -20,6 +20,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
@@ -56,6 +57,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
+| GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id. See [events.md](events.md#one-total-with-hackatime) |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -127,7 +129,8 @@ the sync is from the device `"default"`. See "Several computers" in
 `last_sync_at`, `verified_secs` (from clean receipts), per-project totals and a
 `daily` list. `external.hackatime` (`secs`, `projects`, `last_received_at`) holds totals the person's
 computer reported from Hackatime: `reported_by` is the user's computer and `checked` is false. They are
-never part of any other number.
+never part of any other number. `combined` (null when off) is Ember's total plus the
+Hackatime time Ember didn't see: `total_secs`, `ember_secs`, `hackatime_secs`.
 
 ### POST /api/submissions
 
