@@ -56,7 +56,7 @@ test('the same change is not typing when anything about it differs', () => {
     'cursor moved much later': [insert(0, 0, 'a'), HERE, 1, KEYBOARD, 5000],
     'another file or window': [insert(0, 0, 'a'), { ...HERE, here: false }, 1, KEYBOARD, 5],
     undo: [insert(0, 0, 'a'), { ...HERE, undo: true }, 1, KEYBOARD, 5],
-    'too much at once': [insert(0, 0, 'x'.repeat(33)), HERE, 33, KEYBOARD, 5],
+    'a paste, which moves the cursor the same way': [insert(0, 0, 'abc'), HERE, 3, KEYBOARD, 5],
     'more than one line': [insert(0, 0, 'a\nb'), HERE, 1, KEYBOARD, 5],
     'only a deletion': [{ line: 0, char: 1, endLine: 0, removed: 1, text: '' }, HERE, 1, KEYBOARD, 5],
   };

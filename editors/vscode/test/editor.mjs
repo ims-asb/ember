@@ -121,7 +121,10 @@ export class Home {
 
 /** One VS Code window. */
 export class Editor {
-  /** @param {Home} home @param {{settings?: object, env?: object}} [opt] */
+  /**
+   * @param {Home} home
+   * @param {{settings?: object, env?: object, folder?: string}} [opt] `folder`: opened, instead of all projects
+   */
   static async open(home, opt = {}) {
     const user = path.join(home.dir, 'vscode');
     const extensions = path.join(home.dir, 'extensions');
@@ -134,8 +137,11 @@ export class Editor {
       'extensions.autoUpdate': false,
       'chat.disableAIFeatures': true,
       'git.enabled': false,
+      'files.autoSave': 'off', // On by default in a browser.
       'files.simpleDialog.enable': true,
       'window.dialogStyle': 'custom',
+      // Draws the terminal as text that a test can read.
+      'terminal.integrated.gpuAcceleration': 'off',
       ...opt.settings,
     };
     fs.mkdirSync(path.join(user, 'User'), { recursive: true });
@@ -143,6 +149,7 @@ export class Editor {
     const env = { ...home.env, ...opt.env };
     const e = new Editor();
     e.home = home;
+    e.folder = path.join(home.work, opt.folder ?? '');
     if (process.env.CODE_SERVER) await e.#browser(user, extensions, env);
     else await e.#desktop(user, extensions, env);
     await e.page.waitForSelector('.monaco-workbench', { timeout: 60_000 });
@@ -171,7 +178,7 @@ export class Editor {
     await until('code-server to start', () => fetch(`${url}/healthz`).then((r) => r.ok, () => false), 30_000);
     this.app = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox', '--no-proxy-server'] });
     this.page = await this.app.newPage({ viewport: { width: 1280, height: 800 } });
-    await this.page.goto(`${url}/?folder=${encodeURIComponent(this.home.work)}`);
+    await this.page.goto(`${url}/?folder=${encodeURIComponent(this.folder)}`);
   }
 
   async #desktop(user, extensions, env) {
@@ -182,7 +189,7 @@ export class Editor {
       env,
       args: ['--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
         `--user-data-dir=${user}`, `--extensions-dir=${extensions}`, `--extensionDevelopmentPath=${extension}`,
-        `--extensionDevelopmentPath=${path.join(here, 'fake-ai')}`, this.home.work],
+        `--extensionDevelopmentPath=${path.join(here, 'fake-ai')}`, this.folder],
     });
     this.page = await this.app.firstWindow();
   }
@@ -209,9 +216,13 @@ export class Editor {
     const input = this.page.locator('.quick-input-widget input').first();
     await input.waitFor({ state: 'visible' });
     await input.fill(name);
-    await this.page.locator('.quick-input-list .monaco-list-row', { hasText: path.posix.basename(name) }).first().waitFor();
-    await this.page.keyboard.press('Enter');
-    await this.page.locator('.tab.active', { hasText: path.posix.basename(name) }).waitFor();
+    // The list still shows other files for a moment, so choose by name and folder.
+    const base = path.posix.basename(name);
+    const dir = path.posix.dirname(name);
+    const row = this.page.locator('.quick-input-list .monaco-list-row', { has: this.page.getByText(base, { exact: true }) });
+    await (dir === '.' ? row : row.filter({ hasText: dir })).first().click();
+    await input.waitFor({ state: 'hidden' });
+    await this.page.locator('.tab.active', { hasText: base }).waitFor();
     await sleep(500);
     await this.end();
   }

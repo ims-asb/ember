@@ -10,16 +10,20 @@
 // changed on disk don't. So a change counts as typed only when all of this holds:
 //
 // - it is in the editor you are in, in the window you are in;
-// - it put in a few characters on one line;
+// - it put in one or two characters;
 // - the cursor then moved to the end of those characters, by keyboard, at once.
+//
+// The second rule is there for pastes: with the keyboard they move the cursor
+// just as typing does. An input method's word is longer than two characters, but
+// it starts with one.
 //
 // Enter and Backspace give no such reason, so on their own they prove nothing.
 // They only add to the line count of someone who is already typing.
 
 /** `TextEditorSelectionChangeKind.Keyboard`. */
 const KEYBOARD = 1;
-/** Longest run one key press can put in: an input method's word, not a completion. */
-const MAX_CHARS = 32;
+/** The most one key press puts in: a bracket and the one that closes it, or an emoji. */
+const MAX_CHARS = 2;
 /** The cursor event follows the change within a few milliseconds. */
 const MAX_WAIT_MS = 250;
 /** Enter and Backspace count as part of typing this long after a typed character. */
