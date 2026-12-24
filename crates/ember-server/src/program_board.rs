@@ -177,20 +177,20 @@ async fn board_html(
     Query(q): Query<BoardQuery>,
 ) -> ApiResult {
     let b = build(&s, &slug, &q)?;
-    let mut table = String::new();
-    for r in &b.rows {
-        table.push_str(&format!(
-            "<tr><td>{}</td><td><a href='/u/{u}'>{u}</a></td><td>{}</td></tr>",
-            r.rank,
-            r.days,
-            u = escape(&r.username),
-        ));
+    let places: Vec<_> = b
+        .rows
+        .iter()
+        .map(|r| brand::Place {
+            rank: r.rank,
+            username: &r.username,
+            shown: r.days.to_string(),
+            size: r.days,
+        })
+        .collect();
+    let mut body = brand::board("Days", &places);
+    if b.rows.is_empty() {
+        body.push_str("<p class=muted>Nobody has a day on this board yet.</p>");
     }
-    let body = if b.rows.is_empty() {
-        "<p>Nobody has a day on this board yet.</p>".to_string()
-    } else {
-        format!("<table class=board><tr><th>#</th><th>Who</th><th>Days</th></tr>{table}</table>")
-    };
     let page = format!(
         "{head}{HEADER}<h1>{name} this week</h1><p class=muted>{from} to {to} (UTC)</p>{body}\
          <p class=muted>Only people who joined are listed. A day counts with {min} minutes \

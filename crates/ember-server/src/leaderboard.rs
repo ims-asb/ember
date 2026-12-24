@@ -267,36 +267,48 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
             escape(&brand::short_date(&b.to))
         )
     };
-    let mut table = String::new();
-    for r in &b.rows {
-        table.push_str(&format!(
-            "<tr><td>{}</td><td><a href='/u/{u}'>{u}</a></td><td>{}</td></tr>",
-            r.rank,
-            hours(r.credited_secs),
-            u = escape(&r.username),
-        ));
-    }
-    let body = if b.rows.is_empty() {
-        "<p>Nobody has time on this board yet.</p>".to_string()
+    let places: Vec<_> = b
+        .rows
+        .iter()
+        .map(|r| brand::Place {
+            rank: r.rank,
+            username: &r.username,
+            shown: hours(r.credited_secs),
+            size: r.credited_secs,
+        })
+        .collect();
+    let count = if b.rows.is_empty() {
+        "Nobody has time on this board yet.".to_string()
     } else {
-        format!(
-            "<table class=board><tr><th>#</th><th>Who</th><th>Time</th></tr>{table}</table>\
-             <p class=muted>{} on this board.</p>",
-            b.people
-        )
+        format!("{} on this board.", b.people)
     };
+    let body = format!(
+        "{}<p class=muted>{count}</p>",
+        brand::board("Time", &places)
+    );
     let page = format!(
         "{head}{HEADER}<h1>Leaderboard</h1>\
          <p class=tabs>{}{}<span class=muted>{when} (UTC)</span></p>{body}\
          <p class=muted>Only people who joined are listed. Synced time, not reviewed, at most {} hours a day.</p>\
-         <p>Join: <code>ember leaderboard join</code></p>{}",
+         <h2>Get on it</h2><p>Sign in with <code>{login}</code>, then run <code>ember leaderboard join</code>.</p>{}",
         tab(Period::Day, "Today"),
         tab(Period::Week, "This week"),
         DAY_CAP_SECS / 3_600,
         api::SOURCE_FOOTER,
         head = brand::head("Ember leaderboard"),
+        login = login_command(&s.public_url),
     );
     Ok(cached(Html(page).into_response()))
+}
+
+/// The sign-in command for this server, escaped. A bare `ember login` doesn't
+/// know the address.
+fn login_command(public_url: &str) -> String {
+    if public_url.is_empty() {
+        "ember login --browser".into()
+    } else {
+        escape(&format!("ember login --server {public_url} --browser"))
+    }
 }
 
 fn joined(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
@@ -558,6 +570,10 @@ mod tests {
         let (code, page) = call(&app, "GET", "/leaderboard?period=week", None, "").await;
         assert_eq!(code, StatusCode::OK);
         assert!(page.contains("ann") && page.contains("30m") && !page.contains("secret-project"));
+        assert!(
+            page.contains("<code>ember login --browser</code>"),
+            "{page}"
+        );
 
         // Leaving takes you off.
         call(
@@ -584,5 +600,40 @@ mod tests {
             let (code, _) = call(&app, "GET", uri, None, "").await;
             assert_eq!(code, StatusCode::BAD_REQUEST, "{uri}");
         }
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::login_command;
+    use crate::brand::{board, Place};
+
+    #[test]
+    fn sign_in_command_names_this_server() {
+        assert_eq!(
+            login_command("https://ember.example"),
+            "ember login --server https://ember.example --browser"
+        );
+        assert_eq!(login_command(""), "ember login --browser");
+        assert!(!login_command("https://a<b").contains('<'));
+    }
+
+    #[test]
+    fn open_places_fill_a_new_board_without_names() {
+        let empty = board("Time", &[]);
+        assert_eq!(empty.matches("<tr class=open>").count(), 7);
+        assert!(empty.contains("Open place") && !empty.contains("/u/"));
+
+        let one = board(
+            "Time",
+            &[Place {
+                rank: 1,
+                username: "ann",
+                shown: "30m".into(),
+                size: 1_800,
+            }],
+        );
+        assert_eq!(one.matches("<tr class=open>").count(), 6);
+        assert!(one.contains("href='/u/ann'") && one.contains("width:100%"));
     }
 }
