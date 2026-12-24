@@ -27,7 +27,7 @@
 <header class="site-head">
  <div class="site-bar">
   <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
-  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html" aria-current=page>Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a></nav>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html" aria-current=page>Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
    <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
@@ -57,7 +57,7 @@
 <div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="inst-mac" data-os="mac" aria-controls="inst-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="inst-win" data-os="win" aria-controls="inst-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="inst-linux" data-os="linux" aria-controls="inst-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="inst-mac-p" aria-labelledby="inst-mac" tabindex="0"><p>Open <b>Terminal</b> and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it then says to add that folder to your PATH, run the line it shows you, then open a new Terminal window.</p></div><div role="tabpanel" id="inst-win-p" aria-labelledby="inst-win" tabindex="0"><p>Open <b>PowerShell</b> and paste this:</p><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember.exe</code> in <code>%LOCALAPPDATA%\Ember\bin</code> and adds that folder to your PATH. Open a new PowerShell window after it finishes.</p></div><div role="tabpanel" id="inst-linux-p" aria-labelledby="inst-linux" tabindex="0"><p>Open a terminal and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it says to add that folder to your PATH, add the line it shows to <code>~/.bashrc</code> or <code>~/.zshrc</code>, then open a new terminal.</p></div></div>
 <p>Check that it worked:</p>
 <div class="cmd"><pre><code>ember --version</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p class="out">You should see <code>ember 0.1.0</code> or newer.</p>
+<p class="out">You should see <code>ember 0.1.1</code> or newer.</p>
 <p>Release builds exist for Mac (Apple chips and Intel), Windows (64-bit Intel/AMD) and Linux (64-bit Intel/AMD and ARM). On anything else, build it yourself with Rust:</p>
 <div class="cmd"><pre><code>cargo install --git https://github.com/ims-asb/ember ember</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
@@ -67,7 +67,7 @@
 <div class="cmd"><pre><code>ember setup all</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p>This does it. It keeps a backup of every file it edits (it ends in <code>.ember-backup</code>):</p>
 <div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid and Windsurf, and on <code>main</code> also Kilo Code CLI and Junie. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
+<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid, Windsurf, Kilo Code CLI and Junie. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
 <p>Restart your AI tool afterwards so it loads the new hooks. Then check:</p>
 <div class="cmd"><pre><code>ember doctor</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p class="out">Each line starts with ✓ (fine), – (not needed or not done yet) or ✗ (needs a fix). Every ✗ line comes with a "Fix:" line that says what to run.</p>
@@ -81,8 +81,8 @@
 <div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p>It shows, per project, the time credited to <b>you</b>, how much of that was <b>inferred</b> (reading what the AI did), the time the <b>AI ran alone</b> (never counted), and how many prompts you sent. Want to see why each minute counted or didn't?</p>
 <div class="cmd"><pre><code>ember explain</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p><code>ember explain --web</code> draws the last week as a timeline in your browser. <span class="tag later">newer than v0.1.0</span> There's also a <a href="app.html">desktop app</a>, from the next release.</p>
-<p>For a whole week, day by day and by project, there's <code>ember recap</code> <span class="tag later">newer than v0.1.0</span>.</p>
+<p><code>ember explain --web</code> draws the last week as a timeline in your browser. There's also a <a href="app.html">desktop app</a>.</p>
+<p>For a whole week, day by day and by project, there's <code>ember recap</code>.</p>
 <p>To check Ember is listening right now:</p>
 <div class="cmd"><pre><code>ember status</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p class="out">"Events logged" shows the last thing Ember saw, which project, and which tool sent it.</p>

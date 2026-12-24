@@ -70,11 +70,8 @@ the receipt with the project's repository and with what was actually made.
 - **The same hours in two programs.** One program's approval limits only that
   program. Verified time counts in every program the person is in, and a reviewer
   is not told that another program already approved the same receipt.
-- **Messages Claude Code sends to itself.** A finished background job, a `/loop` or
-  scheduled prompt, or a message from another session is logged as a prompt you
-  typed, and can earn time. A fix is in review
-  ([#174](https://github.com/ims-asb/ember/pull/174)). Until then it is also true
-  that answering Claude's questions earns nothing, and that pressing Esc can leave
+- **Claude Code older than 2.1.335.** It can't say when it asked you something or
+  was stopped, so answering its questions earns nothing and pressing Esc can leave
   your next prompt undercounted.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
@@ -103,6 +100,10 @@ that made it, can be undone, and is logged both times.
 ## Not proven yet
 
 - Nobody has used it on a real program. No program has adopted it.
+- [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
+  where the true time is known. Your time still comes out too low there, most of all
+  when you read for over 5 minutes, code by hand with hand edits off, or send more than 3
+  prompts in a row without a commit, edit or test (rule 8).
 - The credit rules have never been calibrated against a large group of real people.
   The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
@@ -137,8 +138,11 @@ that made it, can be undone, and is logged both times.
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
 - A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
-  can also read your daily totals from Hackatime (`ember auto on hackatime`). Those
-  are shown apart, are not checked by Ember and are never added to Ember's totals.
+  can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
+  no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
+  Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the
+  sum too, and so does an AI tool that Hackatime sees as ordinary coding, on a computer
+  without Ember. That is why it is labelled, never verified and kept off receipts' hours.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,

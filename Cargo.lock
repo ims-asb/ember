@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "ember"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ember-core",
  "getrandom 0.4.3",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "ember-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "ember-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "ember-core",

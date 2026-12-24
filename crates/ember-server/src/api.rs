@@ -210,6 +210,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
+        .merge(crate::hackatime::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(brand::error_pages))
@@ -269,7 +270,7 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
-        p if p.starts_with("/api/external/") => (
+        p if p.starts_with("/api/external/") || p == "/api/hackatime" => (
             "external",
             Rate::per_minute(300),
             Some(Rate::per_minute(10)),
@@ -1353,6 +1354,16 @@ fn profile_data(
             json!({"project": name, "secs": secs})
         })
         .collect();
+    // Ember's total plus the Hackatime time Ember didn't see. Kept apart from
+    // the numbers above, which stay Ember's own.
+    let combined = crate::hackatime::profile_json(&conn, user, (&since, &today), total, |p| {
+        if private.contains(p) {
+            PRIVATE_NAME.to_string()
+        } else {
+            p.to_string()
+        }
+    })
+    .map_err(internal)?;
     // Totals the person's computer reported from Hackatime. Not checked, and
     // never added to anything above.
     let (ext, ext_last) =
@@ -1396,6 +1407,7 @@ fn profile_data(
         "editor_today_secs": editor_today,
         "editor_projects": editor_projects,
         "external": external,
+        "combined": combined,
         "projects": projects,
         "daily": daily,
     }))
@@ -1583,6 +1595,10 @@ fn editor_html(data: &serde_json::Value, days: i64) -> String {
 }
 
 fn external_html(data: &serde_json::Value, days: i64) -> String {
+    // The combined total already has this time, read from Hackatime itself.
+    if !data["combined"].is_null() {
+        return String::new();
+    }
     let h = &data["external"]["hackatime"];
     let total = h["secs"].as_i64().unwrap_or(0);
     if total == 0 {
@@ -1636,6 +1652,7 @@ async fn profile_html(
     }
     let editor = editor_html(&data, days);
     let external = external_html(&data, days);
+    let combined = crate::hackatime::profile_html(&data, days);
     let name = escape(&username);
     // The week above already has a bar for each of the last few days.
     let chart = if days > 7 {
@@ -1703,7 +1720,7 @@ async fn profile_html(
          {share}{week}{proved}{year}{live}\
          <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
          {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
-         {chart}{table}\
+         {chart}{table}{combined}\
          {editor}{external}{JOIN}<script>{script}</script><script>{share_script}</script>{SOURCE_FOOTER}",
         tab(7),
         tab(30),
@@ -1796,6 +1813,13 @@ fn project_data(
         .iter()
         .find(|d| d.date == today)
         .map_or(0, |d| d.credited_secs);
+    // Added by Hackatime, all the time that was read. Not in the total.
+    let hackatime_secs: i64 =
+        crate::hackatime::by_project(&conn, user, "2020-01-01", &today, &[project.to_string()])
+            .map_err(internal)?
+            .iter()
+            .map(|r| r.1)
+            .sum();
     let receipts: Vec<serde_json::Value> = db::project_receipts(&conn, user, project)
         .map_err(internal)?
         .into_iter()
@@ -1819,6 +1843,7 @@ fn project_data(
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "verified_secs": db::project_verified_secs(&conn, user, project).map_err(internal)?,
+        "hackatime_secs": hackatime_secs,
         "last_sync_at": db::last_sync_at(&conn, user).map_err(internal)?,
         "repo_url": db::repo_for(&conn, user, project).map_err(internal)?,
         "daily": daily,
@@ -1917,7 +1942,7 @@ async fn project_html(
          <p><b>{days_on_it}</b> {day_word}</p>\
          <p><b id=today>{today}</b> today ({zone})</p></div>\
          <p class=muted>{when}<span id=synced>{synced}</span></p>{share}\
-         <h2>Last {shown} days</h2>{chart}{CHART_KEY}\
+         <h2>Last {shown} days</h2>{chart}{CHART_KEY}{hackatime}\
          <h2>Receipts</h2>{receipts}{JOIN}<script>{share_script}</script>{SOURCE_FOOTER}",
         user_enc = escape(&user_enc),
         user = escape(&username),
@@ -1930,6 +1955,13 @@ async fn project_html(
         shown = days.clamp(1, 60),
         chart = day_chart(&data, days.clamp(1, 60), local_now(&data)),
         zone = zone_label(secs("utc_offset_minutes")),
+        hackatime = match data["hackatime_secs"].as_i64().unwrap_or(0) {
+            0 => String::new(),
+            more => format!(
+                "<p><strong>{}</strong> more from Hackatime, that Ember didn't see.</p>",
+                hours(more)
+            ),
+        },
         receipts = receipt_list(&data),
         share_script = crate::share::SCRIPT,
     );
@@ -2667,6 +2699,16 @@ fn owner_suspended(s: &AppState, sub: &db::Submission) -> Result<bool, (StatusCo
     db::is_suspended(&db::lock(&s.conn), sub.user).map_err(internal)
 }
 
+/// Hackatime time for a receipt's project and window that Ember didn't see.
+fn hackatime_on_receipt(
+    conn: &rusqlite::Connection,
+    id: &str,
+    sub: &db::Submission,
+) -> Result<i64, (StatusCode, String)> {
+    let window = (sub.win_from, sub.win_to);
+    crate::hackatime::on_receipt(conn, id, sub.user, &sub.project, window).map_err(internal)
+}
+
 async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
@@ -2684,14 +2726,15 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
             .map_err(internal)?
             .and_then(|l| crate::card::paste_text(&l.input(&s.public_url)))
     };
-    let (private, private_source) = {
+    let (private, private_source, hackatime_secs) = {
         let conn = db::lock(&s.conn);
         let mut private_source = false;
         for from in receipt::other_projects(&receipt) {
             private_source |= db::is_private(&conn, sub.user, from).map_err(internal)?;
         }
         let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
-        (private, private_source)
+        let hackatime_secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (private, private_source, hackatime_secs)
     };
     // A private project's name, commit subjects and raw events (which carry the
     // name) stay off the public JSON, like the HTML page. The review still shows.
@@ -2713,6 +2756,8 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "held": db::review_held(&review),
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
+        // Counted by Hackatime, not by this receipt, and in none of its hours.
+        "hackatime_secs": hackatime_secs,
         "card": crate::card::public_card(&review, private),
         "justification": justification,
         "anchored_heads": review["anchored_heads"],
@@ -2739,7 +2784,10 @@ const MAX_TOOL_NAME: usize = 40;
 
 /// A small table of credited time per tool. Tool names come from the client,
 /// so they are escaped, cut short, and any the server doesn't know is called out.
-fn tools_html(receipt: &Receipt) -> String {
+/// `checked`: what the log supported when the receipt was submitted. The table
+/// is worked out now, so after the counting rules change it can add up to
+/// something else, and the page says why.
+fn tools_html(receipt: &Receipt, checked: Option<i64>) -> String {
     let rows = receipt::tool_secs(receipt);
     if rows.is_empty() {
         return String::new();
@@ -2768,9 +2816,16 @@ fn tools_html(receipt: &Receipt) -> String {
             rows.len() - MAX_TOOL_ROWS
         ));
     }
+    let total: i64 = rows.iter().map(|(_, secs)| secs).sum();
+    let changed = if checked.is_some_and(|c| c != total) {
+        " The counting rules have changed since this receipt was checked, so this \
+         table does not add up to the number checked then, which still stands."
+    } else {
+        ""
+    };
     format!(
         "<h2>Credited time by tool</h2>\
-         <p class=muted>Tool names come from the submitter's computer.</p>\
+         <p class=muted>Tool names come from the submitter's computer.{changed}</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
     )
 }
@@ -2870,7 +2925,12 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
 
 /// What a receipt says was done: time by tool, the timelapse summary and the
 /// commits. A private project's commits are counted, not shown.
-pub(crate) fn work_html(receipt: &Receipt, private: bool, repo: Option<&str>) -> String {
+pub(crate) fn work_html(
+    receipt: &Receipt,
+    private: bool,
+    repo: Option<&str>,
+    checked: Option<i64>,
+) -> String {
     let commits: String = receipt
         .commits
         .iter()
@@ -2896,7 +2956,7 @@ pub(crate) fn work_html(receipt: &Receipt, private: bool, repo: Option<&str>) ->
     format!(
         "{}{}<h2>Commits</h2>\
          <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
-        tools_html(receipt),
+        tools_html(receipt, checked),
         timelapse_html(receipt)
     )
 }
@@ -2920,10 +2980,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         (private, repo)
     };
     // When in the day the work happened (grey, with no name, if private).
-    let strip = {
+    let (strip, hackatime) = {
         let conn = db::lock(&s.conn);
-        crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
-            .map_err(internal)?
+        let strip = crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
+            .map_err(internal)?;
+        let secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (strip, crate::hackatime::receipt_html(secs))
     };
     let heading = if private {
         escape(PRIVATE_NAME)
@@ -2952,7 +3014,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>by <a href='/u/{user_enc}'>{user}</a>, {from} to {to} (UTC)</p>\
          <p class=today>{verified}</p><p class=muted>{state} The server re-ran the credit rules on this log.</p>\
          {strip}{card}\
-         {work}{SOURCE_FOOTER}",
+         {hackatime}{work}{SOURCE_FOOTER}",
         verified = hours(sub.verified_secs),
         state = if db::review_held(&review) {
             format!("verified of {} claimed. Held.", hours(claimed))
@@ -2962,7 +3024,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         from = brand::short_date(&ember_core::utc_date(sub.win_from)),
         to = brand::short_date(&ember_core::utc_date(sub.win_to)),
         head = brand::head("Ember receipt"),
-        work = work_html(&receipt, private, repo.as_deref()),
+        work = work_html(
+            &receipt,
+            private,
+            repo.as_deref(),
+            review["review"]["recomputed_secs"].as_i64(),
+        ),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -3202,6 +3269,8 @@ async fn callback(
         "{head}{HEADER}<h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
+         <p>No <code>ember</code> command yet? <a href='https://github.com/ims-asb/ember#install'>Install it</a> first, \
+         then run <code>ember setup all --write</code>.</p>\
          <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((
@@ -3557,6 +3626,7 @@ mod tests {
             tool: "t".into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(PromptStats {
@@ -3932,12 +4002,23 @@ mod tests {
                 tool: tool.to_string(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
         }
         let r = receipt::build(&ledger, "game", base, base + 600, vec![]);
         serde_json::to_value(&r).unwrap()
+    }
+
+    #[test]
+    fn the_tool_table_says_when_the_counting_rules_have_changed() {
+        let r = parse(receipt_by_tools(&["cursor", "cursor", "git"]));
+        let now = receipt::recompute(&r).credited;
+        let changed = "counting rules have changed";
+        assert!(!tools_html(&r, Some(now)).contains(changed));
+        assert!(!tools_html(&r, None).contains(changed));
+        assert!(tools_html(&r, Some(now - 60)).contains(changed));
     }
 
     #[tokio::test]
@@ -3963,6 +4044,7 @@ mod tests {
         assert!(!html.contains("<img"), "tool names must be escaped");
         assert!(html.contains("&lt;img"));
         assert!(!html.contains(&long), "long names are cut short");
+        assert!(!html.contains("counting rules have changed"), "{html}");
 
         let (_, json_body) = call(
             &app,
@@ -4154,6 +4236,7 @@ mod tests {
                 (k * k * 7 + 3 * k) % 23
             };
             let e = Event {
+                session: None,
                 ts: base + offset + nudge,
                 project: project.to_string(),
                 tool: "cursor".into(),
@@ -4807,6 +4890,7 @@ mod tests {
                 tool: "t".into(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), event);
             ledger.push(next);
@@ -4857,6 +4941,7 @@ mod tests {
                     headless: false,
                 }),
                 diff: None,
+                session: None,
             });
             events.push(Event {
                 ts: t + gap / 2,
@@ -4864,6 +4949,7 @@ mod tests {
                 tool: "claude-code".into(),
                 kind: EventKind::AgentStop,
                 diff: None,
+                session: None,
             });
             t += gap;
         }
@@ -4873,6 +4959,7 @@ mod tests {
             tool: "git".into(),
             kind: EventKind::Commit,
             diff: None,
+            session: None,
         });
         let mut ledger: Vec<Entry> = Vec::new();
         for e in events {
@@ -6300,6 +6387,7 @@ mod tests {
             // 60 to 119 seconds apart, not evenly (even gaps look scripted).
             ts += if i == 0 { 0 } else { 60 + (i * 37) % 60 };
             let e = Event {
+                session: None,
                 ts,
                 project: "game".into(),
                 tool: tool.into(),
@@ -7788,6 +7876,7 @@ mod tests {
             tool: "claude-code".into(),
             kind,
             diff: None,
+            session: None,
         };
         let stats = PromptStats {
             chars: 60,

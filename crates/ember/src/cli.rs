@@ -70,9 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
-    goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
-    remote, setup, store, sync, taskui, tokens, tz, update, wakatime,
+    appctl, args, claude_code, codex, commits, control, device, diffstat, doctor, editors, explain,
+    explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves,
+    native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz,
+    update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -148,9 +149,7 @@ fn next_step() -> String {
     let log_empty = store::data_dir()
         .map(|d| std::fs::metadata(d.join("ledger.jsonl")).map_or(true, |m| m.len() == 0))
         .unwrap_or(true);
-    let tools = setup::home()
-        .map(|h| !update::installed_tools(&h).is_empty())
-        .unwrap_or(false);
+    let tools = appctl::connected().is_ok_and(|on| !on.is_empty());
     if log_empty && !tools {
         "run `ember setup all --write`".into()
     } else if log_empty {
@@ -310,37 +309,48 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let mut earlier = Vec::new();
     let event = match tool {
+        // Cursor also runs these hooks. If its own hooks are set up, they log it.
+        "claude-code"
+            if setup::home().is_ok_and(|home| editors::logged_by_cursor_hooks(&input, &home)) =>
+        {
+            None
+        }
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
-            claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?
+            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            earlier.pop()
         }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
             if let Some(reply) = hooks::cursor_reply(&input) {
                 println!("{reply}");
             }
-            hooks::from_cursor(&input, store::now())?
+            editors::from_cursor(&input, store::now(), &store::data_dir()?)?
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
-            hooks::from_copilot(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "gemini" => {
             // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
             println!("{}", hooks::gemini_reply());
-            hooks::from_gemini(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
         "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
-            hooks::from_qwen(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
-            hooks::from_antigravity(&input, store::now())?
+            editors::from_antigravity(&input, store::now(), &store::data_dir()?)?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
         // Droid reads hook stdout like Claude Code does: print nothing.
@@ -351,38 +361,87 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event.clone())?;
+        earlier.push(event.clone());
+        // Only tools checked to name the same session in every hook. The others
+        // share one session, as before.
+        if SESSION_TOOLS.contains(&tool) {
+            if let Some(id) = session_notes::id_in(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+                earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        } else if matches!(tool, "cursor" | "antigravity") {
+            if let Some(id) = editors::chat_id(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+            }
+        }
+        // A stop that is only found out later is logged after what came in
+        // between. Going back past that would look like a changed clock.
+        if earlier.iter().any(|e| e.ts < store::now()) {
+            let last = store::last_ts().unwrap_or(i64::MIN);
+            for e in &mut earlier {
+                e.ts = e.ts.max(last);
+            }
+        }
+        store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
     }
     Ok(())
 }
 
-/// Tools `ember setup all` looks for: the name, and the folder whose presence
-/// means it is installed. `git` is left out: it is per repository.
+/// Tools whose hooks were seen to name the same session from prompt to stop.
+const SESSION_TOOLS: &[&str] = &[
+    "claude-code",
+    "copilot",
+    "gemini",
+    "qwen",
+    "opencode",
+    "kilo",
+];
+
+/// Tools `ember setup all` looks for: the name, and the folders any one of
+/// which means it is installed. `git` is left out: it is per repository.
 pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("claude-code", &[".claude"]),
     ("cursor", &[".cursor"]),
     ("copilot", &[".copilot"]),
     ("gemini", &[".gemini"]),
-    ("opencode", &[".config", "opencode"]),
-    ("kilo", &[".config", "kilo"]),
+    ("opencode", &[".config/opencode"]),
+    ("kilo", &[".config/kilo"]),
     ("qwen", &[".qwen"]),
+    ("amp", &[".config/amp"]),
+    (
+        "antigravity",
+        &[".gemini/antigravity", ".gemini/antigravity-cli"],
+    ),
     ("droid", &[".factory"]),
-    ("windsurf", &[".codeium", "windsurf"]),
+    ("windsurf", &[".codeium/windsurf"]),
     ("junie", &[".junie"]),
 ];
+
+pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+    dirs.iter().any(|d| home.join(d).is_dir())
+}
 
 /// `ember setup all`: set up every supported tool found in your home folder.
 fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dir)| dir.iter().fold(home.clone(), |p, d| p.join(d)).is_dir())
+        .filter(|(_, dirs)| detected(&home, dirs))
         .map(|(name, _)| *name)
         .collect();
     if found.is_empty() {
-        println!("No supported tools found in your home folder. Codex needs no setup.");
+        let read = appctl::read_without_setup();
+        if read.is_empty() {
+            println!("No supported tools found in your home folder. Codex needs no setup.");
+        } else {
+            println!(
+                "Found: {}. Nothing to set up: Ember reads their session files.",
+                read.join(", ")
+            );
+            println!("\nNext step: use your AI tool as usual, then run `ember report`.");
+        }
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
@@ -815,6 +874,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         tool,
         kind,
         diff,
+        session: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -837,7 +897,13 @@ fn report(rest: &[&str]) -> Result<(), String> {
         .collect();
     let totals = credit(&events, Rules::default());
     if totals.is_empty() {
-        println!("No tracked time yet.");
+        match days {
+            Some(d) => println!("No tracked time in the last {d} days."),
+            None if appctl::connected().is_ok_and(|on| !on.is_empty()) => println!(
+                "No tracked time yet.\nUse your AI tool as usual, then look again (`ember doctor` if nothing shows)."
+            ),
+            None => println!("No tracked time yet.\nNext step: run `ember setup all --write`"),
+        }
         return Ok(());
     }
     let window = days
@@ -861,6 +927,10 @@ fn report(rest: &[&str]) -> Result<(), String> {
         );
     }
     println!("\nTotal credited: {}", duration(sum));
+    if sum < 60 {
+        // Someone who just started: 0m looks broken without this.
+        println!("Time counts between your actions, so it shows after your next prompt or two.");
+    }
     Ok(())
 }
 
@@ -1092,7 +1162,7 @@ fn import_codex() -> Result<usize, String> {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1126,7 +1196,9 @@ fn import_taskui() -> Result<usize, String> {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match taskui::read_new(file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => {
+                    events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
             }
         }
@@ -1223,7 +1295,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     receipt.timelapse = timelapse;
     if receipt.claimed_secs == 0 {
         return Err(format!(
-            "no tracked time for `{project}` in the last {hours} hours"
+            "no tracked time for `{project}` in the last {hours} hours{}",
+            other_projects_hint(&project, from)
         ));
     }
     let mut review = ember_core::receipt::review(&receipt);
@@ -1264,12 +1337,20 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Wrote {out}: {} for `{project}`.",
             duration(receipt.claimed_secs)
         );
+    } else if std::io::stdout().is_terminal() {
+        // A person is reading: the file itself is pages of hashes.
+        print!(
+            "{}",
+            preview::text(&receipt, &duration(receipt.claimed_secs)).replacen(
+                "This will be sent to your server and shown on a public page:",
+                "Nothing has been sent. Submitted, this goes on a public page:",
+                1,
+            )
+        );
+        println!(
+            "\nRun the same command with `--submit` to send it, or `--out receipt.json` to save the whole file."
+        );
     } else {
-        if std::io::stdout().is_terminal() {
-            eprintln!(
-                "This is the receipt itself. Save it with `--out FILE`, or send it for review with `--submit`."
-            );
-        }
         println!("{json}");
         return Ok(());
     }
@@ -1277,6 +1358,28 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{f}");
     }
     Ok(())
+}
+
+/// Which other projects do have time since `from`: the usual reason a receipt
+/// is empty is running it in the wrong folder.
+fn other_projects_hint(project: &str, from: i64) -> String {
+    let Ok(events) = store::load_filed() else {
+        return String::new();
+    };
+    let events: Vec<Filed> = events.into_iter().filter(|e| e.ts >= from).collect();
+    let names: Vec<String> = credit(&events, Rules::default())
+        .into_iter()
+        .filter(|(name, t)| t.credited > 0 && name != project)
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nProjects with time: {}. Pick one with `--project NAME`.",
+            names.join(", ")
+        )
+    }
 }
 
 /// The review as CLI lines: holds as `held:`, then notes as `note:`.
@@ -1525,12 +1628,11 @@ fn ask_for_token() -> Result<String, String> {
 
 fn login(rest: &[&str]) -> Result<(), String> {
     remote::check_may_sync()?;
-    let server = flag(rest, "--server")?.ok_or(
-        "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
-         (the Ember site shows the address; tracking works without signing in)",
+    let server = login_server(
+        flag(rest, "--server")?,
+        sync::load_config().ok().map(|c| c.server),
     )?;
     if rest.contains(&"--browser") {
-        let server = server.trim_end_matches('/').to_string();
         let token = sync::browser_login(&server)?;
         sync::save_config(&sync::Config {
             server: server.clone(),
@@ -1549,10 +1651,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
         None => token_for_login(Some(&ask_for_token()?), None)
             .ok_or("no token given: set EMBER_TOKEN or paste it when asked")?,
     };
-    let cfg = sync::Config {
-        server: server.trim_end_matches('/').to_string(),
-        token,
-    };
+    let cfg = sync::Config { server, token };
     sync::save_config(&cfg)?;
     // Ask the server right away, so a wrong address or token shows up now.
     match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
@@ -1576,6 +1675,24 @@ fn login(rest: &[&str]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The server to sign in to: `--server`, or the one you used before (so "run
+/// `ember login` again" works). A bare `ember.example.com` means https.
+fn login_server(flag: Option<&str>, saved: Option<String>) -> Result<String, String> {
+    let server = match flag {
+        Some(s) => s.trim().to_string(),
+        None => saved.ok_or(
+            "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
+             (the Ember site shows the address; tracking works without signing in)",
+        )?,
+    };
+    let server = server.trim_end_matches('/');
+    Ok(if server.contains("://") {
+        server.to_string()
+    } else {
+        format!("https://{server}")
+    })
 }
 
 /// Only an explicit yes counts. Empty, unknown or closed input is no.
@@ -2087,6 +2204,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_takes_a_bare_host_and_remembers_the_server() {
+        let ok = |flag, saved: Option<&str>| login_server(flag, saved.map(String::from)).unwrap();
+        assert_eq!(ok(Some("ember.example/"), None), "https://ember.example");
+        assert_eq!(
+            ok(Some("http://127.0.0.1:8787"), Some("https://old")),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(ok(None, Some("https://old.example")), "https://old.example");
+        assert!(login_server(None, None).is_err());
+    }
+
+    #[test]
     fn the_cli_prints_holds_as_held_and_notes_as_note() {
         let review: ember_core::receipt::Review = serde_json::from_value(serde_json::json!({
             "chain_ok": true, "recomputed_secs": 0, "claimed_secs": 0, "inferred_secs": 0,
@@ -2126,6 +2255,7 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

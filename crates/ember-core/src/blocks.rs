@@ -176,6 +176,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn edit(ts: i64, project: &str) -> Event {

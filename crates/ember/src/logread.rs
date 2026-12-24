@@ -57,6 +57,7 @@ pub fn event(ts: i64, tool: &str, cwd: Option<&str>, kind: EventKind) -> Event {
         tool: tool.into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 

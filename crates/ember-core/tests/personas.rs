@@ -38,6 +38,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "sim".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 /// A real edit: tools that can measure report a diffstat, and no two real edits are

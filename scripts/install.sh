@@ -6,6 +6,7 @@
 # Settings (all optional):
 #   EMBER_INSTALL_DIR   where to put `ember` (default: ~/.local/bin)
 #   EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
+#   EMBER_NO_PATH_EDIT  set to 1 to leave your shell startup file alone
 set -eu
 
 base="${EMBER_DOWNLOAD_BASE:-https://github.com/ims-asb/ember/releases/latest/download}"
@@ -78,21 +79,60 @@ chmod +x "$tmp/ember"
 mv "$tmp/ember" "$dir/ember"
 echo "Installed $dir/ember"
 
+# What to type to run it in this terminal.
+run=ember
+
+# Put ~/.local/bin on the PATH of new terminals (macOS does not have it there).
+# Only for the default folder: a folder of your own is yours to set up.
+add_to_path() {
+  [ "$dir" = "$HOME/.local/bin" ] && [ -z "${EMBER_NO_PATH_EDIT:-}" ] || return 1
+  line='export PATH="$HOME/.local/bin:$PATH" # added by Ember'
+  case "${SHELL:-}" in
+    */zsh) rc="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    */bash)
+      rc="$HOME/.bashrc"
+      # Terminals on macOS read only the first of these that exists.
+      if [ "$os" = macos ]; then
+        rc="$HOME/.bash_profile"
+        for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+          if [ -f "$f" ]; then rc="$f"; break; fi
+        done
+      fi
+      ;;
+    */fish)
+      rc="$HOME/.config/fish/conf.d/ember.fish"
+      line='set -gx PATH "$HOME/.local/bin" $PATH # added by Ember'
+      mkdir -p "$HOME/.config/fish/conf.d" 2>/dev/null || return 1
+      ;;
+    *) rc="$HOME/.profile" ;;
+  esac
+  if ! grep -qsF "$line" "$rc"; then
+    { printf '\n%s\n' "$line" >>"$rc"; } 2>/dev/null || return 1
+  fi
+}
+
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) echo "Add $dir to your PATH to run \`ember\` from anywhere, for example:"
-     echo "  export PATH=\"$dir:\$PATH\"   (put that line in ~/.zshrc or ~/.bashrc)" ;;
+  *)
+    run="\"$dir/ember\""
+    if [ "$dir" = "$HOME/.local/bin" ]; then run="~/.local/bin/ember"; fi
+    if add_to_path; then
+      echo "Added it to your PATH in $rc, so new terminals can just type \`ember\`."
+    else
+      echo "Add $dir to your PATH to run \`ember\` from anywhere, for example:"
+      echo "  export PATH=\"$dir:\$PATH\"   (put that line in ~/.zshrc or ~/.bashrc)"
+    fi
+    ;;
 esac
 
-cat <<'NEXT'
+cat <<NEXT
 
-Next step: connect your AI tools. This shows what it would change:
-  ember setup all
-and this applies it (Codex needs no setup):
-  ember setup all --write
+Next step: connect your AI tools (Codex needs no setup):
+  $run setup all --write
+(leave off --write to see what it would change first)
 Then check that tracking works:
-  ember doctor
+  $run doctor
 
-Later, inside each project:  ember setup git --write
-To sign in (optional):       ember login --server URL --browser
+Later, inside each project:  $run setup git --write
+To sign in (optional):       $run login --server URL --browser
 NEXT

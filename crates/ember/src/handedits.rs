@@ -192,7 +192,7 @@ fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
         })?;
     let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
     store::locked("hand-edits", || {
-        std::fs::create_dir_all(repos_dir(dir)).map_err(|e| e.to_string())?;
+        store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
         let mut repo = read_repo(&file).unwrap_or_default();
         repo.project = hooks::project_name(&root);
         repo.root = root;
@@ -302,6 +302,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
         tool: TOOL.into(),
         kind: EventKind::HumanEdit,
         diff: Some(diff),
+        session: None,
     };
     let blocked = |e: &Event| -> Result<bool, String> {
         let c = control::load(dir)?;
@@ -817,6 +818,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = EventKind::Prompt(Default::default());
         let working = [ev(NOW, "codex", prompt.clone())];
@@ -884,6 +886,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(ember_core::PromptStats::from_text(

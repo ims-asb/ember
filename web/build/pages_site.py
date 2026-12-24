@@ -13,7 +13,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALL_SH = "curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh"
 INSTALL_PS = "irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex"
 CARGO = "cargo install --git https://github.com/ims-asb/ember ember"
-NEW = '<span class="tag later">newer than v0.1.0</span>'
 
 
 def release():
@@ -27,15 +26,63 @@ def pr(n):
 
 # ---------- Home ----------
 
+# A made-up week for the hero: (day, [(start hour, hours, tool)]).
+WEEK = [
+    ("Mon", [(16, 1.25, "claude"), (19.5, 1.5, "claude")]),
+    ("Tue", [(15.5, .75, "cursor"), (20, 2, "claude")]),
+    ("Wed", [(17, 1, "codex"), (18.25, .5, "git"), (21, 1.25, "claude")]),
+    ("Thu", [(7, .5, "git"), (16.5, 2.25, "cursor")]),
+    ("Fri", [(19, 1.5, "claude"), (20.75, 1, "codex"), (22.25, .75, "claude")]),
+    ("Sat", [(10, 2.5, "claude"), (13.5, 1.75, "cursor"), (16, 1, "claude"), (20, 1.5, "codex")]),
+    ("Sun", [(11, 1.5, "cursor"), (14, 2.25, "claude"), (17, .5, "git")]),
+]
+TOOL_NAMES = [("claude", "Claude Code"), ("cursor", "Cursor"), ("codex", "Codex"), ("git", "git")]
+
+
+def _hm(hours):
+    m = round(hours * 60)
+    return f"{m // 60} h {m % 60:02d} min"
+
+
+def week_strips():
+    rows = []
+    for day, blocks in WEEK:
+        bars = "".join(f'<i class="w-{k}" style="left:{s / 24 * 100:.2f}%;width:{n / 24 * 100:.2f}%"></i>' for s, n, k in blocks)
+        rows.append(f'<div class="w-row"><span>{day}</span><b>{bars}</b></div>')
+    total = sum(n for _, blocks in WEEK for _, n, _ in blocks)
+    keys = "".join(f'<li><i class="w-{k}"></i>{n}</li>' for k, n in TOOL_NAMES)
+    return f'''<figure class="week">
+    <figcaption><span>A made-up week</span><b>{_hm(total)}</b></figcaption>
+    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday.">{"".join(rows)}
+    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
+    <ul>{keys}</ul>
+   </figure>'''
+
+
+# Every tool with a help page: (page, name).
+TOOLS = [
+    ("claude-code", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot"),
+    ("gemini", "Gemini CLI"), ("opencode", "opencode"), ("qwen", "Qwen Code"), ("amp", "Amp"),
+    ("antigravity", "Antigravity"), ("droid", "Factory Droid"), ("windsurf", "Windsurf"), ("cline", "Cline, Roo Code, Kilo Code"),
+    ("pi", "Pi"), ("hermes", "Hermes Agent"), ("freebuff", "Freebuff"), ("junie", "JetBrains Junie CLI"),
+    ("kilo", "Kilo Code CLI"), ("browser", "ChatGPT and Claude web chats"), ("ssh", "AI tools over SSH"), ("git", "git commits"),
+]
+
+
+def _tool_list(items):
+    return "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in items)
+
+
 def home():
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in">
-  <h1 id="h-title"><span>Show you</span><span>did it.</span></h1>
-  <div class="h-row">
+ <div class="h-in h-top">
+  <div>
+   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
    <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
+  {week_strips()}
  </div>
 </section>
 
@@ -80,17 +127,18 @@ def home():
 </section>
 
 <section class="h-sec" id="install" aria-labelledby="install-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="install-title">Three steps.</h2>
-  <ol class="h-spine">
+  <ol class="h-steps">
    <li><h3>Install it</h3>
-    <p class="h-os">Mac and Linux</p>{cmd(INSTALL_SH)}
-    <p class="h-os">Windows, in PowerShell</p>{cmd(INSTALL_PS)}
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></li>
-   <li><h3>Connect your AI tools</h3>{cmd("ember setup all --write")}
-    <p>It finds the tools in your home folder and shows each change it makes. <a href="docs/tools/index.html">Every tool</a>.</p></li>
+    <div>{os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
+    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
+   <li><h3>Connect your AI tools</h3>
+    <div>{cmd("ember setup all --write")}
+    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
    <li><h3>Build like you always do</h3>
-    <p>There's no start button. When you want to see your time, run <code>ember report</code>.</p></li>
+    <div>{cmd("ember report")}
+    <p>There's no start button. Run this when you want to see your time.</p></div></li>
   </ol>
  </div>
 </section>
@@ -115,34 +163,23 @@ def home():
 </section>
 
 <section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="privacy-title">Your prompts stay on your computer.</h2>
-  <div>
-   <div class="bars">
-    <h3>Sent when you sign in and sync</h3>
-    <p class="y y1">Time per project, per day</p>
-    <p class="y y2">Start and end of each work block</p>
-    <p class="y y3">How many prompts</p>
-    <p class="y y4">A random device id and your time zone</p>
-    <h3>Never sent</h3>
-    <p class="n">Prompts and AI replies</p>
-    <p class="n">Your code</p>
-    <p class="n">File names and paths</p>
-    <p class="n">Screenshots and keystrokes</p>
-   </div>
-   <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+  <div class="h-sent">
+   <div><h3>Sent when you sign in and sync</h3>
+    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
+   <div><h3>Never sent</h3>
+    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
   </div>
+  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
-  <div>
-   <p class="h-list">Claude Code, Cursor, GitHub Copilot, Gemini CLI, opencode, Qwen Code, Amp, Antigravity, Factory Droid, Windsurf, Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent, Freebuff and git.</p>
-   <p>On <code>main</code>, not released yet: counting code you type by hand, JetBrains Junie CLI, the Cline and Kilo command lines, ChatGPT and Claude web chats, and AI tools on a server you reach over SSH. <a href="whats-new.html">What's new</a>.</p>
-   <p>Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0.</p>
-  </div>
+  <ul class="h-tools">{_tool_list(TOOLS)}</ul>
+  <p class="h-note">Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -264,7 +301,7 @@ def download():
 
 <section aria-labelledby="source">
 <h2 id="source" class="p-h2">Build from source</h2>
-<p>For a computer with no file above, or to get features that are on <code>main</code> but not in {esc(rel["tag"])} yet (like SSH servers, web chats and Kindle). You need <a href="https://rustup.rs">Rust</a>.</p>
+<p>For a computer with no file above, or to get changes newer than {esc(rel["tag"])}. You need <a href="https://rustup.rs">Rust</a>.</p>
 {cmd(CARGO)}
 </section>
 
@@ -289,9 +326,9 @@ def download():
 
 # ---------- What's new ----------
 
-ON_MAIN = [
+V011 = [
     ("Desktop app", [
-        ("Installers for Mac, Windows and Linux", "Ember in a window, with today's time, agents running now and setup buttons. The next release has a .dmg, .msi and .AppImage. <a href=\"docs/app.html\">More</a>.", [149]),
+        ("Installers for Mac, Windows and Linux", "Ember in a window, with today's time, agents running now and setup buttons. There's a .dmg, .msi and .AppImage. <a href=\"docs/app.html\">More</a>.", [149]),
     ]),
     ("Count more of your work", [
         ("AI tools on a server", "If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, with <code>ember remote add</code>. <a href=\"docs/tools/ssh.html\">How</a>.", [150]),
@@ -317,7 +354,7 @@ ON_MAIN = [
     ("For reviewers and servers", [
         ("Releasing a hold", "A program reviewer who has looked at a held receipt can release the hold, with a written reason. The release counts only in that program, and it can be undone. Some holds, like a broken chain, can never be released. <a href=\"docs/organizers.html#release\">How</a>.", [151, 161, 166]),
         ("Reviewer checks and an audit log", "The server can point a reviewer at odd patterns in a receipt, like prompts on a timer, without changing anyone's hours. It also keeps a hash-chained audit log.", [142, 163]),
-        ("Getting v0.1.1 ready", "The version number on <code>main</code> is now 0.1.1, and the Nest server setup backs up the database and keeps the old server before it replaces it. v0.1.1 isn't released yet.", [162]),
+        ("Safer server upgrades", "The Nest server setup backs up the database and keeps the old server before it replaces it.", [162]),
         ("Backups, accessibility and a deploy checklist", "<code>ember-server backup</code> copies the database safely, server pages work better with screen readers, and there's a checklist for deploying.", [139]),
     ]),
     ("Fixes and tests", [
@@ -335,6 +372,27 @@ V010 = [
 ]
 
 
+SINCE_RELEASE = [
+    ("Counting", [
+        ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
+        ("Claude Code counted more exactly", "Messages it sends to itself no longer count as your prompts, answering its questions and plans counts as your time, Esc ends the run, and work in a git worktree goes to the real project.", [174]),
+        ("Other AI tools counted more exactly", "The same kind of fixes for Copilot, Codex, Gemini CLI, Qwen Code, opencode, Kilo, Hermes, Cline, Cursor and Antigravity, with a benchmark anyone can rerun.", [186]),
+        ("One total with Hackatime", "If you also code by hand, <code>ember auto on hackatime</code> adds the Hackatime time Ember didn't see and shows one total, with no minute counted twice. It's off until you say yes, and it's never verified time.", [177]),
+    ]),
+    ("Profiles and tools", [
+        ("Profiles worth sharing", "Your profile leads with verified time, has a Share button, and each project gets its own preview card.", [172]),
+        ("Browser extension on Windows", "<code>ember setup browser --write</code> now works on Windows too, and <code>--remove</code> takes it out. <a href=\"docs/tools/browser.html\">How</a>.", [178]),
+    ]),
+    ("For programs and reviewers", [
+        ("Review a pile of receipts quickly", "A waiting list across every week, one receipt per page, batch approval of receipts with no holds or notes, and a CSV of what was approved.", [173]),
+        ("Reviewer text and approved projects", "The program API gives the justification text to paste, and the server can list approved projects as a CSV.", [179]),
+        ("Accept Ember kit", "Ready-made code to take Ember receipts in your program's own submissions: JavaScript, Python, a GitHub Action, an Airtable script and a sample site. <a href=\"https://github.com/ims-asb/ember/tree/main/kit\">The kit</a>.", [176]),
+    ]),
+]
+
+FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
+
+
 def _items(items, h="h4"):
     out = []
     for title, body, prs in items:
@@ -345,7 +403,11 @@ def _items(items, h="h4"):
 
 def whats_new():
     rel = release()
-    groups = "".join(f'<h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul>' for g, items in ON_MAIN)
+    first = FIRST_RELEASE
+    since = "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in SINCE_RELEASE)
+    gid = lambda g: "wn-" + "-".join(g.lower().split())
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V011)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V011) + f'<a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-hero p-yellow" aria-labelledby="wn-title">
  <div class="p-in">
@@ -354,21 +416,26 @@ def whats_new():
  </div>
 </section>
 <div class="p-in p-body wn-body">
+<nav class="wn-jump" aria-label="On this page">{jump}</nav>
 <section class="wn-rel" aria-labelledby="wn-main">
  <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
- <p>These are merged and in the help, marked {NEW}. To use them now, <a href="download.html#source">build from source</a>.</p>
+ {since}
+</section>
+<section class="wn-rel" aria-labelledby="wn-011">
+ <h2 id="wn-011"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
+ <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
 </section>
 <section class="wn-rel" aria-labelledby="wn-010">
- <h2 id="wn-010"><span class="wn-tag">{esc(rel["tag"])}</span> The first release, {rel["published"][:10]}</h2>
- <p>Its <a href="{esc(rel["url"])}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
- <ul class="wn-list">{_items(V010, "h3")}</ul>
+ <h2 id="wn-010"><span class="wn-tag">{first["tag"]}</span> The first release, {first["date"]}</h2>
+ <p>Its <a href="{first["url"]}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
+ <div class="wn-block"><h3 class="wn-group">In this release</h3><ul class="wn-list">{_items(V010)}</ul></div>
 </section>
 <p>Every change is in the <a href="{REPO}/pulls?q=is%3Apr+is%3Amerged">merged pull requests</a> on GitHub.</p>
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 "What changed in Ember, in plain words: what's on main and not released yet, and what was in v0.1.0.",
+                 f"What changed in Ember, in plain words: what's in {rel['tag']}, and what was in v0.1.0.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 

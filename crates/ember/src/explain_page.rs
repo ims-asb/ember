@@ -490,6 +490,7 @@ mod tests {
             tool: "claude-code".into(),
             kind,
             diff,
+            session: None,
         }
     }
 

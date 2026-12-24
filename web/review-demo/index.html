@@ -30,7 +30,7 @@
 <header class="site-head">
  <div class="site-bar">
   <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
-  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html" aria-current=page>Reviewer demo</a></nav>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html" aria-current=page>Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
    <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
@@ -107,7 +107,7 @@
 ember setup all --write
 ember login --server https://YOUR-SERVER --browser
 cd my-project &amp;&amp; ember setup git --write &amp;&amp; ember link https://github.com/you/my-project</code></pre>
-        <p class="small">Windows uses <code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code>. The install scripts fetch the v0.1.0 release (Dec 13, 2026). Receipts work in it.</p>
+        <p class="small">Windows uses <code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code>. The install scripts fetch the latest release.</p>
       </li>
       <li>
         <h3>Ask for a receipt link with each submission</h3>
@@ -148,10 +148,10 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
         <h3>It's new</h3>
         <ul>
           <li>No program has used it yet, and the counting rules haven't been checked against a large group of real people.</li>
-          <li>The first release, v0.1.0, came out on Dec 13, 2026. Kindle timelapses, the reviewer-only analysis and backups need a newer build than that.</li>
+          <li>The first release, v0.1.0, came out on Dec 13, 2026. Kindle timelapses, the reviewer-only analysis and backups need v0.1.1 or newer.</li>
           <li>Hack Club sign-in hasn't been shown working against the real Hack Club Auth, and no running server is confirmed.</li>
           <li>Most editor and agent hooks are tested against sample files, not seen working in each real tool. It hasn't been run on a real Windows laptop.</li>
-          <li>An honest long day can trip a hold. You can approve hours with a written reason, and on Ember's <code>main</code> branch (not in the v0.1.0 release yet) a program reviewer can also release some holds, with a reason. Holds about broken logs or wrong clocks can never be released. <a href="../docs/organizers.html#release">How releasing works</a>.</li>
+          <li>An honest long day can trip a hold. You can approve hours with a written reason, and a program reviewer can also release some holds, with a reason. Holds about broken logs or wrong clocks can never be released. <a href="../docs/organizers.html#release">How releasing works</a>.</li>
         </ul>
       </div>
     </div>
