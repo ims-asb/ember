@@ -34,6 +34,7 @@ pub const CSS: &str = "\
 @media(prefers-color-scheme:dark){:root{--fg:#fff6eb;--bg:#17171d;--line:#3a3a42;--muted:#b5aea4;--track:#26262e}}\
 *{box-sizing:border-box}\
 body{font:16px/1.5 var(--sans);max-width:640px;margin:0 auto;padding:0 16px 2rem;color:var(--fg);background:var(--bg)}\
+@media(min-width:1000px){body{max-width:960px}}\
 h1{font-weight:800;font-size:2.1rem;letter-spacing:-.03em;line-height:1.05;margin:1.6rem 0 .5rem;overflow-wrap:anywhere}\
 h2{font-weight:800;font-size:1.35rem;letter-spacing:-.02em;line-height:1.2;margin:2.2rem 0 .5rem}\
 h3{font-weight:800;font-size:1.05rem;margin:1.5rem 0 .4rem}\
