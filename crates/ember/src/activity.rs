@@ -302,7 +302,7 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) {
         // CREATE_NO_WINDOW: a hidden console, which the git it runs shares.
         cmd.creation_flags(0x0800_0000);
     }
-    let _ = cmd.spawn();
+    store::start_detached(&mut cmd);
 }
 
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.

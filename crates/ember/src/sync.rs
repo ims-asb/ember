@@ -570,7 +570,7 @@ pub fn maybe_auto_sync() {
         // CREATE_NO_WINDOW | DETACHED_PROCESS: no console window flashes up.
         cmd.creation_flags(0x0800_0000 | 0x0000_0008);
     }
-    let _ = cmd.spawn();
+    crate::store::start_detached(&mut cmd);
 }
 
 /// Sign in through the browser: ask the server for a pairing, open the

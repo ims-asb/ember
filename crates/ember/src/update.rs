@@ -501,7 +501,7 @@ fn refresh_in_background() {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     // Not waited for: the command you ran finishes now.
-    let _ = command.spawn();
+    crate::store::start_detached(&mut command);
 }
 
 /// Printed after `ember report`. It shows what an earlier lookup found, and if
