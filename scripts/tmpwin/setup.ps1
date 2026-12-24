@@ -7,7 +7,7 @@ $ember = Join-Path $bin 'ember.exe'
 foreach ($d in "$env:LOCALAPPDATA\Google\Chrome", "$env:LOCALAPPDATA\Chromium", "$env:LOCALAPPDATA\Microsoft\Edge", "$env:APPDATA\Mozilla") {
   New-Item -ItemType Directory -Force $d | Out-Null
 }
-& $ember event prompt --project demo; if ($LASTEXITCODE) { throw 'event failed' }
+& $ember event commit --project demo; if ($LASTEXITCODE) { throw 'event failed' }
 & $ember setup browser; if ($LASTEXITCODE) { throw 'dry run failed' }
 if (Test-Path HKCU:\Software\Google\Chrome\NativeMessagingHosts\dev.ember.host) { throw 'dry run wrote the registry' }
 & $ember setup browser --write; if ($LASTEXITCODE) { throw 'setup failed' }
