@@ -206,6 +206,7 @@ fn kind_label(k: &EventKind) -> &'static str {
         EventKind::HumanEdit => "human_edit",
         EventKind::TestRun => "test_run",
         EventKind::Commit => "commit",
+        EventKind::Active { .. } => "active",
         EventKind::MovedOut { .. } | EventKind::MovedIn { .. } | EventKind::MoveUndone { .. } => {
             "move"
         }

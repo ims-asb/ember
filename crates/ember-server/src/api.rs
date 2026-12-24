@@ -2314,12 +2314,14 @@ impl Around {
                     .collect(),
             ),
             typing: Vec::new(),
+            active: Vec::new(),
         };
         for text in &self.receipts {
             let Ok(other) = serde_json::from_str::<Receipt>(text) else {
                 continue;
             };
             nearby.typing.extend(receipt::typing_only(&other));
+            nearby.active.extend(receipt::active_only(&other));
             for (hash, event) in receipt::counted_events(&other) {
                 if seen.insert(hash) {
                     nearby.events.push(event);

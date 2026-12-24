@@ -172,7 +172,7 @@ pub fn after_hook(input: &str, event: &Event) {
         return;
     }
     if note(&dir, input, event).is_some() {
-        start_watcher(&dir);
+        crate::activity::start_in_background(&dir, LOCK);
     }
 }
 
@@ -229,33 +229,6 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
 }
 
 // ---- the background process ----
-
-fn start_watcher(dir: &Path) {
-    let lock = dir.join(format!("{LOCK}.lock"));
-    if lock.exists() && !store::lock_is_stale(&lock) {
-        return;
-    }
-    let mut cmd = Command::new(store::self_path());
-    cmd.arg("hand-watch")
-        // Not the project folder: Windows won't let a folder in use be deleted.
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own group, so the AI tool cleaning up after its hook leaves it be.
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a hidden console, which the git it runs shares.
-        cmd.creation_flags(0x0800_0000);
-    }
-    let _ = cmd.spawn();
-}
 
 /// `ember hand-watch`: started by hooks, not by people. Runs until no AI tool
 /// was used for a while or hand edits are turned off. A second one gives up.

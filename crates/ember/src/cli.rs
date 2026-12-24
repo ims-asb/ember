@@ -44,7 +44,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off hackatime|hand-edits] [--yes]
+//!   ember auto [on|off activity|hackatime|hand-edits] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -70,10 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, claude_code, codex, commits, control, device, diffstat, doctor, editors, explain,
-    explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread, moves,
-    native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns, tz,
-    update, wakatime,
+    activity, args, claude_code, codex, commits, control, device, diffstat, doctor, editors,
+    explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle, logread,
+    moves, native_host, preview, remote, session_notes, setup, store, sync, taskui, tokens, turns,
+    tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -118,7 +118,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
-  ember auto [on|off hackatime|hand-edits] [--yes]
+  ember auto [on|off activity|hackatime|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -219,6 +219,7 @@ pub fn run() -> ExitCode {
         ["report", rest @ ..] => {
             let done = report(rest);
             if done.is_ok() {
+                activity::tell();
                 update::report_notice();
             }
             result(done)
@@ -249,7 +250,11 @@ pub fn run() -> ExitCode {
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
-        ["status"] => result(status()),
+        ["status"] => {
+            let done = status();
+            activity::tell();
+            result(done)
+        }
         ["live"] => result(live_cmd()),
         ["doctor"] => doctor::run_cli(),
         ["kindle", rest @ ..] => result(kindle::run(rest)),
@@ -263,6 +268,9 @@ pub fn run() -> ExitCode {
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["auto", "on", "hand-edits"] => result(handedits::set(true)),
         ["auto", "off", "hand-edits"] => result(handedits::set(false)),
+        ["auto", "on", "activity"] => result(activity::set(true)),
+        ["auto", "off", "activity"] => result(activity::set(false)),
+        ["activity-watch"] => result(activity::watch()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
@@ -383,6 +391,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
         store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
+        activity::start();
     }
     Ok(())
 }
@@ -431,6 +440,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
+        activity::tell();
         println!("{}", after_setup_hint());
     } else {
         println!("\nNext step: run `ember setup all --write` to install these.");
@@ -791,6 +801,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         println!("Installed Ember into {}. {after}", path.display());
         if hint && target != "git" {
+            activity::tell();
             println!("{}", after_setup_hint());
         }
     } else {
@@ -2048,6 +2059,7 @@ fn status() -> Result<(), String> {
         "{}",
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
+    println!("{}", activity::status_line(&c));
     println!("{}", handedits::status_line(&dir, c.hand_edits));
     import_quietly();
     for line in remote::status_lines() {

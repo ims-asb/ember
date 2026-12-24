@@ -60,6 +60,8 @@ pub struct ToolTime {
 pub struct Snapshot {
     pub now: i64,
     pub paused: bool,
+    /// Whether to tell the person about active time before it starts.
+    pub tell_activity: bool,
     pub signed_in: bool,
     pub you: i64,
     pub ai: i64,
@@ -207,6 +209,7 @@ pub fn build<E: Filing + Clone>(
     Snapshot {
         now,
         paused: control.paused,
+        tell_activity: crate::activity::must_tell(control),
         signed_in,
         you: t.you,
         ai: t.ai,
@@ -222,6 +225,7 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     let events = store::load_filed()?;
+    crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     Ok(build(
         &events,
