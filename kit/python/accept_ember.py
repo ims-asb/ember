@@ -106,7 +106,7 @@ class Receipt:
     url: str
     #: ``verified``, ``held``, ``released``, ``unverified`` or ``suspended``.
     status: str
-    #: Whose receipt it is on Ember. Nothing ties this name to your submitter.
+    #: Whose receipt it is on Ember. It may not be your submitter: compare the two.
     username: str
     #: With a program key this is a private project's real name, so when
     #: ``private`` is true show it to your organizers only.

@@ -158,7 +158,7 @@ export function organizersPage(/** @type {{ sample: boolean, server: string, pro
   return page(
     "Submissions",
     html`<h1>Submissions</h1>
-<p>Compare each Ember account with the person who submitted it: Ember can't do that for you.
+<p>Compare each Ember account with the person who submitted it: this site can't tell.
 ${site.program && html`<a href="${site.server}/p/${site.program}">Review and release holds on Ember</a>`}</p>
 ${
   all.length === 0

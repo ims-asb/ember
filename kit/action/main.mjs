@@ -134,7 +134,7 @@ function section(/** @type {import("../js/index.js").Receipt} */ r) {
 }
 
 const FOOTER =
-  "<sub>Ember can't tell whether this account belongs to the person who opened the pull request, so check the name. " +
+  "<sub>This check can't tell whether this account belongs to the person who opened the pull request, so check the name. " +
   "A program that releases a hold does it on Ember, so it doesn't show here.</sub>";
 
 /** Post the comment, or update the one from an earlier run. */

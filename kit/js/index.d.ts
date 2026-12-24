@@ -53,7 +53,7 @@ export interface Receipt {
   /** The receipt page, built from your own server setting and never from the link you passed in. */
   url: string;
   status: ReceiptStatus;
-  /** Whose receipt it is on Ember. Nothing ties this name to your submitter: compare it yourself. */
+  /** Whose receipt it is on Ember. It may not be your submitter: compare the two yourself. */
   username: string;
   /**
    * "Private project" for a private one. With a program key it is the real

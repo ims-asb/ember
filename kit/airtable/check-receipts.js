@@ -5,7 +5,7 @@
 //
 // Paste this into an automation's "Run a script" action, not into the
 // scripting extension: an extension runs in your browser, where a program key
-// must never go. The setup steps are in README.md, next to this file.
+// must never go. The setup steps are in ../README.md.
 
 // ---- Your settings ----
 
