@@ -205,6 +205,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
+        .merge(crate::hackatime::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(brand::error_pages))
@@ -264,7 +265,7 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
-        p if p.starts_with("/api/external/") => (
+        p if p.starts_with("/api/external/") || p == "/api/hackatime" => (
             "external",
             Rate::per_minute(300),
             Some(Rate::per_minute(10)),
@@ -1346,6 +1347,16 @@ fn profile_data(
             json!({"project": name, "secs": secs})
         })
         .collect();
+    // Ember's total plus the Hackatime time Ember didn't see. Kept apart from
+    // the numbers above, which stay Ember's own.
+    let combined = crate::hackatime::profile_json(&conn, user, (&since, &today), total, |p| {
+        if private.contains(p) {
+            PRIVATE_NAME.to_string()
+        } else {
+            p.to_string()
+        }
+    })
+    .map_err(internal)?;
     // Totals the person's computer reported from Hackatime. Not checked, and
     // never added to anything above.
     let (ext, ext_last) =
@@ -1389,6 +1400,7 @@ fn profile_data(
         "editor_today_secs": editor_today,
         "editor_projects": editor_projects,
         "external": external,
+        "combined": combined,
         "projects": projects,
         "daily": daily,
     }))
@@ -1576,6 +1588,10 @@ fn editor_html(data: &serde_json::Value, days: i64) -> String {
 }
 
 fn external_html(data: &serde_json::Value, days: i64) -> String {
+    // The combined total already has this time, read from Hackatime itself.
+    if !data["combined"].is_null() {
+        return String::new();
+    }
     let h = &data["external"]["hackatime"];
     let total = h["secs"].as_i64().unwrap_or(0);
     if total == 0 {
@@ -1629,6 +1645,7 @@ async fn profile_html(
     }
     let editor = editor_html(&data, days);
     let external = external_html(&data, days);
+    let combined = crate::hackatime::profile_html(&data, days);
     let name = escape(&username);
     // The week above already has a bar for each of the last few days.
     let chart = if days > 7 {
@@ -1673,6 +1690,7 @@ async fn profile_html(
          {live}{strip}\
          <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
          {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
+         {combined}\
          {chart}{table}{year}\
          {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
         tab(7),
@@ -1750,6 +1768,13 @@ fn project_data(
         .iter()
         .find(|d| d.date == today)
         .map_or(0, |d| d.credited_secs);
+    // Added by Hackatime, all the time that was read. Not in the total.
+    let hackatime_secs: i64 =
+        crate::hackatime::by_project(&conn, user, "2020-01-01", &today, &[project.to_string()])
+            .map_err(internal)?
+            .iter()
+            .map(|r| r.1)
+            .sum();
     let receipts: Vec<serde_json::Value> = db::project_receipts(&conn, user, project)
         .map_err(internal)?
         .into_iter()
@@ -1773,6 +1798,7 @@ fn project_data(
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "verified_secs": db::project_verified_secs(&conn, user, project).map_err(internal)?,
+        "hackatime_secs": hackatime_secs,
         "last_sync_at": db::last_sync_at(&conn, user).map_err(internal)?,
         "repo_url": db::repo_for(&conn, user, project).map_err(internal)?,
         "daily": daily,
@@ -1839,7 +1865,7 @@ async fn project_html(
          <span id=synced>{synced}</span></p>\
          {chart}{CHART_KEY}\
          <p><strong>{total}</strong> on this project, all time. \
-         <strong>{verified}</strong> backed by receipts the server checked.</p>\
+         <strong>{verified}</strong> backed by receipts the server checked.</p>{hackatime}\
          <h2>Receipts</h2>{receipts}{SOURCE_FOOTER}",
         user_enc = escape(&ember_core::encode(&username)),
         user = escape(&username),
@@ -1850,6 +1876,13 @@ async fn project_html(
         zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0)),
         total = secs("total_credited_secs"),
         verified = secs("verified_secs"),
+        hackatime = match data["hackatime_secs"].as_i64().unwrap_or(0) {
+            0 => String::new(),
+            more => format!(
+                "<p><strong>{}</strong> more from Hackatime, that Ember didn't see.</p>",
+                hours(more)
+            ),
+        },
         receipts = receipt_list(&data),
     );
     let json_url = escape(&format!(
@@ -2586,6 +2619,16 @@ fn owner_suspended(s: &AppState, sub: &db::Submission) -> Result<bool, (StatusCo
     db::is_suspended(&db::lock(&s.conn), sub.user).map_err(internal)
 }
 
+/// Hackatime time for a receipt's project and window that Ember didn't see.
+fn hackatime_on_receipt(
+    conn: &rusqlite::Connection,
+    id: &str,
+    sub: &db::Submission,
+) -> Result<i64, (StatusCode, String)> {
+    let window = (sub.win_from, sub.win_to);
+    crate::hackatime::on_receipt(conn, id, sub.user, &sub.project, window).map_err(internal)
+}
+
 async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
@@ -2597,14 +2640,15 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     // A computer's id never goes on a public page or API.
     receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let (private, private_source) = {
+    let (private, private_source, hackatime_secs) = {
         let conn = db::lock(&s.conn);
         let mut private_source = false;
         for from in receipt::other_projects(&receipt) {
             private_source |= db::is_private(&conn, sub.user, from).map_err(internal)?;
         }
         let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
-        (private, private_source)
+        let hackatime_secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (private, private_source, hackatime_secs)
     };
     // A private project's name, commit subjects and raw events (which carry the
     // name) stay off the public JSON, like the HTML page. The review still shows.
@@ -2626,6 +2670,8 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "held": db::review_held(&review),
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
+        // Counted by Hackatime, not by this receipt, and in none of its hours.
+        "hackatime_secs": hackatime_secs,
         "card": crate::card::public_card(&review, private),
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
@@ -2799,10 +2845,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         (private, repo)
     };
     // When in the day the work happened (grey, with no name, if private).
-    let strip = {
+    let (strip, hackatime) = {
         let conn = db::lock(&s.conn);
-        crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
-            .map_err(internal)?
+        let strip = crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
+            .map_err(internal)?;
+        let secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (strip, crate::hackatime::receipt_html(secs))
     };
     let heading = if private {
         escape(PRIVATE_NAME)
@@ -2853,7 +2901,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>by <a href='/u/{user_enc}'>{user}</a>, {from} to {to} (UTC)</p>\
          <p class=today>{verified}</p><p class=muted>{state} The server re-ran the credit rules on this log.</p>\
          {strip}{card}\
-         {tools}{timelapse}<h2>Commits</h2>\
+         {hackatime}{tools}{timelapse}<h2>Commits</h2>\
          <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}{SOURCE_FOOTER}",
         verified = hours(sub.verified_secs),
         state = if db::review_held(&review) {
