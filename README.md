@@ -54,6 +54,9 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 (`ember update --check` just looks). `ember report` says when there is a new
 version; `ember update --notices off` hides that.
 
+On macOS and Linux, if the next command says `ember: command not found`, open a
+new terminal.
+
 ## Use
 
 ```sh

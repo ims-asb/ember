@@ -45,7 +45,7 @@ const SKILL_START: &str = "[IMPORTANT: The user has invoked the ";
 /// Multimodal content is stored as this prefix and the JSON of its parts.
 const JSON_CONTENT: &str = "\u{0}json:";
 
-fn hermes_homes() -> Vec<PathBuf> {
+pub(crate) fn hermes_homes() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = env_dir("HERMES_HOME").into_iter().collect();
     if cfg!(windows) {
         roots.extend(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("hermes")));

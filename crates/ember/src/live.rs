@@ -67,6 +67,11 @@ pub struct Snapshot {
     pub today: Vec<Piece>,
     pub week: Vec<DayTotal>,
     pub tools: Vec<ToolTime>,
+    /// Actions logged in the last 7 days: tells "nothing yet" from "no time yet".
+    pub actions: usize,
+    /// The tools that are hooked up or read on their own. Only filled in when
+    /// nothing has been logged, for the app's first-run message.
+    pub connected: Vec<String>,
 }
 
 /// The agents that showed a sign of life recently, running ones first.
@@ -214,6 +219,8 @@ pub fn build<E: Filing + Clone>(
         today: pieces,
         week,
         tools,
+        actions: recent.len(),
+        connected: Vec::new(),
     }
 }
 
@@ -223,13 +230,17 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let c = control::load(&dir)?;
     let events = store::load_filed()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
-    Ok(build(
+    let mut snap = build(
         &events,
         &c,
         sync::load_config().is_ok(),
         store::now(),
         offset,
-    ))
+    );
+    if snap.actions == 0 {
+        snap.connected = crate::appctl::connected()?;
+    }
+    Ok(snap)
 }
 
 #[cfg(test)]

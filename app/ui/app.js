@@ -4,6 +4,7 @@ const NAMES = {
   gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
 };
 const name = (t) => NAMES[t] || t;
+const listed = (tools) => new Intl.ListFormat("en").format(tools.map(name));
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const $ = (id) => document.getElementById(id);
@@ -85,6 +86,15 @@ function render(s) {
   const sum = (k) => s.week.reduce((a, d) => a + d[k], 0);
   const empty = sum("you") + sum("ai") === 0 && s.tools.length === 0;
   $("empty").hidden = !empty;
+  if (empty) {
+    // Say what happens next: a blank screen after setup looks broken.
+    const on = s.connected || [];
+    let msg = "Connect your AI tools to start.";
+    if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
+    else if (on.length) msg = `Ready. Use ${listed(on)} like you normally do and your time shows here. Restart any that were already open.`;
+    $("empty-msg").textContent = msg;
+    $("empty-setup").hidden = s.actions > 0 || on.length > 0;
+  }
   $("week-sec").hidden = empty;
   $("week-total").textContent = dur(sum("you"));
   const max = Math.max(1, ...s.week.map((d) => d.you + d.ai));
@@ -145,7 +155,13 @@ async function loadSettings() {
   let s;
   try { s = await call("settings"); } catch (e) { $("account-msg").textContent = String(e); return; }
   const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
-  $("tool-rows").replaceChildren(...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)));
+  const auto = s.auto || [];
+  $("tool-rows").replaceChildren(
+    ...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)),
+    ...auto.map((t) => row(name(t), "on, nothing to set up", "on")));
+  if (!found.length && !auto.length) {
+    $("tool-rows").replaceChildren(el("p", "msg", "No AI tools found on this computer yet. Install one, then come back."));
+  }
   $("missing-d").hidden = missing.length === 0;
   $("missing-n").textContent = missing.length + " not found on this computer";
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
@@ -188,7 +204,7 @@ $("back").onclick = () => { show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
   const done = await call("setup_all");
   await loadSettings();
-  return done.length ? "restart " + done.map(name).join(", ") : "nothing to do";
+  return done.length ? `now restart ${listed(done)} to start tracking` : "nothing to do";
 });
 $("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser", async () => {
   await call("sign_in", { server: $("server").value });
