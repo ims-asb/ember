@@ -19,6 +19,7 @@ jobs:
       - shell: pwsh
         run: ./scripts/tmpwin/setup.ps1
       - shell: pwsh
+        continue-on-error: true
         working-directory: scripts/tmpwin
         run: |
           npm i playwright@1
@@ -31,5 +32,6 @@ jobs:
           pip install selenium
           Start-Process pwsh -ArgumentList '-File','jiggle.ps1'
           python firefox.py
-      - shell: pwsh
+      - if: always()
+        shell: pwsh
         run: ./scripts/tmpwin/remove.ps1

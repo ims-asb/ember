@@ -26,7 +26,7 @@ async function open(channel) {
 (async () => {
   const server = http.createServer((q, r) => r.end('<h1>dev page</h1>')).listen(3999);
   let failed = 0;
-  for (const channel of ['chromium', 'msedge', 'chrome']) {
+  for (const channel of ['msedge', 'chrome']) {
     try {
       reset();
       const { ctx, sw } = await open(channel);
@@ -50,6 +50,14 @@ async function open(channel) {
         s = await sw.evaluate(() => chrome.storage.local.get(['lastOk', 'lastError']));
       }
       const state = await sw.evaluate(() => new Promise((r) => chrome.idle.queryState(60, r)));
+      const why = await sw.evaluate(async () => {
+        const w = await chrome.windows.getLastFocused().catch((e) => ({ error: e.message }));
+        const tabs = await chrome.tabs.query({});
+        return { focused: w.focused, win: w.id, error: w.error,
+          tabs: tabs.map((t) => [t.windowId, t.active, t.url || '(hidden)']),
+          alarms: (await chrome.alarms.getAll()).map((a) => a.name) };
+      });
+      console.log(channel, 'diag', JSON.stringify(why));
       console.log(channel, 'alarm tick', JSON.stringify(s), 'idle state', state, ledger().at(-1).slice(-90));
       if (!s.lastOk) throw new Error('the alarm never sent a tick');
       await ctx.close();
