@@ -570,13 +570,16 @@ pub(crate) fn credit_spans<E: Filing>(
                     // one, so your time is taken out at the end instead.
                     let since = run.alone_since(start, last_human.filter(|_| session.is_none()));
                     run.alone.push((since, e.ts));
+                    let parts = run.alone.len();
                     let earliest = e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS);
-                    for (from, to) in run.alone.drain(..) {
+                    for (i, (from, to)) in run.alone.drain(..).enumerate() {
                         let from = from.max(earliest);
                         if to <= from {
                             continue;
                         }
-                        if session.is_some() {
+                        // The parts before a wait were saved before it was known
+                        // what you did next, so they need the same.
+                        if session.is_some() || i + 1 < parts {
                             worked.push(Worked {
                                 start: from,
                                 end: to,
@@ -1212,6 +1215,27 @@ mod tests {
         Event {
             session: Some(session),
             ..e
+        }
+    }
+
+    #[test]
+    fn work_before_a_wait_is_not_also_yours() {
+        // It waited 10 s for you to allow a command, and then you edited.
+        let mut allowed = ev(100, "a", EventKind::AgentTool);
+        allowed.diff = Some(crate::event::DiffStat {
+            secs: 10,
+            ..Default::default()
+        });
+        let events = [
+            prompt(0, "a"),
+            allowed,
+            ev(110, "a", EventKind::HumanEdit),
+            stop(300, "a"),
+        ];
+        let named = events.clone().map(|e| of(1, e));
+        for log in [events, named] {
+            let t = credit(&log, Rules::default())["a"];
+            assert_eq!((t.credited, t.agent_alone), (110, 190));
         }
     }
 
