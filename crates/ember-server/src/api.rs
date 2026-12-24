@@ -2784,7 +2784,10 @@ const MAX_TOOL_NAME: usize = 40;
 
 /// A small table of credited time per tool. Tool names come from the client,
 /// so they are escaped, cut short, and any the server doesn't know is called out.
-fn tools_html(receipt: &Receipt) -> String {
+/// `checked`: what the log supported when the receipt was submitted. The table
+/// is worked out now, so after the counting rules change it can add up to
+/// something else, and the page says why.
+fn tools_html(receipt: &Receipt, checked: Option<i64>) -> String {
     let rows = receipt::tool_secs(receipt);
     if rows.is_empty() {
         return String::new();
@@ -2813,9 +2816,16 @@ fn tools_html(receipt: &Receipt) -> String {
             rows.len() - MAX_TOOL_ROWS
         ));
     }
+    let total: i64 = rows.iter().map(|(_, secs)| secs).sum();
+    let changed = if checked.is_some_and(|c| c != total) {
+        " The counting rules have changed since this receipt was checked, so this \
+         table does not add up to the number checked then, which still stands."
+    } else {
+        ""
+    };
     format!(
         "<h2>Credited time by tool</h2>\
-         <p class=muted>Tool names come from the submitter's computer.</p>\
+         <p class=muted>Tool names come from the submitter's computer.{changed}</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
     )
 }
@@ -2915,7 +2925,12 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
 
 /// What a receipt says was done: time by tool, the timelapse summary and the
 /// commits. A private project's commits are counted, not shown.
-pub(crate) fn work_html(receipt: &Receipt, private: bool, repo: Option<&str>) -> String {
+pub(crate) fn work_html(
+    receipt: &Receipt,
+    private: bool,
+    repo: Option<&str>,
+    checked: Option<i64>,
+) -> String {
     let commits: String = receipt
         .commits
         .iter()
@@ -2941,7 +2956,7 @@ pub(crate) fn work_html(receipt: &Receipt, private: bool, repo: Option<&str>) ->
     format!(
         "{}{}<h2>Commits</h2>\
          <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
-        tools_html(receipt),
+        tools_html(receipt, checked),
         timelapse_html(receipt)
     )
 }
@@ -3009,7 +3024,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         from = brand::short_date(&ember_core::utc_date(sub.win_from)),
         to = brand::short_date(&ember_core::utc_date(sub.win_to)),
         head = brand::head("Ember receipt"),
-        work = work_html(&receipt, private, repo.as_deref()),
+        work = work_html(
+            &receipt,
+            private,
+            repo.as_deref(),
+            review["review"]["recomputed_secs"].as_i64(),
+        ),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -3991,6 +4011,16 @@ mod tests {
         serde_json::to_value(&r).unwrap()
     }
 
+    #[test]
+    fn the_tool_table_says_when_the_counting_rules_have_changed() {
+        let r = parse(receipt_by_tools(&["cursor", "cursor", "git"]));
+        let now = receipt::recompute(&r).credited;
+        let changed = "counting rules have changed";
+        assert!(!tools_html(&r, Some(now)).contains(changed));
+        assert!(!tools_html(&r, None).contains(changed));
+        assert!(tools_html(&r, Some(now - 60)).contains(changed));
+    }
+
     #[tokio::test]
     async fn the_receipt_page_lists_time_per_tool_and_calls_out_unknown_ones() {
         let app = app();
@@ -4014,6 +4044,7 @@ mod tests {
         assert!(!html.contains("<img"), "tool names must be escaped");
         assert!(html.contains("&lt;img"));
         assert!(!html.contains(&long), "long names are cut short");
+        assert!(!html.contains("counting rules have changed"), "{html}");
 
         let (_, json_body) = call(
             &app,
