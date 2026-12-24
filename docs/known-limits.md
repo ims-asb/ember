@@ -108,8 +108,9 @@ that made it, can be undone, and is logged both times.
   only tested against fixtures.
 - It has not been tried on a real Windows laptop or an old machine.
 - A server runs at <https://luke1i.hackclub.app>, run by the author on Hack Club's
-  Nest. As of 2026-12-24 Hack Club sign-in is not switched on there, so nobody has
-  an account, and sign-in has never been shown against the real Hack Club Auth.
+  Nest. As of 2026-12-24 Hack Club sign-in is not switched on there, its public
+  totals show no users, and sign-in has never been shown against the real Hack
+  Club Auth.
 - Speed with many users comes from a load test on a shared cloud machine
   ([stress-tests.md](stress-tests.md)), not from the live server.
 - Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
