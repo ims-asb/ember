@@ -4,7 +4,7 @@ look at them. The real `ember activity-watch` runs, with its real rules: it asks
 this file instead of the computer, and waits for the session instead of 5 seconds.
 
 While the person is there, a key or the mouse is used every 10 seconds, with a
-terminal or editor in front. Nothing is used while they are away. Real life is messier.
+terminal or editor in front. Nothing is used while they are away. Real life is messier: see mess.py.
 """
 import os
 import subprocess
