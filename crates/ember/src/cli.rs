@@ -184,6 +184,10 @@ pub fn run() -> ExitCode {
     update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // A browser on Windows starts us with its own arguments, not a command.
+    if native_host::launched_by_browser(&args) {
+        return result(native_host::serve());
+    }
     if let Err(msg) = args::check(&args) {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
@@ -460,6 +464,13 @@ fn remove_all(write: bool) -> Result<(), String> {
             failed.push(*tool);
         }
     }
+    match native_host::remove(write) {
+        Ok(removed) => any |= removed,
+        Err(e) => {
+            eprintln!("browser: {e}");
+            failed.push("browser");
+        }
+    }
     if !failed.is_empty() {
         return Err(format!(
             "could not remove Ember from: {}",
@@ -491,6 +502,14 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
 /// `ember setup <tool> --remove [--write]`: show (or do) taking Ember out of
 /// one tool. The old file is backed up first, and your own hooks stay.
 fn remove_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        if !native_host::remove(write)? {
+            println!("Ember isn't set up for any browser.");
+        } else if !write {
+            println!("Run again with --write to do it.");
+        }
+        return Ok(());
+    }
     let path = if target == "git" {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         setup::git_hooks_dir(&cwd)

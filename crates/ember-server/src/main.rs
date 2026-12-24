@@ -22,6 +22,7 @@
 //!                      address for rate limits. Unset: no header is trusted.
 
 mod api;
+mod approved;
 mod auth;
 mod backup;
 mod badge;
@@ -43,10 +44,13 @@ mod program;
 mod program_board;
 mod program_ui;
 mod programs;
+mod project_card;
 mod proxy;
 mod recap;
 mod release;
+mod review_queue;
 mod seal;
+mod share;
 mod trackertracker;
 mod users;
 

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +22,10 @@ use crate::heartbeats::{self, Beat};
 
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
+    // Plans never depend on bound values. Without this SQLite plans a cached
+    // statement again each time its values change, which costs more than
+    // running it.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -237,6 +242,11 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         "CREATE INDEX IF NOT EXISTS syncs_user ON syncs(user_id, ledger_entries)",
         [],
     )?;
+    // Every profile page adds up its account's receipts.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS submissions_user ON submissions(user_id)",
+        [],
+    )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
     let has_hc: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'hc_id'")?
@@ -360,6 +370,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     users_ids_never_reused(&conn)?;
     crate::blue::init(&conn)?;
     crate::release::init(&conn)?;
+    crate::review_queue::init(&conn)?;
     Ok(conn)
 }
 
@@ -1686,7 +1697,7 @@ pub fn verified_secs_in(
 /// Whether this user hid the project's name on public pages. Other routes
 /// that show a project name publicly should call this.
 pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
-    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+    conn.prepare_cached("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
         .exists(params![user, project])
 }
 
@@ -2118,6 +2129,15 @@ pub fn project_daily(
         })
     })?;
     rows.collect()
+}
+
+/// Everything an account ever logged. Not verified.
+pub fn logged_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
 }
 
 /// Everything ever credited to one project, or `None` if the project is

@@ -43,7 +43,7 @@
     function core() {
       return events.map((e) => {
         const base = { ts: e.t, project: 'demo', _id: e.id };
-        if (e.kind === 'prompt' || e.kind === 'short') { const st = C.promptStats(e.text); return { ...base, kind: 'prompt', words: st.words, generic: st.generic }; }
+        if (e.kind === 'prompt' || e.kind === 'short') { const st = C.promptStats(e.text); return { ...base, kind: 'prompt', chars: st.chars, words: st.words, generic: st.generic }; }
         if (e.kind === 'stop') return { ...base, kind: 'stop' };
         if (e.kind === 'edit') return { ...base, kind: 'edit', diff: { added: 6, removed: 1, bytes: 240, files: 1, secs: 0 } };
         if (e.kind === 'test') return { ...base, kind: 'test', diff: { added: 0, removed: 0, bytes: 0, files: 0, secs: 20 } };
@@ -58,7 +58,8 @@
       readcap: (w) => `it came ${dur(w.uncapped)} after the AI finished, but a prompt can only claim 1 minute plus 3 seconds a word`,
       break: (w) => `${dur(w.gap)} had passed, which is a break, so it counts from here`,
       generic: () => 'a short, general prompt like "continue" can claim 1 minute at most',
-      busy: () => 'it was sent while the AI was still busy, right after another prompt, so 15 seconds at most',
+      busy: () => 'it was sent while the AI was still busy, so it counts the time it takes to type, 1 minute at most',
+      typingspent: () => 'it was sent while the AI was still busy, but typing time is used up for now, so 15 seconds at most (an edit, test or commit fills it up again)',
       streak: () => 'it is the 4th prompt in a row with no edit, test or commit between, so 15 seconds at most',
       commitsoon: () => 'another commit came less than 5 minutes before, so only one counts',
       empty: () => 'it changed nothing',
