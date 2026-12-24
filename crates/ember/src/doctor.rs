@@ -180,7 +180,7 @@ pub fn render(checks: &[Check]) -> String {
 fn config_checks(env: &Env) -> Vec<Check> {
     let label = "Login";
     let login_fix =
-        "run `ember login --server URL --browser` (the Ember site shows the server address)";
+        "run `ember login --browser` (add `--server URL` if your program has its own server)";
     let path = env.data_dir.join("config.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         // Tracking works on this computer without signing in, so this isn't a failure.

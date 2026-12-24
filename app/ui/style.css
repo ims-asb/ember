@@ -50,8 +50,9 @@ details>summary::after{content:"";margin:-4px 3px 0 auto;width:8px;height:8px;bo
 details[open]>summary::after{margin-top:4px;transform:rotate(-135deg)}
 details.live>summary::before{content:"";width:5px;height:16px;border-radius:2px}
 details[open]>summary{margin-bottom:10px}
-#missing-d{margin-top:10px}
-#missing-d>summary{font-size:14px;font-weight:600;letter-spacing:0;color:var(--mute)}
+#missing-d,details.quiet{margin-top:10px}
+#missing-d>summary,details.quiet>summary{font-size:14px;font-weight:600;letter-spacing:0;color:var(--mute)}
+details.quiet label{margin-top:4px}
 #art-more{margin:10px 0}
 #art-more>summary{font-size:14px;font-weight:600;letter-spacing:0;color:var(--mute)}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -68,7 +69,14 @@ footer{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 
 .actions{display:flex;align-items:center;gap:10px;margin-top:14px}
 .msg{font-size:13px;font-weight:600;color:var(--mute)}
 #account-msg:not(:empty){margin-top:10px}
-.msg.bad,#err{color:var(--red)}
+.msg.bad,.bad,#err{color:var(--red)}
+#move{padding:16px 18px 0;font-weight:700}
+/* The welcome screen is the setup screen, in the order you do it. */
+#setup.first{display:flex;flex-direction:column}
+#setup.first>header,#setup.first>#intro,#setup.first>#move{order:-2}
+#setup.first>#activity-sec{order:-1}
+#setup.first>#account{order:1}
+#setup.first .later{display:none}
 #err{padding:18px;font-weight:700}
 label{display:block;font-weight:600;margin-bottom:5px}
 input{width:100%;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink)}

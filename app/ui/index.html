@@ -22,26 +22,30 @@
   <footer><button id="pause" class="btn"></button><button id="open-setup" class="btn r">setup</button></footer>
 </main>
 <main id="setup" hidden>
-  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">setup</span><button id="back" class="btn small r">back</button></header>
-  <section><h2>tools</h2><div id="tool-rows" class="rows"></div>
+  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span id="setup-name" class="name">setup</span><button id="back" class="btn small r">back</button></header>
+  <section id="intro" hidden><p>Ember counts the time you spend building. From your AI tools and git it notes when you prompt, edit and commit, and your project folder's name. It never keeps your prompts, your code or your file names.</p></section>
+  <p id="move" class="bad" hidden>Drag Ember into your Applications folder and open it from there. Then come back here.</p>
+  <section id="tools-setup"><h2>tools</h2><div id="tool-rows" class="rows"></div>
     <details id="missing-d"><summary id="missing-n"></summary><p id="missing" class="msg"></p></details>
     <div class="actions"><button id="setup-all" class="btn on">set up all</button><span id="setup-msg" class="msg" role="status"></span></div></section>
-  <section><h2>art apps</h2><div id="art-rows" class="rows"></div>
+  <section class="later"><h2>art apps</h2><div id="art-rows" class="rows"></div>
     <details id="art-more"><summary>add an app</summary><div id="art-others" class="chips"></div></details>
     <p class="msg">Time counts while a chosen app is in front and you're using it, under the project in its box. Ember never reads what's in the app. It starts with your computer while any app is chosen.</p>
     <p id="art-msg" class="msg" role="status"></p></section>
-  <section><h2>account</h2>
+  <section id="account"><h2>account</h2>
     <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
       <div class="actions"><button id="profile" class="btn on">open profile</button><button id="sign-out" class="btn">sign out</button></div></div>
-    <div id="signed-out" hidden><label for="server">server</label><input id="server" type="url" placeholder="ember.example.com (from your program)" autocomplete="off" spellcheck="false">
-      <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div></div>
+    <div id="signed-out" hidden><p class="msg">Signing in sends your hours and project names to the server. You can do it later.</p>
+      <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div>
+      <details id="server-d" class="quiet"><summary id="server-n">server</summary><label for="server">your program's server, if it has its own</label><input id="server" type="url" autocomplete="off" spellcheck="false"></details></div>
     <p id="account-msg" class="msg" role="status"></p></section>
   <section id="activity-sec"><h2>reading and hand coding</h2>
-    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app</label></section>
-  <section><h2>notices</h2>
+    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app</label>
+    <p class="msg">While you use an AI tool, and for 30 minutes after, Ember checks how long ago you used the keyboard or mouse, and whether a terminal, code editor or AI app is in front. It never sees what you type or what's on your screen.</p></section>
+  <section class="later"><h2>notices</h2>
     <label class="check"><input id="remind" type="checkbox">remind me in the evening before a streak ends</label>
     <label class="check"><input id="notices" type="checkbox">say when a new version is out (checks GitHub once a day)</label></section>
-  <section><h2>excluded folders</h2><div id="excluded" class="rows"></div>
+  <section class="later"><h2>excluded folders</h2><div id="excluded" class="rows"></div>
     <div class="actions"><button id="exclude" class="btn">exclude a folder</button><span id="exclude-msg" class="msg" role="status"></span></div></section>
 </main>
 <script src="app.js"></script>

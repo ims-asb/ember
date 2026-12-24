@@ -69,6 +69,7 @@ function render(s) {
   $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
 
   $("tell").hidden = !s.tell_activity;
+  if (s.first_run && !welcomed) { welcomed = first = true; show("setup"); }
 
   const running = s.agents.filter((a) => a.running).length;
   $("agents-sec").hidden = s.agents.length === 0;
@@ -145,9 +146,21 @@ async function call(cmd, args) {
 // ---- setup screen ----
 const TOOL_STATE = { on: "on", stale: "update needed", off: "off" };
 let inSetup = false;
+// The welcome screen opens once; `first` stays on until you leave it or start.
+let welcomed = false, first = false;
+
+function welcome() {
+  $("setup").classList.toggle("first", first);
+  $("intro").hidden = !first;
+  $("setup-name").textContent = first ? "welcome" : "setup";
+  $("back").textContent = first ? "skip" : "back";
+  // Ticked to begin with, and nothing is watched until "start counting".
+  if (first) $("activity").checked = true;
+}
 
 function show(view) {
   inSetup = view === "setup";
+  if (inSetup) welcome();
   $("app").hidden = inSetup || !lastOk;
   $("setup").hidden = !inSetup;
   if (inSetup) loadSettings();
@@ -168,7 +181,11 @@ async function loadSettings() {
   $("missing-d").hidden = missing.length === 0;
   $("missing-n").textContent = missing.length + " not found on this computer";
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
-  $("setup-all").hidden = !found.some((t) => t.state !== "on");
+  const off = found.filter((t) => t.state !== "on");
+  $("setup-all").hidden = !first && !off.length;
+  $("setup-all").textContent = first ? "start counting" : "set up all";
+  $("setup-all").disabled = s.move_first;
+  $("move").hidden = !s.move_first;
 
   try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
   catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
@@ -176,11 +193,12 @@ async function loadSettings() {
   $("signed-in").hidden = !s.username;
   $("signed-out").hidden = !!s.username;
   if (s.username) $("who").textContent = "signed in as " + s.username;
-  else if (s.server && !$("server").value) $("server").value = s.server;
+  else if (!$("server").value) $("server").value = s.server;
+  serverName();
 
   $("notices").checked = s.update_notices;
   $("activity-sec").hidden = s.activity == null;
-  $("activity").checked = !!s.activity;
+  if (!first) $("activity").checked = !!s.activity;
 
   await loadArtApps();
 
@@ -239,16 +257,28 @@ $("remind").onchange = async () => {
 async function setActivity(on) {
   try { await call("set_activity", { on }); } catch (e) { fail(e); }
 }
-$("activity").onchange = () => setActivity($("activity").checked);
+// On the welcome screen the box is saved by "start counting", not on its own.
+$("activity").onchange = () => { if (!first) setActivity($("activity").checked); };
 $("tell-ok").onclick = async () => { await setActivity(true); refresh(); };
 $("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
-$("back").onclick = () => { show("main"); refresh(); };
+$("back").onclick = () => { first = false; show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
-  const done = await call("setup_all");
+  const starting = first;
+  if (starting && !$("activity-sec").hidden) await call("set_activity", { on: $("activity").checked });
+  let done;
+  // A tool that fails doesn't stop the others, so show what did get set up.
+  try { done = await call("setup_all"); }
+  catch (e) { await loadSettings(); throw e; }
+  if (starting) { first = false; welcome(); $("back").textContent = "done"; }
   await loadSettings();
-  return done.length ? `now restart ${listed(done)} to start tracking` : "nothing to do";
+  if (done.length) return `now restart ${listed(done)} to start tracking`;
+  return starting ? "ready" : "nothing to do";
 });
+function serverName() {
+  $("server-n").textContent = "server: " + $("server").value.replace(/^https?:\/\//, "");
+}
+$("server").oninput = serverName;
 $("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser", async () => {
   await call("sign_in", { server: $("server").value });
   await loadSettings();

@@ -6,7 +6,8 @@
 #   $env:EMBER_INSTALL_DIR   where to put ember.exe (default: %LOCALAPPDATA%\Ember\bin)
 #   $env:EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell 5.1 draws a progress bar that makes downloads much slower.
+# Windows PowerShell 5.1's own progress bar makes downloads much slower, so it
+# stays off and curl.exe (part of Windows) draws one instead.
 $ProgressPreference = 'SilentlyContinue'
 
 $base = if ($env:EMBER_DOWNLOAD_BASE) { $env:EMBER_DOWNLOAD_BASE } else { 'https://github.com/ims-asb/ember/releases/latest/download' }
@@ -31,7 +32,19 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     Write-Host "Downloading $name..."
     $exe = Join-Path $tmp 'ember.exe'
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $exe
+    $done = $false
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    # Only with a console to draw on: redirected, Windows PowerShell would take
+    # the bar for errors.
+    if ((Test-Path $curl) -and -not [Console]::IsErrorRedirected) {
+        $proto = if ($base.StartsWith('https://')) { '=https' } else { '=http,https' }
+        try {
+            & $curl --proto $proto --tlsv1.2 -fL --progress-bar -o $exe "$base/$name"
+            $done = $LASTEXITCODE -eq 0
+        } catch {}
+    }
+    # No curl.exe, or it failed (it ignores the system's proxy settings).
+    if (-not $done) { Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $exe }
 
     # The download must match the release's published checksum. A missing
     # SHA256SUMS file or a missing line for this build stops the install, the

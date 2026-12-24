@@ -28,13 +28,16 @@ pub struct Settings {
     pub tools: Vec<ToolSetup>,
     /// Found tools that need no setup.
     pub auto: Vec<&'static str>,
-    pub server: Option<String>,
+    /// The one you're signed in to, or the usual one.
+    pub server: String,
     pub username: Option<String>,
     pub excluded: Vec<Excluded>,
     /// Whether to say when a newer version is out.
     pub update_notices: bool,
     /// Whether reading and coding by hand count, or none if that can't work here.
     pub activity: Option<bool>,
+    /// Running from a disk image or a temporary copy: move the app first.
+    pub move_first: bool,
 }
 
 /// Hook state of every tool `ember setup all` knows, under `home`.
@@ -126,16 +129,33 @@ pub fn settings() -> Result<Settings, String> {
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
         auto: read_without_setup(),
-        server: cfg.map(|c| c.server),
+        server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
         username,
         activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
         excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
+        move_first: temporary_mac_location(&store::self_path()),
     })
+}
+
+/// Whether the app should open on its welcome screen: nothing has been recorded
+/// or set up here, and nothing was said yet about reading and hand coding.
+pub fn first_run(
+    actions: usize,
+    signed_in: bool,
+    control: &control::Control,
+    tools: &[ToolSetup],
+) -> bool {
+    actions == 0
+        && !signed_in
+        && control.activity.is_none()
+        && !control.activity_told
+        && tools.iter().all(|t| t.state == "off")
 }
 
 /// Install Ember's hook into every found tool that doesn't have a current one.
 /// Returns the tools it installed. Codex needs nothing; git is per repository.
+/// One tool's broken settings file doesn't stop the others.
 pub fn setup_all() -> Result<Vec<String>, String> {
     let exe = store::self_path();
     if temporary_mac_location(&exe) {
@@ -144,13 +164,26 @@ pub fn setup_all() -> Result<Vec<String>, String> {
         );
     }
     let mut done = Vec::new();
+    let mut failed = Vec::new();
     for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
-            cli::run_setup(&t.tool, true, false)?;
-            done.push(t.tool);
+            match cli::run_setup(&t.tool, true, false) {
+                Ok(()) => done.push(t.tool),
+                Err(e) => failed.push(format!("{}: {e}", t.tool)),
+            }
         }
     }
-    Ok(done)
+    if failed.is_empty() {
+        Ok(done)
+    } else if done.is_empty() {
+        Err(failed.join("; "))
+    } else {
+        Err(format!(
+            "set up {}, but not {}",
+            done.join(", "),
+            failed.join("; ")
+        ))
+    }
 }
 
 /// Whether macOS is running the app from a place that goes away: straight from
@@ -195,7 +228,7 @@ pub fn clean_server(input: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
-/// Sign in with Hack Club in the browser, like `ember login --server URL --browser`.
+/// Sign in with Hack Club in the browser, like `ember login --browser`.
 /// Blocks until sign-in finishes or times out; returns your username.
 pub fn sign_in(server: &str) -> Result<String, String> {
     let server = clean_server(server)?;
@@ -316,6 +349,41 @@ mod tests {
         assert_eq!(
             t.iter().find(|t| t.tool == "claude-code").unwrap().state,
             "stale"
+        );
+    }
+
+    #[test]
+    fn only_a_fresh_install_opens_on_the_welcome_screen() {
+        let new = control::Control::default();
+        let tool = |state| ToolSetup {
+            tool: "claude-code".into(),
+            found: true,
+            state,
+        };
+        assert!(first_run(0, false, &new, &[tool("off")]));
+        assert!(!first_run(1, false, &new, &[tool("off")]));
+        assert!(!first_run(0, true, &new, &[tool("off")]));
+        assert!(!first_run(0, false, &new, &[tool("on")]));
+        assert!(!first_run(0, false, &new, &[tool("stale")]));
+        for c in [
+            control::Control {
+                activity: Some(false),
+                ..Default::default()
+            },
+            control::Control {
+                activity_told: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!first_run(0, false, &c, &[tool("off")]));
+        }
+    }
+
+    #[test]
+    fn the_usual_server_is_one_the_app_accepts() {
+        assert_eq!(
+            clean_server(sync::DEFAULT_SERVER).unwrap(),
+            sync::DEFAULT_SERVER
         );
     }
 
