@@ -290,14 +290,25 @@ async fn board_html(State(s): State<AppState>, Query(q): Query<BoardQuery>) -> A
         "{head}{HEADER}<h1>Leaderboard</h1>\
          <p class=tabs>{}{}<span class=muted>{when} (UTC)</span></p>{body}\
          <p class=muted>Only people who joined are listed. Synced time, not reviewed, at most {} hours a day.</p>\
-         <h2>Get on it</h2><p>Sign in with <code>ember login</code>, then run <code>ember leaderboard join</code>.</p>{}",
+         <h2>Get on it</h2><p>Sign in with <code>{login}</code>, then run <code>ember leaderboard join</code>.</p>{}",
         tab(Period::Day, "Today"),
         tab(Period::Week, "This week"),
         DAY_CAP_SECS / 3_600,
         api::SOURCE_FOOTER,
         head = brand::head("Ember leaderboard"),
+        login = login_command(&s.public_url),
     );
     Ok(cached(Html(page).into_response()))
+}
+
+/// The sign-in command for this server, escaped. A bare `ember login` doesn't
+/// know the address.
+fn login_command(public_url: &str) -> String {
+    if public_url.is_empty() {
+        "ember login --browser".into()
+    } else {
+        escape(&format!("ember login --server {public_url} --browser"))
+    }
 }
 
 fn joined(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
@@ -559,6 +570,10 @@ mod tests {
         let (code, page) = call(&app, "GET", "/leaderboard?period=week", None, "").await;
         assert_eq!(code, StatusCode::OK);
         assert!(page.contains("ann") && page.contains("30m") && !page.contains("secret-project"));
+        assert!(
+            page.contains("<code>ember login --browser</code>"),
+            "{page}"
+        );
 
         // Leaving takes you off.
         call(
@@ -590,7 +605,18 @@ mod tests {
 
 #[cfg(test)]
 mod board_tests {
+    use super::login_command;
     use crate::brand::{board, Place};
+
+    #[test]
+    fn sign_in_command_names_this_server() {
+        assert_eq!(
+            login_command("https://ember.example"),
+            "ember login --server https://ember.example --browser"
+        );
+        assert_eq!(login_command(""), "ember login --browser");
+        assert!(!login_command("https://a<b").contains('<'));
+    }
 
     #[test]
     fn open_places_fill_a_new_board_without_names() {
