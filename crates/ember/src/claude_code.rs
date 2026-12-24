@@ -18,19 +18,14 @@
 //! any text, and stays on this computer.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use ember_core::{Event, EventKind, PromptStats};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{handedits::short_hash, hooks, store};
+use crate::{handedits::short_hash, hooks, session_notes, store};
 
 const FOLDER: &str = "claude-sessions";
-/// Notes about sessions not used for this long are deleted.
-const KEEP: Duration = Duration::from_secs(7 * 86_400);
-/// An answer quicker than this was given by a program, not a person.
-const MIN_ANSWER_SECS: i64 = 2;
 
 /// Tags Claude Code puts around messages it sends itself.
 const AUTOMATIC: &[&str] = &[
@@ -54,39 +49,7 @@ struct Session {
 
 fn session_file(dir: &Path, v: &Value) -> Option<PathBuf> {
     let id = v.get("session_id").and_then(Value::as_str)?;
-    Some(dir.join(FOLDER).join(format!("{}.json", short_hash(&[id]))))
-}
-
-fn load(file: &Path) -> Session {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-/// Losing a note only makes one count less exact, so problems are ignored: the
-/// event itself must still be logged.
-fn save(file: &Path, session: &Session) {
-    let Some(folder) = file.parent() else { return };
-    if store::create_private_dir(folder).is_ok() {
-        let _ = store::write_private(file, &serde_json::to_string(session).expect("json"));
-    }
-}
-
-fn forget_old(dir: &Path) {
-    let Ok(files) = std::fs::read_dir(dir.join(FOLDER)) else {
-        return;
-    };
-    for file in files.flatten() {
-        let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
-            SystemTime::now()
-                .duration_since(t)
-                .is_ok_and(|age| age > KEEP)
-        });
-        if old {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
+    Some(session_notes::file(dir, FOLDER, id))
 }
 
 fn text_hash(dir: &Path, text: &str) -> Option<String> {
@@ -143,13 +106,7 @@ fn answer(v: &Value) -> Option<PromptStats> {
         }
         picked.join("\n")
     };
-    Some(PromptStats {
-        // Picking "Yes" is a real answer, and giving it twice is not a repeat.
-        generic: false,
-        sim: None,
-        bag: None,
-        ..store::live_prompt_stats(&text)
-    })
+    Some(hooks::answer_stats(store::live_prompt_stats(&text)))
 }
 
 /// Map one Claude Code hook payload to an event, using what earlier hooks of
@@ -177,7 +134,10 @@ pub fn from_hook(
     }
 
     let file = session_file(dir, &v);
-    let mut session = file.as_deref().map(load).unwrap_or_default();
+    let mut session = file
+        .as_deref()
+        .map(session_notes::load::<Session>)
+        .unwrap_or_default();
     let here = project(&v, start);
     let (project, kind) = match name {
         "UserPromptSubmit" => {
@@ -189,7 +149,7 @@ pub fn from_hook(
             if automatic || scheduled {
                 return Ok(Some(event(now, here, EventKind::AgentTool)));
             }
-            forget_old(dir);
+            session_notes::forget_old(dir, FOLDER);
             session.project = Some(here.clone());
             session.asked = None;
             (here, EventKind::Prompt(store::live_prompt_stats(typed)))
@@ -219,7 +179,7 @@ pub fn from_hook(
             let waited = session
                 .asked
                 .take()
-                .is_some_and(|t| now.saturating_sub(t) >= MIN_ANSWER_SECS);
+                .is_some_and(|t| now.saturating_sub(t) >= hooks::MIN_ANSWER_SECS);
             match answer(&v).filter(|_| waited) {
                 Some(stats) => (
                     session.project.clone().unwrap_or(here),
@@ -231,7 +191,7 @@ pub fn from_hook(
         _ => return Ok(None),
     };
     if let Some(file) = &file {
-        save(file, &session);
+        session_notes::save(file, &session);
     }
     Ok(Some(event(now, project, kind)))
 }

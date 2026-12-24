@@ -10,7 +10,7 @@ Only actions by you start a stretch of credit:
 
 | Event | Source |
 | --- | --- |
-| prompt | Claude Code, Cursor, Codex. Answering a question Claude Code asks you, or approving its plan, counts as a prompt too |
+| prompt | Claude Code, Cursor, Codex. Answering a question the AI asks you, or approving its plan, counts as a prompt too (see below for which tools) |
 | hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
@@ -133,6 +133,31 @@ Claude Code runs its prompt hook for more than what you type, so Ember sorts the
 
 Questions, plans and Esc need Claude Code 2.1.335 or newer. After updating Claude
 Code, run `ember setup claude-code --write` once (`ember doctor` tells you when).
+
+## Other AI tools: what is you and what is not
+
+The same rules, as far as each tool says what is going on. Each line was checked by
+running the real program with a fake model.
+
+| Tool | Not counted as you | Your answers to its questions | When you interrupt it |
+|---|---|---|---|
+| Codex | Subagents, their results | Counted | The run ends there |
+| Copilot CLI | Subagents, "agent finished" notes | Counted | Found at your next prompt |
+| opencode, Kilo | Subagents, finished background tasks, Kilo's timers | Counted | The run ends there |
+| Qwen Code | Finished background work, scheduled prompts | Counted, and approving a plan | The run ends there |
+| Gemini CLI | Subagents | Counted | Found at your next prompt |
+| Cline CLI | Subagents | Counted | Not recorded: the run ends at its last activity |
+| Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
+| Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
+
+Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
+`ember setup <tool> --write` once after updating. `ember doctor` says when that is
+needed.
+
+Not checked, because they need a sign-in or a screen: Cursor, Amp, Antigravity,
+Droid, Windsurf, Junie, Freebuff and the VS Code extensions. Ember counts what
+their hooks report and may still be off in the ways above. Droid's documentation says
+it reports no stop when you interrupt it.
 
 ## Which project it goes to
 

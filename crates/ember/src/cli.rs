@@ -72,7 +72,7 @@ use std::io::{IsTerminal, Read};
 use crate::{
     args, claude_code, codex, commits, control, device, diffstat, doctor, explain, explain_page,
     goals, hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview,
-    remote, setup, store, sync, taskui, tokens, tz, update, wakatime,
+    remote, setup, store, sync, taskui, tokens, turns, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -306,6 +306,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let mut earlier = Vec::new();
     let event = match tool {
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
@@ -321,18 +322,21 @@ fn run_hook(tool: &str) -> Result<(), String> {
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
-            hooks::from_copilot(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "gemini" => {
             // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
             println!("{}", hooks::gemini_reply());
-            hooks::from_gemini(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
         "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
-            hooks::from_qwen(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
@@ -347,7 +351,8 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event.clone())?;
+        earlier.push(event.clone());
+        store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
     }

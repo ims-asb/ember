@@ -35,9 +35,11 @@ const SYNTHETIC: [&str; 5] = [
     "You just executed tool calls but returned an empty response.",
     "[Your active task list was preserved across context compression]",
 ];
-const SYNTHETIC_STARTS: [&str; 4] = [
+const SYNTHETIC_STARTS: [&str; 6] = [
     "[System: ",
     "[IMPORTANT: Background process ",
+    "[IMPORTANT: MCP servers have been reloaded",
+    "[ASYNC DELEGATION ",
     "[CONTEXT COMPACTION",
     "[CONTEXT SUMMARY]:",
 ];
@@ -85,6 +87,9 @@ pub struct DbState {
     /// Sessions with a prompt still waiting for Hermes to finish, and when it
     /// last did something for it.
     pub open: BTreeMap<String, i64>,
+    /// Sessions waiting for your answer to a question, and since when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, i64>,
 }
 
 struct Row {
@@ -323,12 +328,28 @@ fn synthetic(text: &str) -> bool {
     SYNTHETIC.iter().any(|s| t.starts_with(s)) || SYNTHETIC_STARTS.iter().any(|s| t.starts_with(s))
 }
 
-fn has_tool_calls(r: &Row) -> bool {
+/// Whether the row calls tools; with a name, whether it calls that one.
+fn calls(r: &Row, name: Option<&str>) -> bool {
     r.calls
         .as_deref()
         .and_then(|c| serde_json::from_str::<Value>(c).ok())
-        .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+        .and_then(|v| {
+            let calls = v.as_array()?;
+            Some(match name {
+                None => !calls.is_empty(),
+                Some(n) => calls
+                    .iter()
+                    .any(|c| c.pointer("/function/name").and_then(Value::as_str) == Some(n)),
+            })
+        })
         .unwrap_or(false)
+}
+
+/// What you replied to a `clarify` question, from its tool result.
+fn answer(content: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(content).ok()?;
+    v.get("choices_offered")?;
+    Some(v.get("user_response")?.as_str().unwrap_or("").to_string())
 }
 
 fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
@@ -346,7 +367,8 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
                 return;
             }
             // A turn that never got a final reply ends where it last showed activity.
-            if let Some(last) = st.open.remove(&r.session) {
+            let asked = st.asked.remove(&r.session).is_some();
+            if let Some(last) = st.open.remove(&r.session).filter(|_| !asked) {
                 out.push(event(last.min(r.ts), TOOL, cwd, EventKind::AgentStop));
             }
             out.push(event(
@@ -359,7 +381,12 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
             st.open.insert(r.session.clone(), r.ts);
         }
         "assistant" if st.open.contains_key(&r.session) => {
-            if has_tool_calls(r) {
+            if calls(r, Some("clarify")) {
+                // It asks you something and waits, so its run ends here.
+                st.asked.insert(r.session.clone(), r.ts);
+                out.push(event(r.ts, TOOL, cwd, EventKind::AgentStop));
+            }
+            if calls(r, None) {
                 st.open.insert(r.session.clone(), r.ts);
             } else {
                 st.open.remove(&r.session);
@@ -368,6 +395,16 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
         }
         "tool" if st.open.contains_key(&r.session) => {
             st.open.insert(r.session.clone(), r.ts);
+            // Other tools can finish while the question is still open.
+            let Some(said) = r.content.as_deref().and_then(answer) else {
+                return;
+            };
+            let asked = st.asked.remove(&r.session);
+            let waited = asked.is_some_and(|t| r.ts - t >= crate::hooks::MIN_ANSWER_SECS);
+            if waited && !said.trim().is_empty() {
+                let stats = crate::hooks::answer_stats(crate::store::prompt_stats(&said));
+                out.push(event(r.ts, TOOL, cwd, EventKind::Prompt(stats)));
+            }
         }
         _ => {}
     }
@@ -446,6 +483,63 @@ mod tests {
         db.msg("s1", "assistant", "done", None, T0 + 60);
         let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
         assert_eq!(events.len(), 2, "{events:?}");
+        db.close();
+    }
+
+    #[test]
+    fn a_question_ends_the_run_and_the_answer_is_yours() {
+        let db = Db::new("ask");
+        db.session("s1", "cli");
+        let ask = Some(r#"[{"id":"c1","function":{"name":"clarify","arguments":"{}"}}]"#);
+        let reply = |said: &str| {
+            serde_json::json!({"question": "Red or blue?", "choices_offered": ["Red", "Blue"],
+                "user_response": said})
+            .to_string()
+        };
+        db.msg("s1", "user", "paint the menu for me", None, T0);
+        db.msg("s1", "assistant", "", ask, T0 + 5);
+        db.msg("s1", "tool", r#"{"output":"other tool"}"#, None, T0 + 6);
+        db.msg("s1", "tool", &reply("dark red"), None, T0 + 45);
+        db.msg("s1", "assistant", "done", None, T0 + 60);
+        // Answered faster than a person can.
+        db.msg("s1", "user", "and the title please", None, T0 + 100);
+        db.msg("s1", "assistant", "", ask, T0 + 105);
+        db.msg("s1", "tool", &reply("Red"), None, T0 + 106);
+        db.msg("s1", "assistant", "done", None, T0 + 110);
+        let mut st = DbState::default();
+        let events = read_new_at(NOW, &db.path(), &mut st).unwrap();
+        let got: Vec<(i64, bool)> = events
+            .iter()
+            .map(|e| (e.ts - T0, matches!(e.kind, EventKind::Prompt(_))))
+            .collect();
+        let want = [
+            (0, true),
+            (5, false),
+            (45, true),
+            (60, false),
+            (100, true),
+            (105, false),
+            (110, false),
+        ];
+        assert_eq!(got, want);
+        assert!(st.asked.is_empty() && st.open.is_empty());
+        db.close();
+    }
+
+    #[test]
+    fn a_finished_background_task_is_not_your_prompt() {
+        let db = Db::new("delegated");
+        db.session("s1", "cli");
+        db.msg(
+            "s1",
+            "user",
+            "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nA background fan-out of 1 subagent(s)",
+            None,
+            T0,
+        );
+        db.msg("s1", "assistant", "done", None, T0 + 60);
+        let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
+        assert_eq!(events, []);
         db.close();
     }
 

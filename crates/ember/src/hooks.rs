@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ember_core::{DiffStat, Event, EventKind};
+use ember_core::{DiffStat, Event, EventKind, PromptStats};
 use serde_json::Value;
 
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
@@ -139,6 +139,20 @@ fn folder_name(d: &Path) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// An answer quicker than this was given by a program, not a person.
+pub(crate) const MIN_ANSWER_SECS: i64 = 2;
+
+/// Prompt counts for your answer to a question the agent asked. Picking "Yes"
+/// is a real answer, and giving it twice is not a repeat.
+pub(crate) fn answer_stats(stats: PromptStats) -> PromptStats {
+    PromptStats {
+        generic: false,
+        sim: None,
+        bag: None,
+        ..stats
+    }
+}
+
 /// Map one Cursor hook payload to an event.
 ///
 /// Cursor sends JSON on stdin with `hook_event_name`, `workspace_roots`, and for
@@ -247,11 +261,16 @@ pub fn copilot_reply() -> &'static str {
 }
 
 /// Map one event from Ember's opencode plugin. The plugin sends
-/// `{"event":"prompt"|"stop"|"tool","cwd":...,"prompt":...}`.
+/// `{"event":"prompt"|"answer"|"stop"|"tool","cwd":...,"prompt":...}`. An
+/// `answer` is what you replied to a question the agent asked.
 pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
     let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
         "prompt" => prompt_kind(&v),
+        "answer" => {
+            let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
+            EventKind::Prompt(answer_stats(crate::store::live_prompt_stats(text)))
+        }
         "stop" => EventKind::AgentStop,
         "tool" => EventKind::AgentTool,
         _ => return Ok(None),
