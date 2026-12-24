@@ -4,10 +4,8 @@ For someone who runs a Hack Club program that reads Hackatime. Ember tracks
 work done with AI tools: it counts the person's own time, never the time the AI
 ran alone, so you don't have to guess how much of a total was the agent.
 
-**Where it stands:** the Ember server at <https://luke1i.hackclub.app> does not
-have Hack Club sign-in switched on yet, so nobody can make an account there
-today. Nothing below works for your members until it does. No program has used
-Ember yet.
+**Where it stands:** the Ember server is at <https://ember.luke1i.hackclub.app>,
+with Hack Club sign-in. No program has used Ember yet.
 
 **Keep Hackatime.** Ember earns time around prompts to an AI tool, commits and
 (opt-in) edits. Someone who types all their code by hand belongs on Hackatime.
@@ -24,7 +22,7 @@ to Hackatime, with the same Slack id:
 ```js
 // Seconds of the person's own work, or null if they don't use Ember.
 async function emberSeconds(slackId, from, to, project) {
-  const url = new URL(`https://luke1i.hackclub.app/api/v1/users/${encodeURIComponent(slackId)}/stats`);
+  const url = new URL(`https://ember.luke1i.hackclub.app/api/v1/users/${encodeURIComponent(slackId)}/stats`);
   url.search = new URLSearchParams({
     start_date: from, end_date: to, total_seconds: "true",
     ...(project && { filter_by_project: project }),
@@ -50,7 +48,7 @@ Sign up **before** the week's work: hours count from the day of signing up.
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
 ember setup all --write
-ember login --server https://luke1i.hackclub.app --browser
+ember login --server https://ember.luke1i.hackclub.app --browser
 ember sync
 ```
 
