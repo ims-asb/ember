@@ -61,14 +61,15 @@ if (-not $userPath) { $userPath = '' }
 if (-not ($userPath -split ';' | Where-Object { $_ -eq $dir })) {
     $newPath = if ($userPath) { $userPath.TrimEnd(';') + ";$dir" } else { $dir }
     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    Write-Host "Added $dir to your PATH. Open a new terminal to use ``ember``."
+    Write-Host "Added $dir to your PATH."
 }
+# This window too: run through `iex`, the next command here already finds it.
+if (-not ($env:Path -split ';' | Where-Object { $_ -eq $dir })) { $env:Path = "$($env:Path.TrimEnd(';'));$dir" }
 
 Write-Host ''
-Write-Host 'Next step: connect your AI tools. This shows what it would change:'
-Write-Host '  ember setup all'
-Write-Host 'and this applies it (Codex needs no setup):'
+Write-Host 'Next step: connect your AI tools (Codex needs no setup):'
 Write-Host '  ember setup all --write'
+Write-Host '(leave off --write to see what it would change first)'
 Write-Host 'Then check that tracking works:'
 Write-Host '  ember doctor'
 Write-Host ''
