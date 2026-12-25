@@ -122,6 +122,10 @@ The program also sends everything the plugin says, unchanged, to the place it we
 before, such as Hackatime. That place gets what it got without Ember. Your key for it
 stays on your computer: it goes to that place only, never to the Ember server.
 
+`ember pause` and `ember exclude` cover this too: the Ember server gets no editor time
+from while you were paused, or from a folder you excluded. The other place still gets
+it, as it would without Ember.
+
 **Hand edits (optional, off until you turn it on).** With `ember auto on
 hand-edits`, a process on your computer reads the text files of git repositories
 you used an AI tool in during the last 30 minutes, to see which lines changed. It

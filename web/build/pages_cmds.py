@@ -124,7 +124,7 @@ CMDS = [
      "Lists the automatic things and turns each on or off. <code>hackatime</code> adds the time Hackatime has and Ember didn't see to one total, never verified (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>). <code>activity</code> counts keyboard and mouse use around your AI sessions, and is on by default (<a href=\"privacy.html#activity\">more</a>).",
      [("--yes", "Turn it on without asking.")]),
     ("wakatime", "Other time sources", ["ember wakatime [status]", "ember wakatime on [--yes]", "ember wakatime off"],
-     "Sends your WakaTime editor plugin's time to your Ember server too, or stops. Hackatime keeps getting it. Up to v0.1.2 it stops reaching Hackatime. <a href=\"tools/wakatime.html\">More</a>.",
+     "Sends your WakaTime editor plugin's time to your Ember server too, or stops. Hackatime keeps getting it. Up to v0.1.3 it stops reaching Hackatime. <a href=\"tools/wakatime.html\">More</a>.",
      [("--yes", "Go ahead even though Ember can't find the key for the place the plugin sends to now, so that place gets no new time.")]),
     ("apps", "Other time sources", ["ember apps", "ember apps add APP [--project NAME]", "ember apps remove APP"],
      "<span class=\"tag later\">newer than v0.1.2</span> Counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP, while you use the keyboard or mouse in them. <code>ember apps</code> lists what's chosen and what you can add. While any app is chosen, Ember starts with your computer to see it. It doesn't work on Wayland or over SSH.",

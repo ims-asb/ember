@@ -276,7 +276,7 @@ pub(crate) fn drop_startup_entry(dir: &Path) {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Backup {
-    /// These two are all that Ember up to 0.1.2 wrote, and all that it reads.
+    /// These two are all that Ember up to 0.1.3 wrote, and all that it reads.
     api_url: Option<String>,
     api_key: Option<String>,
     /// The whole file. None when there was none.
@@ -320,7 +320,7 @@ fn put_back(text: &str, backup: &Backup) -> String {
     text
 }
 
-/// Whether the plugins' config is as Ember up to 0.1.2 left it: with the server's
+/// Whether the plugins' config is as Ember up to 0.1.3 left it: with the server's
 /// address and Ember's own key, which no WakaTime tool since 2020 accepts.
 fn is_old_style(text: &str, backup: Option<&Backup>, cfg: Option<&sync::Config>) -> bool {
     let url = get(text, "api_url").unwrap_or_default();
@@ -499,7 +499,7 @@ pub(crate) fn moved(dir: &Path, was: &relay::State, now: &relay::State) -> Resul
     store::write_private(&now.cfg, &new)
 }
 
-/// Said wherever the state of things shows, to people with an Ember up to 0.1.2.
+/// Said wherever the state of things shows, to people with an Ember up to 0.1.3.
 const BROKEN: &str = "Editor plugins: their time reaches nobody, because WakaTime tools refuse the key an older Ember gave them. Fix: ember wakatime on";
 
 /// One line for `ember status` and `ember auto`. None when it is off.

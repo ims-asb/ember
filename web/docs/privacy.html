@@ -104,7 +104,7 @@
 <h3 id="other-sends">Other things you turn on yourself</h3>
 <ul>
 <li><code>ember link</code> sends the GitHub URL you give it.</li>
-<li><code>ember wakatime on</code> sends your editor's WakaTime plugin data to your Ember server, and still to Hackatime or wherever it went before. It has file paths and line numbers in it; the Ember server throws those away and keeps only the time, project, category and whether you saved. Your Hackatime key stays on your computer and only goes to Hackatime.</li>
+<li><code>ember wakatime on</code> sends your editor's WakaTime plugin data to your Ember server, and still to Hackatime or wherever it went before. It has file paths and line numbers in it; the Ember server throws those away and keeps only the time, project, category and whether you saved. Your Hackatime key stays on your computer and only goes to Hackatime. <code>ember pause</code> and <code>ember exclude</code> keep that time from the Ember server, not from Hackatime.</li>
 <li><code>ember auto on hackatime</code> lets the server ask Hackatime for your public time, by the Slack ID you signed in with. With an older server, your computer reads and sends your daily Hackatime totals instead. Your Hackatime key only ever goes to Hackatime.</li>
 <li>Once a day at most, Ember asks GitHub whether a newer release is out. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops it.</li>
 </ul>

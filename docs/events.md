@@ -843,12 +843,18 @@ changed the file yourself in between, only those two lines go back.
   `ember wakatime status` says how much waits, why, and what was dropped.
 - **Refused requests** (`400`, `413` or `422`) are dropped and counted there, as the
   plugin itself would do. After a wrong key (`401`) the time waits until the key works.
+- **While Ember is paused** (`ember pause`), Ember gets nothing, also not later: a
+  heartbeat the plugin kept and sends after `ember resume` is judged by its own time.
+  What was waiting for Ember before the pause is sent after it. The old place gets
+  everything.
+- **Excluded folders** (`ember exclude`) are left out for Ember in the same way, by the
+  file's path or the project's name, and also out of what was still waiting.
 - **After `off`,** what is still waiting is tried for up to 30 days.
 - `on` stops and changes nothing if the config has `import_cfg` or `proxy` in it. If
   the key comes from `api_key_vault_cmd` or `WAKATIME_API_KEY`, Ember can't pass time
   on to the old place, says so, and asks for `--yes`.
 
-**If you ran `ember wakatime on` with Ember 0.1.2 or older,** neither place got your
+**If you ran `ember wakatime on` with Ember 0.1.3 or older,** neither place got your
 editor time: WakaTime's own tool refuses keys that look like Ember's. It kept the
 time on your computer. Run `ember wakatime on` again. Your old address and key come
 from Ember's backup, and the kept time goes to both. `ember status` tells you if this

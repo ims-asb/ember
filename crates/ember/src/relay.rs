@@ -11,6 +11,9 @@
 //! process isn't running at all, wakatime-cli keeps the data itself and sends it
 //! later.
 //!
+//! Ember never gets time from while it is paused or from an excluded folder
+//! (`relay_filter`). The old place gets everything.
+//!
 //! The key for the old place stays in the Ember folder and only ever goes to that
 //! place. Plugins get a key of their own that works nowhere but here.
 
@@ -26,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use sha2::{Digest, Sha256};
 
+use crate::relay_filter::Rules;
 use crate::{activity, explain_page, store, sync, wakatime};
 
 /// The command, and the name of its lock.
@@ -958,9 +962,19 @@ impl Relay {
         Some((target.url, auth))
     }
 
+    /// What was queued before a pause waits until it is over. What waits from a
+    /// folder that was excluded meanwhile is left out: it holds file paths.
     fn send_ember(&self, head: &Head, body: &[u8]) -> Sent {
+        let rules = match Rules::load(&self.data) {
+            Ok(r) if r.paused() => return later("Ember is paused".into()),
+            Ok(r) => r,
+            Err(_) => return later("Ember's pause settings can't be read".into()),
+        };
+        let Some(body) = rules.allowed(body) else {
+            return Sent::Yes;
+        };
         match self.ember_at() {
-            Some((base, auth)) => deliver(&base, &auth, head, body),
+            Some((base, auth)) => deliver(&base, &auth, head, &body),
             // Being written this very moment.
             None if self.signed_in() => later("Ember's settings could not be read".into()),
             None => Sent::Refused("signed out of Ember".into()),
@@ -1034,15 +1048,23 @@ impl Relay {
             to: None,
         };
         let target = self.state().target;
-        if !self.signed_in() && target.is_none() {
+        if count.is_none() && target.is_none() {
+            return answer(415, json!({"error": "send it unpacked"}));
+        }
+        // A packed body can't be looked into, and the Ember server takes none.
+        let for_ember = match Rules::load(&self.data) {
+            Ok(r) if count.is_some() && !r.paused() => r.allowed(&req.body),
+            _ => None,
+        };
+        if for_ember.is_some() && !self.signed_in() && target.is_none() {
             // Taken, it would be lost. The plugin keeps it until there is a place.
             return answer(503, json!({"error": "you are signed out of Ember"}));
         }
         // Ember first: it ignores a heartbeat it already has, so when the second
         // write fails and the plugin sends this again, nothing counts twice.
         let mut kept = Ok(());
-        if self.signed_in() {
-            kept = self.ember.add(&head, &req.body, true);
+        if let Some(body) = for_ember.filter(|_| self.signed_in()) {
+            kept = self.ember.add(&head, &body, true);
         }
         if let Some(target) = target {
             head.project_key = project_key;
@@ -1069,18 +1091,17 @@ impl Relay {
 
     /// Everything else is asked right away, where it was asked before. Only the
     /// time in the status bar can come from Ember, when there was no such place or
-    /// it doesn't answer.
+    /// it doesn't answer. Nothing else is ever asked of Ember: it has no answer, and
+    /// such a request can hold a file path.
     fn pass_now(&self, req: &Request, project_key: Option<&str>) -> Answer {
         let ember = || self.ember_at();
         let before = || self.before_at(project_key);
-        let places = if req.path.ends_with("/statusbar/today") {
-            [before(), ember()]
-        } else if self.state().target.is_some() {
-            [before(), None]
-        } else {
-            [ember(), None]
+        let status_bar = req.method == "GET" && req.path.ends_with("/statusbar/today");
+        let places = [before(), ember().filter(|_| status_bar)];
+        let mut last = match places {
+            [None, None] => answer(404, json!({"error": "not found"})),
+            _ => answer(502, json!({"error": "no answer"})),
         };
-        let mut last = answer(502, json!({"error": "no answer"}));
         for (base, auth) in places.into_iter().flatten() {
             let url = format!("{base}{}", req.onward());
             match call(

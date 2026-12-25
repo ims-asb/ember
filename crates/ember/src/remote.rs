@@ -652,16 +652,17 @@ fn watch() -> Result<(), String> {
 
 /// When Ember was paused on this computer: `[from, to]`, still open without a
 /// `to`. A server keeps logging during a pause here, so its events from then
-/// have to be left out when they are read later.
+/// have to be left out when they are read later. So does editor time that comes in
+/// late (`relay_filter`).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Pauses(Vec<(i64, Option<i64>)>);
+pub(crate) struct Pauses(Vec<(i64, Option<i64>)>);
 
 impl Pauses {
-    fn load(dir: &Path) -> Result<Pauses, String> {
+    pub(crate) fn load(dir: &Path) -> Result<Pauses, String> {
         read_json(&dir.join("remote_pauses.json"))
     }
 
-    fn covers(&self, ts: i64) -> bool {
+    pub(crate) fn covers(&self, ts: i64) -> bool {
         self.0
             .iter()
             .any(|(from, to)| ts >= *from && to.is_none_or(|t| ts <= t))

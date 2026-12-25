@@ -204,7 +204,7 @@ WAKATIME = dict(slug="wakatime", name="WakaTime and Hackatime", kind="other", sh
 {cmd("ember wakatime on")}
 <p>Your editor time now goes to Ember and still goes to Hackatime, or wherever it went before. A small program on your computer passes it on, so <code>api_url</code> and <code>api_key</code> in <code>~/.wakatime.cfg</code> change. Your Hackatime key stays on your computer.</p>
 <p>If Hackatime or Ember is down, your time waits on your computer and is sent later, even after a restart. <code>ember wakatime status</code> shows what's waiting.</p>
-<div class="note warn"><p><b>You need a version newer than v0.1.2 for this.</b> Up to v0.1.2, neither Hackatime nor Ember gets your editor time while it's on. The plugin keeps it, so after updating, run <code>ember wakatime on</code> again and it's sent to both.</p></div>
+<div class="note warn"><p><b>You need a version newer than v0.1.3 for this.</b> Up to v0.1.3, neither Hackatime nor Ember gets your editor time while it's on. The plugin keeps it, so after updating, run <code>ember wakatime on</code> again and it's sent to both.</p></div>
 <p>Your profile then shows "Editor time from WakaTime plugins". It isn't checked by Ember, so it never counts as verified.</p>
 <h3 id="off">Turn it off</h3>
 {cmd("ember wakatime off")}

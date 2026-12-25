@@ -2,6 +2,7 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 use super::*;
+use crate::control;
 
 const TOKEN: &str = "ember-token";
 const KEY: &str = "old-key-5d1f";
@@ -421,6 +422,12 @@ fn other_requests_go_where_they_went() {
     old.say(|_| Some((500, "old".into())));
     assert_eq!(ask("GET", "/users/current/statusbar/today").body, b"ember");
     assert_eq!(ask("GET", "/users/current/goals/1").status, 500);
+    // Ember is asked for the status bar alone: a file path could be in the rest.
+    hold(&r.state).target = None;
+    let n = ember.bodies().len();
+    assert_eq!(ask("POST", "/users/current/file_experts").status, 404);
+    assert_eq!(ember.bodies().len(), n);
+    assert_eq!(ask("GET", "/users/current/statusbar/today").body, b"ember");
 }
 
 #[test]
@@ -511,4 +518,167 @@ fn its_key_has_the_form_wakatime_cli_wants() {
         assert!(parts[2].starts_with('4') && parts[3].starts_with(['8', '9', 'a', 'b']));
         assert!(PORTS.contains(&s.port));
     }
+}
+
+/// Send heartbeats in one request, each a time and a file, and get the status.
+fn beats(r: &Relay, list: &[(i64, &str)]) -> u16 {
+    let items: Vec<_> = list
+        .iter()
+        .map(|(t, f)| json!({"time": t, "entity": f, "type": "file"}))
+        .collect();
+    let body = serde_json::Value::from(items).to_string();
+    r.handle(&request("POST", BULK, &r.state().key, &body))
+        .status
+}
+
+/// The files Ember was told about.
+fn seen(f: &Fake) -> Vec<String> {
+    let all = f.bodies();
+    let of = |b: &String| serde_json::from_str::<Vec<serde_json::Value>>(b).unwrap();
+    all.iter()
+        .flat_map(of)
+        .map(|h| h["entity"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn while_paused_only_the_old_place_gets_anything() {
+    let (ember, old) = (Fake::new(), Fake::new());
+    let dir = folder("paused");
+    let r = relay(&dir, Some(&ember), Some(&old.url));
+    let now = store::now();
+    assert_eq!(beats(&r, &[(now - 100, "/before")]), 201);
+    control::set_paused(&dir, true).unwrap();
+    assert_eq!(beats(&r, &[(now + 1, "/during")]), 201);
+    assert_eq!(r.ember.list().len(), 1, "what came in during the pause");
+    assert!(to_ember(&r).is_err(), "nothing leaves while paused");
+    assert!(seen(&ember).is_empty());
+    to_before(&r, 0, &mut Alone::new()).unwrap();
+    assert_eq!(seen(&old), ["/before", "/during"]);
+
+    // The pause ends two minutes from now. Kept by wakatime-cli, one heartbeat
+    // from the pause comes after it, together with a new one.
+    control::set_paused(&dir, false).unwrap();
+    let span = json!([[now, now + 120]]).to_string();
+    std::fs::write(dir.join("remote_pauses.json"), span).unwrap();
+    let late = [(now + 60, "/late"), (now + 121, "/after")];
+    assert_eq!(beats(&r, &late), 201);
+    to_ember(&r).unwrap();
+    assert_eq!(seen(&ember), ["/before", "/after"]);
+    to_before(&r, 0, &mut Alone::new()).unwrap();
+    assert_eq!(seen(&old), ["/before", "/during", "/late", "/after"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn paused_with_no_old_place_the_plugin_gets_its_usual_answer() {
+    let ember = Fake::new();
+    let dir = folder("paused-alone");
+    let r = relay(&dir, Some(&ember), None);
+    control::set_paused(&dir, true).unwrap();
+    assert_eq!(beats(&r, &[(store::now(), "/a")]), 201);
+    assert!(r.ember.list().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_that_cannot_be_read_count_as_paused() {
+    for name in ["control.json", "remote_pauses.json"] {
+        let (ember, old) = (Fake::new(), Fake::new());
+        let dir = folder(&format!("damaged-{name}"));
+        let r = relay(&dir, Some(&ember), Some(&old.url));
+        beats(&r, &[(5, "/a")]);
+        std::fs::write(dir.join(name), "{").unwrap();
+        assert_eq!(beats(&r, &[(6, "/b")]), 201);
+        assert_eq!(r.ember.list().len(), 1);
+        assert!(to_ember(&r).is_err());
+        assert!(seen(&ember).is_empty());
+        to_before(&r, 0, &mut Alone::new()).unwrap();
+        assert_eq!(seen(&old), ["/a", "/b"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn ember_gets_nothing_from_an_excluded_folder() {
+    let (ember, old) = (Fake::new(), Fake::new());
+    let dir = folder("excluded");
+    let r = relay(&dir, Some(&ember), Some(&old.url));
+    let (secret, game) = (dir.join("secret"), dir.join("game"));
+    for d in [&secret, &game] {
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.rs"), "").unwrap();
+    }
+    let at = |p: &Path| p.to_str().unwrap().to_string();
+    let hidden = at(&secret.join("src/a.rs"));
+    let shown = at(&game.join("src/a.rs"));
+    // Waiting since before it was excluded, then after. Deleted files count too.
+    let gone = at(&secret.join("old/gone.rs"));
+    let next_to_it = at(&dir.join("secret-2/a.rs"));
+    beats(&r, &[(1, &hidden), (2, &shown)]);
+    control::exclude(&dir, &secret).unwrap();
+    let after = [(3, &*hidden), (4, &*shown), (5, &*gone), (6, &*next_to_it)];
+    assert_eq!(beats(&r, &after), 201);
+    let bodies = |r: &Relay| -> Vec<String> {
+        let read = |n: &u64| String::from_utf8(r.ember.read(*n).unwrap().1).unwrap();
+        r.ember.list().iter().map(read).collect()
+    };
+    assert!(!bodies(&r)[1].contains("gone.rs"), "not even written down");
+    // Nothing but excluded ones: Ember isn't asked at all.
+    beats(&r, &[(7, &hidden)]);
+    assert_eq!(r.ember.list().len(), 2);
+    to_ember(&r).unwrap();
+    assert_eq!(seen(&ember), [&*shown, &shown, &next_to_it]);
+    to_before(&r, 0, &mut Alone::new()).unwrap();
+    assert_eq!(seen(&old).len(), 7);
+
+    // By the project's name, and when the plugin hides where a file is.
+    let post = |beat: serde_json::Value| {
+        let body = beat.to_string();
+        let one = request("POST", "/users/current/heartbeats", &r.state().key, &body);
+        assert_eq!(r.handle(&one).status, 202);
+        let kept = r.ember.list().len();
+        to_ember(&r).unwrap();
+        kept
+    };
+    let named = |p: &str, e: &str| json!({"time": 9, "project": p, "entity": e});
+    assert_eq!(post(named("secret", &shown)), 0);
+    assert_eq!(post(named("<<LAST_PROJECT>>", &shown)), 0);
+    assert_eq!(post(named("game", "HIDDEN.rs")), 0);
+    assert_eq!(post(named("game", &shown)), 1);
+    // Included again: from now on it counts.
+    control::include(&dir, &secret).unwrap();
+    assert_eq!(post(named("secret", &hidden)), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_into_an_excluded_folder_is_seen_through() {
+    let ember = Fake::new();
+    let dir = folder("excluded-link");
+    let r = relay(&dir, Some(&ember), None);
+    std::fs::create_dir_all(dir.join("secret")).unwrap();
+    std::os::unix::fs::symlink(dir.join("secret"), dir.join("alias")).unwrap();
+    control::exclude(&dir, &dir.join("secret")).unwrap();
+    let file = dir.join("alias/new.rs");
+    assert_eq!(beats(&r, &[(1, file.to_str().unwrap())]), 201);
+    assert!(r.ember.list().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_packed_body_goes_to_the_old_place_alone() {
+    let (ember, old) = (Fake::new(), Fake::new());
+    let dir = folder("packed");
+    let r = relay(&dir, Some(&ember), Some(&old.url));
+    let mut req = request("POST", BULK, &r.state().key, "packed");
+    req.headers.push(("Content-Encoding".into(), "gzip".into()));
+    assert_eq!(r.handle(&req).status, 201);
+    assert!(r.ember.list().is_empty());
+    to_before(&r, 0, &mut Alone::new()).unwrap();
+    assert_eq!(old.bodies(), ["packed"]);
+    hold(&r.state).target = None;
+    assert_eq!(r.handle(&req).status, 415, "it would be lost");
+    let _ = std::fs::remove_dir_all(dir);
 }
