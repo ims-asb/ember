@@ -6,7 +6,8 @@
 <title>How time counts · Ember help</title>
 <meta name="description" content="How Ember decides which minutes count: your prompts, edits, tests and commits earn the gap before them; AI-alone time never counts. Rules, worked examples and a drag-and-drop timeline demo.">
 <meta name="claude:search" content="How Ember decides which minutes count: your prompts, edits, tests and commits earn the gap before them; AI-alone time never counts. Rules, worked examples and a drag-and-drop timeline demo.">
-<meta name="theme-color" content="#ff8c37">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="How time counts · Ember help">
@@ -26,7 +27,7 @@
 <a class="site-skip" href="#content">Skip to content</a>
 <header class="site-head">
  <div class="site-bar">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html" aria-current=page>Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
@@ -45,7 +46,7 @@
 <article>
 
 <h1>How time counts</h1>
-<p class="lead">Ember counts the time you are there, steering, reading and fixing. It never counts time the AI runs while you're away.</p>
+<p class="lead">If you're there prompting, reading or fixing, it counts. If the AI is running and you've wandered off, it doesn't.</p>
 
 <h2 id="idea" style="margin-top:28px">The idea</h2>
 <p>Ember watches for <b>your</b> actions: a prompt, a hand edit, a test run, a commit. Each one earns the time since your last action, as long as that gap is short. A long gap means you stepped away, so it earns nothing.</p>
@@ -86,10 +87,10 @@
 <h2 id="hand">Coding by hand between prompts</h2>
 <p>Twenty minutes of fixing a bug by hand after the agent stops looks like a break, because no AI tool tells Ember about it. To count it, turn it on. It's off until you do.</p>
 <div class="cmd"><pre><code>ember auto on hand-edits</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>The rules above don't change. After you use an AI tool in a git repository, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
+<p>The rules above don't change. After you use an AI tool in a git repo, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
 <p>These aren't counted as yours:</p>
 <ul>
-<li>Anything that changed while an agent was working in that repository, or within 10 seconds of one of its events.</li>
+<li>Anything that changed while an agent was working in that repo, or within 10 seconds of one of its events.</li>
 <li>Anything that changed with a commit, pull, checkout or stash.</li>
 <li>More than 200 lines or 10 files at once.</li>
 <li>Whitespace, moved lines, deleted files, lock files, logs, ignored files and files that aren't text.</li>
@@ -167,9 +168,9 @@
 </main>
 <footer class="site-foot">
  <div class="site-in">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>
 <script src="../assets/site.js"></script>

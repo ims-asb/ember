@@ -22,7 +22,8 @@ the right address (the default is a guess: `https://ims-asb.github.io/ember/`).
   HTML.
 - `review-demo/` and `wrapped/`: written by hand. The build only swaps in the
   shared header and footer between their `<!--site:...-->` markers.
-- `assets/`: shared styles (`site.css`, `pages.css`), the theme switch
+- `assets/`: shared styles (`site.css`, `pages.css` and
+  `home.css`, which keeps the home page orange), the theme switch
   (`theme.js`), search (`site.js`, `search-index.js`), fonts, the logo, the
   share pictures, and `credit.js`, a port of Ember's counting rules that drives
   the timeline demo on `docs/time.html`.
@@ -40,7 +41,7 @@ into the repository points at a file that isn't there, a download link isn't in
 kind that `crates/ember/src/args.rs`, `setup.rs` or `cli.rs` doesn't have. It
 also checks that every page has a title, a description, a share picture, one
 `main`, and no outside scripts, styles, pictures or cookies. With `--online` it
-also checks the live release and that linked pull requests are merged.
+also checks the live release and that linked PRs are merged.
 
 `build/run_commands.py target/debug/ember` asks a real build too: it runs
 every command on the site with a made-up flag at the end, which Ember refuses

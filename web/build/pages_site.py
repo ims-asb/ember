@@ -77,9 +77,9 @@ def home():
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
  <div class="h-top">
-  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+  <h1 id="h-title"><span>A time tracker for</span> <span>building with AI.</span></h1>
   <div class="h-intro">
-   <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
+   <p>Ember counts the time you spend prompting, reading, testing and fixing things. If the AI runs for 20 minutes while you make a sandwich, that's 20 minutes for the AI and none for you.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
   {week_strips()}
@@ -88,69 +88,71 @@ def home():
 
 <section class="h-sec" id="install" aria-labelledby="install-title">
  <div class="h-in">
-  <h2 id="install-title">Three steps.</h2>
+  <h2 id="install-title">Setting it up</h2>
   <ol class="h-steps">
-   <li><h3>Install it</h3>
+   <li><h3>Get the CLI</h3>
     <div>{os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
-   <li><h3>Connect your AI tools</h3>
+    <p>Not into terminals? There's a desktop app on the <a href="download.html">download page</a>.</p></div></li>
+   <li><h3>Hook up your AI tools</h3>
     <div>{cmd("ember setup all --write")}
-    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
-   <li><h3>Build like you always do</h3>
+    <p>It finds the ones in your home folder and shows you each change it makes to their settings.</p></div></li>
+   <li><h3>Go make something</h3>
     <div>{cmd("ember report")}
-    <p>There's no start button. Run this when you want to see your time.</p></div></li>
+    <p>There's no timer to start, or to forget to stop. Run this when you want to see your time.</p></div></li>
   </ol>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="receipt" aria-labelledby="receipt-title">
  <div class="h-in h-split">
-  <h2 id="receipt-title">Every hour gets a receipt.</h2>
+  <h2 id="receipt-title">If someone checks your hours</h2>
   <div>
+   <p>Send them a receipt. It's a page with one project's time on it, and it looks a bit like this:</p>
    <div class="ticket" role="group" aria-labelledby="t-head">
     <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
     <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
     <div class="t-t"><span>Counted</span><span>13 min</span></div>
    </div>
    <ul class="h-ticks">
-    <li><code>ember receipt --submit</code> sends it and prints a link</li>
-    <li>The server checks the log's chain and the rules</li>
-    <li>Your other projects show only as fingerprints</li>
+    <li><code>ember receipt --submit</code> gives you a link to hand in</li>
+    <li>The server counts the time again with the same rules</li>
+    <li>Your other projects only show up as hashes</li>
    </ul>
-   <p><a href="docs/organizers.html#read">How a reviewer reads one</a>, or try the <a href="review-demo/index.html">reviewer demo</a>.</p>
+   <p>You need to <a href="docs/index.html#signin">sign in</a> for this part. Are you the one checking? Here's <a href="docs/organizers.html#read">how to read a receipt</a>, and some <a href="review-demo/index.html">made-up ones to practice on</a>. Look at the project too, because Ember can't tell who was at the keyboard.</p>
   </div>
  </div>
 </section>
 
 <section class="h-sec" id="privacy" aria-labelledby="privacy-title">
  <div class="h-in">
-  <h2 id="privacy-title">Your prompts stay on your computer.</h2>
+  <h2 id="privacy-title">What gets sent</h2>
   <div class="h-sent">
-   <div><h3>Sent when you sign in and sync</h3>
-    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
-   <div><h3>Never sent</h3>
-    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
+   <div><h3>Once you sign in</h3>
+    <ul class="yes"><li>Time per project, per day</li><li>When each stretch of work started and ended</li><li>How many prompts you sent</li><li>Your time zone and a random device ID</li><li>Commit titles, but only in a receipt</li></ul></div>
+   <div><h3>Never</h3>
+    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots</li><li>Which keys you press</li></ul></div>
   </div>
-  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+  <p class="h-note">If you don't sign in, your log just stays on your computer. Profiles and receipts are public. Run <code>ember export</code> to see exactly what a sync would send, or read the <a href="docs/privacy.html">privacy page</a> for all of it.</p>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
  <div class="h-in">
-  <h2 id="tools-title">Works with your tools.</h2>
+  <h2 id="tools-title">Tools it can track</h2>
   <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. A small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
+  <p class="h-note">It runs on Mac, Windows and Linux. Around your AI sessions, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a>, so reading and typing code yourself count too. You can turn that off.</p>
  </div>
 </section>
 
 <section class="h-close" aria-labelledby="close-title">
- <h2 id="close-title">Show you did it.</h2>
+ <h2 id="close-title">It’s free and open source.</h2>
+ <p>It's also new. No program has used it yet, and the <a href="{REPO}/blob/main/docs/known-limits.md">list of known limits</a> is long. If your time looks wrong, <a href="{REPO}/issues">open an issue</a>.</p>
  <a class="h-btn" href="download.html">Download Ember</a>
 </section>
 </main>'''
-    return frame("index.html", "Ember: show you did it",
-                 "Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.",
-                 content, share="home", css=("assets/pages.css",),
+    return frame("index.html", "Ember, a time tracker for building with AI",
+                 "Ember counts the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt someone can check.",
+                 content, share="home", css=("assets/home.css",),
                  body_class="page-home")
 
 
@@ -160,10 +162,10 @@ PLATFORMS = [
     # (os, arch, label, asset name)
     ("mac", "arm64", "Mac with an Apple chip (M1 and newer)", "ember-macos-arm64"),
     ("mac", "x86_64", "Mac with an Intel chip", "ember-macos-x86_64"),
-    ("win", "x86_64", "Windows, 64-bit Intel or AMD", "ember-windows-x86_64.exe"),
-    ("win", "arm64", "Windows on ARM", "ember-windows-arm64.exe"),
-    ("linux", "x86_64", "Linux, 64-bit Intel or AMD", "ember-linux-x86_64"),
-    ("linux", "arm64", "Linux on ARM (64-bit)", "ember-linux-arm64"),
+    ("win", "x86_64", "Windows x64 (Intel or AMD)", "ember-windows-x86_64.exe"),
+    ("win", "arm64", "Windows ARM64", "ember-windows-arm64.exe"),
+    ("linux", "x86_64", "Linux x64 (Intel or AMD)", "ember-linux-x86_64"),
+    ("linux", "arm64", "Linux ARM64", "ember-linux-arm64"),
 ]
 
 
@@ -188,8 +190,8 @@ def file_rows(rel, os_key):
 APP_FILES = [
     ("Mac with an Apple chip", "ember-app-macos-arm64.dmg"),
     ("Mac with an Intel chip", "ember-app-macos-x86_64.dmg"),
-    ("Windows, 64-bit Intel or AMD", "ember-app-windows-x86_64.msi"),
-    ("Linux, 64-bit Intel or AMD", "ember-app-linux-x86_64.AppImage"),
+    ("Windows x64 (Intel or AMD)", "ember-app-windows-x86_64.msi"),
+    ("Linux x64 (Intel or AMD)", "ember-app-linux-x86_64.AppImage"),
 ]
 
 
@@ -213,7 +215,7 @@ def app_button(rel):
     """A button per computer, all hidden until the page knows which one you're
     on. Without that (or without a file for yours) the list below is offered."""
     have = {a["name"]: a for a in rel["assets"]}
-    out = ['<div class="dl-get" id="dl-get-any"><p><a class="h-btn" href="#dl-app">Download Ember</a></p></div>']
+    out = ['<div class="dl-get" id="dl-get-any"><p><a class="btn" href="#dl-app">Download Ember</a></p></div>']
     for key, text, name, after in APP_GET:
         a = have.get(name)
         if not a:
@@ -221,7 +223,7 @@ def app_button(rel):
         intel = have.get("ember-app-macos-x86_64.dmg")
         other = (f' <span class="dl-intel">Older Mac with an Intel chip (Apple menu, About This Mac)? <a href="{esc(intel["url"])}">Get this one</a>.</span>'
                  if key == "mac" and intel else "")
-        out.append(f'<div class="dl-get" id="dl-get-{key}" hidden><p><a class="h-btn" href="{esc(a["url"])}">{esc(text)}</a></p>'
+        out.append(f'<div class="dl-get" id="dl-get-{key}" hidden><p><a class="btn" href="{esc(a["url"])}">{esc(text)}</a></p>'
                    f'<p class="dl-after">{after}{other}</p></div>')
     return "".join(out)
 
@@ -246,22 +248,22 @@ def download():
     sums = next((a for a in rel["assets"] if a["name"] == "SHA256SUMS"), None)
     mac = f'''<h3>Install with one command</h3>
 <p>Open Terminal and paste this:</p>{cmd(INSTALL_SH)}
-<p>It downloads the right file for your Mac, checks it against the release's fingerprints, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no admin rights. Read the script first if you like: it's short.</p>
+<p>It downloads the right file for your Mac, checks its hash against the release, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no admin rights. Read the script first if you like: it's short.</p>
 <h3>Or get the file yourself</h3>{file_rows(rel, "mac")}
 <p>Then make it runnable with <code>chmod +x</code> and move it to a folder on your <code>PATH</code>. The command above does both for you.</p>'''
     win = f'''<h3>Install with one command</h3>
 <p>Open PowerShell and paste this:</p>{cmd(INSTALL_PS)}
-<p>It downloads <code>ember-windows-x86_64.exe</code>, checks it against the release's fingerprints, puts it in <code>%LOCALAPPDATA%\\Ember\\bin</code> as <code>ember.exe</code>, and adds that folder to your PATH. Open a new terminal afterwards.</p>
+<p>It downloads <code>ember-windows-x86_64.exe</code>, checks its hash against the release, puts it in <code>%LOCALAPPDATA%\\Ember\\bin</code> as <code>ember.exe</code>, and adds that folder to your PATH. Open a new terminal afterwards.</p>
 <h3>Or get the file yourself</h3>{file_rows(rel, "win")}'''
     linux = f'''<h3>Install with one command</h3>
 <p>Paste this into a terminal:</p>{cmd(INSTALL_SH)}
-<p>It downloads the right file for your computer, checks it against the release's fingerprints, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no root. Read the script first if you like: it's short.</p>
+<p>It downloads the right file for your computer, checks its hash against the release, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no root. Read the script first if you like: it's short.</p>
 <h3>Or get the file yourself</h3>{file_rows(rel, "linux")}
 <p>Then make it runnable with <code>chmod +x</code> and move it to a folder on your <code>PATH</code>.</p>'''
-    sums_line = (f'<a href="{esc(sums["url"])}">SHA256SUMS</a> lists a fingerprint for every file.' if sums
+    sums_line = (f'<a href="{esc(sums["url"])}">SHA256SUMS</a> lists a SHA256 hash for every file.' if sums
                  else 'This release has no SHA256SUMS file, so the install commands will stop.')
     content = f'''<main id="content" class="dl" tabindex="-1">
-<section class="p-hero p-blue" aria-labelledby="dl-title">
+<section class="p-top" aria-labelledby="dl-title">
  <div class="p-in">
   <h1 id="dl-title">Download Ember</h1>
   <p class="p-lead">{esc(rel["name"])}, released {day}. <a href="{esc(rel["url"])}">Release page on GitHub</a>.</p>
@@ -278,7 +280,7 @@ def download():
 
 <section aria-labelledby="dl-pick">
 <h2 id="dl-pick" class="p-h2">Or use the terminal</h2>
-<p>The command-line program on its own. Installed this way, your system shows no warning.</p>
+<p>Just the CLI. Your system won't warn you about this one.</p>
 {os_tabs("dl", mac, win, linux)}
 </section>
 
@@ -290,14 +292,14 @@ def download():
 <li><p>Inside a project, let your own commits count too.</p>{cmd("ember setup git --write")}</li>
 <li><p>Build as usual, then look at your time.</p>{cmd("ember report")}</li>
 </ol>
-<p>Signing in is only for a public profile and receipts. The help has the command, with the server's address. <a href="docs/index.html#signin">Signing in</a>.</p>
+<p>Signing in is only for a public profile and receipts. The help has the command, with the server's URL. <a href="docs/index.html#signin">Signing in</a>.</p>
 </section>
 
 <section aria-labelledby="dl-check">
 <h2 id="dl-check" class="p-h2">Check a file</h2>
 <p>{sums_line} Every file also has signed build provenance, so you can check it was built by Ember's own release workflow:</p>
 {cmd("gh attestation verify ember-macos-arm64 --repo ims-asb/ember")}
-<p>Use your file's name in place of <code>ember-macos-arm64</code>. You need the GitHub command line, <code>gh</code>.</p>
+<p>Use your file's name in place of <code>ember-macos-arm64</code>. You need the GitHub CLI, <code>gh</code>.</p>
 </section>
 
 <section aria-labelledby="source">
@@ -308,14 +310,14 @@ def download():
 
 <section aria-labelledby="dl-update">
 <h2 id="dl-update" class="p-h2">Update or remove</h2>
-<p><code>ember update</code> downloads the newest release, checks its fingerprint and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
+<p><code>ember update</code> downloads the newest release, checks its hash and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
 </section>
 </div>
 </main>'''
     data = json.dumps({"tag": rel["tag"], "have": [a["name"] for a in rel["assets"]]})
     content = content.replace('<main id="content" class="dl" tabindex="-1">', f'<main id="content" class="dl" tabindex="-1" data-release=\'{esc(data)}\'>')
     return frame("download.html", "Download · Ember",
-                 f"Install Ember on Mac, Windows or Linux. {rel['name']}, with the files, fingerprints and the steps after installing.",
+                 f"Install Ember on Mac, Windows or Linux. {rel['name']}, with the files, hashes and the steps after installing.",
                  content, share="download", css=("assets/pages.css",), js=("assets/download.js",), body_class="page-dl")
 
 
@@ -329,8 +331,8 @@ V011 = [
         ("AI tools on a server", "If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, with <code>ember remote add</code>. <a href=\"docs/tools/ssh.html\">How</a>.", [150]),
         ("ChatGPT and Claude in the browser", "The browser extension can count time you spend in ChatGPT and Claude web chats, once you tick them and pick a project. It never reads what you or the AI wrote. <a href=\"docs/tools/browser.html\">How</a>.", [145]),
         ("JetBrains Junie", "Junie CLI is tracked with hooks, and <code>ember setup all</code> finds it.", [146]),
-        ("Code you type yourself", "With <code>ember auto on hand-edits</code>, Ember counts code you write by hand between prompts, after you used an AI tool in that repository. It's off until you turn it on, and it never counts what changed while an agent was working. <a href=\"docs/time.html#hand\">How</a>.", [152]),
-        ("Cline CLI, Kilo CLI and older Hermes", "Runs from the Cline and Kilo command lines count, and so do older Hermes Agent versions.", [158]),
+        ("Code you type yourself", "With <code>ember auto on hand-edits</code>, Ember counts code you write by hand between prompts, after you used an AI tool in that repo. It's off until you turn it on, and it never counts what changed while an agent was working. <a href=\"docs/time.html#hand\">How</a>.", [152]),
+        ("Cline CLI, Kilo CLI and older Hermes", "Runs from the Cline and Kilo CLIs count, and so do older Hermes Agent versions.", [158]),
     ]),
     ("See your time", [
         ("Why did this count?", "<code>ember explain --web</code> draws your week as a timeline with the rule behind each stretch. It's a private file on your computer. <a href=\"docs/commands.html#explain\">How</a>.", [153]),
@@ -353,7 +355,7 @@ V011 = [
         ("Backups, accessibility and a deploy checklist", "<code>ember-server backup</code> copies the database safely, server pages work better with screen readers, and there's a checklist for deploying.", [139]),
     ]),
     ("Fixes and tests", [
-        ("Smaller things", "A rounder logo, more tests (honest users, server abuse and load), and quicker checks on pull requests.", [125, 126, 133, 143, 164]),
+        ("Smaller things", "A rounder logo, more tests (honest users, server abuse and load), and quicker checks on PRs.", [125, 126, 133, 143, 164]),
     ]),
 ]
 
@@ -363,7 +365,7 @@ V010 = [
     ("Receipts reviewers can check", "<code>ember receipt --submit</code> sends a receipt with a hash chain, server seals, holds and notes, and a reviewer card.", [103]),
     ("Hackatime and WakaTime", "See your Hackatime totals next to Ember's, never added in, and point your WakaTime plugin at your Ember server.", [99, 102, 104, 105, 106]),
     ("Private by default", "You choose whether to show up on the public boards when you sign in, and <code>ember private on</code> hides a project's name.", [94]),
-    ("Fixes before the release", "Safer syncs, no reused account ids, the git hook in the right place, and caps that can't overflow.", [91, 100, 116, 117, 119, 120, 122, 123, 124]),
+    ("Fixes before the release", "Safer syncs, no reused account IDs, the git hook in the right place, and caps that can't overflow.", [91, 100, 116, 117, 119, 120, 122, 123, 124]),
 ]
 
 
@@ -389,7 +391,7 @@ V012 = [
 # Merged after v0.1.2. Move these to a list of their own when the next release is out.
 SINCE_RELEASE = [
     ("For you", [
-        ("Sign in without typing an address", "<code>ember login --browser</code> knows the public server, and the desktop app has a welcome screen that sets up your tools and signs you in. A program with its own server still gives you its address.", [192]),
+        ("Sign in without typing a URL", "<code>ember login --browser</code> knows the public server, and the desktop app has a welcome screen that sets up your tools and signs you in. A program with its own server still gives you its URL.", [192]),
         ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192]),
         ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [192]),
     ]),
@@ -408,7 +410,8 @@ def _items(items, h="h4"):
     out = []
     for title, body, prs in items:
         links = ", ".join(pr(n) for n in prs)
-        out.append(f'<li><{h}>{title}</{h}><p>{body}</p><p class="wn-prs">Pull requests {links}</p></li>')
+        label = "PRs" if len(prs) > 1 else "PR"
+        out.append(f'<li><{h}>{title}</{h}><p>{body}</p><p class="wn-prs">{label} {links}</p></li>')
     return "".join(out)
 
 
@@ -422,38 +425,38 @@ def whats_new():
     groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V012)
     jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V012) + f'<a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
-<section class="p-hero p-yellow" aria-labelledby="wn-title">
+<section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
   <h1 id="wn-title">What's new</h1>
-  <p class="p-lead">What changed in Ember, in plain words, from its release notes and merged pull requests.</p>
+  <p class="p-lead">What changed in each release, taken from the release notes and the merged PRs.</p>
  </div>
 </section>
 <div class="p-in p-body wn-body">
 <nav class="wn-jump" aria-label="On this page">{jump}</nav>
 <section class="wn-rel" aria-labelledby="wn-main">
- <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
+ <h2 id="wn-main">Not in a release yet</h2>
  {since}
 </section>
 <section class="wn-rel" aria-labelledby="wn-012">
- <h2 id="wn-012"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
+ <h2 id="wn-012">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
  <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
 </section>
 <section class="wn-rel" aria-labelledby="wn-011">
- <h2 id="wn-011"><span class="wn-tag">{prev["tag"]}</span> Released {prev["date"]}</h2>
+ <h2 id="wn-011">{prev["tag"]} <span class="wn-date">{prev["date"]}</span></h2>
  <p><a href="{prev["url"]}">Release notes</a>.</p>
  {plain(V011)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-010">
- <h2 id="wn-010"><span class="wn-tag">{first["tag"]}</span> The first release, {first["date"]}</h2>
- <p>Its <a href="{first["url"]}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
+ <h2 id="wn-010">{first["tag"]} <span class="wn-date">{first["date"]}, the first release</span></h2>
+ <p>Its <a href="{first["url"]}">release notes</a> are empty, so this is from the PRs merged before it.</p>
  <div class="wn-block"><h3 class="wn-group">In this release</h3><ul class="wn-list">{_items(V010)}</ul></div>
 </section>
-<p>Every change is in the <a href="{REPO}/pulls?q=is%3Apr+is%3Amerged">merged pull requests</a> on GitHub.</p>
+<p>Every change is in the <a href="{REPO}/pulls?q=is%3Apr+is%3Amerged">merged PRs</a> on GitHub.</p>
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember, in plain words: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 
@@ -461,10 +464,10 @@ def whats_new():
 
 def not_found():
     content = '''<main id="content" class="nf" tabindex="-1">
-<section class="p-hero p-red" aria-labelledby="nf-title">
+<section class="p-top" aria-labelledby="nf-title">
  <div class="p-in">
-  <h1 id="nf-title">No page here.</h1>
-  <p class="p-lead">The address may be mistyped, or the page moved. Try the search at the top, or one of these:</p>
+  <h1 id="nf-title">There's no page here</h1>
+  <p class="p-lead">The URL has a typo in it, or the page moved. Try the search at the top, or one of these:</p>
   <ul class="nf-links">
    <li><a href="index.html">Home</a></li>
    <li><a href="download.html">Download</a></li>
@@ -474,5 +477,5 @@ def not_found():
  </div>
 </section>
 </main>'''
-    return frame("404.html", "Page not found · Ember", "There's no page at this address.",
+    return frame("404.html", "Page not found · Ember", "There's no page at this URL.",
                  content, share="home", css=("assets/pages.css",), body_class="page-nf")
