@@ -679,6 +679,11 @@ pub struct CardFacts {
     /// Seconds in art apps (rule 14): keyboard and mouse use is all there is.
     #[serde(default)]
     pub art_secs: i64,
+    /// Prompts sent from a phone or another device, and the seconds they earned.
+    #[serde(default)]
+    pub phone_prompts: usize,
+    #[serde(default)]
+    pub phone_secs: i64,
     /// Sizes of the receipt's git commits that report one. None if none do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_sizes: Option<CommitSizes>,
@@ -741,6 +746,8 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     f.active_secs = intervals::total(&active);
     f.active_unbacked_secs = intervals::total(&unbacked);
     f.art_secs = intervals::total(&art_time(r));
+    f.phone_prompts = phone_prompts(&events);
+    f.phone_secs = phone_secs(r);
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
         f.commit_sizes = Some(CommitSizes {
@@ -1153,8 +1160,8 @@ fn without(spans: &[(i64, i64)], mut times: Vec<i64>, before: i64, after: i64) -
 }
 
 /// The time of `r` that needs a person to look at it when there is a lot, for
-/// another receipt's [`Nearby`]: all active time when the receipt shows no hand
-/// work, and any active time and test runs with no AI tool used shortly before.
+/// another receipt's [`Nearby`]: all active time and late phone prompts (rule 15)
+/// when the receipt shows no hand work, and any active time and test runs with no AI tool used shortly before.
 /// Ember only looks at the keyboard and mouse around AI use, so an honest log has
 /// little of the second kind: some when the AI was used in another project.
 pub fn doubted(r: &Receipt) -> Vec<(i64, i64)> {
@@ -1165,6 +1172,10 @@ pub fn doubted(r: &Receipt) -> Vec<(i64, i64)> {
     let work = crate::credit::hand_work_times(&events, &rules);
     if !work.is_empty() || !r.commits.is_empty() {
         all = without_ai(&all, &events);
+    } else {
+        all.extend(crate::credit::phone_time(
+            &credited, &r.project, rules, true,
+        ));
     }
     let tests = crate::credit::test_time(&credited, &r.project, rules);
     all.extend(without_ai(&tests, &events));
@@ -1196,7 +1207,7 @@ fn doubted_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
     let most = most_on_my_dates(mine, theirs)?;
     (most > ACTIVE_ONLY_SECS).then(|| {
         format!(
-            "{} minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before. Held out of verified time.",
+            "{} minutes in one day count only because the keyboard or mouse was in use, a prompt came from a phone or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before. Held out of verified time.",
             most / 60
         )
     })
@@ -1255,6 +1266,33 @@ fn art_note(art: i64, credited: i64) -> Option<String> {
             "{} min of {} are in art apps, known only from keyboard and mouse use, which something that moves the mouse can copy. Reviewers should ask for the art files and how they came to be.",
             art / 60,
             credited / 60
+        )
+    })
+}
+
+fn phone_prompts(events: &[Event]) -> usize {
+    let phone = |e: &&Event| matches!(&e.kind, EventKind::Prompt(p) if p.phone);
+    events.iter().filter(phone).count()
+}
+
+/// Seconds that prompts from a phone earned on this receipt.
+fn phone_secs(r: &Receipt) -> i64 {
+    let (events, _) = credit_input(r, false);
+    let spans = crate::credit::phone_time(&events, &r.project, Rules::default(), false);
+    intervals::total(&spans)
+}
+
+/// Past this much time from a phone, the reviewer is told in words.
+const PHONE_NOTE_SECS: i64 = 30 * 60;
+
+fn phone_note(r: &Receipt, events: &[Event], credited: i64) -> Option<String> {
+    let secs = phone_secs(r);
+    (secs > PHONE_NOTE_SECS).then(|| {
+        format!(
+            "{} min of {} are from phone: {} prompts sent through Claude Code's Remote Control while nobody used the computer. The submitter's computer says so. Reviewers should compare it with the commits.",
+            secs / 60,
+            credited / 60,
+            phone_prompts(events)
         )
     })
 }
@@ -1508,6 +1546,7 @@ fn notes(r: &Receipt) -> Vec<String> {
         .chain(browser_tick_note(r, credited))
         .chain(active_note(r, credited))
         .chain(art_note(art, credited))
+        .chain(phone_note(r, &events, credited))
         .collect()
 }
 
@@ -1802,6 +1841,7 @@ mod tests {
                 sim: None,
                 bag: None,
                 headless: false,
+                phone: false,
             }),
         )
     }
@@ -1841,6 +1881,82 @@ mod tests {
             events.push(e);
         }
         events
+    }
+
+    /// `n` prompts from a phone, each 15 minutes after the last.
+    fn phoned(project: &str, from: i64, n: i64) -> Vec<Event> {
+        let mut events = vec![prompt(from, project, false)];
+        for i in 1..=n {
+            // Not on the dot, so it isn't a rhythm.
+            let ts = from + i * 900 + (i * i * 37) % 200;
+            events.push(ev(ts - 700, project, EventKind::AgentStop));
+            let mut p = prompt(ts, project, false);
+            if let EventKind::Prompt(p) = &mut p.kind {
+                (p.phone, p.words, p.chars) = (true, 30, 60 + (i as u32 * 53) % 90);
+            }
+            events.push(p);
+        }
+        events
+    }
+
+    #[test]
+    fn time_from_a_phone_is_shown_to_the_reviewer() {
+        let day = 86_400 * 100;
+        let some = |n| {
+            build(
+                &ledger(phoned("game", day, n)),
+                "game",
+                day,
+                day + 86_399,
+                vec![],
+            )
+        };
+        let r = some(20);
+        let f = card_facts(&r);
+        assert_eq!((f.phone_prompts, f.phone_secs, f.prompts), (20, 2_400, 21));
+        let review = review(&r);
+        assert!(review.flags.is_empty(), "{:?}", review.flags);
+        let told = |notes: &[String]| {
+            notes
+                .iter()
+                .any(|n| n.contains("40 min of 40 are from phone"))
+        };
+        assert!(told(&review.notes), "{:?}", review.notes);
+        // A little is only on the card.
+        assert!(phone_note(&some(5), &project_events(&some(5)), 600).is_none());
+        assert_eq!(card_facts(&some(5)).phone_secs, 600);
+    }
+
+    #[test]
+    fn hours_of_phone_prompts_over_many_projects_are_held() {
+        let day = 86_400 * 100;
+        let one = |i: i64, commits| {
+            let project = format!("p{i}");
+            let from = day + i * 200;
+            build(
+                &ledger(phoned(&project, from, 30)),
+                &project,
+                from,
+                from + 40_000,
+                commits,
+            )
+        };
+        let nearby = Nearby {
+            active: (0..3).flat_map(|i| doubted(&one(i, vec![]))).collect(),
+            ..Default::default()
+        };
+        let holds = nearby_holds(&one(3, vec![]), &nearby);
+        assert!(
+            holds.iter().any(|h| h.contains("came from a phone")),
+            "{holds:?}"
+        );
+        assert!(holds.iter().all(|h| crate::holds::releasable(h)));
+        // With commits to look at, it isn't.
+        let work = vec![Commit {
+            time: day + 9_000,
+            ..commit().remove(0)
+        }];
+        assert_eq!(nearby_holds(&one(3, work), &nearby), Vec::<String>::new());
     }
 
     #[test]
@@ -2385,6 +2501,7 @@ mod tests {
                     sim: None,
                     bag: None,
                     headless: false,
+                    phone: false,
                 }),
             ));
             events.push(ev(t + gap / 2, "game", EventKind::AgentStop));
@@ -2429,6 +2546,7 @@ mod tests {
                     sim: None,
                     bag: None,
                     headless: false,
+                    phone: false,
                 }),
             ));
             events.push(ev(t + 5, "game", EventKind::AgentStop));

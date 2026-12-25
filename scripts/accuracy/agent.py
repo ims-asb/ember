@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 for line in sys.stdin:
-    now, command, payload = json.loads(line)
+    now, command, payload, more = json.loads(line)
     done = subprocess.run(command, input=payload, text=True, capture_output=True, encoding="utf-8",
-                          env={**os.environ, "EMBER_BENCH_NOW": str(now)})
+                          env={**os.environ, "EMBER_BENCH_NOW": str(now), **more})
     print(json.dumps(done.stderr if done.returncode else ""), flush=True)

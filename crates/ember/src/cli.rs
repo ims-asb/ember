@@ -72,7 +72,7 @@ use std::io::{IsTerminal, Read};
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
-    logread, moves, native_host, preview, remote, session_notes, setup, store, sync, taskui,
+    logread, moves, native_host, phone, preview, remote, session_notes, setup, store, sync, taskui,
     tokens, turns, tz, update, wakatime,
 };
 use std::process::ExitCode;
@@ -329,7 +329,12 @@ fn run_hook(tool: &str) -> Result<(), String> {
         "claude-code" => {
             let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
             let start = start.as_ref().map(std::path::Path::new);
-            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            let dir = store::data_dir()?;
+            let phone = phone::sent_from_one(&dir);
+            earlier = claude_code::from_hook(&input, store::now(), &dir, start)?;
+            if phone {
+                phone::mark(&mut earlier);
+            }
             earlier.pop()
         }
         "cursor" => {

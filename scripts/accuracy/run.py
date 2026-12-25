@@ -180,7 +180,10 @@ def play(ember, session, tool, seed, messy=None, seconds=False):
                     os.utime(chat, (t, t))
                 if (step[1].get("hook_event_name") or step[1]["hookEventName"]) in listens:
                     agent = programs.get(step[2]) or programs.setdefault(step[2], start(setup))
-                    ask = [t, [str(ember), "hook", setup], json.dumps(step[1])]
+                    ask = [t, [str(ember), "hook", setup], json.dumps(step[1]), {}]
+                    if watch and day.phone_spans:
+                        # Remote Control is on, and Ember asks when the keyboard was last used.
+                        ask[3] = {"CLAUDE_CODE_BRIDGE_SESSION_ID": "session_1", "EMBER_BENCH_IDLE": str(watch.idle(t))}
                     agent.stdin.write(json.dumps(ask) + "\n")
                     agent.stdin.flush()
                     failed = json.loads(agent.stdout.readline())

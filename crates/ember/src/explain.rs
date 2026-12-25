@@ -48,6 +48,10 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             short(rules.art_allowance),
             short(rules.art_break)
         ),
+        Reason::Phone => format!(
+            "read and typed on your phone after the AI finished: counts by its length, up to {}",
+            short(rules.phone_cap)
+        ),
         Reason::ActiveSpent => format!(
             "at the keyboard, but over {} of that with no edit, test or commit",
             short(rules.active_allowance)
@@ -66,6 +70,7 @@ pub(crate) fn cap_name(reason: Reason) -> Option<&'static str> {
         Reason::CommitTooSoon => Some("commits too close together"),
         Reason::ActiveSpent => Some("time at the keyboard with no hand work"),
         Reason::ArtSpent => Some("art app time with no break"),
+        Reason::Phone => Some("reading on your phone past the limit"),
         _ => None,
     }
 }
@@ -299,6 +304,7 @@ mod tests {
             Reason::ActiveSpent,
             Reason::Art,
             Reason::ArtSpent,
+            Reason::Phone,
         ] {
             assert!(!sentence(r, &rules).is_empty());
         }

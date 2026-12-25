@@ -36,7 +36,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   be reversed into words; within your own account they do show which prompts share words), and for edits and commits the
   number of lines added, lines removed, bytes changed and files changed (no file names or code),
   for test runs how long they took, and for prompts a yes/no for whether the run was non-interactive
-  (like `claude -p`). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
+  (like `claude -p`) and one for whether it was sent from your phone. Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
@@ -255,6 +255,10 @@ Your log gets stretches like this: "active for 60 seconds, project my-game". Not
 (art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
 They go where your other events go: into your daily totals when you sync, and into a receipt you
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
+
+While Claude Code's Remote Control is connected, the first question is also asked at each Claude Code
+hook, to tell a prompt [from your phone](how-time-is-counted.md#from-your-phone) from one typed here. The log gets a
+yes on that prompt. It never gets which device it was.
 
 - **You are told first.** Nothing is looked at before `ember setup`, `ember report`,
   `ember status` or the desktop app has shown you a notice about it, also after an update.

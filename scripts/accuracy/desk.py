@@ -46,7 +46,9 @@ PATCHES = {
 class Desk:
     def __init__(self, ember, day, cwd, env):
         self.ember, self.cwd, self.env = ember, cwd, env
-        self.uses = sorted({t for t in day.present() if t % EVERY == 0} | {a for a, _ in day.you_spans})
+        on_phone = {t for a, b in day.phone_spans for t in range(a, b)}
+        here = {t for t in day.present() if t % EVERY == 0} | {a for a, _ in day.you_spans}
+        self.uses = sorted(here - on_phone)
         self.now, self.next, self.last, self.watcher = 0, 0, 0, None
         # A messy day (mess.py) says what was used and what was in front.
         self.mess = getattr(day, "mess", None)

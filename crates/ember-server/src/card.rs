@@ -258,6 +258,16 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
                 hours(c("art_secs") as i64),
             );
         }
+        if c("phone_prompts") > 0 {
+            row(
+                "From phone, through Claude Code's Remote Control (marked by the submitter's computer)",
+                format!(
+                    "{}, {} prompts",
+                    hours(c("phone_secs") as i64),
+                    c("phone_prompts")
+                ),
+            );
+        }
         row(
             "Test runs with a duration or changed files (from the submitter's computer)",
             format!("{} of {}", c("test_runs_with_evidence"), c("test_runs")),
