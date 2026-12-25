@@ -1297,15 +1297,17 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
     }
 
     let account = conn.query_row(
-        "SELECT username, created_at, last_sync_at, hc_id FROM users WHERE id = ?1",
+        "SELECT username, created_at, last_sync_at, hc_id, slack_id FROM users WHERE id = ?1",
         params![user],
         |r| {
             let hc: Option<String> = r.get(3)?;
+            let slack: Option<String> = r.get(4)?;
             Ok(json!({
                 "username": r.get::<_, String>(0)?,
                 "created_at": r.get::<_, i64>(1)?,
                 "last_sync_at": r.get::<_, Option<i64>>(2)?,
                 "hack_club_id": hc,
+                "slack_id": slack,
             }))
         },
     )?;
@@ -2791,13 +2793,20 @@ pub fn record_claims(
     source: &str,
     hashes: &[String],
 ) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached(
-        "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
-    )?;
-    for h in hashes {
-        stmt.execute(params![h, user, source])?;
+    // One transaction, not one per hash. A receipt can carry tens of thousands
+    // of entries; committing each insert on its own fsyncs the WAL that many
+    // times, and the whole server shares one connection, so a single large
+    // receipt would hold the lock for seconds and stall every other request.
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
+        )?;
+        for h in hashes {
+            stmt.execute(params![h, user, source])?;
+        }
     }
-    Ok(())
+    tx.commit()
 }
 
 /// Other accounts that presented any of these hashes: (account, source),

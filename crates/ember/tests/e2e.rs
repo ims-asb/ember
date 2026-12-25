@@ -493,11 +493,13 @@ fn moved_time_follows_to_the_profile_and_the_receipt() {
         codex: temp.0.join("codex-home"),
         project: &project,
     };
-    write_log(
-        &client,
-        now() - 3 * 3_600,
-        &[("wrong", 0, 20), ("right", 40, 50)],
-    );
+    // All in one UTC day: across midnight the profile's per-day totals and the
+    // receipt split differently, and this failed for part of every night.
+    let mut start = now() - 3 * 3_600;
+    if start.rem_euclid(86_400) > 86_400 - 3_600 {
+        start -= 3_600;
+    }
+    write_log(&client, start, &[("wrong", 0, 20), ("right", 40, 50)]);
     let log = || std::fs::read_to_string(client.data.join("ledger.jsonl")).unwrap();
     let original = log();
     let out = client
