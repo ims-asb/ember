@@ -47,6 +47,16 @@ printed, and CI doesn't check it.
 tool, flipping between the two every few seconds, a phone in the hand, a game while the AI works,
 prompts said out loud or written in a notes app, and trying the project on another device.
 
+Average miss on your time, 2026-12-25, on days no rule was chosen on (seed 41000):
+
+| Days | Before | With the app under the mouse and short browser trips |
+| --- | --- | --- |
+| messy | 10% | 9% |
+| messier | 30% | 19% |
+
+What is left on the messier days is mostly shorts and videos in the minutes before a prompt, which rule 3 takes for
+reading, and reading with the hands off.
+
 - Only watching the AI work is not your time here. That is a choice, and it moves the numbers a lot.
 - The mess is a guess about people, written down before any score was seen. Don't change it to get a better one.
 - To choose a rule, look at some days (`--messy 1000`), then judge it once on days you haven't looked at
