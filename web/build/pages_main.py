@@ -117,7 +117,7 @@ def privacy():
 
 <h2 id="never" style="margin-top:28px">What Ember never collects</h2>
 <p>Prompt text, AI replies, code, file contents, file names, folder paths, window titles and keystrokes. When you send a prompt, the hook reads it once to count its words and letters, then throws it away.</p>
-<p>One exception you start yourself: <code>ember kindle</code> takes screenshots, and keeps them only on your computer. <a href="#kindle">More below</a>.</p>
+<p>One exception you start yourself: <code>ember kindle</code> takes screenshots. They stay on your computer unless you choose to share the video. <a href="#kindle">More below</a>.</p>
 
 <h2 id="local">What stays on your computer</h2>
 <p>Everything lives in one folder: <code>~/.ember</code> (on Windows, <code>%USERPROFILE%\\.ember</code>). Set <code>EMBER_DIR</code> to use another folder.</p>
@@ -206,8 +206,9 @@ def privacy():
 <p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
 
 <h2 id="kindle">Kindle timelapse</h2>
-<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. The pictures and video never leave your computer. Make sure everyone who could be on camera is okay with it.</p>
-<p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for the video.</p>
+<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. The pictures and video stay on your computer unless you share the video yourself. Make sure everyone who could be on camera is okay with it.</p>
+<p><span class="tag later">newer than v0.1.3</span> <code>ember kindle share</code> puts the video behind a link, if your Ember server has that switched on. It plays the video for you first, and sends nothing until you type <code>share</code>. The camera pictures aren't in it. Anyone with the link can watch it and save a copy, so check it for messages, names and faces. The server deletes it after 14 days (you can pick 1 to 30), or sooner if you run <code>ember kindle unshare</code>.</p>
+<p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for it.</p>
 
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>

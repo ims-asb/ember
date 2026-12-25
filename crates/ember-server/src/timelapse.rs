@@ -662,8 +662,8 @@ async fn page(State(s): State<AppState>, UrlPath(link): UrlPath<String>) -> Resp
                  <p>A sped-up recording of {name}'s screen, shared with the people who have this link. \
                  Please don't pass it on.</p>\
                  <video controls playsinline preload=metadata width={w} height={h} src='/t/{link}/video'></video>\
-                 <dl><dt>Length</dt><dd>{length}</dd><dt>Shared on</dt><dd>{from} (UTC)</dd>\
-                 <dt>Deleted on</dt><dd>{to} (UTC)</dd></dl>\
+                 <dl><dt>Length</dt><dd>{length}</dd><dt>Shared on</dt><dd>{from}</dd>\
+                 <dt>Deleted on</dt><dd>{to}</dd></dl>\
                  <p class=muted>{name} can delete it sooner. Ember checked that this is a video, not what it shows.</p>\
                  {footer}",
                 head = brand::head(&format!("Timelapse by {name}")),
@@ -850,7 +850,7 @@ pub fn run(conn: &Connection, args: &[String], now: i64) -> Result<String, Strin
                 return Ok("no timelapse links".into());
             }
             let mut out = vec![format!(
-                "{:<10} {:<32} {:>8}  deleted on (UTC)",
+                "{:<10} {:<32} {:>8}  deleted on",
                 "id", "username", "size"
             )];
             for (id, _, username, bytes, expires) in &rows {
@@ -1035,6 +1035,7 @@ mod tests {
         let html = String::from_utf8(body).unwrap();
         assert_eq!(code, StatusCode::OK);
         assert!(html.contains("Timelapse by luke"), "{html}");
+        assert_eq!(html.matches("UTC").count(), 2, "one per date: {html}");
         assert!(html.contains(&format!("src='{url}/video'")), "{html}");
         assert!(headers["x-robots-tag"]
             .to_str()
@@ -1408,7 +1409,13 @@ mod tests {
         assert_eq!(run(&["list"]).unwrap(), "no timelapse links");
         let url = h.shared("tok-luke", 7).await;
         h.shared("tok-sam", 7).await;
-        assert!(run(&["list"]).unwrap().contains("luke"));
+        let list = run(&["list"]).unwrap();
+        assert!(list.contains("luke"));
+        assert_eq!(
+            list.matches("UTC").count(),
+            list.lines().count() - 1,
+            "{list}"
+        );
         assert!(run(&["remove", "nope"]).is_err());
         assert!(run(&["remove"]).unwrap_err().starts_with("usage"));
         let whole = format!("https://ember.example{url}");
