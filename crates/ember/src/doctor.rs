@@ -277,7 +277,12 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             &path,
             |text| match tool {
                 "opencode" | "kilo" | "amp" => setup::opencode_state(text, &env.exe),
-                _ => setup::json_hook_state(text, tool, &env.exe),
+                // The app and the command are separate programs: hooks that run
+                // the other one work just as well.
+                _ => match setup::json_hook_state(text, tool, &env.exe) {
+                    Install::Stale if setup::hook_programs_exist(text, tool) => Install::Current,
+                    state => state,
+                },
             },
         ));
     }
@@ -591,16 +596,19 @@ fn folder_checks(dir: &Path) -> Vec<Check> {
             format!("{} doesn't exist yet", dir.display()),
         )];
     }
-    out.push(match free_space_kb(dir) {
-        Some(kb) if kb < 50 * 1024 => Check::bad(
-            "Disk space",
-            format!("only {} MB free", kb / 1024),
-            "free up some space so Ember can keep logging",
-        )
-        .essential(),
-        Some(kb) => Check::ok("Disk space", format!("{} MB free", kb / 1024)),
-        None => Check::skip("Disk space", "can't be checked on this system"),
-    });
+    // Windows has no `df`; a line that only says so is noise.
+    out.extend(free_space_kb(dir).map(|kb| {
+        if kb < 50 * 1024 {
+            Check::bad(
+                "Disk space",
+                format!("only {} MB free", kb / 1024),
+                "free up some space so Ember can keep logging",
+            )
+            .essential()
+        } else {
+            Check::ok("Disk space", format!("{} MB free", kb / 1024))
+        }
+    }));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -972,6 +980,27 @@ mod tests {
         let c = ledger_check(&root);
         assert_eq!(c.mark, Mark::Bad);
         assert!(c.essential);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hooks_that_run_another_copy_of_ember_are_fine() {
+        let root = temp("two-copies");
+        let env = env_in(&root);
+        let app = root.join("ember-app");
+        std::fs::write(&app, "").unwrap();
+        let path = hook_file(&env, "claude-code");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let exe = app.to_string_lossy();
+        std::fs::write(
+            &path,
+            setup::merge_claude_settings(None, &exe, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(find(&hook_checks(&env), "Claude Code hook").mark, Mark::Ok);
+        // Once that copy is gone, the hook runs nothing.
+        std::fs::remove_file(&app).unwrap();
+        assert_eq!(find(&hook_checks(&env), "Claude Code hook").mark, Mark::Bad);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

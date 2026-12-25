@@ -725,6 +725,28 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
     }
 }
 
+/// Whether every Ember command for `tool` in this hooks file runs a program
+/// that is there: a second copy, such as the desktop app beside the command.
+pub fn hook_programs_exist(text: &str, tool: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let mut commands = Vec::new();
+    collect_commands(&v, &mut commands);
+    let suffix = format!("\" hook {tool}");
+    let mut ours = commands
+        .iter()
+        .filter(|c| is_ember_command(c, tool))
+        .filter_map(|c| {
+            c.strip_prefix("& ")
+                .unwrap_or(c)
+                .strip_prefix('"')?
+                .strip_suffix(suffix.as_str())
+        })
+        .peekable();
+    ours.peek().is_some() && ours.all(|program| Path::new(program).is_file())
+}
+
 /// Look at the text of a git `post-commit` hook.
 pub fn post_commit_state(text: &str, exe: &str) -> Install {
     let want = format!("{}{COMMIT_TAIL}", sh_quote(&portable(exe)));
