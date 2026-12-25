@@ -211,6 +211,53 @@ fn screen_allowed() -> Result<(), String> {
     Ok(())
 }
 
+/// The same without asking, for the watcher nobody pressed a button for.
+#[cfg(target_os = "macos")]
+fn screen_already_allowed() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+    }
+    // SAFETY: takes nothing and returns a C bool.
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_already_allowed() -> bool {
+    true
+}
+
+#[tauri::command]
+async fn kindle_auto() -> Result<serde_json::Value, String> {
+    json(blocking(ember::kindle::auto_choice).await?)
+}
+
+#[tauri::command]
+async fn set_kindle_auto(on: bool) -> Result<(), String> {
+    if on {
+        screen_allowed()?;
+    }
+    blocking(move || ember::kindle::set_auto(on)).await
+}
+
+/// Start a timelapse when a creative app is in front, if you said yes to that.
+fn watch_creative(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut watch = ember::kindle::AutoWatch::default();
+        loop {
+            if let Some(note) = watch.tick(screen_already_allowed()) {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(note.title)
+                    .body(note.body)
+                    .show();
+            }
+            std::thread::sleep(Duration::from_secs(ember::kindle::LOOK_EVERY));
+        }
+    });
+}
+
 #[tauri::command]
 async fn kindle_start(every: i64) -> Result<String, String> {
     screen_allowed()?;
@@ -382,7 +429,9 @@ fn main() -> std::process::ExitCode {
             kindle_watch,
             kindle_video,
             kindle_folder,
-            kindle_delete
+            kindle_delete,
+            kindle_auto,
+            set_kindle_auto
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;
@@ -406,6 +455,7 @@ fn main() -> std::process::ExitCode {
             watch_recording(app.handle().clone(), tray, stop, icon.to_owned());
             watch_streak(app.handle().clone());
             watch_sessions();
+            watch_creative(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

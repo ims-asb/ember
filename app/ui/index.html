@@ -15,6 +15,12 @@
   <section id="tell-ht" hidden><h2>new: one total with Hackatime</h2>
     <p>From tomorrow, the Ember server asks Hackatime for your public time and adds what Ember didn't see, AI coding left out. Time while Ember is paused is left out. Your profile shows both and the sum to anyone. Projects only Hackatime has show there as &quot;Private project&quot;, until you run <code>ember auto on hackatime</code>. It is never verified time or on leaderboards. Your Hackatime key isn't used.</p>
     <div class="actions"><button id="ht-ok" class="btn on">got it</button><button id="ht-off" class="btn">turn it off</button></div></section>
+  <section id="tell-lapse" hidden><h2>new: timelapses that start by themselves</h2>
+    <p>While Ember is open, even just in the tray, it can record a timelapse whenever you work in a creative app: Blender, Krita, GIMP, Figma and the others under art apps.</p>
+    <p>Every 15 seconds it saves a picture of your screen, only while one of those apps is in front and you're using it. Everything visible then is in the picture, such as a chat window beside it or a notification. To know when, it checks every 5 seconds which app is in front and how long ago you used the keyboard or mouse.</p>
+    <p>Pictures stay on this computer. Nothing is uploaded. A red bar and a red tray icon say when it's recording. Turn it off on the timelapse screen.</p>
+    <div class="actions"><button id="tl-ok" class="btn on">turn it on</button><button id="tl-off" class="btn">no thanks</button></div>
+    <p id="tl-msg" class="msg" role="status"></p></section>
   <section id="server-offer" hidden><h2 id="offer-n"></h2>
     <p id="offer-why">You use it over SSH, and AI tools you run there aren't counted yet.</p>
     <div class="actions" id="offer-first"><button id="offer-see" class="btn on">see what it does</button><button id="offer-no" class="btn">don't ask again</button></div>
@@ -64,6 +70,10 @@
 </main>
 <main id="lapse" hidden>
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">timelapse</span><button id="lapse-back" class="btn small r">back</button></header>
+  <section id="lapse-auto" hidden><h2>on its own</h2>
+    <label class="check"><input id="auto-lapse" type="checkbox">record when I work in a creative app</label>
+    <p class="msg">A picture of your screen every 15 seconds, only while Blender, Krita or another art app is in front and you're using it. Everything visible then is in the picture. Ember has to be open, the tray is enough. Pictures stay on this computer.</p>
+    <p id="auto-msg" class="msg" role="status"></p></section>
   <section id="lapse-new"><p class="msg">Takes pictures of your whole screen and keeps them on this computer. Nothing is uploaded. Close anything private first.</p>
     <div class="actions"><button id="lapse-start" class="btn on">start recording</button>
       <label for="every" class="msg">a picture every</label><select id="every"><option value="10">10 seconds</option><option value="30">30 seconds</option><option value="60">minute</option></select></div>

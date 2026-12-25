@@ -360,8 +360,9 @@ receipt you submit shows you used that chat site).
 ## Kindle (opt-in)
 
 `ember kindle` is a screen timelapse. It does nothing until you run
-`ember kindle record` or press "start recording" under "timelapse" in the
-desktop app. In the app, a red bar, the window's title and the tray icon say
+`ember kindle record`, press "start recording" under "timelapse" in the
+desktop app, or say yes to [timelapses that start on their
+own](#timelapses-that-start-on-their-own). In the app, a red bar, the window's title and the tray icon say
 that it is recording, and quitting the app ends it. Then it takes a screenshot every few seconds with a tool
 your system already has (`screencapture`, PowerShell, `grim`, `scrot` and
 similar) and chains each frame to the one before with a hash. `ember kindle
@@ -393,6 +394,33 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
 - `ember kindle verify` detects a frame that was changed, removed from the middle
   or reordered.
   It cannot tell real frames from made-up ones (see [known limits](known-limits.md)).
+
+### Timelapses that start on their own
+
+Off until you say yes, in the desktop app (it asks once) or with `ember kindle
+auto on`. `ember kindle auto off` turns it off, and stops one that is running.
+
+- It works only while the desktop app is open (the tray is enough). The command
+  line on its own never starts a timelapse.
+- While it is on, the app checks every 5 seconds which app is in front and how
+  long ago you used the keyboard or mouse.
+- A timelapse starts when a creative app, one that [`ember apps`](../README.md)
+  lists, has been in front for about 10 seconds, whether or not you chose it
+  there. Every 15 seconds it takes a picture of your screen, and keeps it only
+  if that app, or another of them, was in front and you were there both before
+  and after. Nothing is pictured while you are in another app.
+- A picture shows everything on the screen then: a window beside the app, a
+  notification, on Windows your other monitors too.
+- No picture is taken while Ember is paused, while your last prompt, edit or
+  commit was in an excluded folder (for 30 minutes), or of an app whose project
+  you excluded. No camera is used.
+- The red bar, the window's title and the tray icon say that it is recording,
+  and a notification says when one starts. "Stop" ends it, and none starts again
+  until you have been out of creative apps for 10 minutes. After 10 minutes
+  away it ends by itself.
+- Pictures stay on your computer like any other timelapse. Sharing one and
+  adding one to a receipt stay your own steps. When these automatic ones take 5
+  GB, no more are made until you delete some.
 
 ### Sharing a timelapse as a link
 

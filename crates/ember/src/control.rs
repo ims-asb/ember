@@ -76,6 +76,11 @@ pub struct Control {
     /// `None` acts as on: nothing is sent anywhere or set up before you say yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servers: Option<bool>,
+    /// Start a timelapse on its own when a creative app is in front
+    /// (`ember kindle auto`). Only your yes turns it on: `None` means you were
+    /// never asked, and acts as off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_timelapse: Option<bool>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -177,6 +182,13 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
     c.activity_more = true;
     // On says what all of it does. Off says nothing about hand edits.
     c.hand_told |= on;
+    save(dir, &c)
+}
+
+/// Turn timelapses that start on their own on or off.
+pub fn set_auto_timelapse(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.auto_timelapse = Some(on);
     save(dir, &c)
 }
 
