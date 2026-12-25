@@ -1160,8 +1160,10 @@ fn without(spans: &[(i64, i64)], mut times: Vec<i64>, before: i64, after: i64) -
 }
 
 /// The time of `r` that needs a person to look at it when there is a lot, for
-/// another receipt's [`Nearby`]: all active time and late phone prompts (rule 15)
+/// another receipt's [`Nearby`]: late phone prompts (rule 15), all active time
 /// when the receipt shows no hand work, and any active time and test runs with no AI tool used shortly before.
+/// Phone time counts whatever else the receipt has: a script can commit once an
+/// hour to get more of it, and only the submitter's computer says it was a phone.
 /// Ember only looks at the keyboard and mouse around AI use, so an honest log has
 /// little of the second kind: some when the AI was used in another project.
 pub fn doubted(r: &Receipt) -> Vec<(i64, i64)> {
@@ -1172,11 +1174,10 @@ pub fn doubted(r: &Receipt) -> Vec<(i64, i64)> {
     let work = crate::credit::hand_work_times(&events, &rules);
     if !work.is_empty() || !r.commits.is_empty() {
         all = without_ai(&all, &events);
-    } else {
-        all.extend(crate::credit::phone_time(
-            &credited, &r.project, rules, true,
-        ));
     }
+    all.extend(crate::credit::phone_time(
+        &credited, &r.project, rules, true,
+    ));
     let tests = crate::credit::test_time(&credited, &r.project, rules);
     all.extend(without_ai(&tests, &events));
     intervals::merge(all)
@@ -1207,7 +1208,7 @@ fn doubted_hold(mine: &[(i64, i64)], theirs: &[(i64, i64)]) -> Option<String> {
     let most = most_on_my_dates(mine, theirs)?;
     (most > ACTIVE_ONLY_SECS).then(|| {
         format!(
-            "{} minutes in one day count only because the keyboard or mouse was in use, a prompt came from a phone or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before. Held out of verified time.",
+            "{} minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before, or because a late prompt was marked as from a phone. Held out of verified time.",
             most / 60
         )
     })
@@ -1953,16 +1954,52 @@ mod tests {
         };
         let holds = nearby_holds(&one(3, vec![]), &nearby);
         assert!(
-            holds.iter().any(|h| h.contains("came from a phone")),
+            holds.iter().any(|h| h.contains("marked as from a phone")),
             "{holds:?}"
         );
         assert!(holds.iter().all(|h| crate::holds::releasable(h)));
-        // With commits to look at, it isn't.
+        // A commit doesn't change that: a script can make one too.
         let work = vec![Commit {
             time: day + 9_000,
             ..commit().remove(0)
         }];
-        assert_eq!(nearby_holds(&one(3, work), &nearby), Vec::<String>::new());
+        assert_eq!(nearby_holds(&one(3, work), &nearby), holds);
+        // An hour of it on its own is not held for that.
+        let flags = review(&one(3, vec![])).flags;
+        assert!(!flags.iter().any(|f| f.contains("phone")), "{flags:?}");
+    }
+
+    /// Eight hours of a script: a prompt marked as from a phone every 160 s or
+    /// so, and a commit every 22 prompts, which gives rule 15 a new hour.
+    #[test]
+    fn commits_do_not_hide_hours_of_phone_prompts() {
+        let day = 86_400 * 100;
+        let run = |phone| {
+            let mut events = Vec::new();
+            let mut ts = day;
+            for i in 0..180u32 {
+                ts += 150 + i64::from(i * i * 37 % 21);
+                let mut p = prompt(ts, "game", false);
+                if let EventKind::Prompt(p) = &mut p.kind {
+                    let words = 30 + i * 7 % 21;
+                    (p.phone, p.words, p.chars) = (phone, words, words * 5 + i % 9);
+                }
+                events.push(p);
+                events.push(ev(ts + 20, "game", EventKind::AgentStop));
+                if i % 22 == 21 {
+                    events.push(ev(ts + 60, "game", EventKind::Commit));
+                }
+            }
+            build(&ledger(events), "game", day, day + 86_399, vec![])
+        };
+        let held = |r: &Receipt| {
+            let flags = review(r).flags;
+            flags.iter().any(|f| f.contains("marked as from a phone"))
+        };
+        let r = run(true);
+        assert!(card_facts(&r).phone_secs > 5 * 3_600);
+        assert!(held(&r), "{:?}", review(&r).flags);
+        assert!(!held(&run(false)));
     }
 
     #[test]

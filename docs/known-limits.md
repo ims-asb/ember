@@ -46,7 +46,8 @@ the receipt with the project's repository and with what was actually made.
 - **Prompts said to be from a phone.** Rule 15 believes the computer that Remote Control was connected
   and nobody touched the keyboard. A script can fake both. It gets up to 2 minutes a prompt and 1 hour in a
   project before it needs an edit, test or commit. The reviewer sees how much of a receipt is
-  from phone, and over 2 hours of it in a day with no hand work or commits on the receipt is held.
+  from phone, and over 2 hours a day of what rule 15 adds is held, with or without commits. A person who sends 60 or more
+  long prompts from a phone in a day, each after the AI finished, can trip that hold too.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks

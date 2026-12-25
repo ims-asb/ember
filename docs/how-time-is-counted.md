@@ -116,7 +116,8 @@ prompt you send and a little reading before it. The AI working by itself never c
   seconds before the prompt, the prompt came from another device. That device may be a second computer
   and not a phone.
 - **The label.** These prompts say `phone` in `ember explain`. A receipt tells the reviewer how many
-  there were and how much time they earned.
+  there were and how much time they earned. Over 2 hours a day of what rule 15 adds is held for a
+  reviewer, with or without commits.
 - **Not extra:** generic prompts ("continue"), prompts sent while the agent works (rule 6 counts the
   typing) and allowing a command.
 - **Reading without sending anything** isn't counted. Neither is what you read before a prompt past
