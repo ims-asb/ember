@@ -119,10 +119,11 @@ pub fn render(
         .filter(|w| matches!(w.reason, Reason::Break(_)))
         .count();
     let mut caps: BTreeMap<&str, (i64, usize)> = BTreeMap::new();
-    for w in whys {
+    // A rule that took nothing off isn't listed: the page skips it too.
+    for w in whys.iter().filter(|w| w.uncapped > w.earned) {
         if let Some(name) = cap_name(w.reason) {
             let c = caps.entry(name).or_default();
-            c.0 += w.uncapped.saturating_sub(w.earned).max(0);
+            c.0 += w.uncapped.saturating_sub(w.earned);
             c.1 += 1;
         }
     }
@@ -366,6 +367,30 @@ mod reading_split {
             t.credited,
             t.inferred
         );
+    }
+
+    /// A phone prompt that counted in full had nothing taken off, so no rule
+    /// is listed for it.
+    #[test]
+    fn a_rule_that_took_nothing_off_is_not_listed() {
+        let rules = Rules::default();
+        let words = |phone| {
+            EventKind::Prompt(PromptStats {
+                chars: 50,
+                words: 10,
+                phone,
+                ..Default::default()
+            })
+        };
+        let events = [
+            ev(0, "claude-code", words(false), None),
+            ev(100, "claude-code", EventKind::AgentStop, None),
+            ev(700, "claude-code", words(true), None),
+        ];
+        let whys = ember_core::explain(&events, rules);
+        assert_eq!(whys[1].reason, Reason::Phone);
+        let text = render(&whys, 0, "d", 0, false, &rules);
+        assert!(!text.contains("off by rules"), "{text}");
     }
 
     /// The same with no AI at all: a long run of unmeasured edits (rule 10).

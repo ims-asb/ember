@@ -56,7 +56,9 @@ pub fn is_headless_command(args: &str) -> bool {
         return false;
     };
     let rest = &tokens[at + 1..];
-    if rest.contains(&"stream-json") && rest.contains(&"--input-format") {
+    if rest.contains(&"--input-format=stream-json")
+        || (rest.contains(&"stream-json") && rest.contains(&"--input-format"))
+    {
         return false;
     }
     let tool = tool_of(tokens[at]).unwrap_or_default();
@@ -161,6 +163,9 @@ mod tests {
         // An IDE extension with a person behind it.
         assert!(!is_headless_command(
             "claude -p --input-format stream-json --output-format stream-json"
+        ));
+        assert!(!is_headless_command(
+            "claude --print --input-format=stream-json --output-format=stream-json"
         ));
     }
 

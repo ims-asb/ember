@@ -1271,7 +1271,7 @@ fn art_note(art: i64, credited: i64) -> Option<String> {
 }
 
 fn phone_prompts(events: &[Event]) -> usize {
-    let phone = |e: &&Event| matches!(&e.kind, EventKind::Prompt(p) if p.phone);
+    let phone = |e: &&Event| matches!(&e.kind, EventKind::Prompt(p) if p.phone && !p.headless);
     events.iter().filter(phone).count()
 }
 
@@ -1922,6 +1922,12 @@ mod tests {
                 .any(|n| n.contains("40 min of 40 are from phone"))
         };
         assert!(told(&review.notes), "{:?}", review.notes);
+        // A script's prompts are not a person's, whatever they are marked.
+        let mut events = phoned("game", day, 1);
+        if let EventKind::Prompt(p) = &mut events[2].kind {
+            p.headless = true;
+        }
+        assert_eq!(phone_prompts(&events), 0);
         // A little is only on the card.
         assert!(phone_note(&some(5), &project_events(&some(5)), 600).is_none());
         assert_eq!(card_facts(&some(5)).phone_secs, 600);
