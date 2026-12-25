@@ -12,6 +12,7 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ember_core::lapse::{self, Frame};
 use ember_core::receipt::Timelapse;
@@ -269,6 +270,33 @@ pub fn camera_args(device: &str, out: &Path) -> Result<Vec<String>, String> {
     Ok(a)
 }
 
+/// A command that opens no console window of its own on Windows, where the
+/// desktop app has none for it to share.
+fn quiet(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
+/// `ffmpeg`, also where Homebrew puts it: an app opened from the Finder doesn't
+/// see the folders your terminal searches.
+fn ffmpeg_path() -> String {
+    if cfg!(target_os = "macos") {
+        for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+            if Path::new(p).exists() {
+                return p.to_string();
+            }
+        }
+    }
+    "ffmpeg".to_string()
+}
+
 pub fn grab_camera(path: &Path, device: &str, low_cpu: bool) -> Result<(), String> {
     let args = camera_args(device, path)?;
     let (prog, args) = if low_cpu && cfg!(unix) {
@@ -343,7 +371,7 @@ pub fn grab_screen_with(path: &Path, low_cpu: bool) -> Result<(), String> {
             vec![(cmd.to_string(), args.clone())]
         };
         for (c, a) in attempts {
-            if let Ok(st) = Command::new(&c).args(&a).output() {
+            if let Ok(st) = quiet(&c).args(&a).output() {
                 if st.status.success() && path.exists() {
                     return Ok(());
                 }
@@ -382,10 +410,6 @@ fn every_for(args: &[&str], dir: &Path) -> Result<i64, String> {
 /// (`ember pause`).
 /// A damaged `control.json` is an error, not "not paused": Kindle takes
 /// screenshots, so it must not record when it can't tell if you paused Ember.
-fn is_paused(dir: &Path) -> Result<bool, String> {
-    paused_in(dir, &store::data_dir()?)
-}
-
 fn paused_in(dir: &Path, data: &Path) -> Result<bool, String> {
     if dir.join("paused").exists() {
         return Ok(true);
@@ -498,32 +522,59 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
         None => grab_screen_with(p, low),
     };
     let mut grab_cam = |p: &Path| grab_camera(p, camera.unwrap_or("default"), low);
+    let never = AtomicBool::new(false);
+    let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
+    let data = store::data_dir()?;
+    let mut say = |line: &str| println!("{line}");
+    let n = record_loop(
+        &data, &dir, every, count, &never, &lock, &mut grab, cam, &mut say,
+    )?;
+    println!("Saved {n} frames.");
+    Ok(())
+}
+
+/// Take pictures until `count` is reached or `stop` is set. The command line
+/// and the desktop app both record through this.
+#[allow(clippy::too_many_arguments)]
+fn record_loop(
+    data: &Path,
+    dir: &Path,
+    every: i64,
+    count: Option<i64>,
+    stop: &AtomicBool,
+    lock: &Lock,
+    grab: &mut Grab,
+    mut cam: Option<&mut Grab>,
+    say: &mut dyn FnMut(&str),
+) -> Result<i64, String> {
+    let second = std::time::Duration::from_secs(1);
+    let stopped = || stop.load(Ordering::Relaxed);
     let mut n = 0;
     let mut announced = false;
     let mut waiting = false;
-    while count.is_none_or(|c| n < c) {
+    while !stopped() && count.is_none_or(|c| n < c) {
         lock.touch();
-        if is_paused(&dir)? {
+        if paused_in(dir, data)? {
             if !announced {
-                println!("Paused. Run `ember kindle resume` (or `ember resume`) to carry on.");
+                say("Paused. Run `ember kindle resume` (or `ember resume`) to carry on.");
                 announced = true;
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(second);
             continue;
         }
         if announced {
-            println!("Resumed.");
+            say("Resumed.");
             announced = false;
         }
-        let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
-        match capture_frame(&dir, store::now(), &mut grab, cam) {
+        let cam = cam.as_mut().map(|c| &mut **c as &mut Grab);
+        match capture_frame(dir, store::now(), grab, cam) {
             Ok(_) => {}
             Err(e) if e == kindle_app::SKIPPED => {
                 if !waiting {
-                    println!("Waiting for the chosen app to be in front.");
+                    say("Waiting for the chosen app to be in front.");
                     waiting = true;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(second);
                 continue;
             }
             Err(e) => return Err(e),
@@ -531,18 +582,20 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
         waiting = false;
         n += 1;
         if count.is_none_or(|c| n < c) {
-            // Wait in one-second steps so a pause takes effect quickly.
+            // Wait in one-second steps so a pause or stop takes effect quickly.
             for _ in 0..every {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                if stopped() {
+                    break;
+                }
+                std::thread::sleep(second);
                 lock.touch();
-                if is_paused(&dir)? {
+                if paused_in(dir, data)? {
                     break;
                 }
             }
         }
     }
-    println!("Saved {n} frames.");
-    Ok(())
+    Ok(n)
 }
 
 fn report_for(dir: &Path, every: i64) -> Result<lapse::Report, String> {
@@ -697,11 +750,11 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
     let fit = saved_apps(&dir)?.is_some();
     let ff_args = stitch_args(&dir, fps, report.frames, low, fit, &out);
     let (prog, ff_args) = if low && cfg!(unix) {
-        low_priority("ffmpeg", &ff_args)
+        low_priority(&ffmpeg_path(), &ff_args)
     } else {
-        ("ffmpeg".to_string(), ff_args)
+        (ffmpeg_path(), ff_args)
     };
-    let st = Command::new(prog).args(ff_args).status().map_err(|_| {
+    let st = quiet(&prog).args(ff_args).status().map_err(|_| {
         "ffmpeg is needed to build the video; install it from ffmpeg.org".to_string()
     })?;
     if !st.success() {
@@ -720,11 +773,11 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
         ));
         let cam_args = camera_stitch_args(&list, low, &cam_out);
         let (prog, cam_args) = if low && cfg!(unix) {
-            low_priority("ffmpeg", &cam_args)
+            low_priority(&ffmpeg_path(), &cam_args)
         } else {
-            ("ffmpeg".to_string(), cam_args)
+            (ffmpeg_path(), cam_args)
         };
-        let st = Command::new(prog)
+        let st = quiet(&prog)
             .args(cam_args)
             .status()
             .map_err(|e| e.to_string())?;
@@ -809,6 +862,9 @@ fn review_cmd(args: &[&str]) -> Result<(), String> {
     println!("Open it in a browser. It reads the pictures from the same folder.");
     Ok(())
 }
+
+mod desktop;
+pub use desktop::*;
 
 #[cfg(test)]
 mod tests {
@@ -946,7 +1002,7 @@ mod tests {
         let d = temp("pause");
         assert!(!d.join("paused").exists());
         fs::write(d.join("paused"), b"").unwrap();
-        assert!(is_paused(&d).unwrap());
+        assert!(paused_in(&d, &d).unwrap());
         fs::remove_file(d.join("paused")).unwrap();
     }
 

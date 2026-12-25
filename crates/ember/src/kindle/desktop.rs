@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+
+//! Timelapses for the desktop app: start, pause and stop a recording, list the
+//! ones on this computer, and open or delete them. A recording is a thread of
+//! the app, so it can't outlive the app.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use serde::Serialize;
+
+use super::*;
+
+/// The recording this process is making, or the last one if it failed.
+struct Recorder {
+    name: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<i64, String>>>,
+    error: Option<String>,
+}
+
+static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
+
+fn recorder() -> MutexGuard<'static, Option<Recorder>> {
+    RECORDER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What is being recorded right now, by this app or by a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub name: String,
+    pub frames: usize,
+    /// Paused with this timelapse's own button.
+    pub paused: bool,
+    /// Paused because all of Ember is paused.
+    pub ember_paused: bool,
+    /// Started by this app, so this app can stop it.
+    pub ours: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Live {
+    pub recording: Option<Status>,
+    /// Why the last recording stopped on its own.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Session {
+    pub name: String,
+    /// Unix time of the first picture.
+    pub started: i64,
+    pub frames: usize,
+    pub bytes: u64,
+    pub recording: bool,
+}
+
+fn named(name: &str) -> Result<PathBuf, String> {
+    session_dir(&["--name", name])
+}
+
+/// The names of the folders that hold timelapses.
+fn names(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// Whether some process is recording this folder: its lock is still being
+/// touched.
+fn locked(dir: &Path) -> bool {
+    let every = saved_every(dir).unwrap_or(10);
+    fs::metadata(dir.join("record.lock"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < (every * 5).max(60) as u64)
+}
+
+fn count_frames(dir: &Path) -> usize {
+    fs::read_to_string(dir.join("log.jsonl")).map_or(0, |t| t.matches('\n').count())
+}
+
+fn status_of(data: &Path, name: &str, ours: bool) -> Status {
+    let dir = data.join("kindle").join(name);
+    Status {
+        name: name.to_string(),
+        frames: count_frames(&dir),
+        paused: dir.join("paused").exists(),
+        // A damaged pause file stops the recorder with its own error.
+        ember_paused: crate::control::load(data).is_ok_and(|c| c.paused),
+        ours,
+    }
+}
+
+/// Collect the result of a recording thread that has ended.
+fn reap(slot: &mut Option<Recorder>) {
+    let Some(r) = slot else { return };
+    if !r.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+        return;
+    }
+    r.error = match r.thread.take().map(JoinHandle::join) {
+        Some(Ok(Err(e))) => Some(e),
+        Some(Err(_)) => Some("the recording stopped unexpectedly".into()),
+        _ => None,
+    };
+}
+
+pub fn live() -> Result<Live, String> {
+    let data = store::data_dir()?;
+    let mut slot = recorder();
+    reap(&mut slot);
+    if let Some(r) = slot.as_ref().filter(|r| r.thread.is_some()) {
+        return Ok(Live {
+            recording: Some(status_of(&data, &r.name, true)),
+            error: None,
+        });
+    }
+    let error = slot.as_ref().and_then(|r| r.error.clone());
+    let root = data.join("kindle");
+    let other = names(&root)
+        .into_iter()
+        .find(|n| locked(&root.join(n)))
+        .map(|n| status_of(&data, &n, false));
+    Ok(Live {
+        recording: other,
+        error,
+    })
+}
+
+/// Start a new timelapse of the whole screen, a picture every `every` seconds.
+/// Returns its name once the first picture is safely saved, so a computer that
+/// can't take one says so now and not after an hour.
+pub fn start(every: i64) -> Result<String, String> {
+    start_with(store::data_dir()?, every, Box::new(grab_screen))
+}
+
+type BoxedGrab = Box<dyn FnMut(&Path) -> Result<(), String> + Send>;
+
+fn start_with(data: PathBuf, every: i64, mut grab: BoxedGrab) -> Result<String, String> {
+    if !(1..=3600).contains(&every) {
+        return Err("the time between pictures must be from 1 second to 1 hour".into());
+    }
+    let mut slot = recorder();
+    reap(&mut slot);
+    if slot.as_ref().is_some_and(|r| r.thread.is_some()) {
+        return Err("a timelapse is already recording".into());
+    }
+    let now = store::now();
+    let (name, dir) = (0..100)
+        .map(|i| match i {
+            0 => format!("app-{now}"),
+            _ => format!("app-{now}-{i}"),
+        })
+        .map(|n| {
+            let dir = data.join("kindle").join(&n);
+            (n, dir)
+        })
+        .find(|(_, d)| !d.exists())
+        .ok_or("could not name a new timelapse")?;
+    private_dirs(&dir.join("frames"))?;
+    let lock = Lock::take(&dir, every)?;
+    fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
+    // Paused Ember means no pictures at all, the first one included.
+    let first = if paused_in(&dir, &data)? {
+        Ok(())
+    } else {
+        capture_one(&dir, now, &mut *grab).map(|_| ())
+    };
+    if let Err(e) = first {
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (flag, folder) = (stop.clone(), dir);
+    let thread = std::thread::spawn(move || {
+        // The first picture is taken; wait one interval before the next.
+        for _ in 0..every {
+            if flag.load(Ordering::Relaxed) {
+                return Ok(1);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            lock.touch();
+        }
+        let mut quiet = |_: &str| {};
+        record_loop(
+            &data, &folder, every, None, &flag, &lock, &mut *grab, None, &mut quiet,
+        )
+    });
+    *slot = Some(Recorder {
+        name: name.clone(),
+        stop,
+        thread: Some(thread),
+        error: None,
+    });
+    Ok(name)
+}
+
+/// Stop this app's recording and wait for it to finish its last picture.
+pub fn stop() {
+    let Some(mut r) = recorder().take() else {
+        return;
+    };
+    r.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = r.thread.take() {
+        let _ = t.join();
+    }
+}
+
+pub fn set_session_paused(name: &str, on: bool) -> Result<(), String> {
+    let dir = named(name)?;
+    let flag = dir.join("paused");
+    if on {
+        fs::write(&flag, b"").map_err(|e| format!("cannot pause: {e}"))
+    } else if flag.exists() {
+        fs::remove_file(&flag).map_err(|e| format!("cannot resume: {e}"))
+    } else {
+        Ok(())
+    }
+}
+
+fn folder_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => folder_bytes(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+fn sessions_in(root: &Path) -> Vec<Session> {
+    let mut all: Vec<Session> = names(root)
+        .into_iter()
+        .filter_map(|name| {
+            let dir = root.join(&name);
+            let log = fs::read_to_string(dir.join("log.jsonl")).ok()?;
+            let first: Frame = serde_json::from_str(log.lines().next()?).ok()?;
+            Some(Session {
+                started: first.t,
+                frames: log.matches('\n').count(),
+                bytes: folder_bytes(&dir),
+                recording: locked(&dir),
+                name,
+            })
+        })
+        .collect();
+    all.sort_by(|a, b| (b.started, &b.name).cmp(&(a.started, &a.name)));
+    all
+}
+
+/// Every timelapse on this computer, newest first.
+pub fn sessions() -> Result<Vec<Session>, String> {
+    Ok(sessions_in(&store::data_dir()?.join("kindle")))
+}
+
+/// Open the playback page: it needs no `ffmpeg`.
+pub fn watch(name: &str) -> Result<(), String> {
+    review_cmd(&["--name", name])?;
+    crate::sync::open_in_browser(&named(name)?.join("review.html").to_string_lossy());
+    Ok(())
+}
+
+/// Make the video with `ffmpeg` and open it.
+pub fn video(name: &str) -> Result<(), String> {
+    let dir = named(name)?;
+    if locked(&dir) {
+        return Err("stop the recording first".into());
+    }
+    stitch_cmd(&["--name", name])?;
+    crate::sync::open_in_browser(&dir.join("timelapse.mp4").to_string_lossy());
+    Ok(())
+}
+
+pub fn open_folder(name: &str) -> Result<(), String> {
+    crate::sync::open_in_browser(&named(name)?.to_string_lossy());
+    Ok(())
+}
+
+/// Remove a timelapse and all its pictures.
+pub fn delete(name: &str) -> Result<(), String> {
+    let dir = named(name)?;
+    if locked(&dir) {
+        return Err("stop the recording first".into());
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("cannot delete it: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake() -> BoxedGrab {
+        Box::new(|p| fs::write(p, b"picture").map_err(|e| e.to_string()))
+    }
+
+    // One test, because the recorder is shared by the whole process.
+    #[test]
+    fn a_recording_starts_pauses_stops_and_is_listed() {
+        let data = std::env::temp_dir().join(format!("ember-kindle-app-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let root = data.join("kindle");
+        let start = |grab| start_with(data.clone(), 1, grab);
+
+        // A computer that can't take a picture says so and leaves nothing.
+        let broken: BoxedGrab = Box::new(|_| Err("no screen".into()));
+        assert_eq!(start(broken), Err("no screen".into()));
+        assert!(sessions_in(&root).is_empty());
+
+        let name = start(fake()).unwrap();
+        assert!(start(fake()).is_err(), "only one at a time");
+        let list = sessions_in(&root);
+        assert!(list[0].recording && list[0].frames >= 1);
+        assert_eq!(list[0].name, name);
+
+        // Pausing stops new pictures.
+        let dir = root.join(&name);
+        fs::write(dir.join("paused"), b"").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let held = count_frames(&dir);
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        assert_eq!(count_frames(&dir), held);
+        assert!(status_of(&data, &name, true).paused);
+
+        stop();
+        let list = sessions_in(&root);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].recording && list[0].bytes > 0);
+        assert!(!dir.join("record.lock").exists());
+        let _ = fs::remove_dir_all(&data);
+    }
+}

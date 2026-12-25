@@ -183,6 +183,147 @@ fn watch_sessions() {
     });
 }
 
+// ---- timelapses (`ember::kindle`). Pictures never leave this computer. ----
+
+#[tauri::command]
+async fn kindle_live() -> Result<serde_json::Value, String> {
+    json(blocking(ember::kindle::live).await?)
+}
+
+/// macOS hands an app without this permission a picture of the bare desktop
+/// instead of an error, so ask before recording an hour of wallpaper.
+#[cfg(target_os = "macos")]
+fn screen_allowed() -> Result<(), String> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    // SAFETY: both take nothing and return a C bool.
+    if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        return Ok(());
+    }
+    Err("allow Ember under System Settings, Privacy & Security, Screen Recording. Then quit Ember and open it again.".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_allowed() -> Result<(), String> {
+    Ok(())
+}
+
+#[tauri::command]
+async fn kindle_start(every: i64) -> Result<String, String> {
+    screen_allowed()?;
+    blocking(move || ember::kindle::start(every)).await
+}
+
+#[tauri::command]
+async fn kindle_stop() -> Result<(), String> {
+    blocking(|| {
+        ember::kindle::stop();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+fn kindle_pause(name: String, on: bool) -> Result<(), String> {
+    ember::kindle::set_session_paused(&name, on)
+}
+
+#[tauri::command]
+async fn kindle_sessions() -> Result<serde_json::Value, String> {
+    json(blocking(ember::kindle::sessions).await?)
+}
+
+#[tauri::command]
+async fn kindle_watch(name: String) -> Result<(), String> {
+    blocking(move || ember::kindle::watch(&name)).await
+}
+
+#[tauri::command]
+async fn kindle_video(name: String) -> Result<(), String> {
+    blocking(move || ember::kindle::video(&name)).await
+}
+
+#[tauri::command]
+fn kindle_folder(name: String) -> Result<(), String> {
+    ember::kindle::open_folder(&name)
+}
+
+#[tauri::command]
+async fn kindle_delete(name: String) -> Result<(), String> {
+    blocking(move || ember::kindle::delete(&name)).await
+}
+
+/// The app's icon with a red dot in the corner.
+fn recording_icon(icon: &tauri::image::Image) -> tauri::image::Image<'static> {
+    let (w, h) = (icon.width(), icon.height());
+    let mut rgba = icon.rgba().to_vec();
+    let r = i64::from(w.min(h)) * 3 / 10;
+    let (cx, cy) = (i64::from(w) - r, i64::from(h) - r);
+    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i as i64 % i64::from(w), i as i64 / i64::from(w));
+        if (x - cx).pow(2) + (y - cy).pow(2) <= r * r {
+            *px = [0xec, 0x37, 0x50, 0xff];
+        }
+    }
+    tauri::image::Image::new_owned(rgba, w, h)
+}
+
+/// Keep the tray and the window's title saying whether the screen is being
+/// recorded, also while the window is closed.
+fn watch_recording(
+    app: tauri::AppHandle,
+    tray: tauri::tray::TrayIcon,
+    stop: MenuItem<tauri::Wry>,
+    icon: tauri::image::Image<'static>,
+) {
+    let dot = recording_icon(&icon);
+    std::thread::spawn(move || {
+        let mut shown = None;
+        let mut told = None;
+        loop {
+            if let Ok(live) = ember::kindle::live() {
+                let state = live
+                    .recording
+                    .as_ref()
+                    .map(|r| (r.paused || r.ember_paused, r.ours));
+                if state != shown {
+                    shown = state;
+                    let title = match state {
+                        Some((false, _)) => "● recording your screen",
+                        Some((true, _)) => "timelapse paused",
+                        None => "ember",
+                    };
+                    let _ = tray.set_icon(Some(if matches!(state, Some((false, _))) {
+                        dot.clone()
+                    } else {
+                        icon.clone()
+                    }));
+                    let _ = tray.set_tooltip(Some(title));
+                    let _ = stop.set_enabled(matches!(state, Some((_, true))));
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.set_title(title);
+                    }
+                }
+                if live.error != told {
+                    if let Some(e) = &live.error {
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("Timelapse stopped")
+                            .body(e)
+                            .show();
+                    }
+                    told = live.error;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -230,23 +371,37 @@ fn main() -> std::process::ExitCode {
             server_offer,
             set_up_server,
             skip_server,
-            open_releases
+            open_releases,
+            kindle_live,
+            kindle_start,
+            kindle_stop,
+            kindle_pause,
+            kindle_sessions,
+            kindle_watch,
+            kindle_video,
+            kindle_folder,
+            kindle_delete
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
-            TrayIconBuilder::new()
-                .icon(tauri::image::Image::from_bytes(include_bytes!(
-                    "../icons/icon.png"
-                ))?)
+            let stop = MenuItem::with_id(app, "stop", "Stop timelapse", false, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &stop, &quit])?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+            let tray = TrayIconBuilder::new()
+                .icon(icon.clone())
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
+                    // Stopping can wait on a slow screenshot: not on this thread.
+                    "stop" => {
+                        std::thread::spawn(ember::kindle::stop);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
+            watch_recording(app.handle().clone(), tray, stop, icon.to_owned());
             watch_streak(app.handle().clone());
             watch_sessions();
             Ok(())
@@ -256,9 +411,28 @@ fn main() -> std::process::ExitCode {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                // Asking waits while a first picture is taken: not on this thread.
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    let live = ember::kindle::live().ok().and_then(|l| l.recording);
+                    if live.is_some_and(|r| r.ours) {
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("Still recording your screen")
+                            .body("Ember is in the tray. Stop the timelapse from its menu.")
+                            .show();
+                    }
+                });
             }
         })
-        .run(tauri::generate_context!())
-        .expect("the Ember app failed to start");
+        .build(tauri::generate_context!())
+        .expect("the Ember app failed to start")
+        .run(|_, event| {
+            // Quitting ends the recording cleanly, so it can be played at once.
+            if let tauri::RunEvent::Exit = event {
+                ember::kindle::stop();
+            }
+        });
     std::process::ExitCode::SUCCESS
 }
