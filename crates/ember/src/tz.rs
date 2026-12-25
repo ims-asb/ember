@@ -47,18 +47,37 @@ fn system_offset() -> Option<i32> {
     parse_offset(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Asked of Windows directly. Starting PowerShell for this took seconds, and
+/// the app asks every 3 seconds, so its window froze and consoles flashed.
 #[cfg(windows)]
 fn system_offset() -> Option<i32> {
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::UtcNow).TotalMinutes",
-        ])
-        .output()
-        .ok()?;
-    let v: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-    Some(clamp(v))
+    /// `TIME_ZONE_INFORMATION`. Only the biases are read.
+    #[repr(C)]
+    struct Zone {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: [u16; 8],
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: [u16; 8],
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTimeZoneInformation(zone: *mut Zone) -> u32;
+    }
+    // SAFETY: Zone is plain integers, so zeroed is valid, and it has the layout
+    // Windows writes into.
+    let mut zone: Zone = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut zone) };
+    let extra = match id {
+        0 => 0,
+        1 => zone.standard_bias,
+        2 => zone.daylight_bias,
+        _ => return None,
+    };
+    // Windows gives minutes to add to local time to get UTC.
+    Some(clamp(-(zone.bias + extra)))
 }
 
 #[cfg(test)]
@@ -76,5 +95,20 @@ mod tests {
             assert_eq!(parse_offset(bad), None, "{bad}");
         }
         assert_eq!(clamp(900), 840);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_agrees_with_powershell() {
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::UtcNow).TotalMinutes",
+            ])
+            .output()
+            .unwrap();
+        let want: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert_eq!(system_offset(), Some(want));
     }
 }

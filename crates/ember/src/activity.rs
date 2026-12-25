@@ -246,7 +246,9 @@ fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
 
 /// The project you last did something in, unless this is off.
 fn project_target(c: &Control, log: &[Event], now: i64) -> Option<Target> {
-    if !is_on(c) {
+    // A chosen art app keeps the watcher running with no AI around, so the AI
+    // rule has to be asked here too.
+    if !is_on(c) || !ai_lately(log, now) {
         return None;
     }
     let recent = || log.iter().rev().filter(|e| now - e.ts <= WORK_WINDOW);
@@ -358,7 +360,11 @@ fn is_ai(e: &Event) -> bool {
 /// Whether there is anything to watch for: an art app is chosen, or an AI tool
 /// was used lately.
 fn wanted(c: &Control, log: &[Event], now: i64) -> bool {
-    !c.apps.is_empty() || (is_on(c) && log.iter().any(|e| is_ai(e) && now - e.ts <= WORK_WINDOW))
+    !c.apps.is_empty() || (is_on(c) && ai_lately(log, now))
+}
+
+fn ai_lately(log: &[Event], now: i64) -> bool {
+    log.iter().any(|e| is_ai(e) && now - e.ts <= WORK_WINDOW)
 }
 
 /// Whether anything may be watched at all.
@@ -801,6 +807,27 @@ mod tests {
 
     fn done(ts: i64) -> [Event; 2] {
         [prompt(0, "game"), ev(ts, "game", EventKind::AgentStop)]
+    }
+
+    #[test]
+    fn a_chosen_art_app_does_not_let_coding_count_without_ai() {
+        let mut c = told();
+        c.apps.insert("blender".into(), "game".into());
+        // An edit or art time is you, but not an AI tool.
+        for log in [
+            vec![ev(100, "game", EventKind::HumanEdit)],
+            vec![ev(100, "game", EventKind::Active { secs: 60 })],
+            vec![prompt(100, "game")],
+        ] {
+            let later = 101 + WORK_WINDOW;
+            assert!(wanted(&c, &log, later));
+            assert_eq!(target(&c, "code", &log, later), None);
+            assert!(target(&c, "blender", &log, later).is_some());
+        }
+        let edit = [ev(100, "game", EventKind::HumanEdit)];
+        assert_eq!(target(&c, "code", &edit, 160), None);
+        assert!(target(&c, "code", &[prompt(100, "game")], 160).is_some());
+        assert!(project_target(&c, &edit, 160).is_none(), "a browser trip");
     }
 
     #[test]

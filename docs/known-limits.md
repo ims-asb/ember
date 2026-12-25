@@ -42,7 +42,8 @@ the receipt with the project's repository and with what was actually made.
   script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
   nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
   time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
-  a long receipt is active time. A person who only used the AI in another project can trip that hold.
+  a long receipt is active time. A person who only used the AI in another project can trip that hold. So can someone coding by
+  hand with no AI at all, editing only every few minutes, after about 2 hours.
 - **Shorts on the same screen.** Swiping through videos beside your terminal mostly doesn't count, but
   a few quick swipes in a row do, and so does the usual reading time before your next prompt (rule 3): Ember
   doesn't log that you were in another app.

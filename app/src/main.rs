@@ -32,9 +32,10 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+// Off the window's thread: it reads the whole log and is asked every 3 seconds.
 #[tauri::command]
-fn snapshot() -> Result<serde_json::Value, String> {
-    json(ember::live::snapshot()?)
+async fn snapshot() -> Result<serde_json::Value, String> {
+    blocking(|| json(ember::live::snapshot()?)).await
 }
 
 #[tauri::command]
