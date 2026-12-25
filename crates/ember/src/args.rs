@@ -274,7 +274,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[("--notices", "on|off")],
+        valued: &[("--notices", "on|off"), ("--auto", "on|off")],
         switches: &["--check"],
     },
 ];

@@ -559,6 +559,7 @@ pub fn watch() -> Result<(), String> {
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir).ok().filter(allowed) {
             let now = store::now();
+            crate::update::auto_tick();
             // Nobody there for long: nothing to look up until someone is.
             let resting = needs_no_ai(&c) && now - last_input > WORK_WINDOW;
             if !resting && (now - imported_at).abs() >= IMPORT_EVERY {

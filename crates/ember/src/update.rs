@@ -9,11 +9,12 @@
 //! - the binary is only installed if its SHA-256 matches the release's
 //!   `SHA256SUMS`;
 //! - the swap never leaves a half-written binary in place;
-//! - nothing updates on its own: you run `ember update`.
+//! - drafts and pre-releases are never installed.
 //!
-//! The one thing that happens without asking is the update notice: at most once
-//! a day, `ember report` (in a terminal) and the desktop app look up the latest
-//! release's version number. See [`report_notice`].
+//! Two things happen without asking. At most once a day `ember report` (in a
+//! terminal) and the desktop app look up the latest release's version number
+//! ([`report_notice`]). And at most once a day the command-line `ember` updates
+//! itself in the background ([`auto_tick`]), unless that is turned off.
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
@@ -184,6 +185,10 @@ fn read_all(
 struct ReleaseJson {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<AssetJson>,
 }
 
@@ -238,11 +243,24 @@ pub struct Release {
     pub sums_url: String,
 }
 
-/// Ask GitHub for the latest release and pick this system's file.
-pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, String> {
+/// The release GitHub calls latest. It leaves out drafts and pre-releases;
+/// they are refused here too, in case that ever changes.
+fn latest_release(http: &dyn Http) -> Result<ReleaseJson, String> {
     let body = http.get(&latest_url(), MAX_TEXT)?;
     let release: ReleaseJson =
         serde_json::from_slice(&body).map_err(|e| format!("odd reply from GitHub: {e}"))?;
+    if release.draft || release.prerelease {
+        return Err(format!(
+            "release {} is not a full release",
+            release.tag_name
+        ));
+    }
+    Ok(release)
+}
+
+/// Ask GitHub for the latest release and pick this system's file.
+pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, String> {
+    let release = latest_release(http)?;
     if parse_version(&release.tag_name).is_none() {
         return Err(format!(
             "the latest release is named `{}`",
@@ -518,7 +536,11 @@ fn cached_newer(dir: &Path, current: &str) -> Option<String> {
 /// Whether to look again. Says yes at most once a day, and records the try
 /// first, so being offline doesn't mean trying on every command.
 fn claim_lookup(dir: &Path, now: i64) -> bool {
-    let path = dir.join("update_tried");
+    claim(dir, "update_tried", now)
+}
+
+fn claim(dir: &Path, name: &str, now: i64) -> bool {
+    let path = dir.join(name);
     let last: Option<i64> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.trim().parse().ok());
@@ -533,9 +555,7 @@ fn claim_lookup(dir: &Path, now: i64) -> bool {
 /// Ask GitHub for the latest version number. The request carries nothing about
 /// you or this computer beyond what any download does (your IP address).
 fn latest_tag(http: &dyn Http) -> Result<String, String> {
-    let body = http.get(&latest_url(), MAX_TEXT)?;
-    let release: ReleaseJson =
-        serde_json::from_slice(&body).map_err(|e| format!("odd reply from GitHub: {e}"))?;
+    let release = latest_release(http)?;
     match parse_version(&release.tag_name) {
         Some(_) => Ok(release.tag_name),
         None => Err("the latest release has no version number".into()),
@@ -552,12 +572,16 @@ pub fn refresh() {
 }
 
 fn refresh_in_background() {
+    run_in_background(REFRESH_COMMAND);
+}
+
+fn run_in_background(name: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let mut command = std::process::Command::new(exe);
     command
-        .arg(REFRESH_COMMAND)
+        .arg(name)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -606,7 +630,177 @@ pub fn app_notice() -> Option<String> {
     cached_newer(&dir, current_version())
 }
 
+// ---- updating on its own ----
+
+/// The command [`auto_tick`] starts in the background.
+pub const AUTO_COMMAND: &str = "update-auto";
+/// Present after `ember update --auto off`.
+const AUTO_OFF: &str = "auto_update_off";
+/// When the last automatic try started.
+const AUTO_TRIED: &str = "auto_update_tried";
+/// An automatic update you haven't been told about yet: `<old> <new>`.
+const AUTO_DONE: &str = "auto_updated";
+/// Present once you were told that Ember updates itself.
+const AUTO_TOLD: &str = "auto_update_told";
+
+/// On unless turned off. Turning update notices off turns this off too, since
+/// that asks Ember not to look for new versions.
+fn auto_enabled() -> bool {
+    notices_enabled() && store::data_dir().is_ok_and(|d| !d.join(AUTO_OFF).exists())
+}
+
+fn set_auto(on: bool) -> Result<(), String> {
+    let path = store::ensure_dir()?.join(AUTO_OFF);
+    if on {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    } else {
+        store::write_private(&path, "off\n")
+    }
+}
+
+/// Whether this copy of Ember may replace itself: a release build of the
+/// command-line program. A debug build is someone's own work, and the desktop
+/// app is updated with its installer.
+fn updates_itself(exe: &Path) -> bool {
+    !cfg!(debug_assertions)
+        && !is_desktop_app(exe)
+        && asset_name(std::env::consts::OS, std::env::consts::ARCH).is_some()
+}
+
+/// Called by the things that run often (hooks, the watcher, `report`): at most
+/// once a day, start an update in the background. Costs a file read otherwise.
+pub fn auto_tick() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(dir) = store::data_dir() else {
+        return;
+    };
+    if updates_itself(&exe) && auto_enabled() && claim(&dir, AUTO_TRIED, store::now()) {
+        run_in_background(AUTO_COMMAND);
+    }
+}
+
+/// The background half. Silent: a failure leaves the version you have, `report`
+/// still says a newer one is out, and tomorrow tries again.
+pub fn auto_run() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !updates_itself(&exe) || !auto_enabled() {
+        return;
+    }
+    let Some(asset) = asset_name(std::env::consts::OS, std::env::consts::ARCH) else {
+        return;
+    };
+    let _ = store::locked(LOCK, || {
+        if let Some(tag) = auto_update(&UreqHttp, current_version(), asset, &exe, &starts)? {
+            refresh_hooks(&exe);
+            remember(&tag);
+            let dir = store::ensure_dir()?;
+            store::write_private(
+                &dir.join(AUTO_DONE),
+                &format!("{} {tag}", current_version()),
+            )?;
+        }
+        Ok(())
+    });
+}
+
+/// Install the latest release over `exe` if it is newer, its checksum matches
+/// and `probe` can run it. Any failure leaves `exe` as it was.
+fn auto_update(
+    http: &dyn Http,
+    current: &str,
+    asset: &str,
+    exe: &Path,
+    probe: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let Found::Newer(rel) = check(http, current, asset)? else {
+        return Ok(None);
+    };
+    let bytes = download_verified(http, &rel, asset)?;
+    // Windows only starts it by this name if it ends in .exe.
+    let trial = beside(
+        exe,
+        if cfg!(windows) {
+            ".trial.exe"
+        } else {
+            ".trial"
+        },
+    );
+    let tried = swap_unix(&trial, &bytes).and_then(|()| probe(&trial, &rel.tag));
+    let _ = std::fs::remove_file(&trial);
+    tried?;
+    install(exe, &bytes)?;
+    Ok(Some(rel.tag))
+}
+
+/// Whether the new program runs on this computer and is the version it claims.
+/// A checksum can't tell that, and nobody is watching to notice.
+fn starts(program: &Path, tag: &str) -> Result<(), String> {
+    let mut command = std::process::Command::new(program);
+    command.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = command
+        .output()
+        .map_err(|e| format!("the new version doesn't start: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let version = said.trim().strip_prefix("ember ").and_then(parse_version);
+    if out.status.success() && version == parse_version(tag) {
+        Ok(())
+    } else {
+        Err(format!("the new version didn't answer as {tag}"))
+    }
+}
+
+/// What to say in a terminal: that an update happened, or (once) that they will.
+fn auto_news(dir: &Path, on: bool) -> Option<String> {
+    let done = std::fs::read_to_string(dir.join(AUTO_DONE)).ok();
+    let told = dir.join(AUTO_TOLD);
+    let news = match done.as_deref().and_then(|t| t.split_once(' ')) {
+        Some((old, new)) => format!("Ember updated itself from {old} to {new}."),
+        None if on && !told.exists() => {
+            "Ember now updates itself, checking about once a day.".to_string()
+        }
+        None => return None,
+    };
+    let _ = std::fs::remove_file(dir.join(AUTO_DONE));
+    let _ = store::create_private_dir(dir).and_then(|_| std::fs::write(told, ""));
+    Some(if on {
+        format!("{news} To stop that: `ember update --auto off`.")
+    } else {
+        news
+    })
+}
+
+/// Shown after `report`, `status` and `setup`, only where a person reads it.
+pub fn tell() {
+    if !std::io::stderr().is_terminal() {
+        return;
+    }
+    let (Ok(exe), Ok(dir)) = (std::env::current_exe(), store::data_dir()) else {
+        return;
+    };
+    if !updates_itself(&exe) {
+        return;
+    }
+    if let Some(news) = auto_news(&dir, auto_enabled()) {
+        eprintln!("\n{news}");
+    }
+}
+
 // ---- the command ----
+
+/// Held while the binary is being replaced, so two updates can't collide.
+const LOCK: &str = "update";
 
 /// Whether `exe` is the desktop app's binary (`ember-app`), not `ember`.
 fn is_desktop_app(exe: &Path) -> bool {
@@ -631,6 +825,25 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         };
         set_notices(on)?;
         println!("Update notices are {}.", if on { "on" } else { "off" });
+        if !on {
+            println!("Ember won't update itself either.");
+        }
+        return Ok(());
+    }
+    if let Some(i) = rest.iter().position(|a| *a == "--auto") {
+        let on = match rest.get(i + 1) {
+            Some(&"on") => true,
+            Some(&"off") => false,
+            _ => return Err("--auto needs `on` or `off`".into()),
+        };
+        set_auto(on)?;
+        if !on {
+            println!("Ember won't update itself. `ember update` still works.");
+        } else if notices_enabled() {
+            println!("Ember updates itself, checking about once a day.");
+        } else {
+            println!("Also run `ember update --notices on`: with notices off, Ember doesn't look for new versions.");
+        }
         return Ok(());
     }
     let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH).ok_or(format!(
@@ -646,14 +859,13 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             "this is the desktop app: download the new installer from https://github.com/{REPO}/releases/latest"
         ));
     }
-    run_with(
-        &UreqHttp,
-        rest.contains(&"--check"),
-        current_version(),
-        asset,
-        &exe,
-        true,
-    )
+    let check_only = rest.contains(&"--check");
+    let go = || run_with(&UreqHttp, check_only, current_version(), asset, &exe, true);
+    if check_only {
+        go()
+    } else {
+        store::locked(LOCK, go)
+    }
 }
 
 /// The whole command with the network and target injected, for tests. `real`
@@ -717,6 +929,72 @@ mod tests {
                 .cloned()
                 .ok_or(format!("no answer for {url}"))
         }
+    }
+
+    fn installed(name: &str) -> (PathBuf, PathBuf) {
+        let dir = temp(name);
+        let exe = dir.join("ember");
+        std::fs::write(&exe, b"old").unwrap();
+        (dir, exe)
+    }
+
+    #[test]
+    fn updating_on_its_own_installs_a_checked_release() {
+        let (dir, exe) = installed("auto-ok");
+        let http = fake("v0.2.0", b"new", b"new");
+        let probe = |p: &Path, _: &str| {
+            assert_eq!(std::fs::read(p).unwrap(), b"new");
+            Ok(())
+        };
+        let got = auto_update(&http, "0.1.0", ASSET, &exe, &probe);
+        assert_eq!(got, Ok(Some("v0.2.0".into())));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_automatic_update_keeps_the_old_version() {
+        let (dir, exe) = installed("auto-bad");
+        let runs = |_: &Path, _: &str| Ok(());
+        let broken = |_: &Path, _: &str| Err("doesn't start".to_string());
+        let wrong_sum = fake("v0.2.0", b"new", b"other");
+        assert!(auto_update(&wrong_sum, "0.1.0", ASSET, &exe, &runs).is_err());
+        let good = fake("v0.2.0", b"new", b"new");
+        assert!(auto_update(&good, "0.1.0", ASSET, &exe, &broken).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "left files");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pre_release_or_draft_is_never_installed() {
+        let (dir, exe) = installed("auto-pre");
+        for flag in ["prerelease", "draft"] {
+            let mut http = fake("v0.2.0", b"new", b"new");
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&http.answers[&latest_url()]).unwrap();
+            json[flag] = true.into();
+            http.answers
+                .insert(latest_url(), json.to_string().into_bytes());
+            let got = auto_update(&http, "0.1.0", ASSET, &exe, &|_, _| Ok(()));
+            assert!(got.is_err(), "{flag}");
+            assert_eq!(http.asked.borrow().len(), 1, "downloaded a {flag}");
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn automatic_updates_are_announced_once() {
+        let dir = temp("auto-news");
+        let first = auto_news(&dir, true).unwrap();
+        assert!(first.contains("--auto off"), "{first}");
+        assert_eq!(auto_news(&dir, true), None);
+        std::fs::write(dir.join(AUTO_DONE), "0.1.0 v0.2.0").unwrap();
+        let done = auto_news(&dir, true).unwrap();
+        assert!(done.contains("from 0.1.0 to v0.2.0"), "{done}");
+        assert_eq!(auto_news(&dir, true), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -179,7 +179,7 @@ fn main() -> std::process::ExitCode {
     let first = std::env::args_os().nth(1);
     if let Some(command) = first.filter(|a| !a.to_string_lossy().starts_with("-psn_")) {
         // `update` swaps in the command-line binary, which would replace the app.
-        if command == "update" && !std::env::args().any(|a| a == "--check" || a == "--notices") {
+        if command == "update" && !std::env::args().any(|a| a == "--check" || a == "--notices" || a == "--auto") {
             eprintln!(
                 "Update the app by downloading it: {}",
                 ember::update::releases_url()
