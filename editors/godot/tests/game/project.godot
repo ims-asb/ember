@@ -9,3 +9,7 @@ config/features=PackedStringArray("4.3")
 [editor_plugins]
 
 enabled=PackedStringArray("res://addons/ember/plugin.cfg", "res://addons/ember_test/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

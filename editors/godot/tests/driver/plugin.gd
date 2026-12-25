@@ -22,7 +22,13 @@ func _enter_tree() -> void:
 
 
 func run() -> void:
+	# Godot 4.3 and 4.4 ask before reloading a script that changed on disk, and a
+	# dialog left open takes every key and click after it.
+	EditorInterface.get_editor_settings().set_setting(
+		"text_editor/behavior/files/auto_reload_scripts_on_external_change", true
+	)
 	await seconds(3)
+	close_dialogs(get_tree().root)
 	for node in get_parent().get_children():
 		if (
 			node.get_script() != null
@@ -68,8 +74,9 @@ func scripts() -> void:
 	await save_script()
 	await expect("text put in by an add-on", "")
 
-	key(KEY_X, "x")
-	code.insert_text_at_caret("var by_an_add_on_during_a_key = 3\n")
+	# A comment, so that the script still parses.
+	key(KEY_NUMBERSIGN, "#")
+	code.insert_text_at_caret(" by_an_add_on_during_a_key\n")
 	await seconds(0.2)
 	await save_script()
 	await expect("text put in by an add-on during a key press", "")
@@ -170,6 +177,15 @@ func private() -> void:
 # ---- a person ----
 
 
+## Such as the one a newer Godot opens to upgrade an older project.
+func close_dialogs(node: Node) -> void:
+	for child in node.get_children(true):
+		close_dialogs(child)
+	if node is AcceptDialog and node.visible:
+		print("closed a dialog: %s" % node.title)
+		node.hide()
+
+
 func code_edit() -> CodeEdit:
 	return EditorInterface.get_script_editor().get_current_editor().get_base_editor() as CodeEdit
 
@@ -200,6 +216,8 @@ func key(code: Key, letter: String, ctrl := false, alt := false) -> void:
 		event.alt_pressed = alt
 		event.pressed = pressed
 		Input.parse_input_event(event)
+	# Handled now, so that what a test does next comes after the key.
+	Input.flush_buffered_events()
 
 
 func press(code: Key) -> void:

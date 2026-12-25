@@ -115,8 +115,9 @@ func _on_code_key(event: InputEvent, code: CodeEdit) -> void:
 	if key == null or not key.pressed:
 		return
 	# Shortcuts (paste, undo, save) are not typing. Alt with Ctrl is how some
-	# keyboards type { and @.
-	if key.is_command_or_control_pressed() and not key.alt_pressed:
+	# keyboards type { and @, so those count only when they type a character.
+	# Ctrl+Alt+S saves a script, and saving trims lines, which would look typed.
+	if key.is_command_or_control_pressed() and (not key.alt_pressed or key.unicode == 0):
 		return
 	var known: Dictionary = _editors[code]
 	var frame := Engine.get_process_frames()
