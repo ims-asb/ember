@@ -189,6 +189,8 @@ struct ReleaseJson {
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
     assets: Vec<AssetJson>,
 }
 
@@ -241,6 +243,8 @@ pub struct Release {
     pub tag: String,
     pub asset_url: String,
     pub sums_url: String,
+    /// When GitHub says it was published, if it says.
+    pub published: Option<i64>,
 }
 
 /// The release GitHub calls latest. It leaves out drafts and pre-releases;
@@ -293,6 +297,10 @@ pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, Strin
         }
     }
     Ok(Found::Newer(Release {
+        published: release
+            .published_at
+            .as_deref()
+            .and_then(ember_core::day::parse_rfc3339),
         tag: release.tag_name,
         asset_url,
         sums_url,
@@ -650,8 +658,11 @@ fn auto_enabled() -> bool {
 }
 
 fn set_auto(on: bool) -> Result<(), String> {
-    let path = store::ensure_dir()?.join(AUTO_OFF);
+    let dir = store::ensure_dir()?;
+    let path = dir.join(AUTO_OFF);
     if on {
+        // Asking for it is as good as being told.
+        store::write_private(&dir.join(AUTO_TOLD), "")?;
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -661,11 +672,19 @@ fn set_auto(on: bool) -> Result<(), String> {
     }
 }
 
-/// Whether this copy of Ember may replace itself: a release build of the
-/// command-line program. A debug build is someone's own work, and the desktop
-/// app is updated with its installer.
+/// Whether someone built this copy: `cargo install` put it there, or it sits
+/// where cargo builds.
+fn built_here(exe: &Path) -> bool {
+    let parts: Vec<_> = exe.components().map(|c| c.as_os_str()).collect();
+    parts.iter().any(|p| *p == "target") || parts.windows(2).any(|p| p == [".cargo", "bin"])
+}
+
+/// Whether this copy of Ember may replace itself: a released command-line
+/// program. A build of your own is left alone, and the desktop app is updated
+/// with its installer.
 fn updates_itself(exe: &Path) -> bool {
     !cfg!(debug_assertions)
+        && !built_here(exe)
         && !is_desktop_app(exe)
         && asset_name(std::env::consts::OS, std::env::consts::ARCH).is_some()
 }
@@ -679,7 +698,7 @@ pub fn auto_tick() {
     let Ok(dir) = store::data_dir() else {
         return;
     };
-    if updates_itself(&exe) && auto_enabled() && claim(&dir, AUTO_TRIED, store::now()) {
+    if updates_itself(&exe) && may_update(&dir) && claim(&dir, AUTO_TRIED, store::now()) {
         run_in_background(AUTO_COMMAND);
     }
 }
@@ -690,15 +709,24 @@ pub fn auto_run() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if !updates_itself(&exe) || !auto_enabled() {
+    if !updates_itself(&exe) || !store::data_dir().is_ok_and(|d| may_update(&d)) {
         return;
     }
     let Some(asset) = asset_name(std::env::consts::OS, std::env::consts::ARCH) else {
         return;
     };
     let _ = store::locked(LOCK, || {
-        if let Some(tag) = auto_update(&UreqHttp, current_version(), asset, &exe, &starts)? {
+        let done = auto_update(
+            &UreqHttp,
+            current_version(),
+            asset,
+            &exe,
+            store::now(),
+            &starts,
+        )?;
+        if let Some(tag) = done {
             refresh_hooks(&exe);
+            restart_watcher(&exe);
             remember(&tag);
             let dir = store::ensure_dir()?;
             store::write_private(
@@ -710,18 +738,33 @@ pub fn auto_run() {
     });
 }
 
-/// Install the latest release over `exe` if it is newer, its checksum matches
-/// and `probe` can run it. Any failure leaves `exe` as it was.
+/// Not before you were told that Ember does this, and not after you said no.
+fn may_update(dir: &Path) -> bool {
+    auto_enabled() && dir.join(AUTO_TOLD).exists()
+}
+
+/// How long a release has to have been out before it installs itself. The
+/// checksums sit beside the files, so they can't catch a bad release; this
+/// leaves time to pull one.
+const AUTO_WAIT: i64 = 86_400;
+
+/// Install the latest release over `exe` if it is newer and old enough, its
+/// checksum matches and `probe` can run it. Any failure leaves `exe` as it was.
 fn auto_update(
     http: &dyn Http,
     current: &str,
     asset: &str,
     exe: &Path,
+    now: i64,
     probe: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let Found::Newer(rel) = check(http, current, asset)? else {
         return Ok(None);
     };
+    // No date, or one that makes no sense, counts as too new.
+    if rel.published.is_none_or(|at| now - at < AUTO_WAIT) {
+        return Ok(None);
+    }
     let bytes = download_verified(http, &rel, asset)?;
     // Windows only starts it by this name if it ends in .exe.
     let trial = beside(
@@ -744,13 +787,7 @@ fn auto_update(
 fn starts(program: &Path, tag: &str) -> Result<(), String> {
     let mut command = std::process::Command::new(program);
     command.arg("--version");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let out = command
-        .output()
+    let out = output_within(&mut command, Duration::from_secs(10))
         .map_err(|e| format!("the new version doesn't start: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout);
     let version = said.trim().strip_prefix("ember ").and_then(parse_version);
@@ -761,6 +798,88 @@ fn starts(program: &Path, tag: &str) -> Result<(), String> {
     }
 }
 
+fn quietly(command: &mut std::process::Command) -> &mut std::process::Command {
+    command
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+/// What `command` prints, unless it takes longer than `limit`: then it is
+/// stopped, so a program that hangs can't keep the update lock.
+fn output_within(
+    command: &mut std::process::Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    let mut child = quietly(command)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("it did not answer in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output().map_err(|e| e.to_string())
+}
+
+/// The program on disk as it was when a watcher started. Once an update puts
+/// another there, the watcher ends so the new one can take over.
+pub(crate) struct Program {
+    path: PathBuf,
+    was: Option<(u64, std::time::SystemTime)>,
+}
+
+fn stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+impl Program {
+    pub(crate) fn running() -> Self {
+        Self::at(PathBuf::from(store::self_path()))
+    }
+
+    fn at(path: PathBuf) -> Self {
+        let was = stamp(&path);
+        Program { path, was }
+    }
+
+    /// A file that can't be read, as in the middle of a swap, isn't a new one.
+    pub(crate) fn replaced(&self) -> bool {
+        stamp(&self.path).is_some_and(|now| self.was.is_some_and(|was| was != now))
+    }
+}
+
+/// After an update: wait for the old activity watcher to end, then have the new
+/// program start one if it is wanted. The other watcher is started by this one
+/// and by hooks.
+fn restart_watcher(exe: &Path) {
+    let Ok(dir) = store::data_dir() else {
+        return;
+    };
+    let lock = dir.join(format!("{}.lock", crate::activity::LOCK));
+    // It looks every few seconds; a watcher from before this never ends.
+    for _ in 0..150 {
+        if !lock.exists() || store::lock_is_stale(&lock) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = quietly(std::process::Command::new(exe).args(["apps", "start"]))
+        .stdout(std::process::Stdio::null())
+        .status();
+}
+
 /// What to say in a terminal: that an update happened, or (once) that they will.
 fn auto_news(dir: &Path, on: bool) -> Option<String> {
     let done = std::fs::read_to_string(dir.join(AUTO_DONE)).ok();
@@ -768,7 +887,10 @@ fn auto_news(dir: &Path, on: bool) -> Option<String> {
     let news = match done.as_deref().and_then(|t| t.split_once(' ')) {
         Some((old, new)) => format!("Ember updated itself from {old} to {new}."),
         None if on && !told.exists() => {
-            "Ember now updates itself, checking about once a day.".to_string()
+            // The first look is a day away, so there is time to say no.
+            let _ = store::create_private_dir(dir)
+                .and_then(|_| std::fs::write(dir.join(AUTO_TRIED), store::now().to_string()));
+            "Ember will update itself, checking about once a day.".to_string()
         }
         None => return None,
     };
@@ -903,6 +1025,7 @@ pub fn run_with(
             install(exe, &bytes)?;
             if real {
                 refresh_hooks(exe);
+                restart_watcher(exe);
             }
             println!("Updated ember {current} -> {}.", rel.tag);
         }
@@ -946,7 +1069,7 @@ mod tests {
             assert_eq!(std::fs::read(p).unwrap(), b"new");
             Ok(())
         };
-        let got = auto_update(&http, "0.1.0", ASSET, &exe, &probe);
+        let got = auto_update(&http, "0.1.0", ASSET, &exe, LATER, &probe);
         assert_eq!(got, Ok(Some("v0.2.0".into())));
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(dir);
@@ -958,9 +1081,9 @@ mod tests {
         let runs = |_: &Path, _: &str| Ok(());
         let broken = |_: &Path, _: &str| Err("doesn't start".to_string());
         let wrong_sum = fake("v0.2.0", b"new", b"other");
-        assert!(auto_update(&wrong_sum, "0.1.0", ASSET, &exe, &runs).is_err());
+        assert!(auto_update(&wrong_sum, "0.1.0", ASSET, &exe, LATER, &runs).is_err());
         let good = fake("v0.2.0", b"new", b"new");
-        assert!(auto_update(&good, "0.1.0", ASSET, &exe, &broken).is_err());
+        assert!(auto_update(&good, "0.1.0", ASSET, &exe, LATER, &broken).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "left files");
         let _ = std::fs::remove_dir_all(dir);
@@ -976,12 +1099,71 @@ mod tests {
             json[flag] = true.into();
             http.answers
                 .insert(latest_url(), json.to_string().into_bytes());
-            let got = auto_update(&http, "0.1.0", ASSET, &exe, &|_, _| Ok(()));
+            let got = auto_update(&http, "0.1.0", ASSET, &exe, LATER, &|_, _| Ok(()));
             assert!(got.is_err(), "{flag}");
             assert_eq!(http.asked.borrow().len(), 1, "downloaded a {flag}");
         }
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Well after the fake release was published.
+    const LATER: i64 = 1_800_000_000;
+
+    #[test]
+    fn a_release_waits_a_day_before_installing_itself() {
+        let (dir, exe) = installed("auto-wait");
+        let published = ember_core::day::parse_rfc3339("2026-01-01T00:00:00Z").unwrap();
+        let ok = |_: &Path, _: &str| Ok(());
+        for (date, now) in [
+            (Some("2026-01-01T00:00:00Z"), published + AUTO_WAIT - 1),
+            (Some("2026-01-01T00:00:00Z"), published - 5),
+            (Some("yesterday"), LATER),
+            (None, LATER),
+        ] {
+            let mut http = fake("v0.2.0", b"new", b"new");
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&http.answers[&latest_url()]).unwrap();
+            json["published_at"] = date.into();
+            http.answers
+                .insert(latest_url(), json.to_string().into_bytes());
+            let got = auto_update(&http, "0.1.0", ASSET, &exe, now, &ok);
+            assert_eq!(got, Ok(None), "{date:?} {now}");
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        let http = fake("v0.2.0", b"new", b"new");
+        let got = auto_update(&http, "0.1.0", ASSET, &exe, published + AUTO_WAIT, &ok);
+        assert_eq!(got, Ok(Some("v0.2.0".into())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_someone_built_is_left_alone() {
+        assert!(built_here(Path::new("/home/a/.cargo/bin/ember")));
+        assert!(built_here(Path::new("/home/a/ember/target/release/ember")));
+        assert!(!built_here(Path::new("/home/a/.local/bin/ember")));
+        assert!(!built_here(Path::new("/home/target-practice/bin/ember")));
+    }
+
+    #[test]
+    fn a_watcher_sees_that_its_program_was_replaced() {
+        let (dir, exe) = installed("auto-program");
+        let program = Program::at(exe.clone());
+        assert!(!program.replaced());
+        install(&exe, b"newer").unwrap();
+        assert!(program.replaced());
+        std::fs::remove_file(&exe).unwrap();
+        assert!(!program.replaced(), "mid-swap");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_is_stopped() {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30");
+        let got = output_within(&mut sleep, Duration::from_millis(200));
+        assert_eq!(got.unwrap_err(), "it did not answer in time");
     }
 
     #[test]
@@ -1012,6 +1194,7 @@ mod tests {
     fn release_json(tag: &str, asset_url: &str) -> Vec<u8> {
         serde_json::json!({
             "tag_name": tag,
+            "published_at": "2026-01-01T00:00:00Z",
             "assets": [
                 {"name": ASSET, "browser_download_url": asset_url},
                 {"name": "ember-macos-arm64", "browser_download_url": "https://github.com/x/y"},

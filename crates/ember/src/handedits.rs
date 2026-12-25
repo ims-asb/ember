@@ -310,12 +310,13 @@ fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {
 /// turned off. A second one gives up.
 pub fn watch() -> Result<(), String> {
     let dir = store::ensure_dir()?;
+    let program = crate::update::Program::running();
     store::locked(LOCK, || {
         let mut trees: HashMap<PathBuf, Tree> = HashMap::new();
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir)
             .ok()
-            .filter(|c| c.hand_edits_on() && !c.paused)
+            .filter(|c| c.hand_edits_on() && !c.paused && !program.replaced())
         {
             // Agents without hooks are only known from their logs. Only this
             // computer's: looking must never open an SSH connection.

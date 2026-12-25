@@ -35,7 +35,7 @@ use crate::control::Control;
 use crate::{apps, control, desk, store, sync};
 
 /// The background process's lock, in the data folder.
-const LOCK: &str = "activity-watch";
+pub(crate) const LOCK: &str = "activity-watch";
 const POLL: i64 = 5;
 /// It ends this long after an AI tool was last used, and so does any claim that
 /// you are working on that project.
@@ -548,6 +548,7 @@ pub fn watch() -> Result<(), String> {
     if !desk::supported() {
         return Ok(());
     }
+    let program = crate::update::Program::running();
     store::locked(LOCK, || {
         let mut stretch = Stretch::default();
         let mut trip = Trip::default();
@@ -558,6 +559,9 @@ pub fn watch() -> Result<(), String> {
         let mut noted_at = 0;
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir).ok().filter(allowed) {
+            if program.replaced() {
+                break;
+            }
             let now = store::now();
             crate::update::auto_tick();
             // Nobody there for long: nothing to look up until someone is.
