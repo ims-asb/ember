@@ -62,6 +62,8 @@ the receipt with the project's repository and with what was actually made.
   without Ember's extension; see [the table](how-time-is-counted.md)), over SSH, and for Codex and other tools without hooks
   unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
   AI is done, so a long read of documentation is missed.
+- **Inside WSL.** Ember in WSL alone can't see the keyboard. With Ember on Windows too, `ember wsl add`
+  fixes that ([wsl.md](wsl.md#what-it-doesnt-do) lists what is left).
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
@@ -81,7 +83,7 @@ the receipt with the project's repository and with what was actually made.
   It also cannot tell if the last frames were cut off the end, unless you compare
   the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
-- **Splitting work over a server to dodge checks.** Events read over SSH (`@ssh`) skip
+- **Splitting work over a server to dodge checks.** Events read over SSH (`@ssh`) or from WSL (`@wsl`) skip
   the "clock went backwards" hold, as Codex's do, and each computer salts its prompt
   hashes differently, so the same prompt sent once here and once on a server is not
   seen as a repeat. Repeats on the same computer still are, and late entries are

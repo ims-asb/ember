@@ -33,6 +33,7 @@ pub fn roots() -> Vec<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| home().map(|h| h.join(".config/manicode")))
         .into_iter()
+        .filter(|p| crate::wsl::may_read(p))
         .collect()
 }
 

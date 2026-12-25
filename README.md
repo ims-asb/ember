@@ -31,6 +31,7 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | JetBrains Junie CLI (not the IDE plugin) | hooks (`ember setup junie`) |
 | git | post-commit hook (`ember setup git`) |
 | Any of these on a server over SSH | `ember remote add HOST` ([docs/remote-servers.md](docs/remote-servers.md)) |
+| Any of these inside WSL, with Ember on Windows | `ember wsl add` ([docs/wsl.md](docs/wsl.md)) |
 | WakaTime / Hackatime editor plugins | `ember wakatime on` ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
 More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
@@ -102,6 +103,7 @@ Other commands:
 | `ember wakatime on\|off\|status` | sends the time from editor WakaTime/Hackatime plugins to your Ember server and on to Hackatime, or wherever it went before (edits your WakaTime config; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
 | `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
+| `ember wsl add`, `ember wsl` | on Windows: counts the AI tools you run inside WSL, on one timeline with Windows, without starting WSL or keeping it awake ([docs/wsl.md](docs/wsl.md)) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |

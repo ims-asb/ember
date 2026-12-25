@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::control::Control;
-use crate::{activity, relay};
+use crate::{activity, relay, wsl};
 
 /// What the entry runs: `ember apps start`, which starts the watcher in the
 /// background and returns at once.
@@ -26,7 +26,7 @@ const RUN_VALUE: &str = "Ember";
 /// Whether anything still has to start with the computer. Ask this before
 /// [`remove`]: the entry is shared.
 pub(crate) fn is_needed(dir: &Path, c: &Control) -> bool {
-    activity::needs_no_ai(c) || relay::is_wanted(dir)
+    activity::needs_no_ai(c) || relay::is_wanted(dir) || wsl::any(dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

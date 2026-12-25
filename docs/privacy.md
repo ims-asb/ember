@@ -49,6 +49,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `ssh_hosts.json`: servers Ember noticed you using over SSH, so it can offer to count AI tools
   there, ones you said no to, and ones it put its program on. It reads the words your running `ssh`
   programs were started with, never what you type in them. Never uploaded. Turn it off with `ember auto off servers`.
+- `wsl.json` and `wsl/`: WSL distros you added with `ember wsl add` ([wsl.md](wsl.md)). Never uploaded.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it

@@ -33,7 +33,7 @@ use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
 use crate::desk::Support;
-use crate::{apps, control, desk, store, sync};
+use crate::{apps, control, desk, store, sync, wsl, wsl_link};
 
 /// The background process's lock, in the data folder.
 pub(crate) const LOCK: &str = "activity-watch";
@@ -285,12 +285,18 @@ const EXCLUDED_FILE: &str = "activity_excluded";
 /// `store` dropped these because of `ember exclude`.
 pub(crate) fn note_excluded<'a>(dir: &Path, dropped: impl Iterator<Item = &'a Event>) {
     let last = dropped.filter(|e| e.kind.is_human()).map(|e| e.ts).max();
-    if let Some(ts) = last.filter(|ts| Some(*ts) > excluded_at(dir)) {
+    if let Some(ts) = last {
+        note_excluded_at(dir, ts);
+    }
+}
+
+pub(crate) fn note_excluded_at(dir: &Path, ts: i64) {
+    if Some(ts) > excluded_at(dir) {
         let _ = std::fs::write(dir.join(EXCLUDED_FILE), ts.to_string());
     }
 }
 
-fn excluded_at(dir: &Path) -> Option<i64> {
+pub(crate) fn excluded_at(dir: &Path) -> Option<i64> {
     let text = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).ok()?;
     text.trim().parse().ok()
 }
@@ -411,6 +417,13 @@ fn allowed(c: &Control) -> bool {
     !c.paused && (is_on(c) || !c.apps.is_empty())
 }
 
+/// Whether the background process has something to do. With a WSL distro linked
+/// (`ember wsl`) it also reads what the distro logs, so it stays, but looks at
+/// the keyboard no sooner than it would without.
+fn may_run(dir: &Path, c: &Control, desktop: bool) -> bool {
+    (desktop && allowed(c)) || (!c.paused && wsl::any(dir))
+}
+
 /// Whether the AI is working in `project` and nothing finished there since you
 /// last did something. With two agents, one that finished is there to be read.
 fn only_working(log: &[Event], project: &str, now: i64) -> bool {
@@ -500,9 +513,8 @@ pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
     // Every hook comes through here, so the desktop itself isn't asked: the
     // watcher does that, under its lock, and remembers a "no" for a while.
-    let on = desk::possible()
-        && control::load(&dir).is_ok_and(|c| allowed(&c))
-        && !refused_lately(&dir, store::now());
+    let desktop = desk::possible() && !refused_lately(&dir, store::now());
+    let on = control::load(&dir).is_ok_and(|c| may_run(&dir, &c, desktop));
     on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
 
@@ -521,14 +533,13 @@ fn refused_lately(dir: &Path, now: i64) -> bool {
 const READY_TRIES: u32 = 24;
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
-/// in use or none is needed. This is how it starts for tools that have no
-/// hooks.
+/// in use, none is needed or a WSL distro is linked. This is how it starts for tools
+/// that have no hooks.
 pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now: i64) {
     let used = |e: &Event| is_ai(e) && now - e.ts <= WORK_WINDOW;
     let always = || {
         store::data_dir()
-            .and_then(|d| control::load(&d))
-            .is_ok_and(|c| needs_no_ai(&c))
+            .is_ok_and(|d| wsl::any(&d) || control::load(&d).is_ok_and(|c| needs_no_ai(&c)))
     };
     if log.rev().take(2_000).any(used) || always() {
         // The app stays open, so it has to collect it when it ends.
@@ -582,31 +593,43 @@ pub fn watch() -> Result<(), String> {
             tries += 1;
             std::thread::sleep(Duration::from_secs(POLL as u64));
         }
-        if !desk::supported() {
+        // Asked once: a Wayland desktop shouldn't be asked every few seconds.
+        let desktop = desk::supported();
+        if desktop {
+            let _ = std::fs::remove_file(dir.join(REFUSED_FILE));
+        } else {
             // Over SSH says nothing about the desktop, so that isn't kept.
             if desk::possible() {
                 let _ = std::fs::write(dir.join(REFUSED_FILE), store::now().to_string());
             }
-            return Ok(());
         }
-        let _ = std::fs::remove_file(dir.join(REFUSED_FILE));
+        let mut distros = wsl::Watch::default();
         let mut stretch = Stretch::default();
         let mut trip = Trip::default();
         let mut log = Vec::new();
-        let (mut read_at, mut imported_at) = (0, 0);
+        let (mut read_at, mut read_size, mut imported_at) = (0, 0, 0);
+        let mut waiting = false;
         // Nobody looked which app was in front for a key pressed before now.
         let mut last_input = store::now();
         let mut noted_at = 0;
         // A damaged control file stops it too: when in doubt, don't record.
-        while let Some(c) = control::load(&dir).ok().filter(allowed) {
+        while let Some(c) = control::load(&dir)
+            .ok()
+            .filter(|c| may_run(&dir, c, desktop))
+        {
             if program.replaced() {
                 break;
+            }
+            let linked = wsl::any(&dir);
+            if linked && distros.tick(&dir) {
+                read_at = 0;
+                sync::maybe_auto_sync_and_reap();
             }
             let now = store::now();
             crate::update::auto_tick();
             // Nobody there for long: nothing to look up until someone is.
             let resting = needs_no_ai(&c) && now - last_input > WORK_WINDOW;
-            if !resting && (now - imported_at).abs() >= IMPORT_EVERY {
+            if !waiting && !resting && (now - imported_at).abs() >= IMPORT_EVERY {
                 imported_at = now;
                 // Only this computer's: looking must never open an SSH connection.
                 crate::cli::import_local();
@@ -614,10 +637,22 @@ pub fn watch() -> Result<(), String> {
             }
             if !resting && (now - read_at).abs() >= READ_EVERY {
                 read_at = now;
-                log = store::recent(LOG_TAIL_BYTES)?;
+                let size = std::fs::metadata(dir.join("ledger.jsonl")).map_or(0, |m| m.len());
+                if size != read_size {
+                    log = store::recent(LOG_TAIL_BYTES)?;
+                    read_size = size;
+                }
             }
-            if !wanted(&c, &log, now) {
-                break;
+            waiting = !desktop || !allowed(&c) || !wanted(&c, &log, now);
+            if waiting {
+                if !linked {
+                    break;
+                }
+                // Only waiting for the distro: nothing else is looked at.
+                save(stretch.close());
+                last_input = store::now();
+                std::thread::sleep(Duration::from_secs(POLL as u64));
+                continue;
             }
             if let Some(idle) = desk::idle_secs() {
                 let at = now - idle;
@@ -690,7 +725,8 @@ pub fn must_tell(c: &Control) -> bool {
     c.activity != Some(false) && !(c.activity_told && c.activity_more && c.hand_told)
 }
 
-/// Start or stop starting with the computer, whichever the switches now need.
+/// Start or stop starting with the computer, whichever the switches now need. Reading
+/// a WSL distro starts with it too, whatever they say.
 fn update_autostart(dir: &Path, c: &Control) -> Result<(), String> {
     // The entry can't name another data folder.
     if std::env::var_os("EMBER_DIR").is_some() {
@@ -729,6 +765,20 @@ pub fn set_all(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// What of [`WHAT`] this computer can't do.
+fn less_here(in_wsl: bool, support: Support) -> Option<String> {
+    if in_wsl {
+        return Some(format!("But not here: {}", crate::handedits::NOT_IN_WSL));
+    }
+    match support {
+        Support::Yes => None,
+        Support::NeedsGnomeExtension => Some(GNOME_HINT.into()),
+        Support::No => Some(format!(
+            "Here only the changed code can be seen: {UNSUPPORTED}."
+        )),
+    }
+}
+
 /// Say once what this does, before it starts. Only at a terminal, where a person
 /// reads it: until then nothing is watched.
 pub fn tell() {
@@ -741,10 +791,8 @@ pub fn tell() {
         return;
     }
     println!("\nNew: {WHAT}\n{HOW_TO_STOP}");
-    match desk::support() {
-        Support::Yes => {}
-        Support::NeedsGnomeExtension => println!("{GNOME_HINT}"),
-        Support::No => println!("Here only the changed code can be seen: {UNSUPPORTED}."),
+    if let Some(less) = less_here(wsl_link::inside(), desk::support()) {
+        println!("{less}");
     }
     if let Err(e) = control::set_activity_told(&dir) {
         eprintln!("ember: {e}");
@@ -796,6 +844,9 @@ pub fn set(on: bool) -> Result<(), String> {
 
 /// `ember auto on|off hand-coding`. On also takes in the repository you are in.
 pub fn set_alone(on: bool) -> Result<(), String> {
+    if on && wsl_link::inside() {
+        return Err(crate::handedits::NOT_IN_WSL.into());
+    }
     let dir = store::ensure_dir()?;
     control::set_hand_coding(&dir, on)?;
     if on {
@@ -818,7 +869,7 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front over SSH, \
+const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front in WSL, over SSH, \
                            with no screen or on this Wayland desktop";
 const GNOME_HINT: &str = "On GNOME it needs a small extension to see which app is in front. \
                           To add it: ember auto on activity";
@@ -831,7 +882,7 @@ fn state(c: &Control) -> &'static str {
         return "not working yet: on GNOME run `ember auto on activity`, then log out and back in";
     }
     match (is_on(c), support == Support::Yes) {
-        (true, false) => "on    can't work here (SSH, no screen or this Wayland desktop)",
+        (true, false) => "on    can't work here (WSL, SSH, no screen or this Wayland desktop)",
         (true, true) => "on    counting reading and hand coding while you use the keyboard or mouse",
         (false, _) if c.activity.is_none() => "not started yet: `ember report` tells you about it first",
         (false, _) => "off   reading and hand coding between prompts count for less. Turn on: ember auto on activity",
@@ -1207,6 +1258,17 @@ mod tests {
             200,
         );
         assert_eq!(got, vec![(0, 30), (60, 90)]);
+    }
+
+    #[test]
+    fn the_notice_in_wsl_sends_you_to_windows() {
+        let text = less_here(true, Support::No).unwrap();
+        assert!(text.contains("ember wsl add"), "{text}");
+        assert!(!text.contains("can be seen"), "{text}");
+        assert!(less_here(false, Support::No)
+            .unwrap()
+            .contains("can be seen"));
+        assert_eq!(less_here(false, Support::Yes), None);
     }
 
     #[test]

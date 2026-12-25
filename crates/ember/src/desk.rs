@@ -23,9 +23,12 @@ pub enum Support {
 }
 
 /// What can be told without asking the desktop: not in a shell on another
-/// computer, and on Linux only with a screen. Cheap enough for a hook.
+/// computer, and on Linux only with a screen. Not in WSL either: the keyboard and
+/// nearly every window belong to Windows, where Ember can look. Cheap enough for
+/// a hook.
 pub fn possible() -> bool {
     !set("SSH_CONNECTION")
+        && !crate::wsl_link::inside()
         && (cfg!(any(windows, target_os = "macos"))
             || cfg!(target_os = "linux") && (set("DISPLAY") || set("WAYLAND_DISPLAY")))
 }

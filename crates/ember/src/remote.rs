@@ -25,7 +25,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ember_core::ledger::GENESIS;
-use ember_core::{Entry, Event, SSH_SUFFIX};
+use ember_core::{base_tool, Entry, Event, SSH_SUFFIX};
 use serde::{Deserialize, Serialize};
 
 use crate::{control, device, logread, server_setup, ssh_seen, store, sync};
@@ -157,7 +157,7 @@ fn check_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Text from the server, safe to print: no control characters, not too long.
+/// Text from another machine, safe to print: no control characters, not too long.
 pub(crate) fn plain(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(300).collect()
 }
@@ -323,7 +323,7 @@ pub(crate) fn run_there(host: &str, args: &str, how: How) -> Result<String, Stri
     Err(failure(host, a.code, &a.err))
 }
 
-fn read_capped(from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+pub(crate) fn read_capped(from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = from.take(MAX_REPLY + 1).read_to_end(&mut buf);
@@ -439,24 +439,32 @@ fn check_chain(next: u64, head: &str, entries: &[Entry]) -> bool {
 /// be logged: read from yet another computer, a move between projects (it names
 /// entries by their place in the server's log, and here it would take this
 /// computer's own time), with a time that can't be right, or from while Ember
-/// was paused here.
-fn adopt(mut e: Event, skew: i64, now: i64, pauses: &Pauses) -> Option<Event> {
-    if e.tool.ends_with(SSH_SUFFIX) || e.kind.is_move() {
+/// was paused here. `suffix` says where it was read. What a WSL distro read
+/// over SSH keeps saying so.
+pub(crate) fn adopt(
+    mut e: Event,
+    skew: i64,
+    now: i64,
+    pauses: &Pauses,
+    suffix: &str,
+) -> Option<Event> {
+    let over_ssh = e.tool.ends_with(SSH_SUFFIX);
+    if (over_ssh && suffix == SSH_SUFFIX) || e.kind.is_move() {
         return None;
     }
+    let suffix = if over_ssh { SSH_SUFFIX } else { suffix };
     e.ts = e.ts.saturating_sub(skew);
     if e.ts > now + logread::FUTURE_SLACK || e.ts < now - MAX_AGE || pauses.covers(e.ts) {
         return None;
     }
     // The names come from another machine: keep them printable, and within
     // what an Ember server accepts, so one odd name can't stop every sync.
-    let tool: String = e
-        .tool
+    let tool: String = base_tool(&e.tool)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
         .take(32)
         .collect();
-    e.tool = format!("{tool}{SSH_SUFFIX}");
+    e.tool = format!("{tool}{suffix}");
     e.project.retain(|c| !c.is_control());
     while e.project.len() > 100 {
         e.project.pop();
@@ -521,7 +529,7 @@ fn pull_inner(r: &mut Remote, quiet: bool) -> Result<u64, String> {
         let pauses = Pauses::load(&dir)?;
         let mut events: Vec<Event> = entries
             .into_iter()
-            .filter_map(|e| adopt(e.event, skew, end, &pauses))
+            .filter_map(|e| adopt(e.event, skew, end, &pauses, SSH_SUFFIX))
             .collect();
         if crashed {
             // The last read may have been written without being remembered.
@@ -877,9 +885,37 @@ impl Reader {
     }
 }
 
+/// `ember wsl join`: Ember on Windows (`id`) counts what is logged after the
+/// first `entries`.
+pub(crate) fn claim_log(id: &str, entries: u64) -> Result<(), String> {
+    change_reader(|r| r.claim(id, entries))
+}
+
+/// The end of that: Windows counts the entries before `upto`. Doing it twice
+/// changes nothing.
+pub(crate) fn finish_log(id: &str, upto: u64) -> Result<(), String> {
+    change_reader(|r| {
+        r.reader.get_or_insert_with(|| id.into());
+        r.send(id, upto)?;
+        r.reader = None;
+        Ok(())
+    })
+}
+
+fn change_reader(f: impl FnOnce(&mut Reader) -> Result<(), String>) -> Result<(), String> {
+    store::locked("remote_reader", || {
+        let mut r = Reader::load()?;
+        f(&mut r)?;
+        write_json(&store::ensure_dir()?.join("remote_reader.json"), &r)
+    })
+}
+
 /// Fails on a server that another computer reads: syncing its log too would
 /// count the same time twice.
 pub fn check_may_sync() -> Result<(), String> {
+    if let Some(why) = crate::wsl_link::in_the_way("sign in and sync") {
+        return Err(why);
+    }
     if Reader::load()?.reader.is_none() {
         return Ok(());
     }
@@ -889,6 +925,9 @@ pub fn check_may_sync() -> Result<(), String> {
 /// Fails on a server that another computer reads: that computer counts the
 /// time, and doesn't read moves, so a move here would do nothing.
 pub fn check_may_move() -> Result<(), String> {
+    if let Some(why) = crate::wsl_link::in_the_way("move time") {
+        return Err(why);
+    }
     if Reader::load()?.reader.is_none() {
         return Ok(());
     }
@@ -947,13 +986,9 @@ fn reply(reader: &str, after: Option<u64>) -> Result<(Header, Vec<Entry>), Strin
     entries.drain(..from as usize);
     entries.truncate(MAX_ENTRIES);
     if me != reader {
-        store::locked("remote_reader", || {
-            let mut r = Reader::load()?;
-            match after {
-                None => r.claim(reader, total)?,
-                Some(_) => r.send(reader, from + entries.len() as u64)?,
-            }
-            write_json(&store::ensure_dir()?.join("remote_reader.json"), &r)
+        change_reader(|r| match after {
+            None => r.claim(reader, total),
+            Some(_) => r.send(reader, from + entries.len() as u64),
         })?;
     }
     let header = Header {
@@ -969,6 +1004,9 @@ fn reply(reader: &str, after: Option<u64>) -> Result<(Header, Vec<Entry>), Strin
 /// `ember remote release`: stop letting another computer read this log. With
 /// a reader id, only if it is that computer.
 fn release(reader: Option<&str>) -> Result<(), String> {
+    if reader.is_none() && crate::wsl_link::release()? {
+        return Ok(());
+    }
     store::locked("remote_reader", || {
         let mut r = Reader::load()?;
         if r.reader.is_none() || reader.is_some_and(|x| r.reader.as_deref() != Some(x)) {
@@ -1013,7 +1051,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_core::EventKind;
+    use ember_core::{EventKind, WSL_SUFFIX};
 
     fn ev(ts: i64, tool: &str) -> Event {
         Event {
@@ -1087,18 +1125,23 @@ mod tests {
     fn events_are_marked_corrected_and_kept_clean() {
         let now = 10_000_000;
         let none = Pauses::default();
-        let e = adopt(ev(now, "claude-code"), 60, now, &none).unwrap();
+        let e = adopt(ev(now, "claude-code"), 60, now, &none, SSH_SUFFIX).unwrap();
         assert_eq!((e.ts, e.tool.as_str()), (now - 60, "claude-code@ssh"));
+        // One suffix: the last place it was read, except that SSH stays SSH.
+        let named = |tool, suffix| adopt(ev(now, tool), 0, now, &none, suffix).map(|e| e.tool);
+        assert_eq!(named("codex", WSL_SUFFIX).unwrap(), "codex@wsl");
+        assert_eq!(named("codex@ssh", WSL_SUFFIX).unwrap(), "codex@ssh");
+        assert_eq!(named("codex@wsl", SSH_SUFFIX).unwrap(), "codex@ssh");
         // Read from a third computer by the server: never passed on.
-        assert!(adopt(ev(now, "codex@ssh"), 0, now, &none).is_none());
-        assert!(adopt(ev(now + 9_999, "codex"), 0, now, &none).is_none());
-        assert!(adopt(ev(now - MAX_AGE - 1, "codex"), 0, now, &none).is_none());
+        assert!(adopt(ev(now, "codex@ssh"), 0, now, &none, SSH_SUFFIX).is_none());
+        assert!(adopt(ev(now + 9_999, "codex"), 0, now, &none, SSH_SUFFIX).is_none());
+        assert!(adopt(ev(now - MAX_AGE - 1, "codex"), 0, now, &none, SSH_SUFFIX).is_none());
         let mut undo = ev(now, "cli");
         undo.kind = EventKind::MoveUndone { id: 3 };
-        assert!(adopt(undo, 0, now, &none).is_none());
+        assert!(adopt(undo, 0, now, &none, SSH_SUFFIX).is_none());
         let mut odd = ev(now, "a\u{1b}[2J b");
         odd.project = format!("\u{1b}{}", "é".repeat(90));
-        let odd = adopt(odd, 0, now, &none).unwrap();
+        let odd = adopt(odd, 0, now, &none, SSH_SUFFIX).unwrap();
         assert_eq!(odd.tool, "a2Jb@ssh");
         assert_eq!(odd.project, "é".repeat(50));
     }

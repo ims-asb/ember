@@ -154,6 +154,7 @@ pub fn skip_server(host: &str) -> Result<(), String> {
 /// totals if you're signed in (at most every few minutes).
 pub fn catch_up() {
     cli::import_local();
+    crate::wsl::read_quietly();
     remote::pull_quietly();
     sync::maybe_auto_sync_and_reap();
 }
