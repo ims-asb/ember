@@ -411,6 +411,8 @@ auto on`. `ember kindle auto off` turns it off, and stops one that is running.
   and after. Nothing is pictured while you are in another app.
 - A picture shows everything on the screen then: a window beside the app, a
   notification, on Windows your other monitors too.
+- Ember can't tell which file is open, so files from folders you excluded are
+  pictured too. Pause Ember first.
 - No picture is taken while Ember is paused, while your last prompt, edit or
   commit was in an excluded folder (for 30 minutes), or of an app whose project
   you excluded. No camera is used.

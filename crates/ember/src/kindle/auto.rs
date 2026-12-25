@@ -41,6 +41,9 @@ work in a creative app: Blender, Krita, GIMP, Figma and the others `ember apps` 
   - To know when, it checks every 5 seconds which app is in front and how long ago you
     used the keyboard or mouse.
   - Pictures stay on this computer. Nothing is uploaded or added to a receipt on its own.
+    They can take up to 5 GB of disk; then no more are made until you delete some.
+  - Ember can't tell which file is open, so files from folders you excluded are pictured
+    too. Pause Ember first.
   - A red bar in Ember and a red tray icon say when it is recording.";
 
 const HOW_TO_STOP: &str = "Turn it off any time with: ember kindle auto off";
