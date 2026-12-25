@@ -989,6 +989,11 @@ pub fn status_lines() -> Vec<String> {
         .collect()
 }
 
+/// A linked distro has sent something, so its tools are set up.
+pub fn counted(dir: &Path) -> bool {
+    load(dir).is_ok_and(|links| links.iter().any(|l| l.events > 0))
+}
+
 /// For `ember doctor`: what is linked with what went wrong, and what isn't.
 pub fn health(dir: &Path) -> (Vec<(String, Option<String>)>, Vec<String>) {
     let linked = load(dir)

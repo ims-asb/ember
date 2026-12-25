@@ -113,7 +113,8 @@ pub fn run(env: &Env) -> Vec<Check> {
     ));
     let hooks = hook_checks(env);
     let codex = codex_check(env);
-    checks.push(tracking_summary(&hooks, &codex));
+    let in_wsl = crate::wsl::counted(&env.data_dir);
+    checks.push(tracking_summary(&hooks, &codex, in_wsl));
     checks.extend(fold_unused_tools(hooks));
     checks.push(codex);
     checks.push(ledger_check(&env.data_dir));
@@ -394,11 +395,11 @@ fn codex_check(env: &Env) -> Check {
 }
 
 /// At least one way of tracking must be in place, or nothing gets logged.
-fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
+fn tracking_summary(hooks: &[Check], codex: &Check, in_wsl: bool) -> Check {
     let label = "Tracking";
     let any_hook = hooks.iter().any(|c| c.mark == Mark::Ok);
     let codex_found = codex.mark == Mark::Ok;
-    if any_hook || codex_found {
+    if any_hook || codex_found || in_wsl {
         Check::ok(label, "at least one tool is being tracked")
     } else {
         Check::bad(

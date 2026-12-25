@@ -279,6 +279,9 @@ fn the_same_minutes_on_both_sides_count_once_and_wsl_is_left_alone() {
         w.command("windows", args).output().unwrap();
     }
     assert_eq!(w.runs(), runs, "nothing ran in a distro");
+    let doctor = w.command("windows", &["doctor"]).output().unwrap();
+    let doctor = String::from_utf8(doctor.stdout).unwrap();
+    assert!(!doctor.contains("nothing is being logged"), "{doctor}");
 
     // A receipt says where it came from, not from which distro, and arriving
     // late is not "the clock went backwards".
