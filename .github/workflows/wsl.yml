@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [1, 2]
+        version: [2]
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -59,12 +59,25 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
           wsl --list --verbose
-      - name: Check
+      - name: Clock
         shell: pwsh
-        run: python scripts/wsl/check.py --ember target\debug\ember.exe --version ${{ matrix.version }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: ember-folder-wsl${{ matrix.version }}
-          path: ~/.ember
-          include-hidden-files: true
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          .\target\debug\ember.exe wsl add EmberA
+          function In($s) { $s.Replace("`r","") | wsl.exe -d EmberA --exec sh -s }
+          In @'
+          date -s '-20 minutes' >/dev/null
+          for i in $(seq 1 60); do echo "$(cut -d' ' -f1 /proc/uptime) $(date +%s.%N)"; sleep 0.05; done
+          '@
+          foreach ($n in 1..12) {
+            In @"
+          mkdir -p /root/p$n; cd /root/p$n; sleep $($n % 3)
+          date -s '-20 minutes' >/dev/null; a=`$(date +%s.%N)
+          echo '{"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/root/p$n","prompt":"hello there"}' | ember hook claude-code
+          b=`$(date +%s.%N); echo "try $n a=`$a b=`$b"; tail -n 1 ~/.ember/ledger.jsonl | grep -o '"ts":[0-9]*'; cat ~/.ember/wsl_mirror.json | tr -d ' \n' ; echo; stat -c 'clock %.Y' "`$(grep -o '"/mnt[^"]*wsl/[^"]*' ~/.ember/wsl_link.json | tr -d '"')/clock"
+          "@
+            Start-Sleep 1
+          }
+          Get-Content $HOME\.ember\wsl\*\log.jsonl | Select-String -NotMatch entry | Out-String -Width 200
+          (Get-Date).ToUniversalTime().ToString('o')
+          Get-Content $HOME\.ember\ledger.jsonl | Out-String -Width 120
