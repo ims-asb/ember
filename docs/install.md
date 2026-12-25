@@ -29,14 +29,11 @@ Windows.
 
 Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
-> **Status:** the scripts need a published `v*` release. Until the first one is
-> out, use "Build from source".
-
 Read a script before you pipe it into a shell. Both are short.
 
 ## Desktop app
 
-Releases from the next one on also carry the desktop app. `v0.1.0` does not.
+Every release from v0.1.1 on also carries the desktop app.
 
 | System | File |
 | --- | --- |
@@ -161,12 +158,17 @@ ember verify
 ## Sync to a server (optional)
 
 ```sh
-ember login --server https://<server> --token <token>
+ember login --server https://ember.luke1i.hackclub.app --browser
 ember sync
 ```
 
-On a public server you get the token by signing in with Hack Club at
-`/auth/login`. Once logged in, hooks sync on their own at most every 5 minutes.
+That is the public server. If your program runs its own, it gives you the address.
+Versions after v0.1.2 know the public one, so `ember login --browser` is enough there.
+Your browser opens to sign in with Hack Club. If "Continue with Hack Club" does nothing
+on that page (some browsers block it), sign in at <https://ember.luke1i.hackclub.app/auth/login>
+instead and run the command it shows you.
+
+Once logged in, hooks sync on their own at most every 5 minutes.
 Set `EMBER_AUTO_SYNC=0` to turn that off. See [api.md](api.md).
 
 If your token leaks, `ember token rotate` gets a new one (saved for you, the old one

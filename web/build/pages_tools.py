@@ -41,7 +41,7 @@ def reader(slug, name, where, env, tool_names, extra="", extra_fixes=()):
     fixes = [f"<b>Nothing shows up.</b> Run <code>ember import</code>. It says how many new events it read from {name}, or that it found nothing and where it looked."] + list(extra_fixes)
     return dict(slug=slug, name=name, kind="reader", short="No setup. Ember reads its logs.",
                 body=f'''
-<p class="lead">No setup. Ember reads {name}'s own session files, so there is nothing to install.</p>
+<p class="lead">No setup. Ember reads {name}'s own session files, so there's nothing to install.</p>
 <h2 id="setup" style="margin-top:28px">How it works</h2>
 <p>Ember looks in <code>{where}</code>. {env}</p>
 <p>It reads new sessions by itself whenever you run <code>ember report</code>, <code>sync</code>, <code>export</code> or <code>receipt</code>. To read them right now:</p>
@@ -80,13 +80,13 @@ TOOLS = [
     hooked("windsurf", "Windsurf", "~/.codeium/windsurf/hooks.json", "pre_user_prompt, post_cascade_response, post_write_code and post_run_command", "Restart Windsurf."),
     hooked("junie", "JetBrains Junie CLI", "~/.junie/config.json", "SessionStart, UserPromptSubmit, Stop and PostToolUse",
            "Restart Junie.", doctor_name="Junie",
-           intro="Ember adds hooks to Junie CLI, JetBrains' AI agent for the terminal. They tell Ember when a session starts, when you send a prompt, when the AI finishes, and when it uses a tool. The Junie plugin inside JetBrains IDEs is not tracked.",
+           intro="Ember adds hooks to Junie CLI, JetBrains' AI agent for the terminal. They tell Ember when a session starts, when you send a prompt, when the AI finishes, and when it uses a tool. The Junie plugin inside JetBrains IDEs isn't tracked.",
            extra_fixes=["<b>You set <code>JUNIE_HOME</code>.</b> Then the hooks go in <code>$JUNIE_HOME/config.json</code>. Make sure it's set the same way when you run setup.",
                         "<b>Time went to the wrong project.</b> Junie only names the project when a session starts or you send a prompt, so Ember remembers that project for up to 12 hours. With two Junie sessions open in different projects, the AI's work goes to whichever one you used last.",
                         "<b>Headless runs show no prompts.</b> Junie only reports prompts typed in its terminal screen, so runs without it, and other apps that drive Junie, log no prompts."]),
     hooked("kilo", "Kilo Code CLI", "~/.config/kilo/plugins/ember.js", "a small plugin that listens for chat.message, session.idle and tool.execute.after",
            "Restart Kilo Code CLI.",
-           intro="Ember adds a small plugin to the Kilo Code command-line tool. It tells Ember when you send a prompt, when the session goes idle, and when a tool runs. The Kilo Code editor extension needs nothing: see <a href=\"cline.html\">Cline, Roo Code and Kilo Code</a>."),
+           intro="Ember adds a small plugin to the Kilo Code CLI. It tells Ember when you send a prompt, when the session goes idle, and when a tool runs. The Kilo Code editor extension needs nothing: see <a href=\"cline.html\">Cline, Roo Code and Kilo Code</a>."),
     reader("codex", "Codex", "~/.codex/sessions", "If you set <code>CODEX_HOME</code>, it looks there instead.", "<code>via codex</code>",
            extra='<p>Runs started with <code>codex exec</code> are skipped, since nobody was typing. Events dated more than 5 minutes in the future, or older than 30 days, are ignored.</p>',
            extra_fixes=["<b>doctor says \"N session files found, none read yet\".</b> Run <code>ember import</code>.",
@@ -94,7 +94,7 @@ TOOLS = [
     reader("cline", "Cline, Roo Code and Kilo Code", "User/globalStorage/…/tasks",
            "That's inside the settings folder of VS Code, VS Code Insiders, VSCodium, Cursor or Windsurf, for each of the three extensions. Set <code>EMBER_VSCODE_DIR</code> if your editor keeps its settings somewhere else.",
            "<code>via cline</code>, <code>via roo-code</code> or <code>via kilo-code</code>",
-           extra='<h3 id="cline-cli">Cline CLI</h3><p>Cline\'s command-line tool needs nothing either. Ember reads its sessions in <code>~/.cline/data/sessions</code>. One-off runs that a script starts are not counted, since nobody was typing. The Kilo Code command-line tool is different: it needs <a href="kilo.html">a plugin</a>.</p>',
+           extra='<h3 id="cline-cli">Cline CLI</h3><p>It needs nothing either. Ember reads its sessions in <code>~/.cline/data/sessions</code>. One-off runs that a script starts don\'t count, since nobody was typing. The Kilo Code CLI is different: it needs <a href="kilo.html">a plugin</a>.</p>',
            extra_fixes=["<b>It says \"No Cline, Roo Code or Kilo Code tasks found.\"</b> Run one task in the extension first, or point <code>EMBER_VSCODE_DIR</code> at your editor's settings folder."]),
     reader("pi", "Pi", "~/.pi/agent/sessions", "If you set <code>PI_CODING_AGENT_DIR</code>, it looks there instead.", "<code>via pi</code>"),
     reader("hermes", "Hermes Agent", "~/.hermes", "It reads <code>state.db</code> there. If you set <code>HERMES_HOME</code>, it looks there instead.", "<code>via hermes</code>"),
@@ -132,8 +132,8 @@ GIT = dict(slug="git", name="git commits", kind="other", short="Hook per project
 
 BROWSER = dict(slug="browser", name="Browser: localhost and web chats", kind="other", short="Extension, Mac and Linux", body=f'''
 <p class="lead">The Ember browser extension counts the time you spend in the browser on your project: testing it on <code>localhost</code>, and chatting about it on ChatGPT or Claude. It works in Chrome, Chromium, Edge and Firefox 128 or newer, on Mac and Linux.</p>
-<p><span class="tag later">newer than v0.1.1</span> Windows works too, on <code>main</code>.</p>
-<div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no address, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
+<p>Windows works too, from v0.1.2 on.</p>
+<div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no URL, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
 <ol class="steps">
 <li><b>Let the extension talk to Ember</b>{cmd("ember setup browser --write")}<p>Leave out <code>--write</code> to see what it would write. If Ember was installed before the chat boxes existed, run <code>ember update</code> first, or chat time is logged as localhost time.</p></li>
@@ -150,7 +150,7 @@ BROWSER = dict(slug="browser", name="Browser: localhost and web chats", kind="ot
 <p>Use a page you turned on for a minute. Then run <code>ember status</code>. "Events logged" should end with <code>via browser</code>, <code>via chatgpt-web</code> or <code>via claude-web</code>.</p>
 <h2 id="fixes">Common fixes</h2>
 <ul>
-<li><b>"browser setup isn't supported on Windows yet".</b> v0.1.1 has no Windows support. It's on <code>main</code> for the next release.</li>
+<li><b>"browser setup isn't supported on Windows yet".</b> v0.1.1 has no Windows support. Run <code>ember update</code> to get v0.1.2, which does.</li>
 <li><b>"found no Chrome, Chromium, Edge or Firefox profile folder".</b> Open your browser once so it makes its profile folder, then run setup again.</li>
 <li><b>"no project yet".</b> Ember doesn't know which project you're testing. Send one prompt with your AI tool first, or type a project in the popup.</li>
 <li><b>A chat isn't counted.</b> Chats need a project in the popup, and the tab has to be in front.</li>
