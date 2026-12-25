@@ -72,6 +72,10 @@ pub struct Control {
     /// empty for the app's own name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, String>,
+    /// Notice servers you use over SSH and offer to count them (`ssh_seen`).
+    /// `None` acts as on: nothing is sent anywhere or set up before you say yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<bool>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -173,6 +177,13 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
     c.activity_more = true;
     // On says what all of it does. Off says nothing about hand edits.
     c.hand_told |= on;
+    save(dir, &c)
+}
+
+/// Turn noticing servers on or off.
+pub fn set_servers(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.servers = Some(on);
     save(dir, &c)
 }
 

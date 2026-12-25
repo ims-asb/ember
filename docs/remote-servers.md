@@ -3,7 +3,55 @@
 If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on
 your laptop can count that time too.
 
-## Set it up
+## Let Ember set it up
+
+While you have an SSH session open to a server for a few minutes, Ember on your laptop
+notices which server it is, and offers to count AI tools there: in the app, after
+`ember report` or `ember status` in a terminal, and in `ember remote`. Say yes in the app, or run:
+
+```sh
+ember remote add me@devbox --install
+```
+
+It lists what it will do and asks. Nothing connects to the server before you say yes.
+After a yes, Ember:
+
+1. puts one program on the server, `~/.local/bin/ember`: the version you have,
+   from Ember's GitHub release, checked against its checksums on your laptop and sent
+   over your `ssh`. If Ember is already there, that one is used and not changed;
+2. adds Ember's hook to the settings of each AI tool it finds in your home folder there.
+   A few tools get a small plugin file instead. An old file is kept next to it, ending in
+   `.ember-backup`;
+3. asks Claude Code there to keep its sessions for a year (`cleanupPeriodDays`), if it's there
+   and you haven't set that yourself, as `ember setup` does everywhere;
+4. starts a log there, in `~/.ember`, and reads it from your laptop from then on.
+
+It uses no sudo, and changes no other account and no shell startup file. **Say no if other people use
+the same account on the server:** their AI time would count as yours.
+
+| To | Run |
+| --- | --- |
+| never be asked about that server again | `ember remote skip HOST`, or answer no |
+| undo it | `ember remote remove HOST --uninstall` |
+| turn noticing off | `ember auto off servers` |
+
+Undoing takes out the hooks, and deletes the program if Ember put it there. It leaves
+`~/.ember`, the `.ember-backup` files and `cleanupPeriodDays` as they are on the server.
+
+**How it notices.** It looks at your own running programs called `ssh`, and only at the
+words they were started with (`ssh me@devbox`). It never sees what you type in the session, and it
+doesn't read your shell history. It looks when Ember runs anyway: at a report, a sync, in the app, and with
+[active time](how-time-is-counted.md) on, every so often. It leaves out git hosts such as `github.com`,
+`git@...`, single commands, `scp`, `rsync`, tunnels and jump hosts, and VS Code's own
+connections. For those servers, run the command above yourself.
+
+**When it stops.** `ssh HOST` has to work with the name alone and without typing a password. If
+you use `-i` or `-J`, put that in `~/.ssh/config` first. If the server's key is new to your `ssh`
+or has changed, Ember doesn't go on: connect once with `ssh HOST` and look at the key yourself.
+If a step fails after the program was put there, Ember takes it off again, or tells
+you how. Running the same command again goes on from where it stopped.
+
+## Set it up by hand
 
 1. Install Ember on the server ([install.md](install.md)). Don't sign in there.
 2. On your laptop, with what you type after `ssh`:
@@ -65,6 +113,6 @@ in its log are not read.
 
 The laptop reads counts and times, the same events Ember logs everywhere: no
 prompts, code or file names. The host name stays in `~/.ember/remotes.json` on
-your laptop. It is not in the log, a sync or a receipt. Your Ember token never
-goes to the server. The server keeps a hash that stands for your laptop, not its
-name.
+your laptop. Servers it noticed, or that you said no to, stay in `~/.ember/ssh_hosts.json`.
+They are not in the log, a sync or a receipt. Your Ember token never goes to the
+server. The server keeps a hash that stands for your laptop, not its name.

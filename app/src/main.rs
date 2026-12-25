@@ -99,6 +99,23 @@ async fn set_hackatime(on: bool) -> Result<(), String> {
     blocking(move || ember::hackatime::told(on)).await
 }
 
+/// A server to offer, if you were seen using one. This connects to nothing.
+#[tauri::command]
+async fn server_offer() -> Result<serde_json::Value, String> {
+    json(blocking(ember::appctl::server_offer).await?)
+}
+
+/// Put Ember on the server that is offered. Only the "set it up" button calls this.
+#[tauri::command]
+async fn set_up_server(host: String) -> Result<String, String> {
+    blocking(move || ember::appctl::set_up_server(&host)).await
+}
+
+#[tauri::command]
+fn skip_server(host: String) -> Result<(), String> {
+    ember::appctl::skip_server(&host)
+}
+
 #[tauri::command]
 fn open_releases() {
     ember::appctl::open_url(&ember::update::releases_url());
@@ -210,6 +227,9 @@ fn main() -> std::process::ExitCode {
             set_update_notices,
             set_activity,
             set_hackatime,
+            server_offer,
+            set_up_server,
+            skip_server,
             open_releases
         ])
         .setup(|app| {
