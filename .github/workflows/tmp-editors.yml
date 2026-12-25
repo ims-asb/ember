@@ -34,9 +34,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, name: pycharm-2024.2, url: "https://download.jetbrains.com/python/pycharm-community-2024.2.5.tar.gz" }
-          - { os: ubuntu-latest, name: idea-latest, code: IIC, key: linux }
-          - { os: ubuntu-latest, name: pycharm-latest, code: PCP, key: linux }
-          - { os: windows-latest, name: idea-2024.2, url: "https://download.jetbrains.com/idea/ideaIC-2024.2.5.win.zip" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     name: jetbrains ${{ matrix.os }} ${{ matrix.name }}

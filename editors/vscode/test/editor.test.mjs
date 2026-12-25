@@ -442,7 +442,8 @@ describe('the extension in VS Code', { concurrency }, () => {
     });
   });
 
-  test('without ember', async (t) => {
+  // The other program of the same name is a shell script here.
+  test('without ember', { skip: process.platform === 'win32' && 'uses a shell script' }, async (t) => {
     const { home, editor, step } = await open(t, (h) => {
       h.project('game', PROJECT);
       // Ember.js's tool of the same name.

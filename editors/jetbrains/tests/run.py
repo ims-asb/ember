@@ -74,6 +74,11 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
         '<application><component name="Trusted.Paths"><option name="TRUSTED_PROJECT_PATHS"><map>'
         f'<entry key="{game.as_posix()}" value="true"/></map></option></component></application>'
     )
+    # A new install opens "What's New" over the file the test types in.
+    (options_folder / "updates.xml").write_text(
+        '<application><component name="UpdatesConfigurable">'
+        '<option name="WHATS_NEW_SHOWN_FOR" value="999" /></component></application>'
+    )
     (root / "idea.properties").write_text(
         f"idea.config.path={root.as_posix()}/config\nidea.system.path={root.as_posix()}/system\n"
         f"idea.plugins.path={plugins.as_posix()}\n"

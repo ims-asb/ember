@@ -115,9 +115,17 @@ export class Home {
   }
 
   remove() {
-    fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      // Windows keeps VS Code's own files locked for a while after it closes.
+      if (process.platform !== 'win32') throw error;
+    }
   }
 }
+
+/** The windows start side by side, and two downloads of VS Code at once spoil each other. */
+let download;
 
 /** One VS Code window. */
 export class Editor {
@@ -183,7 +191,8 @@ export class Editor {
 
   async #desktop(user, extensions, env) {
     const { downloadAndUnzipVSCode } = await import('@vscode/test-electron');
-    const executablePath = await downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable');
+    download ??= downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable');
+    const executablePath = await download;
     this.app = await _electron.launch({
       executablePath,
       env,
