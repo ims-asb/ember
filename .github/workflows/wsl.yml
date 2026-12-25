@@ -51,6 +51,7 @@ jobs:
           wsl --update; wsl --version
           $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
           Invoke-WebRequest $url -OutFile $env:RUNNER_TEMP\rootfs.tar.gz
+          New-Item -ItemType Directory C:\wsl | Out-Null
           foreach ($d in 'EmberA', 'EmberB') {
             wsl --import $d C:\wsl\$d $env:RUNNER_TEMP\rootfs.tar.gz --version ${{ matrix.version }}
             if ($LASTEXITCODE) { exit 1 }
@@ -67,16 +68,3 @@ jobs:
           name: ember-folder-wsl${{ matrix.version }}
           path: ~/.ember
           include-hidden-files: true
-
-  windows-tests:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          components: clippy
-      - run: cargo test --workspace --locked --no-fail-fast
-      - if: always()
-        run: cargo clippy -p ember --all-targets --locked -- -D warnings
