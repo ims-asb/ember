@@ -9,35 +9,114 @@
 //! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
 //! needs a permission from the system.
 
-/// Whether this computer can answer. Not on Wayland, which tells programs
-/// neither, and not in a shell on another computer.
-pub fn supported() -> bool {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if set("SSH_CONNECTION") {
-        return false;
+#[cfg(target_os = "linux")]
+#[path = "desk_wayland.rs"]
+mod wayland;
+
+/// Whether this computer can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    Yes,
+    /// GNOME on Wayland, until Ember's extension is in (`ember auto on activity`).
+    NeedsGnomeExtension,
+    No,
+}
+
+/// What can be told without asking the desktop: not in a shell on another
+/// computer, and on Linux only with a screen. Cheap enough for a hook.
+pub fn possible() -> bool {
+    !set("SSH_CONNECTION")
+        && (cfg!(any(windows, target_os = "macos"))
+            || cfg!(target_os = "linux") && (set("DISPLAY") || set("WAYLAND_DISPLAY")))
+}
+
+/// Not in a shell on another computer, and on Wayland only where the desktop
+/// has a way to say (`desk_wayland.rs`). Asking a Wayland desktop can hang if
+/// it does, so hooks use [`possible`].
+pub fn support() -> Support {
+    if !possible() {
+        return Support::No;
     }
     if cfg!(any(windows, target_os = "macos")) {
-        return true;
+        return Support::Yes;
     }
-    cfg!(target_os = "linux") && set("DISPLAY") && !set("WAYLAND_DISPLAY")
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return wayland::support();
+    }
+    Support::Yes
+}
+
+pub fn supported() -> bool {
+    support() == Support::Yes
+}
+
+fn set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
 /// Seconds since the keyboard or mouse was last used.
 pub fn idle_secs() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return wayland::idle_secs().filter(|s| *s >= 0);
+    }
     system::idle_secs().filter(|s| *s >= 0)
 }
 
 /// The app in front, in lower case: its bundle id on a Mac
 /// (`com.apple.terminal`), its program on Windows (`code.exe`), its window
-/// class on Linux (`gnome-terminal-server`).
+/// class or app id on Linux (`gnome-terminal-server`).
 pub fn front_app() -> Option<String> {
-    system::front_app()
+    let app = || {
+        #[cfg(target_os = "linux")]
+        if set("WAYLAND_DISPLAY") {
+            return wayland::front_app();
+        }
+        system::front_app()
+    };
+    app()
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
 }
 
+/// Call when done asking, so nothing is left behind in the desktop.
+pub fn close() {
+    #[cfg(target_os = "linux")]
+    wayland::close();
+}
+
+/// Put Ember's extension into GNOME. It starts after the next login.
+pub fn install_gnome_extension() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return wayland::install_extension();
+    #[cfg(not(target_os = "linux"))]
+    Err("there is no GNOME here".into())
+}
+
+pub fn has_gnome_extension() -> bool {
+    #[cfg(target_os = "linux")]
+    return wayland::has_extension();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Take it out again. Returns whether it was there.
+pub fn remove_gnome_extension() -> bool {
+    #[cfg(target_os = "linux")]
+    return wayland::remove_extension();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// The app whose window is under the mouse, named like [`front_app`] does.
 pub fn app_under_mouse() -> Option<String> {
+    // Wayland tells no program where the mouse is, and XWayland's answer would
+    // only be about its own windows.
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return None;
+    }
     system::app_under_mouse()
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())

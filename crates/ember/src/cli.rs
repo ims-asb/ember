@@ -543,6 +543,13 @@ fn remove_all(write: bool) -> Result<(), String> {
             }
         }
     }
+    if crate::desk::has_gnome_extension() {
+        any = true;
+        println!("== GNOME extension ==\ntake Ember's extension out of GNOME");
+        if write {
+            crate::desk::remove_gnome_extension();
+        }
+    }
     // What starts with the computer to count coding with no AI around.
     if let Ok(dir) = store::data_dir() {
         if activity::counts_alone(&crate::control::load(&dir)?) {

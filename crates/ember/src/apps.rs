@@ -224,6 +224,10 @@ pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
         if !activity::needs_no_ai(&c) {
             autostart::remove(&setup::home()?)?;
         }
+        // Nothing left to ask GNOME for.
+        if c.apps.is_empty() && !activity::is_on(&c) {
+            crate::desk::remove_gnome_extension();
+        }
     }
     Ok(had)
 }
@@ -269,8 +273,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             }
             if !desk::supported() {
                 println!(
-                    "It can't work here: Ember can't see the app in front on Wayland, over SSH \
-                     or with no screen."
+                    "It can't work yet: Ember can't see the app in front here. On GNOME run \
+                     `ember auto on activity`; over SSH or with no screen it can't."
                 );
             }
             Ok(())

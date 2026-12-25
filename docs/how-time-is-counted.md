@@ -110,7 +110,22 @@ neither does a game, a chat or any app Ember doesn't know as a coding app.
   used in the half hour before is held after 2 hours too, except between two edits of yours at most
   5 minutes apart. So when you code by hand all day, save often or turn on autosave. If you
   used the AI in another project meanwhile, send that project's receipt first.
-- **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
+- **Where it works:** macOS, Windows, Linux with X11, and these Wayland desktops:
+
+  | Wayland desktop | Works? | Tried with |
+  |---|---|---|
+  | KDE Plasma | Yes, on recent versions | KWin 6.5 and 6.8 (6.3 and older: no) |
+  | Sway | Yes, 1.11 and later | 1.11 and 1.12 (1.10 and older: no) |
+  | GNOME 45 and later | Yes, with Ember's extension: `ember auto on activity`, then log out and back in | GNOME 51 |
+  | labwc | Yes | labwc 0.20 |
+  | Hyprland, niri and others | Should, if the compositor has `ext-idle-notify-v1` version 2 and `wlr-foreign-toplevel-management` | not tried |
+  | COSMIC, GNOME 44 and older | No | |
+
+  On Wayland Ember can't tell which app the mouse is over, so a video beside your terminal
+  isn't noticed there.
+
+  Older desktops can't say whether you stopped typing while a video or a "stay awake" tool
+  holds the screen on, so Ember doesn't guess there. It also can't work over SSH or with no
   screen, where the other rules count as before. Tools without a hook, like Codex, start it only
   while the desktop app is open or after another tool's hook did.
 
@@ -173,7 +188,7 @@ totals and each receipt, because a receipt shows nothing else to learn it from.
 
 Rule 13 counts the time you code by hand. Ember also logs
 the edits themselves, so a reviewer sees them and they count as hand work for rules 6, 8
-and 13. Around AI use it works where rule 13 can't (Wayland, SSH). It is on once you were
+and 13. Around AI use it works where rule 13 can't (SSH, some Wayland desktops). It is on once you were
 told, and `ember auto off hand-edits` turns it off.
 
 The rules above don't change. This only logs the hand edits they already count.
@@ -278,7 +293,7 @@ The list is fixed, so a game can't be added.
   --remove --write` first (the desktop app's program takes the same words), or delete it
   yourself: the `Run` value named Ember, `ember-apps.desktop` or
   `com.hackclub.ember.apps.plist`.
-- It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
+- It can't see the app in front on some Wayland desktops (see above), over SSH, on an iPad (so not Procreate)
   or inside a browser tab (so not Figma on the web).
 - Update the server before a client release with this: an older one doesn't know
   these tool names.

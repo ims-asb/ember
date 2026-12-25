@@ -32,6 +32,7 @@ use std::time::Duration;
 use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
+use crate::desk::Support;
 use crate::{apps, control, desk, store, sync};
 
 /// The background process's lock, in the data folder.
@@ -148,6 +149,8 @@ const APPS: &[&str] = &[
     "org.gnome.ptyxis*",
     "org.gnome.console",
     "kgx",
+    "foot",
+    "footclient",
     "konsole",
     "org.kde.konsole",
     "yakuake",
@@ -169,6 +172,7 @@ const APPS: &[&str] = &[
     "code",
     "code-insiders",
     "code-oss",
+    "code-url-handler", // VS Code on some Wayland desktops
     "vscodium",
     "codium",
     "cursor",
@@ -494,9 +498,27 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 /// hook must never fail over this.
 pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
-    let on = desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c));
+    // Every hook comes through here, so the desktop itself isn't asked: the
+    // watcher does that, under its lock, and remembers a "no" for a while.
+    let on = desk::possible()
+        && control::load(&dir).is_ok_and(|c| allowed(&c))
+        && !refused_lately(&dir, store::now());
     on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
+
+/// When the watcher last found that this desktop can't say.
+const REFUSED_FILE: &str = "activity_unsupported";
+/// Short, so logging out and in again to get the GNOME extension is soon noticed.
+const ASK_AGAIN: i64 = 2 * 60;
+
+fn refused_lately(dir: &Path, now: i64) -> bool {
+    let at = std::fs::read_to_string(dir.join(REFUSED_FILE)).ok();
+    at.and_then(|t| t.trim().parse::<i64>().ok())
+        .is_some_and(|at| (0..ASK_AGAIN).contains(&(now - at)))
+}
+
+/// How often the watcher asks a desktop that isn't ready: two minutes' worth.
+const READY_TRIES: u32 = 24;
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
 /// in use or none is needed. This is how it starts for tools that have no
@@ -545,11 +567,24 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.
 pub fn watch() -> Result<(), String> {
     let dir = store::ensure_dir()?;
-    if !desk::supported() {
-        return Ok(());
-    }
     let program = crate::update::Program::running();
     store::locked(LOCK, || {
+        // At login the desktop can be a moment behind, and with no AI tool in
+        // use nothing would start this again.
+        let waits = || control::load(&dir).is_ok_and(|c| allowed(&c) && needs_no_ai(&c));
+        let mut tries = 0;
+        while tries < READY_TRIES && desk::possible() && waits() && !desk::supported() {
+            tries += 1;
+            std::thread::sleep(Duration::from_secs(POLL as u64));
+        }
+        if !desk::supported() {
+            // Over SSH says nothing about the desktop, so that isn't kept.
+            if desk::possible() {
+                let _ = std::fs::write(dir.join(REFUSED_FILE), store::now().to_string());
+            }
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(dir.join(REFUSED_FILE));
         let mut stretch = Stretch::default();
         let mut trip = Trip::default();
         let mut log = Vec::new();
@@ -610,6 +645,7 @@ pub fn watch() -> Result<(), String> {
         if control::load(&dir).is_ok_and(|c| is_on(&c) || !c.apps.is_empty()) {
             save(stretch.close());
         }
+        desk::close();
         Ok(())
     })
 }
@@ -659,7 +695,9 @@ fn update_autostart(c: &Control) -> Result<(), String> {
     let exe = store::self_path();
     if !needs_no_ai(c) {
         crate::autostart::remove(&home)?;
-    } else if desk::supported()
+    } else if (desk::supported()
+        // GNOME can say once you have logged in again.
+        || desk::has_gnome_extension() && desk::support() == Support::NeedsGnomeExtension)
         // Nor a program that goes away.
         && !crate::appctl::temporary_mac_location(&exe)
     {
@@ -697,8 +735,10 @@ pub fn tell() {
         return;
     }
     println!("\nNew: {WHAT}\n{HOW_TO_STOP}");
-    if !desk::supported() {
-        println!("Here only the changed code can be seen: {UNSUPPORTED}.");
+    match desk::support() {
+        Support::Yes => {}
+        Support::NeedsGnomeExtension => println!("{GNOME_HINT}"),
+        Support::No => println!("Here only the changed code can be seen: {UNSUPPORTED}."),
     }
     if let Err(e) = control::set_activity_told(&dir) {
         eprintln!("ember: {e}");
@@ -712,8 +752,11 @@ pub fn set(on: bool) -> Result<(), String> {
     let dir = store::ensure_dir()?;
     control::set_activity(&dir, on)?;
     if !on {
-        // A running watcher sees the switch within seconds and ends.
         let c = control::load(&dir)?;
+        if c.apps.is_empty() && desk::remove_gnome_extension() {
+            println!("Took Ember's extension out of GNOME.");
+        }
+        // A running watcher sees the switch within seconds and ends.
         if c.apps.is_empty() {
             println!(
                 "Activity: off. Ember no longer looks at the keyboard, mouse or app in front."
@@ -724,13 +767,22 @@ pub fn set(on: bool) -> Result<(), String> {
         if c.hand_edits_on() {
             println!("Code you change around AI use is still seen: ember auto off hand-edits");
         }
-    } else if desk::supported() {
-        println!("Activity: on.\n{WHAT}\n{HOW_TO_STOP}");
-        if !counts_alone(&control::load(&dir)?) {
-            println!("You turned part of it off, and that stays off: see `ember auto`.");
-        }
     } else {
-        println!("Activity: on, but {UNSUPPORTED}.");
+        let support = desk::support();
+        if support == Support::NeedsGnomeExtension {
+            desk::install_gnome_extension()?;
+        }
+        if support == Support::No {
+            println!("Activity: on, but {UNSUPPORTED}.");
+        } else {
+            println!("Activity: on.\n{WHAT}\n{HOW_TO_STOP}");
+            if support == Support::NeedsGnomeExtension {
+                println!("{GNOME_ADDED}");
+            }
+            if !counts_alone(&control::load(&dir)?) {
+                println!("You turned part of it off, and that stays off: see `ember auto`.");
+            }
+        }
     }
     switched(&dir);
     Ok(())
@@ -760,12 +812,20 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-const UNSUPPORTED: &str =
-    "it can't work here: Ember can't see the app in front on Wayland, over SSH or with no screen";
+const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front over SSH, \
+                           with no screen or on this Wayland desktop";
+const GNOME_HINT: &str = "On GNOME it needs a small extension to see which app is in front. \
+                          To add it: ember auto on activity";
+const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front. \
+                           Log out and back in once to start it.";
 
 fn state(c: &Control) -> &'static str {
-    match (is_on(c), desk::supported()) {
-        (true, false) => "on    can't work here (Wayland, SSH or no screen)",
+    let support = desk::support();
+    if support == Support::NeedsGnomeExtension && c.activity != Some(false) {
+        return "not working yet: on GNOME run `ember auto on activity`, then log out and back in";
+    }
+    match (is_on(c), support == Support::Yes) {
+        (true, false) => "on    can't work here (SSH, no screen or this Wayland desktop)",
         (true, true) => "on    counting reading and hand coding while you use the keyboard or mouse",
         (false, _) if c.activity.is_none() => "not started yet: `ember report` tells you about it first",
         (false, _) => "off   reading and hand coding between prompts count for less. Turn on: ember auto on activity",
@@ -779,7 +839,7 @@ pub fn auto_line(dir: &Path) -> String {
         if desk::supported() {
             "on    counting code you write with no AI around, for 10 minutes after each change"
         } else {
-            "on    can't work here (Wayland, SSH or no screen)"
+            "on    can't see you work here (`ember status` says why)"
         }
     } else if !c.hand_told && c.hand_coding.is_none() {
         "not started yet: `ember report` tells you about it first"
@@ -1242,5 +1302,18 @@ mod tests {
         let c = control::load(&dir).unwrap();
         assert!(is_on(&c) && !must_tell(&c));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_desktop_that_said_no_is_asked_again_soon() {
+        let dir = std::env::temp_dir().join(format!("ember-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!refused_lately(&dir, 1_000));
+        std::fs::write(dir.join(REFUSED_FILE), "1000").unwrap();
+        assert!(refused_lately(&dir, 1_000 + ASK_AGAIN - 1));
+        assert!(!refused_lately(&dir, 1_000 + ASK_AGAIN));
+        // The clock was set back.
+        assert!(!refused_lately(&dir, 999));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
