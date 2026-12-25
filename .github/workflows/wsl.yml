@@ -65,19 +65,24 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           .\target\debug\ember.exe wsl add EmberA
           function In($s) { $s.Replace("`r","") | wsl.exe -d EmberA --exec sh -s }
-          In @'
-          date -s '-20 minutes' >/dev/null
-          for i in $(seq 1 60); do echo "$(cut -d' ' -f1 /proc/uptime) $(date +%s.%N)"; sleep 0.05; done
-          '@
-          foreach ($n in 1..12) {
+          $real = @{}
+          foreach ($n in 1..15) {
+            $real["p$n"] = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + ($n % 3)
             In @"
           mkdir -p /root/p$n; cd /root/p$n; sleep $($n % 3)
-          date -s '-20 minutes' >/dev/null; a=`$(date +%s.%N)
-          echo '{"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/root/p$n","prompt":"hello there"}' | ember hook claude-code
-          b=`$(date +%s.%N); echo "try $n a=`$a b=`$b"; tail -n 1 ~/.ember/ledger.jsonl | grep -o '"ts":[0-9]*'; cat ~/.ember/wsl_mirror.json | tr -d ' \n' ; echo; stat -c 'clock %.Y' "`$(grep -o '"/mnt[^"]*wsl/[^"]*' ~/.ember/wsl_link.json | tr -d '"')/clock"
-          "@
+          date -s '-20 minutes' >/dev/null
+          echo '{"hook_event_name":"UserPromptSubmit","session_id":"s$n","cwd":"/root/p$n","prompt":"hello there number $n"}' | ember hook claude-code
+          echo "after `$(date +%s)"
+          "@ | Out-Null
             Start-Sleep 1
           }
-          Get-Content $HOME\.ember\wsl\*\log.jsonl | Select-String -NotMatch entry | Out-String -Width 200
-          (Get-Date).ToUniversalTime().ToString('o')
-          Get-Content $HOME\.ember\ledger.jsonl | Out-String -Width 120
+          Start-Sleep 5
+          .\target\debug\ember.exe wsl read
+          $inside = In 'cat ~/.ember/ledger.jsonl' | ForEach-Object { ($_ | ConvertFrom-Json).event }
+          $here = Get-Content $HOME\.ember\ledger.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).event }
+          $corrected = Get-Content $HOME\.ember\wsl\*\log.jsonl | Select-String '"clock"'
+          foreach ($n in 1..15) {
+            $r = $real["p$n"]; $i = @($inside | Where-Object project -eq "p$n"); $w = @($here | Where-Object project -eq "p$n")
+            "try ${n}: in WSL $($i.ts - $r) s off, on Windows $($w.ts - $r) s off, times counted $($w.Count)"
+          }
+          "corrections: $($corrected -join ' ')"

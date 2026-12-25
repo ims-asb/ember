@@ -14,7 +14,7 @@
 
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ember_core::Entry;
 use serde::{Deserialize, Serialize};
@@ -164,7 +164,7 @@ fn mirror_locked(dir: &Path) -> Result<(), String> {
         return Ok(());
     };
     let old: State = read_json(&dir.join(STATE))?;
-    let result = check_distro(&link).and_then(|()| write_new(dir, &link, &old));
+    let result = check_distro(&link).and_then(|()| write_new(dir, &link, &old, store::clock_jump));
     let new = match &result {
         Ok(new) => new.clone(),
         Err(e) => State {
@@ -225,7 +225,13 @@ fn entries_after(dir: &Path, offset: u64, from: u64) -> Result<(Vec<Entry>, u64)
     Ok((entries, offset + whole as u64))
 }
 
-fn write_new(dir: &Path, link: &Link, old: &State) -> Result<State, String> {
+/// `jump`: how far the clock was moved since this command started.
+fn write_new(
+    dir: &Path,
+    link: &Link,
+    old: &State,
+    jump: impl Fn() -> i64,
+) -> Result<State, String> {
     let (entries, offset) = entries_after(dir, old.offset, old.upto)?;
     let excluded = activity::excluded_at(dir).filter(|t| Some(*t) > old.excluded);
     let spool = link.to.join(SPOOL);
@@ -253,11 +259,17 @@ fn write_new(dir: &Path, link: &Link, old: &State) -> Result<State, String> {
         error: None,
         ..old.clone()
     };
+    // What the clock was off when these entries were made. WSL can set it right
+    // between that and now, which it does soon after the computer wakes up.
+    let mut made = old.skew;
     if !entries.is_empty() || excluded.is_some() {
-        let skew = clock_skew(&link.to)?;
-        if skew != old.skew {
-            new.skew = skew;
-            new.skews.push((old.upto, skew));
+        new.skew = clock_skew(&link.to)?;
+        made = skew_before(new.skew, jump());
+        if made != old.skew {
+            new.skews.push((old.upto, made));
+        }
+        if new.skew != made {
+            new.skews.push((new.upto, new.skew));
         }
     }
     let read: Ack = read_json(&link.to.join(ACK)).unwrap_or_default();
@@ -266,14 +278,17 @@ fn write_new(dir: &Path, link: &Link, old: &State) -> Result<State, String> {
     let trim = old.len >= TRIM_AT && read.saturating_sub(old.base) * 2 > old.upto - old.base;
     let mut text = String::new();
     if whole && !trim {
-        if new.skew != old.skew {
-            text += &Line::Clock { clock: new.skew }.text();
+        if made != old.skew {
+            text += &Line::Clock { clock: made }.text();
         }
         for e in entries {
             text += &Line::Entry(e).text();
         }
         if let Some(excluded) = excluded {
             text += &Line::Excluded { excluded }.text();
+        }
+        if new.skew != made {
+            text += &Line::Clock { clock: new.skew }.text();
         }
         append(&spool, &text)?;
         new.len = old.len + text.len() as u64;
@@ -374,7 +389,7 @@ pub(crate) struct Ack {
 fn clock_skew(on_windows: &Path) -> Result<i64, String> {
     let path = on_windows.join(CLOCK);
     let _ = std::fs::remove_file(&path);
-    let before = SystemTime::now();
+    let started = Instant::now();
     let mut theirs = None;
     retry(&path, || {
         let mut file = std::fs::File::create(&path)?;
@@ -387,7 +402,9 @@ fn clock_skew(on_windows: &Path) -> Result<i64, String> {
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs() as i64),
     };
+    // Both from one look at the clock, as it can be set right in between.
     let after = SystemTime::now();
+    let before = after - started.elapsed();
     Ok(skew(
         secs(before),
         theirs.map_or_else(|| secs(before), secs),
@@ -406,6 +423,15 @@ fn skew(before: i64, theirs: i64, after: i64) -> i64 {
         0
     } else {
         ahead
+    }
+}
+
+/// How far ahead the clock was before it was moved by `jump`, if it's `skew` now.
+fn skew_before(skew: i64, jump: i64) -> i64 {
+    if jump.abs() <= CLOCK_JITTER {
+        skew
+    } else {
+        skew - jump
     }
 }
 
@@ -626,6 +652,9 @@ mod tests {
         assert_eq!(skew(100, 98, 110), 0, "rounding");
         assert_eq!(skew(100, 40, 110), 60, "ahead of Windows");
         assert_eq!(skew(100, 3_700, 100), -3_600, "behind after sleep");
+        assert_eq!(skew_before(0, 3_600), -3_600, "set right since");
+        assert_eq!(skew_before(-3_600, 1), -3_600, "not moved");
+        assert_eq!(skew_before(60, -40), 100, "moved, still ahead");
     }
 
     #[test]
@@ -685,17 +714,41 @@ mod tests {
             let text = std::fs::read_to_string(to.join(SPOOL)).unwrap();
             text.lines().map(short).collect()
         };
-        let new = write_new(&dir, &link, &old).unwrap();
+        let new = write_new(&dir, &link, &old, || 0).unwrap();
         assert_eq!(spool(), ["head", "clock 60", "0", "1", "clock 0", "2", "3"]);
         assert_eq!((new.upto, new.base, new.skew), (4, 0, 0));
-        assert_eq!(write_new(&dir, &link, &new).unwrap(), new, "nothing new");
+        assert_eq!(
+            write_new(&dir, &link, &new, || 0).unwrap(),
+            new,
+            "nothing new"
+        );
 
         // Windows read three, then the file was lost.
         write_json(&to.join(ACK), &Ack { next: 3 }).unwrap();
         std::fs::remove_file(to.join(SPOOL)).unwrap();
-        let new = write_new(&dir, &link, &new).unwrap();
+        let new = write_new(&dir, &link, &new, || 0).unwrap();
         assert_eq!(spool(), ["head", "3"]);
         assert_eq!(new.base, 3);
+
+        // WSL sets the clock right between making an entry and writing it.
+        let log =
+            |n: usize| -> String { text.lines().take(n).map(|l| l.to_string() + "\n").collect() };
+        let spool_of = |to: &Path| std::fs::read_to_string(to.join(SPOOL)).unwrap();
+        std::fs::write(to.join(SPOOL), "").unwrap();
+        std::fs::remove_file(to.join(ACK)).unwrap();
+        std::fs::write(dir.join("ledger.jsonl"), log(1)).unwrap();
+        let new = write_new(&dir, &link, &State::default(), || 0).unwrap();
+        std::fs::write(dir.join("ledger.jsonl"), log(2)).unwrap();
+        let new = write_new(&dir, &link, &new, || 1_200).unwrap();
+        std::fs::write(dir.join("ledger.jsonl"), log(3)).unwrap();
+        let new = write_new(&dir, &link, &new, || 0).unwrap();
+        let written = ["0", "clock -1200", "1", "clock 0", "2"];
+        assert_eq!(spool()[spool().len() - 5..], written);
+        assert_eq!(new.len, spool_of(&to).len() as u64);
+        // And the same when the file has to be written again.
+        std::fs::remove_file(to.join(SPOOL)).unwrap();
+        write_new(&dir, &link, &new, || 0).unwrap();
+        assert_eq!(spool()[1..], written);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

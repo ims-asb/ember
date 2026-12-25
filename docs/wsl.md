@@ -64,8 +64,8 @@ something else is keeping it up. (With a longer `instanceIdleTimeout` in
 WSL 1 and WSL 2 both work.
 
 **The clock.** The clock in WSL 2 can fall behind while the computer sleeps. Ember
-compares it with Windows' each time it writes, and corrects the times. WSL 1 uses the
-clock of Windows.
+compares it with Windows' each time it writes, and corrects the times, also when WSL
+sets its clock right while Ember is writing. WSL 1 uses the clock of Windows.
 
 ## Privacy
 
