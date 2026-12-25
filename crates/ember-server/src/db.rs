@@ -2844,8 +2844,8 @@ pub fn paid_entries(
 }
 
 /// This account's stored receipts with activity between `from` and `to`,
-/// newest first, up to `max` of them and `max_bytes` in all. The flag says
-/// whether some were left out.
+/// newest first, up to `max` of them and `max_bytes` in all, each with whether
+/// its time is held. The flag says whether some were left out.
 pub fn receipts_between(
     conn: &Connection,
     user: i64,
@@ -2853,9 +2853,9 @@ pub fn receipts_between(
     to: i64,
     max: usize,
     max_bytes: usize,
-) -> rusqlite::Result<(Vec<String>, bool)> {
+) -> rusqlite::Result<(Vec<(String, bool)>, bool)> {
     let mut stmt = conn.prepare(
-        "SELECT receipt FROM submissions
+        "SELECT receipt, review FROM submissions
          WHERE user_id = ?1 AND last_ts > 0 AND first_ts <= ?3 AND ?2 <= last_ts
          ORDER BY created_at DESC, id",
     )?;
@@ -2867,7 +2867,10 @@ pub fn receipts_between(
         if out.len() == max || bytes > max_bytes {
             return Ok((out, true));
         }
-        out.push(text);
+        let review: serde_json::Value =
+            serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        // A review that can't be read vouches for nothing.
+        out.push((text, review.is_null() || review_held(&review)));
     }
     Ok((out, false))
 }

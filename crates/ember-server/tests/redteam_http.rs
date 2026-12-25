@@ -818,3 +818,79 @@ fn active_time_with_no_ai_near_it_is_held_for_a_reviewer() {
         assert!(notes.contains("logged actions"), "{notes}");
     }
 }
+
+/// Coding by hand in `p` while the AI is used in `q`, for 330 minutes.
+fn ai_in_q(from: i64) -> Vec<Entry> {
+    let mut events: Vec<Event> = active_log(from, false)
+        .into_iter()
+        .map(|e| e.event)
+        .collect();
+    for i in 0..16 {
+        events.push(Event {
+            ts: from + 5 + i * 1_260,
+            project: "q".into(),
+            tool: "claude-code".into(),
+            kind: EventKind::AgentStop,
+            diff: None,
+            session: None,
+        });
+    }
+    // Something of theirs in q, so that it has time to put on a receipt.
+    for i in 0..3 {
+        events.push(measured(from + 7 + i * 20, "q"));
+    }
+    events.sort_by_key(|e| e.ts);
+    chain(events)
+}
+
+/// The AI's work in another project counts for a hold only when the server saw it
+/// as it happened, in the same log, on a receipt that isn't held itself.
+#[test]
+fn only_witnessed_ai_use_elsewhere_lifts_a_hold() {
+    let s = start();
+    let from = now() - 330 * 60;
+    let log = ai_in_q(from);
+    let says = |v: &Value| v["review"]["flags"].to_string().contains("no AI tool used");
+    let q = |log: &[Entry]| receipt::build(log, "q", from, now(), vec![]);
+
+    let t = s.signup("honest");
+    s.sync_log(&t, &log);
+    let first = submit_window(&s, &t, &log, from, now());
+    assert!(says(&first), "{first}");
+    let (code, body) = s.submit(&t, &q(&log));
+    assert_eq!((code, &body["held"]), (201, &json!(false)), "{body}");
+    let again = submit_window(&s, &t, &log, from, now());
+    assert_eq!(again["held"], false, "{again}");
+    assert!(s.verified("honest") > 0);
+
+    // A second log, made up afterwards and never synced.
+    let plain = chain(
+        active_log(from, false)
+            .into_iter()
+            .map(|e| e.event)
+            .collect(),
+    );
+    let t = s.signup("unsynced");
+    s.sync_log(&t, &plain);
+    assert_eq!(s.submit(&t, &q(&log)).0, 201);
+    assert!(says(&submit_window(&s, &t, &plain, from, now())));
+
+    // The same, sent as another computer's log, and synced as that.
+    let t = s.signup("elsewhere");
+    let mut other = q(&log);
+    other.device = "laptop".into();
+    let head = &log.last().unwrap().hash;
+    let sync =
+        json!({"ledger_entries": log.len(), "ledger_head": head, "days": [], "device": "laptop"});
+    assert_eq!(s.req("POST", "/api/sync", Some(&t), Some(sync)).0, 200);
+    assert_eq!(s.submit(&t, &other).0, 201);
+    assert!(says(&submit_window(&s, &t, &plain, from, now())));
+
+    // The other receipt is held for something of its own.
+    let t = s.signup("heldtoo");
+    s.sync_log(&t, &log);
+    let mut greedy = q(&log);
+    greedy.claimed_secs += 3_600;
+    assert_eq!(s.submit(&t, &greedy).1["held"], true);
+    assert!(says(&submit_window(&s, &t, &log, from, now())));
+}
