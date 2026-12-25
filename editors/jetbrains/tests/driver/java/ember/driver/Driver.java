@@ -186,7 +186,13 @@ final class Driver implements AppLifecycleListener {
 
         // ---- running ----
         // The editor holds a run back while it indexes, as after it finds a new Java.
-        DumbService.getInstance(project).waitForSmartMode();
+        // PyCharm indexes again and again while it first reads its Python, so wait until it stays done.
+        int[] calm = {0};
+        waitFor("indexing to stay done", () -> {
+            Thread.sleep(1000);
+            calm[0] = DumbService.isDumb(project) ? 0 : calm[0] + 1;
+            return calm[0] >= 20;
+        });
         AtomicReference<RunnerAndConfigurationSettings> run = new AtomicReference<>();
         edt(() -> {
             RunManager runs = RunManager.getInstance(project);
@@ -245,12 +251,35 @@ final class Driver implements AppLifecycleListener {
     }
 
     private void check(boolean ok, String what, Object seen) {
+        if (!ok && failed.isEmpty()) picture();
         report.append(ok ? "  ok    " : "  FAIL  ").append(what);
         if (!ok) {
             report.append("  got: ").append(seen);
             failed.add(what);
         }
         report.append('\n');
+        // So that a run that hangs says how far it got.
+        try {
+            Files.writeString(Path.of(RESULT + ".part"), report);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** The screen at the first failure, printed by run.py, to see what was in the way. */
+    private void picture() {
+        try {
+            var screen = robot.createScreenCapture(
+                    new java.awt.Rectangle(java.awt.Toolkit.getDefaultToolkit().getScreenSize()));
+            var small = new java.awt.image.BufferedImage(
+                    1000, 1000 * screen.getHeight() / screen.getWidth(), java.awt.image.BufferedImage.TYPE_INT_RGB);
+            var draw = small.createGraphics();
+            draw.drawImage(screen.getScaledInstance(small.getWidth(), small.getHeight(), java.awt.Image.SCALE_SMOOTH), 0, 0, null);
+            draw.dispose();
+            javax.imageio.ImageIO.write(small, "jpg", Path.of(RESULT + ".jpg").toFile());
+        } catch (Exception e) {
+            report.append("  (no picture: ").append(e).append(")\n");
+        }
     }
 
     /** What the plugin says on its settings page, to explain a failure. */
@@ -273,7 +302,7 @@ final class Driver implements AppLifecycleListener {
     }
 
     private static void waitFor(String what, java.util.concurrent.Callable<Boolean> done) throws Exception {
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
         while (!done.call()) {
             if (System.nanoTime() > until) throw new IllegalStateException("waited too long for " + what);
             Thread.sleep(50);
