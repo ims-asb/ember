@@ -52,6 +52,10 @@ pub struct Control {
     /// You were shown what `activity` sees and how to turn it off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity_told: bool,
+    /// The same for what came later: browsers, and the app under the mouse. Until
+    /// then only what you were told about at first is looked at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_more: bool,
     /// Art apps whose active time is counted (`ember apps`): id to project,
     /// empty for the app's own name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -108,6 +112,7 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
     let mut c = load(dir)?;
     c.activity = Some(on);
     c.activity_told = true;
+    c.activity_more = true;
     save(dir, &c)
 }
 
@@ -115,6 +120,7 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
 pub fn set_activity_told(dir: &Path) -> Result<(), String> {
     let mut c = load(dir)?;
     c.activity_told = true;
+    c.activity_more = true;
     save(dir, &c)
 }
 

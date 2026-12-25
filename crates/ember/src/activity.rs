@@ -3,14 +3,15 @@
 
 //! Counting the time you spend reading and coding by hand: while an AI tool is
 //! in use, and for half an hour after, Ember notes when you use the keyboard or
-//! mouse with a terminal, code editor or AI app in front.
+//! mouse with a terminal, code editor or AI app in front (or a web browser, for a
+//! moment).
 //!
 //! On by default, but never before you were told: [`tell`] says what it sees and
 //! how to turn it off, and nothing is watched until it was shown. `ember auto
 //! off activity` turns it off for good.
 //!
 //! A background process (`ember activity-watch`, started by hooks and the app)
-//! asks `desk` two questions every few seconds. The log gets stretches of time
+//! asks `desk` a few questions every few seconds. The log gets stretches of time
 //! and nothing else: no key, no window, and not which app it was. A stretch ends
 //! at the last key or mouse use. What it is worth is for the credit rules to say
 //! (rule 13).
@@ -41,7 +42,16 @@ const WORK_WINDOW: i64 = 30 * 60;
 const AWAY: i64 = 60;
 /// The same while the AI works and has given you nothing new to read: a touch now
 /// and then is only watching it. Coding by hand meanwhile touches more often.
-const AWAY_WATCHING: i64 = 30;
+const AWAY_WATCHING: i64 = 20;
+/// The same while the mouse is over an app time doesn't count in: scrolling goes to
+/// that one, so you may be swiping through videos beside your terminal. Typing in
+/// the app in front touches a key more often than this.
+const AWAY_BESIDE: i64 = 10;
+/// Once the AI is done, trying your project or looking something up in a browser
+/// counts for this long after you leave a work app...
+const BROWSER_TRIP: i64 = 120;
+/// ...while you touch something this often. Watching a video is quieter.
+const AWAY_BROWSER: i64 = 10;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
 /// ...or when nothing happened for this long, so its time is never far behind
@@ -167,11 +177,49 @@ const APPS: &[&str] = &[
     "claude",
 ];
 
-fn counts(app: &str) -> bool {
-    APPS.iter().any(|known| match known.strip_suffix('*') {
+/// Web browsers. Ember can't tell which page is open, so they count only as a short
+/// trip from a work app ([`Trip`]).
+const BROWSERS: &[&str] = &[
+    // Mac.
+    "com.apple.safari*",
+    "com.google.chrome*",
+    "org.chromium.chromium",
+    "org.mozilla.*",
+    "com.microsoft.edgemac*",
+    "com.brave.browser*",
+    "company.thebrowser.*", // Arc and Dia
+    "com.vivaldi.vivaldi",
+    "com.operasoftware.opera*",
+    "app.zen-browser.zen",
+    // Windows.
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "arc.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "zen.exe",
+    // Linux.
+    "google-chrome*",
+    "chromium*",
+    "firefox*",
+    "microsoft-edge*",
+    "brave-browser*",
+    "vivaldi*",
+    "opera",
+    "zen",
+];
+
+fn is_in(list: &[&str], app: &str) -> bool {
+    list.iter().any(|known| match known.strip_suffix('*') {
         Some(start) => app.starts_with(start),
         None => app == *known,
     })
+}
+
+fn counts(app: &str) -> bool {
+    is_in(APPS, app)
 }
 
 /// Where time in the app in front goes.
@@ -190,7 +238,15 @@ fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
             tool: art.id.into(),
         });
     }
-    if !is_on(c) || !counts(app) {
+    if !counts(app) {
+        return None;
+    }
+    project_target(c, log, now)
+}
+
+/// The project you last did something in, unless this is off.
+fn project_target(c: &Control, log: &[Event], now: i64) -> Option<Target> {
+    if !is_on(c) {
         return None;
     }
     let recent = || log.iter().rev().filter(|e| now - e.ts <= WORK_WINDOW);
@@ -233,13 +289,62 @@ fn counts_after(target: &Target, in_excluded: bool) -> bool {
     !in_excluded || is_art_tool(&target.tool)
 }
 
-/// How long without a key or the mouse before you were gone from `target`. An art
-/// app keeps the full minute even while the AI works: its time goes to the app,
-/// and pausing to look at a drawing is part of making it.
-fn away_after(target: Option<&Target>, log: &[Event], now: i64) -> i64 {
-    match target {
-        Some(t) if !is_art_tool(&t.tool) && only_working(log, &t.project, now) => AWAY_WATCHING,
-        _ => AWAY,
+/// What the computer showed at one use of the keyboard or mouse.
+struct Seen<'a> {
+    at: i64,
+    front: Option<&'a str>,
+    /// Asks which app the mouse is over. Only asked when it matters.
+    over: &'a dyn Fn() -> Option<String>,
+}
+
+/// Follows you from a work app to a web browser and back.
+#[derive(Default)]
+struct Trip {
+    /// The last use of a work app.
+    left: Option<i64>,
+    browsing: bool,
+}
+
+impl Trip {
+    /// Where the time of this use goes, and how long without one before it you
+    /// were gone.
+    fn target(&mut self, c: &Control, seen: &Seen, log: &[Event]) -> (Option<Target>, i64) {
+        let was_browsing = std::mem::take(&mut self.browsing);
+        let Some(front) = seen.front else {
+            return (None, AWAY);
+        };
+        let back = |away: i64| {
+            if was_browsing {
+                away.min(AWAY_BROWSER)
+            } else {
+                away
+            }
+        };
+        if let Some(t) = target(c, front, log, seen.at) {
+            // An art app keeps the full minute even while the AI works: its time goes to
+            // the app, and pausing to look at a drawing is part of making it.
+            if is_art_tool(&t.tool) {
+                self.left = None;
+                return (Some(t), AWAY);
+            }
+            self.left = Some(seen.at);
+            let mut away = if only_working(log, &t.project, seen.at) {
+                AWAY_WATCHING
+            } else {
+                AWAY
+            };
+            if c.activity_more && away > AWAY_BESIDE && (seen.over)().is_some_and(|o| !counts(&o)) {
+                away = away.min(AWAY_BESIDE);
+            }
+            return (Some(t), back(away));
+        }
+        let near = self.left.is_some_and(|t| seen.at - t <= BROWSER_TRIP);
+        if !(c.activity_more && near && is_in(BROWSERS, front)) {
+            return (None, AWAY);
+        }
+        let t = project_target(c, log, seen.at).filter(|t| !only_working(log, &t.project, seen.at));
+        self.browsing = t.is_some();
+        (t, back(AWAY))
     }
 }
 
@@ -404,6 +509,7 @@ pub fn watch() -> Result<(), String> {
     }
     store::locked(LOCK, || {
         let mut stretch = Stretch::default();
+        let mut trip = Trip::default();
         let mut log = Vec::new();
         let (mut read_at, mut imported_at) = (0, 0);
         // Nobody looked which app was in front for a key pressed before now.
@@ -429,12 +535,15 @@ pub fn watch() -> Result<(), String> {
                 last_input = last_input.min(now);
                 if at > last_input {
                     last_input = at;
-                    let app = desk::front_app();
+                    let front = desk::front_app();
+                    let seen = Seen {
+                        at,
+                        front: front.as_deref(),
+                        over: &desk::app_under_mouse,
+                    };
                     let excluded = in_excluded(&dir, &log, now);
-                    let target = app
-                        .and_then(|a| target(&c, &a, &log, now))
-                        .filter(|t| counts_after(t, excluded));
-                    let away = away_after(target.as_ref(), &log, now);
+                    let (target, away) = trip.target(&c, &seen, &log);
+                    let target = target.filter(|t| counts_after(t, excluded));
                     save(stretch.input(at, target, away));
                 }
             }
@@ -464,12 +573,18 @@ const WHAT: &str = "\
 Ember counts time you spend reading and coding by hand, not only prompts.
 While you use an AI tool, and for 30 minutes after, it checks every 5 seconds:
   - how long ago you last used the keyboard or mouse
-  - whether a terminal, code editor or AI app is in front
-It logs stretches of time. Never what you type, what's on your screen, or which app it was.";
+  - which app is in front, and which one the mouse is over
+Terminals, code editors and AI apps count, and a web browser for up to 2 minutes when the AI
+is done. A video beside your terminal doesn't. It logs stretches of time. Never what you type, what's on your screen, or which app it was.";
 
-/// Whether the notice still has to be shown before anything is watched.
+/// Whether the notice still has to be shown: before anything is watched, and again
+/// before browsers and the app under the mouse are, to people who saw the first one.
 pub fn must_tell(c: &Control) -> bool {
-    desk::supported() && c.activity.is_none() && !c.activity_told
+    desk::supported() && to_tell(c)
+}
+
+fn to_tell(c: &Control) -> bool {
+    c.activity != Some(false) && !(c.activity_told && c.activity_more)
 }
 
 /// Say once what this does, before it starts. Only at a terminal, where a person
@@ -559,6 +674,7 @@ mod tests {
     fn told() -> Control {
         Control {
             activity_told: true,
+            activity_more: true,
             ..Default::default()
         }
     }
@@ -614,7 +730,9 @@ mod tests {
             assert!(!counts(app), "{app}");
         }
         // They are compared with names in lower case.
-        assert!(APPS.iter().all(|a| *a == a.to_lowercase()));
+        let mut all = APPS.iter().chain(BROWSERS);
+        assert!(all.all(|a| *a == a.to_lowercase()));
+        assert!(BROWSERS.iter().all(|b| !counts(b.trim_end_matches('*'))));
     }
 
     #[test]
@@ -662,15 +780,97 @@ mod tests {
         assert!(counts_after(&game().unwrap(), false));
     }
 
+    /// Where one use goes, and how long before it you may have been still.
+    fn see(
+        trip: &mut Trip,
+        c: &Control,
+        log: &[Event],
+        at: i64,
+        front: &str,
+        over: &str,
+    ) -> (Option<String>, i64) {
+        let over = || Some(over.to_string());
+        let seen = Seen {
+            at,
+            front: Some(front),
+            over: &over,
+        };
+        let (target, away) = trip.target(c, &seen, log);
+        (target.map(|t| t.tool), away)
+    }
+
+    fn done(ts: i64) -> [Event; 2] {
+        [prompt(0, "game"), ev(ts, "game", EventKind::AgentStop)]
+    }
+
     #[test]
     fn an_art_app_keeps_the_full_minute_while_the_ai_works() {
         let mut c = told();
         c.apps.insert("blender".into(), "game".into());
         let log = [prompt(0, "game")];
-        let art = target(&c, "blender", &log, 10).unwrap();
-        let work = target(&c, "code", &log, 10).unwrap();
-        assert_eq!(away_after(Some(&work), &log, 10), AWAY_WATCHING);
-        assert_eq!(away_after(Some(&art), &log, 10), AWAY);
+        let mut trip = Trip::default();
+        let at = |trip: &mut Trip, app, over| see(trip, &c, &log, 10, app, over).1;
+        assert_eq!(at(&mut trip, "code", "code"), AWAY_WATCHING);
+        assert_eq!(at(&mut trip, "blender", "firefox"), AWAY);
+    }
+
+    #[test]
+    fn swiping_through_videos_beside_the_terminal_is_not_work() {
+        let (c, log) = (told(), done(100));
+        let mut trip = Trip::default();
+        let mut at = |c: &Control, over| see(&mut trip, c, &log, 110, "code", over).1;
+        assert_eq!(at(&c, "code"), AWAY);
+        // Two work apps side by side are both work.
+        assert_eq!(at(&c, "xterm"), AWAY);
+        assert_eq!(at(&c, "firefox"), AWAY_BESIDE);
+        // Not looked at before you were told.
+        let old = Control {
+            activity_more: false,
+            ..told()
+        };
+        assert_eq!(at(&old, "firefox"), AWAY);
+        // A swipe every 18 s is nothing, typing with the mouse left there still counts.
+        let swipes: Vec<_> = (0..10).map(|i| (i * 18, true)).collect();
+        assert!(play_with(&swipes, 300, AWAY_BESIDE).is_empty());
+        let keys: Vec<_> = (0..=10).map(|i| (i * 5, true)).collect();
+        assert_eq!(play_with(&keys, 200, AWAY_BESIDE), vec![(0, 50)]);
+    }
+
+    #[test]
+    fn a_browser_counts_only_as_a_short_trip_once_the_ai_is_done() {
+        let (c, log) = (told(), done(100));
+        let work = Some(ACTIVITY_TOOL.to_string());
+        let mut trip = Trip::default();
+        let mut web = |c: &Control, log: &[Event], at| see(&mut trip, c, log, at, "firefox", "");
+        // Nothing before it: where you came from is not known.
+        assert_eq!(web(&c, &log, 110).0, None);
+        let mut trip = Trip::default();
+        see(&mut trip, &c, &log, 110, "code", "code");
+        // The time before you left was spent in the work app.
+        assert_eq!(
+            see(&mut trip, &c, &log, 115, "firefox", ""),
+            (work.clone(), AWAY)
+        );
+        let last = 110 + BROWSER_TRIP;
+        assert_eq!(
+            see(&mut trip, &c, &log, last, "firefox", ""),
+            (work.clone(), AWAY_BROWSER)
+        );
+        assert_eq!(see(&mut trip, &c, &log, last + 1, "firefox", "").0, None);
+        // Back at work, a new trip can begin, but not to a game or a chat.
+        see(&mut trip, &c, &log, 300, "code", "code");
+        assert_eq!(see(&mut trip, &c, &log, 305, "steam", "").0, None);
+        assert_eq!(see(&mut trip, &c, &log, 310, "firefox", "").0, work);
+        // Not while the AI works, nor before you were told.
+        let busy = [prompt(0, "game")];
+        see(&mut trip, &c, &busy, 400, "code", "code");
+        assert_eq!(see(&mut trip, &c, &busy, 405, "firefox", "").0, None);
+        let old = Control {
+            activity_more: false,
+            ..told()
+        };
+        see(&mut trip, &old, &log, 400, "code", "code");
+        assert_eq!(see(&mut trip, &old, &log, 405, "firefox", "").0, None);
     }
 
     #[test]
@@ -723,8 +923,8 @@ mod tests {
 
     #[test]
     fn a_touch_now_and_then_while_the_ai_works_is_not_you_working() {
-        let rare = [(0, true), (45, true), (90, true)];
-        assert_eq!(play(&rare, 200), vec![(0, 45), (45, 90)]);
+        let rare = [(0, true), (25, true), (50, true)];
+        assert_eq!(play(&rare, 200), vec![(0, 50)]);
         assert!(play_with(&rare, 200, AWAY_WATCHING).is_empty());
         // Coding by hand meanwhile still counts.
         let coding: Vec<_> = (0..=10).map(|i| (i * 10, true)).collect();
@@ -777,11 +977,28 @@ mod tests {
         assert!(is_on(&c));
         c.activity = Some(false);
         assert!(!is_on(&c));
-        // Turning it on by hand is being told.
-        let c = Control {
-            activity: Some(true),
+    }
+
+    #[test]
+    fn who_saw_the_first_notice_is_told_once_more() {
+        let first = Control {
+            activity_told: true,
             ..Default::default()
         };
-        assert!(is_on(&c) && !must_tell(&c));
+        // What they know about goes on meanwhile.
+        assert!(is_on(&first) && to_tell(&first));
+        assert!(!to_tell(&told()));
+        let off = Control {
+            activity: Some(false),
+            ..first
+        };
+        assert!(!to_tell(&off));
+        // Turning it on by hand is being told.
+        let dir = std::env::temp_dir().join(format!("ember-told-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        control::set_activity(&dir, true).unwrap();
+        let c = control::load(&dir).unwrap();
+        assert!(is_on(&c) && !to_tell(&c));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

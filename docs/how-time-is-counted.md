@@ -61,7 +61,7 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     it was logged in, then counted for the new one. The total never changes.
 
 13. While you use the keyboard or mouse with a terminal, code editor or AI app in
-    front, that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
+    front (or a web browser, for a moment), that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
     It only adds seconds no other rule counted. It stops 30 minutes after your last
     action or the agent's last stop, and after **2 hours** with no edit of yours, test or
     commit. A break of 4 hours starts those 2 hours again.
@@ -74,12 +74,22 @@ AI tools don't tell Ember that you are reading a long change or fixing a bug by 
 So while you use an AI tool, and for 30 minutes after, Ember checks every 5 seconds:
 
 - how long ago you last used the keyboard or mouse, and
-- whether a terminal, code editor or AI coding app is in front.
+- which app is in front, and which one the mouse is over.
+
+Terminals, code editors and AI coding apps count. A web browser counts only for a short trip (see below).
 
 Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
-nothing has finished since your last action, they have to be at most 30 seconds apart: a touch
+nothing has finished since your last action, they have to be at most 20 seconds apart: a touch
 now and then is only watching it. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
-neither does a browser, a game or any app Ember doesn't know as a coding app.
+neither does a game, a chat or any app Ember doesn't know as a coding app.
+
+- **Shorts beside your terminal don't count.** Scrolling goes to the window under the mouse, even
+  when another one is in front. So while the mouse is over an app that doesn't count, uses have to be at
+  most 10 seconds apart. Typing is quicker than that, swiping through videos is slower. If you read
+  slowly in one window with the mouse parked over another app, some of that is missed.
+- **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
+  minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
+  page it is. A video you only watch is quieter than that; a chat in a tab can look the same.
 
 - **It is on by default, but not before you were told.** `ember setup`, `ember report`,
   `ember status` and the desktop app say what it does, once. Until then it doesn't run. `ember

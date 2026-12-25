@@ -244,12 +244,13 @@ Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
 ## Keyboard and mouse use (on by default)
 
 This is how reading and coding by hand count. While you use an AI tool, and for 30 minutes
-after, a process on your computer asks the system two things every 5 seconds:
+after, a process on your computer asks the system these things every 5 seconds:
 
-- **How many seconds ago the keyboard or mouse was last used.** Not which key, not where the
-  mouse is.
-- **Which app is in front.** Its name is compared with a list of terminals, editors and AI
-  coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
+- **How many seconds ago the keyboard or mouse was last used.** Not which key.
+- **Which app is in front, and which one the mouse is over.** The second is how a video beside your
+  terminal is told from work. To find it, Ember looks up where the mouse is and drops that at once. Each name is
+  compared with lists of terminals, editors, AI coding apps and web browsers built into Ember, then dropped.
+  Not which page a browser shows. It is never written down, and neither is a window title.
 
 Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
 (art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
@@ -257,7 +258,8 @@ They go where your other events go: into your daily totals when you sync, and in
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
 
 - **You are told first.** Nothing is looked at before `ember setup`, `ember report`,
-  `ember status` or the desktop app has shown you a notice about it, also after an update.
+  `ember status` or the desktop app has shown you a notice about it, also after an update. Browsers and the
+  app under the mouse came later: if you saw the older notice, they aren't looked at until you saw the new one.
 - **Off switch:** `ember auto off activity`, or the box under setup in the desktop app. `ember pause`
   stops it too.
 - macOS asks for no permission, because this doesn't read keys or the screen.

@@ -25,6 +25,8 @@ PATCHES = {
             "        return std::env::var(\"EMBER_BENCH_IDLE\").ok()?.parse().ok();\n    }\n",
         "\npub fn front_app() -> Option<String> {\n":
             "    if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n        return std::env::var(\"EMBER_BENCH_FRONT\").ok();\n    }\n",
+        "\npub fn app_under_mouse() -> Option<String> {\n":
+            "    if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n        return std::env::var(\"EMBER_BENCH_OVER\").ok();\n    }\n",
     },
     "crates/ember/src/activity.rs": {
         # Only the one this file starts, not one a hook starts.
@@ -35,7 +37,9 @@ PATCHES = {
             "                let mut line = String::new();\n                println!(\"next\");\n"
             "                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {\n                    break;\n"
             "                }\n                let (at, rest) = line.trim().split_once(' ').unwrap();\n"
-            "                let (idle, front) = rest.split_once(' ').unwrap();\n"
+            "                let (idle, rest) = rest.split_once(' ').unwrap();\n"
+            "                let (front, over) = rest.split_once(' ').unwrap();\n"
+            "                std::env::set_var(\"EMBER_BENCH_OVER\", over);\n"
             "                std::env::set_var(\"EMBER_BENCH_FRONT\", front);\n"
             "                std::env::set_var(\"EMBER_BENCH_NOW\", at);\n"
             "                std::env::set_var(\"EMBER_BENCH_IDLE\", idle);\n                continue;\n            }\n",
@@ -53,6 +57,9 @@ class Desk:
         if self.mess:
             self.uses = self.mess.uses
         self.window = 0
+        # Which window the mouse is over, where messier.py says so: else the one in front.
+        self.pointer = getattr(self.mess, "pointer", [])
+        self.mouse = 0
 
     def front(self, t):
         if not self.mess:
@@ -61,6 +68,13 @@ class Desk:
         while self.window + 1 < len(fronts) and fronts[self.window + 1][0] <= t:
             self.window += 1
         return APPS[fronts[self.window][1]]
+
+    def over(self, t):
+        if not self.pointer or self.pointer[0][0] > t:
+            return self.front(t)
+        while self.mouse + 1 < len(self.pointer) and self.pointer[self.mouse + 1][0] <= t:
+            self.mouse += 1
+        return APPS[self.pointer[self.mouse][1]]
 
     def asleep(self, t):
         return self.mess and any(a <= t < b for a, b in self.mess.sleeps)
@@ -79,7 +93,7 @@ class Desk:
         self.watcher = subprocess.Popen(
             [str(self.ember), "activity-watch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=self.cwd,
             env={**self.env, "EMBER_BENCH_DESK": "1", "EMBER_BENCH_NOW": str(t), "EMBER_BENCH_IDLE": str(self.idle(t)),
-                 "EMBER_BENCH_FRONT": self.front(t)})
+                 "EMBER_BENCH_FRONT": self.front(t), "EMBER_BENCH_OVER": self.over(t)})
         self._ready()
 
     def _ready(self):
@@ -93,7 +107,7 @@ class Desk:
             self.now += POLL
             if self.asleep(self.now):
                 continue
-            self.watcher.stdin.write(f"{self.now} {self.idle(self.now)} {self.front(self.now)}\n")
+            self.watcher.stdin.write(f"{self.now} {self.idle(self.now)} {self.front(self.now)} {self.over(self.now)}\n")
             self.watcher.stdin.flush()
             self._ready()
 

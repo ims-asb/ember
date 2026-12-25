@@ -43,10 +43,14 @@ the receipt with the project's repository and with what was actually made.
   nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
   time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
   a long receipt is active time. A person who only used the AI in another project can trip that hold.
+- **Shorts on the same screen.** Swiping through videos beside your terminal mostly doesn't count, but
+  a few quick swipes in a row do, and so does the usual reading time before your next prompt (rule 3): Ember
+  doesn't log that you were in another app.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
-  unless the desktop app is open. Reading a page in a browser never counts.
+  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
+  AI is done, so a long read of documentation is missed.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
