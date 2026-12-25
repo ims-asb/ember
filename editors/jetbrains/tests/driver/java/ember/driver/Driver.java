@@ -186,7 +186,13 @@ final class Driver implements AppLifecycleListener {
 
         // ---- running ----
         // The editor holds a run back while it indexes, as after it finds a new Java.
-        DumbService.getInstance(project).waitForSmartMode();
+        // PyCharm indexes again and again while it first reads its Python, so wait until it stays done.
+        int[] calm = {0};
+        waitFor("indexing to stay done", () -> {
+            Thread.sleep(1000);
+            calm[0] = DumbService.isDumb(project) ? 0 : calm[0] + 1;
+            return calm[0] >= 20;
+        });
         AtomicReference<RunnerAndConfigurationSettings> run = new AtomicReference<>();
         edt(() -> {
             RunManager runs = RunManager.getInstance(project);
@@ -296,7 +302,7 @@ final class Driver implements AppLifecycleListener {
     }
 
     private static void waitFor(String what, java.util.concurrent.Callable<Boolean> done) throws Exception {
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
         while (!done.call()) {
             if (System.nanoTime() > until) throw new IllegalStateException("waited too long for " + what);
             Thread.sleep(50);

@@ -5,29 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  vscode:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: stable
-      - run: cargo build --bins --locked
-      - run: npm ci
-        working-directory: editors/vscode
-      - run: npm test
-        working-directory: editors/vscode
-      - if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:editor
-        working-directory: editors/vscode
-      - if: runner.os == 'Windows'
-        run: npm run test:editor
-        working-directory: editors/vscode
   jetbrains:
     strategy:
       fail-fast: false
