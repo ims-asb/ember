@@ -49,7 +49,8 @@ async function editsFrom(home, act, wait = false) {
 const PROJECT = { 'a.js': 'let start = 0;\n', 'b.js': 'let other = 0;\n', '.gitignore': 'dist/\n', 'dist/out.js': 'x\n' };
 
 // Each group keeps about one processor busy, and a starved window drops keys.
-const concurrency = Math.max(1, Math.min(3, os.availableParallelism() - 1));
+// On Windows only one window can be in front, and the extension counts nothing in the others.
+const concurrency = process.platform === 'win32' ? 1 : Math.max(1, Math.min(3, os.availableParallelism() - 1));
 
 describe('the extension in VS Code', { concurrency }, () => {
   test('typing', async (t) => {

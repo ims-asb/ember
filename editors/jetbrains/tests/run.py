@@ -74,17 +74,14 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
         '<application><component name="Trusted.Paths"><option name="TRUSTED_PROJECT_PATHS"><map>'
         f'<entry key="{game.as_posix()}" value="true"/></map></option></component></application>'
     )
-    # A new install opens "What's New" over the file the test types in.
-    (options_folder / "updates.xml").write_text(
-        '<application><component name="UpdatesConfigurable">'
-        '<option name="WHATS_NEW_SHOWN_FOR" value="999" /></component></application>'
-    )
     (root / "idea.properties").write_text(
         f"idea.config.path={root.as_posix()}/config\nidea.system.path={root.as_posix()}/system\n"
         f"idea.plugins.path={plugins.as_posix()}\n"
     )
     (root / "vmoptions").write_text(
         "-Xmx1500m\n-Djava.awt.headless=false\n-Dnosplash=true\n"
+        # A new install otherwise may open a "What's New" page over the file the test types in.
+        "-Dide.browser.jcef.enabled=false\n"
         "-Djb.consents.confirmation.enabled=false\n-Djb.privacy.policy.text=<!--999.999-->\n"
         "-Didea.initially.ask.config=never\n-Dide.show.tips.on.startup.default.value=false\n"
         f"-Duser.home={home.as_posix()}\n-Didea.log.path={root.as_posix()}/log\n"

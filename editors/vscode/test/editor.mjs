@@ -227,7 +227,7 @@ export class Editor {
     await input.fill(name);
     // The list still shows other files for a moment, so choose by name and folder.
     const base = path.posix.basename(name);
-    const dir = path.posix.dirname(name);
+    const dir = path.posix.dirname(name).replaceAll('/', path.sep); // As the list shows it.
     const row = this.page.locator('.quick-input-list .monaco-list-row', { has: this.page.getByText(base, { exact: true }) });
     await (dir === '.' ? row : row.filter({ hasText: dir })).first().click();
     await input.waitFor({ state: 'hidden' });
