@@ -905,7 +905,7 @@ fn remove(distro: &str, user: Option<&str>) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(link.folder(&dir));
         Ok(last)
     })?;
-    if !any(&dir) && control::load(&dir)?.apps.is_empty() {
+    if !any(&dir) && !activity::needs_no_ai(&control::load(&dir)?) {
         let _ = autostart::remove(&setup::home()?);
     }
     println!("Removed {}. Time already counted stays.", link.name());

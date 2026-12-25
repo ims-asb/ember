@@ -10,6 +10,7 @@ on:
       - "crates/ember/src/wsl.rs"
       - "crates/ember/src/wsl_link.rs"
       - "crates/ember/src/activity.rs"
+      - "crates/ember/src/handedits.rs"
 
 permissions:
   contents: read
@@ -44,6 +45,9 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked -p ember
+      # Some of these only exist on Windows. ci.yml runs there only after a merge.
+      - if: matrix.version == 2
+        run: cargo test --locked -p ember --lib wsl
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ember-linux

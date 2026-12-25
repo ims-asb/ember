@@ -219,9 +219,12 @@ pub fn turn_on(
 /// Stop counting an app; with the last one gone, stop starting with the computer.
 pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
     let had = remove(dir, id)?;
-    // Reading a WSL distro starts with the computer too.
-    if had && control::load(dir)?.apps.is_empty() && !crate::wsl::any(dir) {
-        autostart::remove(&setup::home()?)?;
+    if had {
+        let c = control::load(dir)?;
+        // Reading a WSL distro starts with the computer too.
+        if !activity::needs_no_ai(&c) && !crate::wsl::any(dir) {
+            autostart::remove(&setup::home()?)?;
+        }
     }
     Ok(had)
 }

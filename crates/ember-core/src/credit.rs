@@ -653,11 +653,15 @@ pub(crate) fn active_time<E: Filing>(events: &[E], project: &str, rules: Rules) 
     earned_by(events, project, rules, |w| w.reason == Reason::Active)
 }
 
-/// The time test runs earned for `project`, browser ticks left out.
+/// The time each test run earned for `project`, browser ticks left out. Not
+/// merged: each piece ends at its run.
 pub(crate) fn test_time<E: Filing>(events: &[E], project: &str, rules: Rules) -> Vec<(i64, i64)> {
-    earned_by(events, project, rules, |w| {
-        w.action == "test" && crate::event::base_tool(&w.tool) != "browser"
-    })
+    let test = |w: &Why| w.action == "test" && crate::event::base_tool(&w.tool) != "browser";
+    explain(events, rules)
+        .into_iter()
+        .filter(|w| w.earned > 0 && w.project == project && test(w))
+        .map(|w| (w.ts - w.earned, w.ts))
+        .collect()
 }
 
 fn earned_by<E: Filing>(

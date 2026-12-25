@@ -2,13 +2,16 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 //! `ember auto on hand-edits`: notice the code you write yourself between
-//! prompts. Off until you turn it on.
+//! prompts, and with no AI around. On once you were told (`activity::tell`), off
+//! with `ember auto off hand-edits`.
 //!
 //! The credit rules have always counted hand edits, but an AI tool's hooks say
 //! nothing about them. With this on, a hook starts a small background process
 //! (`ember hand-watch`) that looks at the repository every 20 to 50 seconds
 //! and logs a `human_edit` when code changed while no AI was working there.
-//! It ends by itself once no AI tool was used for [`AI_WINDOW`].
+//! It ends by itself once no AI tool was used for [`AI_WINDOW`], unless hand coding
+//! counts with no AI around. Then it looks at the repositories you used lately, but
+//! only while you are using a coding app, and takes only changes saved then.
 //!
 //! When it can't tell who made a change, nobody gets credit for it:
 //!
@@ -43,12 +46,21 @@ use crate::{control, hooks, store, sync, wsl, wsl_link};
 pub const TOOL: &str = "hand-edits";
 /// The background process's lock, in the data folder.
 const LOCK: &str = "hand-watch";
-const NOT_IN_WSL: &str = "hand edits can't be watched in WSL: a program that keeps running there keeps WSL awake. With `ember wsl add` in Windows, time you spend coding by hand counts from the keyboard instead.";
+pub(crate) const NOT_IN_WSL: &str = "code you change by hand can't be watched in WSL: a program that keeps running there keeps WSL awake. With `ember wsl add` in Windows, your time at the keyboard still counts while you use AI tools here.";
 
-/// Hand edits count only this long after an AI tool was last used in the
-/// repository. Coding with no AI around is what Hackatime is for. A session
-/// that never reported its stop also stops counting as running after this.
+/// Hand edits count this long after an AI tool was last used in the repository,
+/// whatever you are looking at. A session that never reported its stop also stops
+/// counting as running after this.
 const AI_WINDOW: i64 = 30 * 60;
+/// With no AI around, a repository is looked at this long after its last use.
+const REMEMBER: i64 = 30 * 86_400;
+/// With no AI around, a change is yours only if you used a coding app this shortly
+/// before it was saved, or since.
+const AT_WORK: i64 = 60;
+/// Nobody in a coding app for this long: stop looking, and start afresh after.
+const LEFT_WORK: i64 = 2 * 60;
+/// And for this long: end. Using one starts it again.
+const GONE: i64 = 10 * 60;
 /// A change this close to an agent's event may still be the agent's.
 const SETTLE: i64 = 10;
 /// Most changed lines and files one look accepts as typing.
@@ -83,7 +95,11 @@ struct Repo {
     root: PathBuf,
     project: String,
     /// The last hook event from any AI tool here.
+    #[serde(default)]
     last_ai: i64,
+    /// Your last commit or saved change here, or when you turned hand coding on here.
+    #[serde(default)]
+    last_you: i64,
     /// Agent sessions that are working (hashed ids), with their last event.
     running: BTreeMap<String, i64>,
 }
@@ -97,6 +113,10 @@ impl Repo {
         } else {
             self.running.insert(session, now);
         }
+    }
+
+    fn last_used(&self) -> i64 {
+        self.last_ai.max(self.last_you)
     }
 
     /// Whether an agent may have changed files here since `since`.
@@ -165,6 +185,61 @@ fn repo_root(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Start looking, unless it already does.
+pub(crate) fn start(dir: &Path) -> Option<std::process::Child> {
+    crate::activity::start_in_background(dir, LOCK)
+}
+
+fn repo_file(dir: &Path, root: &Path) -> PathBuf {
+    repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])))
+}
+
+/// You did something in the repository `folder` is in, so its changes are looked for
+/// with no AI around as well. Returns its project. Does nothing unless that is on.
+pub(crate) fn remember(dir: &Path, folder: &Path) -> Option<String> {
+    if !wsl::may_read(folder) {
+        return None;
+    }
+    let c = control::load(dir).ok()?;
+    let root = repo_root(folder)?;
+    let project = hooks::project_name(&root);
+    let nothing = probe(&project, store::now(), DiffStat::default());
+    if !crate::activity::counts_alone(&c) || c.blocks(&nothing, Some(&root)) {
+        return None;
+    }
+    write_note(dir, root, |r| r.last_you = store::now())?;
+    Some(project)
+}
+
+/// Change what is noted about a repository. Not one the watcher must leave alone:
+/// looking inside WSL would start the distro or keep it awake.
+fn write_note(dir: &Path, root: PathBuf, change: impl FnOnce(&mut Repo)) -> Option<()> {
+    if wsl_link::inside() || !wsl::may_read(&root) {
+        return None;
+    }
+    let file = repo_file(dir, &root);
+    store::locked("hand-edits", || {
+        store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
+        let mut repo = read_repo(&file).unwrap_or_default();
+        repo.project = hooks::project_name(&root);
+        repo.root = root;
+        change(&mut repo);
+        store::write_private(&file, &serde_json::to_string(&repo).expect("json"))
+    })
+    .ok()
+}
+
+fn probe(project: &str, ts: i64, diff: DiffStat) -> Event {
+    Event {
+        ts,
+        project: project.into(),
+        tool: TOOL.into(),
+        kind: EventKind::HumanEdit,
+        diff: Some(diff),
+        session: None,
+    }
+}
+
 /// Called by every AI tool hook. Does nothing unless hand edits are on.
 /// Problems are ignored: a hook must never fail over this.
 pub fn after_hook(input: &str, event: &Event) {
@@ -172,11 +247,11 @@ pub fn after_hook(input: &str, event: &Event) {
         return; // see NOT_IN_WSL
     }
     let Ok(dir) = store::data_dir() else { return };
-    if !control::load(&dir).is_ok_and(|c| c.hand_edits && !c.paused) {
+    if !control::load(&dir).is_ok_and(|c| c.hand_edits_on() && !c.paused) {
         return;
     }
     if note(&dir, input, event).is_some() {
-        crate::activity::start_in_background(&dir, LOCK);
+        start(&dir);
     }
 }
 
@@ -193,34 +268,41 @@ fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
                 .into_iter()
                 .find(|r| r.project == event.project)
                 .map(|r| r.root)
-        })
-        .filter(|r| wsl::may_read(r))?;
-    let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
-    store::locked("hand-edits", || {
-        store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
-        let mut repo = read_repo(&file).unwrap_or_default();
-        repo.project = hooks::project_name(&root);
-        repo.root = root;
-        repo.note(payload_session(&v, &event.tool), &event.kind, event.ts);
-        store::write_private(&file, &serde_json::to_string(&repo).expect("json"))
+        })?;
+    // Where it is stays noted for weeks, so not for a folder you excluded.
+    if control::load(dir).ok()?.blocks(event, Some(&root)) {
+        return None;
+    }
+    write_note(dir, root, |r| {
+        r.note(payload_session(&v, &event.tool), &event.kind, event.ts)
     })
-    .ok()
 }
 
 fn read_repo(file: &Path) -> Option<Repo> {
     serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
 }
 
-/// Repositories an AI tool was used in lately, most recent first. Notes about
-/// older ones are deleted.
+/// Repositories an AI tool was used in lately, most recent first.
 fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
+    let mut repos = known_repos(dir, now);
+    repos.retain(|r| now - r.last_ai < AI_WINDOW);
+    repos.sort_by_key(|r| -r.last_ai);
+    repos.truncate(MAX_REPOS);
+    repos
+}
+
+/// Every repository noted, most recently used first. Notes that are no longer
+/// needed are deleted.
+fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {
+    let alone = control::load(dir).is_ok_and(|c| crate::activity::counts_alone(&c));
+    let keep = if alone { REMEMBER } else { AI_WINDOW };
     let mut repos = Vec::new();
     let Ok(files) = std::fs::read_dir(repos_dir(dir)) else {
         return repos;
     };
     for file in files.flatten().map(|f| f.path()) {
         match read_repo(&file) {
-            Some(r) if now - r.last_ai < AI_WINDOW => repos.push(r),
+            Some(r) if now - r.last_used() < keep => repos.push(r),
             Some(_) => {
                 let _ = std::fs::remove_file(&file);
             }
@@ -228,15 +310,15 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
             None => {}
         }
     }
-    repos.sort_by_key(|r| -r.last_ai);
-    repos.truncate(MAX_REPOS);
+    repos.sort_by_key(|r| -r.last_used());
     repos
 }
 
 // ---- the background process ----
 
-/// `ember hand-watch`: started by hooks, not by people. Runs until no AI tool
-/// was used for a while or hand edits are turned off. A second one gives up.
+/// `ember hand-watch`: started by hooks and the activity watcher, not by people.
+/// Runs until no AI tool or coding app was used for a while or hand edits are
+/// turned off. A second one gives up.
 pub fn watch() -> Result<(), String> {
     if wsl_link::inside() {
         return Err(NOT_IN_WSL.into());
@@ -245,17 +327,33 @@ pub fn watch() -> Result<(), String> {
     store::locked(LOCK, || {
         let mut trees: HashMap<PathBuf, Tree> = HashMap::new();
         // A damaged control file stops it too: when in doubt, don't record.
-        while control::load(&dir).is_ok_and(|c| c.hand_edits && !c.paused) {
+        while let Some(c) = control::load(&dir)
+            .ok()
+            .filter(|c| c.hand_edits_on() && !c.paused)
+        {
             // Agents without hooks are only known from their logs. Only this
             // computer's: looking must never open an SSH connection.
             crate::cli::import_local();
-            let repos = active_repos(&dir, store::now());
-            if repos.is_empty() {
+            let now = store::now();
+            let at_work = crate::activity::at_work(&dir)
+                .filter(|t| crate::activity::counts_alone(&c) && now - t < GONE);
+            let around_ai = active_repos(&dir, now);
+            if around_ai.is_empty() && at_work.is_none() {
                 break;
             }
-            trees.retain(|root, _| repos.iter().any(|r| r.root == *root));
-            for repo in &repos {
-                if let Err(e) = look(&dir, repo, &mut trees) {
+            // Leaving out the others drops what is known of them, so nothing that
+            // changes while you are gone is taken for yours when you are back.
+            let mut alone = match at_work {
+                Some(t) if now - t < LEFT_WORK => known_repos(&dir, now),
+                _ => Vec::new(),
+            };
+            alone.retain(|r| !around_ai.iter().any(|a| a.root == r.root));
+            alone.truncate(MAX_REPOS);
+            let seen = around_ai.iter().map(|r| (r, None));
+            let seen: Vec<_> = seen.chain(alone.iter().map(|r| (r, at_work))).collect();
+            trees.retain(|root, _| seen.iter().any(|(r, _)| r.root == *root));
+            for (repo, at_work) in seen {
+                if let Err(e) = look(&dir, repo, at_work, &mut trees) {
                     eprintln!("ember: {e}");
                 }
             }
@@ -275,19 +373,18 @@ fn pause_between_looks() -> Duration {
     Duration::from_millis(20_000 + h.finish() % 30_000)
 }
 
-/// Look at one repository and log an edit if its owner made one.
-fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(), String> {
-    let probe = |ts, diff| Event {
-        ts,
-        project: repo.project.clone(),
-        tool: TOOL.into(),
-        kind: EventKind::HumanEdit,
-        diff: Some(diff),
-        session: None,
-    };
+/// Look at one repository and log an edit if its owner made one. With no AI around,
+/// `at_work` is when a coding app was last used.
+fn look(
+    dir: &Path,
+    repo: &Repo,
+    at_work: Option<i64>,
+    trees: &mut HashMap<PathBuf, Tree>,
+) -> Result<(), String> {
+    let probe = |ts, diff| probe(&repo.project, ts, diff);
     let blocked = |e: &Event| -> Result<bool, String> {
         let c = control::load(dir)?;
-        Ok(!c.hand_edits || c.blocks(e, Some(&repo.root)))
+        Ok(!c.hand_edits_on() || c.blocks(e, Some(&repo.root)))
     };
     if blocked(&probe(0, DiffStat::default()))? {
         trees.remove(&repo.root);
@@ -304,11 +401,11 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
     let Some(edit) = old.update(&repo.root, store::now()) else {
         return Ok(());
     };
+    if at_work.is_some_and(|at| edit.ts - at > AT_WORK) {
+        return Ok(());
+    }
     // Asked after reading the files, so an agent that started meanwhile is seen.
-    let file = repos_dir(dir).join(format!(
-        "{}.json",
-        short_hash(&[&repo.root.to_string_lossy()])
-    ));
+    let file = repo_file(dir, &repo.root);
     let now = store::now();
     let log = store::recent(LOG_TAIL_BYTES)?;
     if read_repo(&file).is_none_or(|r| r.busy(since, now))
@@ -325,6 +422,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
     }
     // "Imported": where this process runs says nothing about the project.
     store::append_imported(vec![event])?;
+    write_note(dir, repo.root.clone(), |r| r.last_you = now);
     sync::maybe_auto_sync_and_reap();
     Ok(())
 }
@@ -563,11 +661,13 @@ pub fn set(on: bool) -> Result<(), String> {
     }
     let dir = store::ensure_dir()?;
     control::set_hand_edits(&dir, on)?;
+    crate::activity::switched(&dir);
     if on {
         println!(
             "Hand edits: on.\n\
              After you use an AI tool in a git repository, Ember looks there every 20 to 50\n\
-             seconds for code you changed yourself, until {} minutes after the AI was last used.\n\
+             seconds for code you changed yourself, until {} minutes after the AI was last used\n\
+             (longer with hand-coding on, see `ember auto`).\n\
              It logs only the time and how many lines and bytes changed, never file names or code.\n\
              Changes made while an AI is working are not counted as yours.\n\
              It starts with your next prompt. Turn off: ember auto off hand-edits",
@@ -576,15 +676,19 @@ pub fn set(on: bool) -> Result<(), String> {
     } else {
         // A running watcher sees the switch at its next look and ends.
         let _ = std::fs::remove_dir_all(repos_dir(&dir));
-        println!("Hand edits: off.");
+        println!("Hand edits: off. Coding with no AI around no longer counts either.");
     }
     Ok(())
 }
 
 /// The line `ember auto` shows.
 pub fn auto_line(dir: &Path) -> String {
-    let on = control::load(dir).is_ok_and(|c| c.hand_edits);
-    if on {
+    let c = control::load(dir).unwrap_or_default();
+    if wsl_link::inside() {
+        "hand-edits  can't work in WSL\n".into()
+    } else if c.hand_edits.is_none() && !c.hand_told {
+        "hand-edits  not started yet: `ember report` tells you about it first\n".into()
+    } else if c.hand_edits_on() {
         "hand-edits  on    logging code you change yourself between prompts\n".into()
     } else {
         "hand-edits  off   code you change yourself between prompts isn't seen. Turn on: ember auto on hand-edits\n".into()
@@ -604,7 +708,7 @@ pub fn status_line(dir: &Path, on: bool) -> String {
         .map(|r| r.project)
         .collect();
     if watching.is_empty() {
-        "Hand edits: on (waiting for your next prompt)".into()
+        "Hand edits: on (waiting for you to use an AI tool or change code)".into()
     } else {
         format!("Hand edits: on (watching {})", watching.join(", "))
     }
@@ -615,6 +719,23 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_700_000_000;
+
+    /// The background process would go on looking there and keep the distro awake.
+    #[cfg(windows)]
+    #[test]
+    fn a_repository_inside_wsl_is_never_noted_on_windows() {
+        let t = Temp::repo("in-wsl");
+        for root in [
+            r"\\wsl$\Ubuntu\home\ann\game",
+            r"\\wsl.localhost\Ubuntu\home\ann\game",
+            r"\\?\UNC\wsl$\Ubuntu\home\ann\game",
+        ] {
+            assert_eq!(remember(&t.0, Path::new(root)), None);
+            assert_eq!(write_note(&t.0, root.into(), |r| r.last_you = NOW), None);
+        }
+        assert!(!repos_dir(&t.0).exists());
+        assert!(write_note(&t.0, t.0.clone(), |r| r.last_you = NOW).is_some());
+    }
 
     struct Temp(PathBuf);
 
@@ -662,6 +783,44 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_paused_or_excluded_repository_is_not_looked_at() {
+        let t = Temp::repo("blocked");
+        let data = t.0.with_extension("data");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        control::set_hand_coding(&data, true).unwrap();
+        control::set_hand_edits(&data, true).unwrap();
+        let repo = Repo {
+            project: hooks::project_name(&t.0),
+            root: t.0.clone(),
+            ..Repo::default()
+        };
+        let mut trees = HashMap::new();
+        let mut looked = |what: &str| {
+            // Read before: what was held of it has to go as well.
+            trees.insert(t.0.clone(), Tree::read(&t.0, NOW).unwrap());
+            let now = store::now();
+            t.write("main.rs", "fn main() {\n    typed();\n}\n", now);
+            // Not noted yet, so the change isn't logged: this is about the reading.
+            look(&data, &repo, None, &mut trees).unwrap();
+            let noted = remember(&data, &t.0).is_some();
+            assert_eq!(trees.contains_key(&t.0), noted, "{what}");
+            let _ = std::fs::remove_dir_all(repos_dir(&data));
+            noted
+        };
+        assert!(looked("on"));
+        control::set_paused(&data, true).unwrap();
+        assert!(!looked("paused"));
+        control::set_paused(&data, false).unwrap();
+        assert!(looked("resumed"));
+        control::exclude(&data, &t.0).unwrap();
+        assert!(!looked("excluded"));
+        control::include(&data, &t.0).unwrap();
+        assert!(looked("included"));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]
@@ -901,5 +1060,47 @@ mod tests {
         }
         // From the stop to the second prompt, and none of the agent's 5 minutes.
         assert_eq!(credited(&events), 1_260);
+    }
+
+    #[test]
+    fn a_repository_is_remembered_for_weeks_only_while_hand_coding_counts() {
+        let dir = std::env::temp_dir().join(format!("ember-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        store::create_private_dir(&repos_dir(&dir)).unwrap();
+        let save = |name: &str, last_ai, last_you| {
+            let repo = Repo {
+                root: dir.join(name),
+                project: name.into(),
+                last_ai,
+                last_you,
+                ..Default::default()
+            };
+            let text = serde_json::to_string(&repo).unwrap();
+            std::fs::write(repo_file(&dir, &repo.root), text).unwrap();
+        };
+        let known = |now| -> Vec<String> {
+            let repos = known_repos(&dir, now);
+            repos.into_iter().map(|r| r.project).collect()
+        };
+        control::set_hand_coding(&dir, true).unwrap();
+        save("asked", NOW - AI_WINDOW, 0);
+        save("mine", 0, NOW - 60);
+        save("old", NOW - REMEMBER, NOW - REMEMBER);
+        assert_eq!(known(NOW), ["mine", "asked"]);
+        // Only AI use makes one that is looked at whatever you do.
+        assert!(active_repos(&dir, NOW).is_empty());
+        control::set_hand_coding(&dir, false).unwrap();
+        assert_eq!(known(NOW), ["mine"]);
+        assert!(known(NOW + AI_WINDOW).is_empty());
+        // The notes themselves are gone, not only skipped.
+        assert_eq!(std::fs::read_dir(repos_dir(&dir)).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notes_from_before_hand_coding_still_read() {
+        let old = r#"{"root":"/x/game","project":"game","last_ai":5,"running":{}}"#;
+        let repo: Repo = serde_json::from_str(old).unwrap();
+        assert_eq!((repo.last_ai, repo.last_used()), (5, 5));
     }
 }

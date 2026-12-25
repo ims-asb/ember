@@ -549,6 +549,34 @@ fn a_linked_distro_does_not_sync_until_it_is_let_go() {
 }
 
 #[test]
+fn ember_starts_with_the_computer_while_a_distro_or_hand_coding_needs_it() {
+    let w = World::new("starts");
+    let starts = || {
+        w.0.join("windows/.config/autostart/ember-apps.desktop")
+            .exists()
+    };
+    w.ok("windows", &["wsl", "add", "Ubuntu"]);
+    assert!(starts());
+    // Nothing else needs it, the distro still does.
+    w.ok("windows", &["auto", "off", "hand-coding"]);
+    assert!(starts());
+    w.ok("windows", &["apps", "add", "krita", "--project", "comic"]);
+    w.ok("windows", &["apps", "remove", "krita"]);
+    assert!(starts());
+    let out = w.ok("windows", &["setup", "all", "--remove", "--write"]);
+    assert!(starts());
+    assert!(out.contains("ember wsl remove"), "{out}");
+    // The distro is gone, coding by hand still needs it.
+    for switch in ["activity", "hand-edits", "hand-coding"] {
+        w.ok("windows", &["auto", "on", switch]);
+    }
+    w.ok("windows", &["wsl", "remove", "Ubuntu"]);
+    assert!(starts());
+    w.ok("windows", &["auto", "off", "hand-coding"]);
+    assert!(!starts());
+}
+
+#[test]
 fn time_while_paused_on_windows_is_never_read() {
     let w = World::new("paused");
     w.ok("windows", &["wsl", "add", "Ubuntu"]);

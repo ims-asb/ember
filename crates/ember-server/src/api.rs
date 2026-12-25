@@ -313,11 +313,16 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
-        p if p.starts_with("/api/external/") || p == "/api/hackatime" => (
-            "external",
-            Rate::per_minute(300),
-            Some(Rate::per_minute(10)),
-        ),
+        p if p.starts_with("/api/external/")
+            || p == "/api/hackatime"
+            || p == "/api/hackatime/pauses" =>
+        {
+            (
+                "external",
+                Rate::per_minute(300),
+                Some(Rate::per_minute(10)),
+            )
+        }
         "/api/submitted" => (
             "submitted",
             Rate::per_minute(60),
@@ -2363,8 +2368,9 @@ const MAX_NEARBY_BYTES: usize = 32 * 1024 * 1024;
 /// What else is on file that bears on a new receipt.
 #[derive(Default)]
 struct Around {
-    /// The account's other receipts from around the same time, as stored.
-    receipts: Vec<String>,
+    /// The account's other receipts from around the same time, as stored, and
+    /// whether each is held.
+    receipts: Vec<(String, bool)>,
     /// There were more than the server reads.
     too_many: bool,
     /// Entries (by number) approved under an account that was deleted.
@@ -2396,8 +2402,17 @@ impl Around {
         })
     }
 
-    /// The holds `r` gets for what it adds to the account's other receipts.
-    fn holds(&self, r: &Receipt, earlier_verified: &[db::EarlierVerified]) -> Vec<String> {
+    /// What the account's other receipts say about `r`. `heads` are the syncs
+    /// of the computer `r` came from.
+    fn nearby(
+        &self,
+        r: &Receipt,
+        user: i64,
+        key: &[u8],
+        heads: &[db::SyncHead],
+        earlier_verified: &[db::EarlierVerified],
+        now: i64,
+    ) -> receipt::Nearby {
         let mut seen: HashSet<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
         let mut nearby = receipt::Nearby {
             events: Vec::new(),
@@ -2409,27 +2424,59 @@ impl Around {
             ),
             typing: Vec::new(),
             active: Vec::new(),
+            ai: Vec::new(),
             art: Vec::new(),
         };
-        for text in &self.receipts {
-            let Ok(other) = serde_json::from_str::<Receipt>(text) else {
-                continue;
+        let others: Vec<(Receipt, bool)> = self
+            .receipts
+            .iter()
+            .filter_map(|(text, held)| Some((serde_json::from_str(text).ok()?, *held)))
+            .collect();
+        for (other, held) in &others {
+            // Ember looks at the keyboard and mouse of the computer the AI ran on.
+            if !held && other.device == r.device {
+                nearby.ai.extend(witnessed_ai(other, user, key, heads, now));
+            }
+        }
+        for (other, _) in &others {
+            // Which AI use excuses another computer's time isn't known here.
+            let ai: &[i64] = if other.device == r.device {
+                &nearby.ai
+            } else {
+                &[]
             };
-            nearby.typing.extend(receipt::typing_only(&other));
-            nearby.active.extend(receipt::doubted(&other));
-            nearby.art.extend(receipt::art_time(&other));
-            for (hash, event) in receipt::counted_events(&other) {
+            nearby.active.extend(receipt::doubted(other, ai));
+            nearby.typing.extend(receipt::typing_only(other));
+            nearby.art.extend(receipt::art_time(other));
+            for (hash, event) in receipt::counted_events(other) {
                 if seen.insert(hash) {
                     nearby.events.push(event);
                 }
             }
         }
-        let mut holds = receipt::nearby_holds(r, &nearby);
-        if self.too_many {
-            holds.push(receipt::TOO_MANY_HOLD.into());
-        }
-        holds
+        nearby
     }
+}
+
+/// When `other` shows an AI tool in use, by entries the server saw at the time
+/// in a log that checks out. Anything less could be made up afterwards to excuse
+/// another receipt.
+fn witnessed_ai(
+    other: &Receipt,
+    user: i64,
+    key: &[u8],
+    heads: &[db::SyncHead],
+    now: i64,
+) -> Vec<i64> {
+    let (valid, _) = check_seals(key, user, &other.seals);
+    let anchors = anchor_flags(&other.entries, heads, &valid, now);
+    if !anchors.flags.is_empty() || ember_core::verify_segment(&other.entries).is_err() {
+        return Vec::new();
+    }
+    receipt::ai_times(other)
+        .filter(|(seq, _)| !anchors.unwitnessed.contains(seq))
+        .map(|(_, ts)| ts)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2443,12 +2490,16 @@ fn check_receipt(
     around: &Around,
     now: i64,
 ) -> Checked {
-    let mut review = receipt::review(r);
+    let nearby = around.nearby(r, user, key, heads, earlier_verified, now);
+    let mut review = receipt::review_beside(r, &nearby.ai);
     let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
     let mut anchors = anchor_flags(&r.entries, heads, &valid, now);
     let overlap_notes = overlap_notes(&r.project, earlier);
 
-    review.flags.extend(around.holds(r, earlier_verified));
+    review.flags.extend(receipt::nearby_holds(r, &nearby));
+    if around.too_many {
+        review.flags.push(receipt::TOO_MANY_HOLD.into());
+    }
     let paid = around.paid.len();
     if paid > 0 {
         anchors.notes.push(format!(

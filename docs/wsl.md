@@ -79,6 +79,8 @@ They are not in the log, a sync or a receipt.
   more than 2 minutes. `ember wsl read` gets it now.
 - `EMBER_DIR` or `CODEX_HOME` set only in the distro's `.bashrc` isn't seen when Windows
   asks, so leave those at their defaults there.
-- `ember auto on hand-edits` doesn't work inside WSL.
+- Code you change by hand in WSL isn't looked for (`hand-edits` and `hand-coding` in `ember auto`):
+  looking would keep WSL awake. Your typing still counts around AI use, and with no AI tool in use
+  for 10 minutes after a commit there, if the repository has Ember's git hook.
 - One folder on another drive (like `D:`) used by the same tool from both sides can
   be logged twice. The time still counts once.

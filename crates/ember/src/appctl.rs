@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
-use crate::{cli, cline_cli, codex, freebuff, hermes, pi, remote, store, sync, taskui};
+use crate::{cli, cline_cli, codex, freebuff, hackatime, hermes, pi, remote, store, sync, taskui};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolSetup {
@@ -132,7 +132,7 @@ pub fn settings() -> Result<Settings, String> {
         auto: read_without_setup(),
         server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
         username,
-        activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
+        activity: Some(crate::activity::is_on(&control)),
         excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
         move_first: temporary_mac_location(&store::self_path()),
@@ -308,8 +308,35 @@ pub fn open_url(url: &str) {
     sync::open_in_browser(url);
 }
 
-pub fn exclude_folder(folder: &Path) -> Result<Excluded, String> {
-    control::exclude(&store::data_dir()?, folder).map(|(_, x)| x)
+/// What the app shows after a folder was excluded.
+#[derive(Debug, Serialize)]
+pub struct Exclusion {
+    #[serde(flatten)]
+    pub folder: Excluded,
+    /// What it means for the Hackatime total, if anything.
+    pub note: Option<String>,
+}
+
+pub fn exclude_folder(folder: &Path) -> Result<Exclusion, String> {
+    let dir = store::data_dir()?;
+    let (added, folder) = control::exclude(&dir, folder)?;
+    let note = added
+        .then(|| hackatime::folder_excluded(sync::load_config().ok().as_ref(), &dir))
+        .flatten();
+    Ok(Exclusion { folder, note })
+}
+
+/// The app's pause button. The server is told in the background, so the button
+/// answers at once; a sync tries again if that fails.
+pub fn set_paused(paused: bool) -> Result<bool, String> {
+    let dir = store::data_dir()?;
+    let changed = control::set_paused(&dir, paused)?;
+    if changed {
+        std::thread::spawn(move || {
+            hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir);
+        });
+    }
+    Ok(changed)
 }
 
 pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {

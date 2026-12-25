@@ -122,6 +122,9 @@ def main():
     check("the second is added", f"Added {B}." in out)
     check("the watcher runs", wait("the watcher", 20, lambda: (DIR / "activity-watch.lock").exists()) is not None)
 
+    out = inside(B, "ember auto on hand-coding || true; ember auto")
+    check("hand coding is refused in WSL, with what to do", "ember wsl add" in out and "can't work" in out, out)
+
     print("== A prompt in WSL reaches the log on Windows by itself")
     prompt_inside(A, "frog", "make the frog jump higher")
     prompt_inside(B, "toad", "make the toad sleep longer")
