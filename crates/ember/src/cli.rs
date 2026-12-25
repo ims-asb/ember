@@ -1742,6 +1742,19 @@ fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// What the question at sign-in says. A "no" keeps you off the boards only: the
+/// profile page is public either way (docs/privacy.md, "Who can see what").
+const BOARD_QUESTION: &str = "
+Show up on Ember's leaderboard? You may land on the front page :D
+Your profile page is public either way: your username, project names, hours per
+project and day (time the AI worked alone too) and roughly when you worked.
+Yes also puts your username and hours on the leaderboards, and counts your hours
+in Ember's public totals.
+To hide a project's name on your profile: `ember private on --project NAME`
+(a receipt you submit still shows it).
+Your prompts and code are never sent.
+Change it any time: `ember leaderboard join|leave`.";
+
 /// Sign-in ends with one question: join the public board? Asked only at a
 /// terminal, only if you are not on it already, and the default is no.
 fn offer_public_board() {
@@ -1753,23 +1766,17 @@ fn offer_public_board() {
     if sync::leaderboard_joined(&cfg).unwrap_or(true) {
         return;
     }
-    eprintln!(
-        "\nMake your data public? You may land on the Ember front page :D\n\
-         Public: your username and daily and weekly hours, and your hours\n\
-         count in Ember's public totals (a sum for all public accounts).\n\
-         Never public: project names, prompts, AI time.\n\
-         Change it any time: `ember leaderboard join|leave`."
-    );
-    eprint!("Go public? [y/N] ");
+    eprintln!("{BOARD_QUESTION}");
+    eprint!("Join the leaderboard? [y/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line).is_err() || !is_yes(&line) {
-        println!("Staying private.");
+        println!("Not joining. Your profile page is still public.");
         return;
     }
     match sync::set_leaderboard(&cfg, true) {
-        Ok(()) => println!("You are public: {}/leaderboard.", cfg.server),
-        Err(e) => println!("Still private ({e}). Try `ember leaderboard join`."),
+        Ok(()) => println!("You are on the leaderboard: {}/leaderboard.", cfg.server),
+        Err(e) => println!("Not on the leaderboard yet ({e}). Try `ember leaderboard join`."),
     }
 }
 
@@ -2252,6 +2259,15 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_question_does_not_promise_privacy() {
+        let q = BOARD_QUESTION;
+        assert!(q.contains("public either way") && q.contains("ember private on"));
+        for wrong in ["Never public", "Staying private", "Make your data public"] {
+            assert!(!q.contains(wrong), "{wrong}");
+        }
+    }
 
     #[test]
     fn login_takes_a_bare_host_and_remembers_the_server() {
