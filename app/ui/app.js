@@ -1,9 +1,11 @@
 // Ember app main screen. All data comes from the snapshot command (ember::live).
 const NAMES = {
   "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
-  gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
+  "clip-studio": "clip studio", gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
+  activity: "reading and hand coding",
 };
 const name = (t) => NAMES[t] || t;
+const listed = (tools) => new Intl.ListFormat("en").format(tools.map(name));
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const $ = (id) => document.getElementById(id);
@@ -66,6 +68,9 @@ function render(s) {
     document.createTextNode(m), el("small", "", "m"));
   $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
 
+  $("tell").hidden = !s.tell_activity;
+  if (s.first_run && !welcomed) { welcomed = first = true; show("setup"); }
+
   const running = s.agents.filter((a) => a.running).length;
   $("agents-sec").hidden = s.agents.length === 0;
   $("agents-n").textContent = running ? count(running, "agent") + " running" : "no agents running";
@@ -85,6 +90,15 @@ function render(s) {
   const sum = (k) => s.week.reduce((a, d) => a + d[k], 0);
   const empty = sum("you") + sum("ai") === 0 && s.tools.length === 0;
   $("empty").hidden = !empty;
+  if (empty) {
+    // Say what happens next: a blank screen after setup looks broken.
+    const on = s.connected || [];
+    let msg = "Connect your AI tools to start.";
+    if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
+    else if (on.length) msg = `Ready. Use ${listed(on)} like you normally do and your time shows here. Restart any that were already open.`;
+    $("empty-msg").textContent = msg;
+    $("empty-setup").hidden = s.actions > 0 || on.length > 0;
+  }
   $("week-sec").hidden = empty;
   $("week-total").textContent = dur(sum("you"));
   const max = Math.max(1, ...s.week.map((d) => d.you + d.ai));
@@ -132,9 +146,21 @@ async function call(cmd, args) {
 // ---- setup screen ----
 const TOOL_STATE = { on: "on", stale: "update needed", off: "off" };
 let inSetup = false;
+// The welcome screen opens once; `first` stays on until you leave it or start.
+let welcomed = false, first = false;
+
+function welcome() {
+  $("setup").classList.toggle("first", first);
+  $("intro").hidden = !first;
+  $("setup-name").textContent = first ? "welcome" : "setup";
+  $("back").textContent = first ? "skip" : "back";
+  // Ticked to begin with, and nothing is watched until "start counting".
+  if (first) $("activity").checked = true;
+}
 
 function show(view) {
   inSetup = view === "setup";
+  if (inSetup) welcome();
   $("app").hidden = inSetup || !lastOk;
   $("setup").hidden = !inSetup;
   if (inSetup) loadSettings();
@@ -145,11 +171,21 @@ async function loadSettings() {
   let s;
   try { s = await call("settings"); } catch (e) { $("account-msg").textContent = String(e); return; }
   const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
-  $("tool-rows").replaceChildren(...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)));
+  const auto = s.auto || [];
+  $("tool-rows").replaceChildren(
+    ...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)),
+    ...auto.map((t) => row(name(t), "on, nothing to set up", "on")));
+  if (!found.length && !auto.length) {
+    $("tool-rows").replaceChildren(el("p", "msg", "No AI tools found on this computer yet. Install one, then come back."));
+  }
   $("missing-d").hidden = missing.length === 0;
   $("missing-n").textContent = missing.length + " not found on this computer";
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
-  $("setup-all").hidden = !found.some((t) => t.state !== "on");
+  const off = found.filter((t) => t.state !== "on");
+  $("setup-all").hidden = !first && !off.length;
+  $("setup-all").textContent = first ? "start counting" : "set up all";
+  $("setup-all").disabled = s.move_first;
+  $("move").hidden = !s.move_first;
 
   try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
   catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
@@ -157,9 +193,14 @@ async function loadSettings() {
   $("signed-in").hidden = !s.username;
   $("signed-out").hidden = !!s.username;
   if (s.username) $("who").textContent = "signed in as " + s.username;
-  else if (s.server && !$("server").value) $("server").value = s.server;
+  else if (!$("server").value) $("server").value = s.server;
+  serverName();
 
   $("notices").checked = s.update_notices;
+  $("activity-sec").hidden = s.activity == null;
+  if (!first) $("activity").checked = !!s.activity;
+
+  await loadArtApps();
 
   $("excluded").replaceChildren(...s.excluded.map((x) => {
     const r = el("div", "row");
@@ -169,6 +210,36 @@ async function loadSettings() {
     b.onclick = async () => { await call("include_folder", { path: x.path }); loadSettings(); };
     r.append(p, b);
     return r;
+  }));
+}
+
+async function setArtApp(id, on, project) {
+  const msg = $("art-msg");
+  msg.classList.remove("bad"); msg.textContent = "";
+  try { await call("set_art_app", { id, on, project }); }
+  catch (e) { msg.classList.add("bad"); msg.textContent = String(e); }
+  await loadArtApps();
+}
+
+async function loadArtApps() {
+  let apps;
+  try { apps = await call("art_apps"); } catch (e) { $("art-msg").textContent = String(e); return; }
+  $("art-rows").replaceChildren(...apps.filter((a) => a.on).map((a) => {
+    const r = el("div", "row on");
+    const project = el("input", "project");
+    project.value = a.project;
+    project.maxLength = 100;
+    project.setAttribute("aria-label", "project for " + a.name);
+    project.onchange = () => setArtApp(a.id, true, project.value);
+    const b = el("button", "x", "remove");
+    b.onclick = () => setArtApp(a.id, false);
+    r.append(el("span", "bar"), el("span", "cut", a.name), project, b);
+    return r;
+  }));
+  $("art-others").replaceChildren(...apps.filter((a) => !a.on).map((a) => {
+    const b = el("button", "btn small", a.name);
+    b.onclick = () => setArtApp(a.id, true);
+    return b;
   }));
 }
 
@@ -183,13 +254,31 @@ $("remind").onchange = async () => {
   try { await call("set_reminders", { on: $("remind").checked }); }
   catch (e) { fail(e); }
 };
+async function setActivity(on) {
+  try { await call("set_activity", { on }); } catch (e) { fail(e); }
+}
+// On the welcome screen the box is saved by "start counting", not on its own.
+$("activity").onchange = () => { if (!first) setActivity($("activity").checked); };
+$("tell-ok").onclick = async () => { await setActivity(true); refresh(); };
+$("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
-$("back").onclick = () => { show("main"); refresh(); };
+$("back").onclick = () => { first = false; show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
-  const done = await call("setup_all");
+  const starting = first;
+  if (starting && !$("activity-sec").hidden) await call("set_activity", { on: $("activity").checked });
+  let done;
+  // A tool that fails doesn't stop the others, so show what did get set up.
+  try { done = await call("setup_all"); }
+  catch (e) { await loadSettings(); throw e; }
+  if (starting) { first = false; welcome(); $("back").textContent = "done"; }
   await loadSettings();
-  return done.length ? "restart " + done.map(name).join(", ") : "nothing to do";
+  if (done.length) return `now restart ${listed(done)} to start tracking`;
+  return starting ? "ready" : "nothing to do";
 });
+function serverName() {
+  $("server-n").textContent = "server: " + $("server").value.replace(/^https?:\/\//, "");
+}
+$("server").oninput = serverName;
 $("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser", async () => {
   await call("sign_in", { server: $("server").value });
   await loadSettings();

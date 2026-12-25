@@ -24,6 +24,11 @@ pub struct Event {
     /// ledgers have none, and an event without one serializes exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffStat>,
+    /// Which of the tool's sessions this belongs to, so two agents in one
+    /// project can be told apart: a salted hash of the session's id. The salt
+    /// never leaves the computer. Events without one share one session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<u32>,
 }
 
 /// The size of a change, with no content: how many lines were added and
@@ -55,9 +60,13 @@ impl DiffStat {
     }
 }
 
+/// The tool name on [`EventKind::Active`] events.
+pub const ACTIVITY_TOOL: &str = "activity";
+
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
+    ACTIVITY_TOOL,
     "browser",
     "chatgpt-web",
     "claude-code",
@@ -84,6 +93,36 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "vscode",
     "cli",
 ];
+
+/// Art and design apps a person can choose to have counted (`ember apps`).
+/// Each is the tool name on its events. There are no prompts, edits or commits
+/// behind them, so reviewers see them by name.
+pub const ART_TOOLS: &[&str] = &[
+    "blender",
+    "krita",
+    "aseprite",
+    "figma",
+    "blockbench",
+    "gimp",
+    "inkscape",
+    "photoshop",
+    "illustrator",
+    "clip-studio",
+    "affinity",
+    "pixelorama",
+    "libresprite",
+    "medibang",
+    "firealpaca",
+    "paint.net",
+    "magicavoxel",
+    "kicad",
+    "freecad",
+];
+
+/// Whether `tool` is one of [`ART_TOOLS`].
+pub fn is_art_tool(tool: &str) -> bool {
+    ART_TOOLS.contains(&tool)
+}
 
 /// AI chat sites the browser extension can count time on.
 pub const CHAT_TOOLS: &[&str] = &["chatgpt-web", "claude-web"];
@@ -125,7 +164,8 @@ pub fn is_imported_tool(tool: &str) -> bool {
 
 /// Whether `tool` is one of [`KNOWN_TOOLS`], here or on a server over SSH.
 pub fn is_known_tool(tool: &str) -> bool {
-    KNOWN_TOOLS.contains(&base_tool(tool))
+    // Art apps are watched on this computer only, never over SSH.
+    KNOWN_TOOLS.contains(&base_tool(tool)) || is_art_tool(tool)
 }
 
 /// What happened. Human events earn credit; agent events never do.
@@ -144,6 +184,11 @@ pub enum EventKind {
     TestRun,
     /// The person made a git commit.
     Commit,
+    /// The person used the keyboard or mouse with a terminal, editor or AI app
+    /// in front, from `secs` seconds before `ts` until `ts`. No key, app name or
+    /// window is recorded. It is weaker proof than the events above: it adds
+    /// time under limits of its own and is never a sign of work by itself.
+    Active { secs: u32 },
     /// Time logged under this project was moved to another one (see `moves`).
     /// The entries themselves stay as they were. The new project isn't named.
     MovedOut {
@@ -808,11 +853,16 @@ mod tests {
             "vscode",
             "cli",
             "hand-edits",
+            "activity",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {
             assert!(is_known_tool(t), "{t}");
         }
+        for t in ART_TOOLS {
+            assert!(is_known_tool(t) && !KNOWN_TOOLS.contains(t), "{t}");
+        }
+        assert!(!is_known_tool("blender@ssh"));
         assert!(!is_known_tool("Claude-Code"));
         assert!(!is_known_tool("<script>"));
         assert!(!is_known_tool(""));
@@ -836,6 +886,7 @@ mod tests {
                 headless: false,
             }),
             diff: None,
+            session: None,
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"prompt\""));
@@ -855,6 +906,7 @@ mod tests {
     #[test]
     fn a_diffstat_round_trips_and_holds_only_counts() {
         let e = Event {
+            session: None,
             ts: 5,
             project: "game".into(),
             tool: "cli".into(),

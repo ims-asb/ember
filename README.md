@@ -54,6 +54,9 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 (`ember update --check` just looks). `ember report` says when there is a new
 version; `ember update --notices off` hides that.
 
+On macOS and Linux, if the next command says `ember: command not found`, open a
+new terminal.
+
 ## Use
 
 ```sh
@@ -84,7 +87,7 @@ Other commands:
 | --- | --- |
 | `ember move --from OLD --to NEW` | puts time logged under the wrong project under the right one; `--date YYYY-MM-DD` with `--start HH:MM` and `--end HH:MM` moves part of it, `ember move list` shows moves, `ember move undo` takes one back. The log is never edited, and time on a submitted receipt stays put |
 | `ember verify` | checks your local log was not edited |
-| `ember auto [on\|off hackatime\|hand-edits]` | lists the automatic things and turns each on or off. `ember auto on hand-edits` counts code you write yourself between prompts ([how](docs/how-time-is-counted.md#coding-by-hand-between-prompts)). `ember auto on hackatime` asks first, then reads your daily Hackatime totals on your computer at each sync and sends them (day, project, seconds, your Hackatime user number) to your Ember profile, labelled as reported by your computer and not checked. Never added to an Ember total. `off` deletes them from the server |
+| `ember auto [on\|off activity\|hackatime\|hand-edits]` | lists the automatic things and turns each on or off. `activity` counts reading and coding by hand while you use the keyboard or mouse in a coding app ([how](docs/how-time-is-counted.md#reading-and-coding-by-hand), [what it sees](docs/privacy.md#keyboard-and-mouse-use-on-by-default)). It is on by default, once Ember has told you about it. `ember auto on hand-edits` counts code you write yourself between prompts ([how](docs/how-time-is-counted.md#coding-by-hand-between-prompts)). `ember auto on hackatime` asks first, then adds the Hackatime time Ember didn't see to one total, with no minute counted twice ([how](docs/how-time-is-counted.md#one-total-with-hackatime)). It is labelled and never counts as verified. `off` deletes it from the server |
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
 | `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
@@ -93,6 +96,7 @@ Other commands:
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
+| `ember apps [add\|remove APP] [--project NAME]` | count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
 | `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them with an estimated cost |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
@@ -129,6 +133,7 @@ last sync, a stuck lock file, free disk space, and (on Mac and Linux) that
 - [Reviewer guide: auditing receipts](docs/reviewing-receipts.md)
 - [Server and API](docs/api.md)
 - [Hosting on Hack Club Nest](docs/hosting.md)
+- [Adding Ember to a program that reads Hackatime](docs/add-to-your-program.md)
 - [Running a program (rosters, approvals, totals)](docs/programs.md)
 - [Contributing and tool plugins](docs/contributing.md)
 - [Event format](docs/events.md)

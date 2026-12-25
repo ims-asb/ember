@@ -8,7 +8,7 @@ Not legal advice.
 
 | Data | Where | Notes |
 |---|---|---|
-| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
+| Event: time, project, tool, kind | `~/.ember/ledger.jsonl` | Hash-chained. Events of an AI tool can carry a session number: a salted hash of the session's id, to tell two sessions apart. Prompts add chars, words, generic flag and a salted SimHash and a salted MinHash of its content words (no text). |
 | Server address and token | `~/.ember/config.json` | Private file mode. |
 | Server seals | `~/.ember/seals.jsonl` | Signed by the server on each sync. |
 | Device id | `~/.ember/device` | Random, private file mode. Sent with every sync so the server can tell your computers apart. Never shown publicly. |
@@ -17,11 +17,16 @@ Not legal advice.
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
 | Update notice | `update_check.json`, `update_tried`, `update_notice_off` | The latest version seen, when it was last looked up, and the off switch. |
 | Token stats switch | `tokens_on` | Empty marker. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
-| Browser tick timer | `browser_last`, `native-host.sh` | Time of the last browser tick, and a one-line launcher for native messaging. |
-| Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes, Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
+| Browser tick timer | `browser_last`, `native-host.sh` (Windows: `native-host-chrome.json`, `native-host-firefox.json`) | Time of the last browser tick, and what the browser needs to start `ember`: a one-line launcher, or on Windows a manifest that registry keys under `HKEY_CURRENT_USER` point to. |
+| Hackatime switch and state | `control.json` (`hackatime`), `hackatime.json` | Whether you said yes and whether the server does the reading. With an older server also Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
+| Art apps you chose | `control.json` (`apps`), `activity-watch.lock`, one startup entry for your user | Only if you added one. The app's id and the project you gave it. The entry runs `ember apps start`. Never sent. |
 | Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
+| Activity switch | `control.json` (`activity`, `activity_told`), `activity_excluded`, `activity-watch.lock` | Whether reading and hand coding count, whether you were told, and a lock while the process runs. When you were active goes into the log as seconds. The app in front is never stored. `activity_excluded` is the time you last did something in an excluded folder, so that work isn't counted for another project: a time only, not which folder. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
+| Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, whether Claude is working, when it last asked you something or asked for permission, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
+| AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
+| Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
@@ -40,7 +45,7 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | log entry count, latest log hash | number, hash |
 | device id | random 32 hex characters, the same every time from this computer |
 
-Only if you ran `ember auto on hackatime` (off until you say yes): all your past Hackatime days back to 2020-01-01 are sent once (a window at a time, at most 400 rows per upload), then each sync sends your Hackatime daily totals for the last two days, to a separate route (`/api/external/hackatime`): date, project name, seconds, and your Hackatime user number. Never the Hackatime key.
+Only if you ran `ember auto on hackatime` (off until you say yes): the server reads your public Hackatime time from Hackatime itself, by your Slack id, and nothing about it is sent from your computer. With an older server your computer does it instead: all your past Hackatime days back to 2020-01-01 are sent once (a window at a time, at most 400 rows per upload), then each sync sends your Hackatime daily totals for the last two days, to a separate route (`/api/external/hackatime`): date, project name, seconds, and your Hackatime user number. Never the Hackatime key.
 
 The server rejects days from before the account existed or over a month back.
 Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
@@ -48,6 +53,9 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 ## Sent on receipt submit (`ember receipt --submit` only)
 
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
+- For events of an AI tool, a session number: a 32-bit hash of the tool's session id, salted with a random value that never leaves the computer. It shows which events came from the same AI session, not which session that was. It is public with the rest of the receipt, unless the project is private.
+- When you used the keyboard or mouse in a coding app, as stretches of seconds in the chosen project, unless you turned that off. Not which app.
+- The same for art apps you chose yourself, each with the app's name.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
 - Events you moved away from the chosen project, without the new project's name.
@@ -70,6 +78,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `heartbeats` | editor plugin only: time, project, category, is_write |
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
+| `hackatime_links`, `hackatime_spans` | only if you turned on one total: when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
@@ -81,7 +90,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile (and Hackatime hours per project, labelled as reported and unchecked, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |
@@ -91,11 +100,11 @@ a username made from the first name are kept; the name is not.
 
 - Local: until you delete `~/.ember`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
-  the totals). `external_days` is not pruned: it stays until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
+  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.
-- Account deletion, data export from the server: **not built.** Operator task.
+- Account deletion (`ember account delete`) and export (`ember account export`) are built. Backups keep a deleted account for up to 14 more days.
 
 ## Open items
 
@@ -110,8 +119,8 @@ questions for a Hack Club adult or lawyer.
    guessed from context.
 3. **Receipts are listed on public project pages**, so they are not "only if
    you have the link". (They are for private projects.)
-4. **No account deletion or export, no retention limit.** "Delete my data"
-   currently means emailing an operator.
+4. **No retention limit** for accounts nobody uses any more. (People can export
+   and delete their own account.)
 5. **Username comes from the user's first name** and the profile is public by
    default. Minors: needs a notice at sign-in and possibly a different default.
 6. **Project name is the folder name**, or the home folder name outside a git

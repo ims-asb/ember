@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use ember_core::{blocks, BlockKind, Event, EventKind, Filing, Rules};
+use ember_core::{BlockKind, Event, EventKind, Filing, Rules};
 use serde::Serialize;
 
 use crate::{control, store, sync, tz};
@@ -60,6 +60,10 @@ pub struct ToolTime {
 pub struct Snapshot {
     pub now: i64,
     pub paused: bool,
+    /// Whether to tell the person about active time before it starts.
+    pub tell_activity: bool,
+    /// Nothing set up or recorded yet: open on the welcome screen.
+    pub first_run: bool,
     pub signed_in: bool,
     pub you: i64,
     pub ai: i64,
@@ -67,13 +71,18 @@ pub struct Snapshot {
     pub today: Vec<Piece>,
     pub week: Vec<DayTotal>,
     pub tools: Vec<ToolTime>,
+    /// Actions logged in the last 7 days: tells "nothing yet" from "no time yet".
+    pub actions: usize,
+    /// The tools that are hooked up or read on their own. Only filled in when
+    /// nothing has been logged, for the app's first-run message.
+    pub connected: Vec<String>,
 }
 
 /// The agents that showed a sign of life recently, running ones first.
 ///
 /// An agent is running when its newest event is a prompt or a tool use and is
-/// less than [`STALE_SECS`] old. Events carry no session id, so two agents in
-/// the same tool and project show as one row.
+/// less than [`STALE_SECS`] old. Two agents in the same tool and project
+/// show as one row.
 pub fn agents<E: Filing>(events: &[E], now: i64) -> Vec<Agent> {
     let mut by: BTreeMap<(&str, &str), Vec<&Event>> = BTreeMap::new();
     for filed in events {
@@ -136,7 +145,9 @@ pub fn build<E: Filing + Clone>(
         .filter(|e| e.event().ts >= first - 3600)
         .cloned()
         .collect();
-    let all = blocks(&recent, Rules::default());
+    // Unjoined stretches: joining fills short gaps no rule credited, and the
+    // totals here must match `ember report`.
+    let all = ember_core::pieces(&recent, Rules::default());
 
     let mut week: Vec<DayTotal> = (0..7)
         .map(|i| DayTotal {
@@ -205,6 +216,8 @@ pub fn build<E: Filing + Clone>(
     Snapshot {
         now,
         paused: control.paused,
+        tell_activity: crate::activity::must_tell(control),
+        first_run: false,
         signed_in,
         you: t.you,
         ai: t.ai,
@@ -212,6 +225,8 @@ pub fn build<E: Filing + Clone>(
         today: pieces,
         week,
         tools,
+        actions: recent.len(),
+        connected: Vec::new(),
     }
 }
 
@@ -220,14 +235,21 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     let events = store::load_filed()?;
+    crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
-    Ok(build(
+    let mut snap = build(
         &events,
         &c,
         sync::load_config().is_ok(),
         store::now(),
         offset,
-    ))
+    );
+    if snap.actions == 0 {
+        snap.connected = crate::appctl::connected()?;
+        let tools = crate::appctl::tools_at(&crate::setup::home()?, &store::self_path());
+        snap.first_run = crate::appctl::first_run(snap.actions, snap.signed_in, &c, &tools);
+    }
+    Ok(snap)
 }
 
 #[cfg(test)]
@@ -242,6 +264,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         }
     }
     fn prompt() -> EventKind {
@@ -306,5 +329,58 @@ mod tests {
         let s = build::<Event>(&[], &control::Control::default(), false, 5 * DAY + 5, 3600);
         assert_eq!((s.you, s.ai), (0, 0));
         assert!(s.agents.is_empty() && s.today.is_empty() && s.tools.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod totals_match_report {
+    use super::*;
+    use ember_core::{credit, DiffStat, PromptStats};
+
+    fn ev(ts: i64, tool: &str, kind: EventKind, diff: Option<DiffStat>) -> Event {
+        Event {
+            ts,
+            project: "game".into(),
+            tool: tool.into(),
+            kind,
+            diff,
+            session: None,
+        }
+    }
+
+    /// The app's "today" must match `ember report`'s credited time for today.
+    #[test]
+    fn todays_time_matches_the_credited_time() {
+        let day = 20_000 * DAY;
+        let now = day + 12 * 3600;
+        // From 10:00: a hand edit, then "continue" to the agent 90 s later,
+        // ten times over. Each "continue" is capped at 60 s (rule 5).
+        let mut events = Vec::new();
+        for i in 0..10 {
+            let t = day + 10 * 3600 + i * 200;
+            let lines = DiffStat {
+                added: 5 + i as u32,
+                removed: 1,
+                bytes: 100,
+                ..Default::default()
+            };
+            events.push(ev(t, "vscode", EventKind::HumanEdit, Some(lines)));
+            events.push(ev(
+                t + 90,
+                "claude-code",
+                EventKind::Prompt(PromptStats::from_text("continue")),
+                None,
+            ));
+        }
+        let credited: i64 = credit(&events, Rules::default())
+            .values()
+            .map(|t| t.credited)
+            .sum();
+        let s = build(&events, &control::Control::default(), false, now, 0);
+        assert_eq!(
+            s.you, credited,
+            "app shows {}s, report credits {}s",
+            s.you, credited
+        );
     }
 }

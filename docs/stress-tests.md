@@ -62,9 +62,11 @@ each (1.4M day rows). Traffic mix 70% sync (6 day rows), 20% profile JSON, 10% p
 (The server now creates the sync index itself, so "after a month" is the indexed case; adding it
 again changes nothing.) Last run, 4-core container shared with the load client; times are noisy.
 
-The first sync after a long gap (for example an old backup restored) runs the hourly prune of
-old sync-log rows, which can stall the server for a few seconds once. The load test seeds sync
-times inside the 30-day window so it measures normal traffic, not that one-off.
+The server cleans out old sync-log and heartbeat rows at most once an hour, inside a request,
+while the database is locked. It used to read the whole table to do that: about 50 ms at 1.3M
+sync rows (150 ms when the file wasn't cached yet), even with nothing to delete, and growing
+with the log. That is why the first phase after a restart could show a p95 of 130-150 ms one
+run and 55 ms the next. Both clean-ups now find old rows through an index on their time.
 
 Memory stays tiny: 5 MB at start, 14 MB under full load. 5,000 sign-ups take 2 s.
 
@@ -79,7 +81,8 @@ what the table shows. The `bounty_scale` test (ignored, `--release`) is the one 
 
 Also fix the disk estimate in `hosting.md`: it says ~200 MB per year, but measured size
 is **~105 MB per month for day rows** plus **~100 MB per month for the sync log**
-(~250 MB/month with the index). A 1 GB volume lasts ~4 months at full scale. If the sync
+(~270 MB/month with the indexes, about 17 MB of that the
+time index). A 1 GB volume lasts ~4 months at full scale. If the sync
 log becomes one row per user, growth drops to about 105 MB/month.
 
 ## 3. Cost at the bounty's scale (15.5k users, 110k hours a month)

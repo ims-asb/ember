@@ -159,6 +159,7 @@ mod tests {
     fn work(day: i64, minutes: i64) -> Vec<Event> {
         (0..=minutes)
             .map(|m| Event {
+                session: None,
                 ts: at(day, 12) + m * 60,
                 project: "p".into(),
                 tool: "vscode".into(),

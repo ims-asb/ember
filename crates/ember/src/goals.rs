@@ -61,7 +61,7 @@ pub fn load(dir: &Path) -> Result<Vec<Goal>, String> {
 }
 
 fn save(dir: &Path, goals: Vec<Goal>) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&File { goals }).expect("json");
     store::write_private(&path(dir), &text)
 }
@@ -178,6 +178,7 @@ mod tests {
 
     fn edit(ts: i64, project: &str) -> Event {
         Event {
+            session: None,
             ts,
             project: project.into(),
             tool: "vscode".into(),

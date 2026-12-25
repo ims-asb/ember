@@ -10,6 +10,15 @@ const NOW: i64 = 1_796_360_508;
 /// Midnight UTC on 2026-12-04.
 const MIDNIGHT: i64 = NOW - NOW % 86_400;
 
+/// A card whose week has this much verified time.
+fn week(secs: i64) -> CardFacts {
+    CardFacts {
+        verified_week: secs,
+        verified_all: secs,
+        ..CardFacts::default()
+    }
+}
+
 fn new_cache() -> Cache {
     std::sync::Mutex::new(std::collections::HashMap::new())
 }
@@ -22,14 +31,14 @@ fn bytes(n: u8) -> std::sync::Arc<Vec<u8>> {
 fn cards_are_kept_for_five_minutes_then_redrawn() {
     let cache = new_cache();
     let key = (1, 20_000, false);
-    assert!(cache_get(&cache, key, NOW).is_none());
+    assert!(cache_get(&cache, &key, NOW).is_none());
     cache_put(&cache, key, NOW, bytes(1));
-    assert_eq!(*cache_get(&cache, key, NOW + 299).unwrap(), vec![1]);
-    assert!(cache_get(&cache, key, NOW + 300).is_none(), "expired");
+    assert_eq!(*cache_get(&cache, &key, NOW + 299).unwrap(), vec![1]);
+    assert!(cache_get(&cache, &key, NOW + 300).is_none(), "expired");
     // Another account, day or format is another card.
-    assert!(cache_get(&cache, (2, 20_000, false), NOW).is_none());
-    assert!(cache_get(&cache, (1, 20_001, false), NOW).is_none());
-    assert!(cache_get(&cache, (1, 20_000, true), NOW).is_none());
+    assert!(cache_get(&cache, &(2, 20_000, false), NOW).is_none());
+    assert!(cache_get(&cache, &(1, 20_001, false), NOW).is_none());
+    assert!(cache_get(&cache, &(1, 20_000, true), NOW).is_none());
 }
 
 #[test]
@@ -41,8 +50,8 @@ fn the_cache_never_holds_more_than_its_cap() {
     }
     // The newest are still there, the oldest were dropped.
     let last = CACHE_CAP as i64 * 3 - 1;
-    assert!(cache_get(&cache, (last, 1, false), NOW + last).is_some());
-    assert!(cache_get(&cache, (0, 1, false), NOW + last).is_none());
+    assert!(cache_get(&cache, &(last, 1, false), NOW + last).is_some());
+    assert!(cache_get(&cache, &(0, 1, false), NOW + last).is_none());
     // Expired cards go first, whatever the size.
     cache_put(&cache, (9_999, 1, false), NOW + 100_000, bytes(0));
     assert_eq!(cache.lock().unwrap().len(), 1);
@@ -98,6 +107,35 @@ fn the_verified_total_only_reads_the_cards_week() {
     assert!(svg.contains(">10m<"), "{svg}");
 }
 
+#[test]
+fn after_a_quiet_week_the_card_draws_the_last_busy_one() {
+    let (conn, user) = conn_with("luke");
+    let then = MIDNIGHT - 20 * 86_400;
+    block(&conn, user, "web", "cursor", then + 3600, then + 7200);
+    let svg = card_for(&conn, "luke", NOW).unwrap().unwrap();
+    assert!(
+        svg.contains(&format!("fill='{RED}'><title>cursor")),
+        "{svg}"
+    );
+    assert!(svg.contains(">Sat Nov 14<") && !svg.contains(">Fri Dec 4<"));
+    // The page itself only draws the real last seven days.
+    assert_eq!(profile_week(&conn, user, NOW).unwrap(), "");
+}
+
+#[test]
+fn a_card_without_verified_time_counts_days_not_hours() {
+    let facts = CardFacts {
+        days: 12,
+        streak: 3,
+        ..CardFacts::default()
+    };
+    let svg = fingerprint_svg("luke", &[], &facts, MIDNIGHT / 86_400, 0);
+    assert!(svg.contains(">12 days<") && svg.contains(">3-day streak<"));
+    assert!(!svg.contains("verified"), "{svg}");
+    let svg = fingerprint_svg("luke", &[], &CardFacts::default(), MIDNIGHT / 86_400, 0);
+    assert!(!svg.contains("streak") && !svg.contains("0m"), "{svg}");
+}
+
 fn conn_with(user: &str) -> (Connection, i64) {
     let conn = db::open(":memory:").unwrap();
     db::create_user(&conn, user, "tok", NOW - 90 * 86_400).unwrap();
@@ -140,7 +178,7 @@ fn the_card_is_bars_in_brand_colours_with_the_wordmark_and_tagline() {
         bar(MIDNIGHT + 10_000, MIDNIGHT + 11_000, "cursor", false),
         bar(MIDNIGHT + 12_000, MIDNIGHT + 13_000, "git", false),
     ];
-    let svg = fingerprint_svg("luke", &bars, 3 * 3600, MIDNIGHT / 86_400, 0);
+    let svg = fingerprint_svg("luke", &bars, &week(3 * 3600), MIDNIGHT / 86_400, 0);
     assert!(svg.starts_with("<svg xmlns='http://www.w3.org/2000/svg'"));
     assert!(svg.ends_with("</svg>"));
     for c in [ORANGE, RED, INK, CREAM, YELLOW, BLUE] {
@@ -151,8 +189,9 @@ fn the_card_is_bars_in_brand_colours_with_the_wordmark_and_tagline() {
     assert!(!svg.contains("Show your work"));
     assert!(svg.contains(">3h 00m<") || svg.contains(">3h<"), "{svg}");
     // Seven day labels, oldest first, the last one today (Fri 12-04).
-    assert_eq!(svg.matches("font-size='20'").count(), 7);
-    assert!(svg.contains("Fri 12-04") && svg.contains("Sat 11-28"));
+    // (The account's name starts at the same place.)
+    assert_eq!(svg.matches("<text x='60' y='").count(), 8);
+    assert!(svg.contains(">Fri Dec 4<") && svg.contains(">Sat Nov 28<"));
     // Bars only: no circles, no scripts, nothing from outside, no rival fonts.
     for bad in [
         "<circle", "<ellipse", "<script", "<image", "href", "Funnel", "indigo",
@@ -166,8 +205,8 @@ fn the_card_is_bars_in_brand_colours_with_the_wordmark_and_tagline() {
 fn a_bar_moves_with_the_users_utc_offset() {
     // 08:00 UTC is 10:00 on a +02:00 clock.
     let bars = [bar(MIDNIGHT + 8 * 3600, MIDNIGHT + 9 * 3600, "git", false)];
-    let utc = fingerprint_svg("luke", &bars, 3600, local_day(NOW, 0), 0);
-    let plus2 = fingerprint_svg("luke", &bars, 3600, local_day(NOW, 120), 120);
+    let utc = fingerprint_svg("luke", &bars, &week(3600), local_day(NOW, 0), 0);
+    let plus2 = fingerprint_svg("luke", &bars, &week(3600), local_day(NOW, 120), 120);
     let (sx, sw) = (170.0, 970.0);
     assert!((x_of(&utc, BLUE) - (sx + sw * 8.0 / 24.0)).abs() < 0.2);
     assert!((x_of(&plus2, BLUE) - (sx + sw * 10.0 / 24.0)).abs() < 0.2);
@@ -195,7 +234,7 @@ fn a_day_strip_is_inline_svg_with_no_script() {
 fn made_up_tool_names_are_never_drawn() {
     let evil = "<script>alert(1)</script>";
     let bars = [bar(MIDNIGHT + 100, MIDNIGHT + 900, evil, false)];
-    let svg = fingerprint_svg("luke", &bars, 800, MIDNIGHT / 86_400, 0);
+    let svg = fingerprint_svg("luke", &bars, &week(800), MIDNIGHT / 86_400, 0);
     assert!(!svg.contains("alert"));
     assert!(svg.contains(">other<"));
 }
@@ -233,7 +272,7 @@ fn private_projects_are_grey_and_unlabeled() {
     assert!(svg.contains("open-web"));
     assert!(svg.contains(&format!("fill='{RED}'><title>cursor")));
     // The page strip follows the same rule.
-    let strip = profile_strip(&conn, user, NOW).unwrap();
+    let strip = profile_week(&conn, user, NOW).unwrap();
     assert!(!strip.contains("secret-game"));
 }
 
@@ -260,6 +299,34 @@ fn times_are_rounded_to_a_quarter_hour_and_the_agent_is_left_out() {
         (bars[0].from, bars[0].to),
         (MIDNIGHT + 3600, MIDNIGHT + 4500)
     );
+}
+
+/// Three 5-minute stretches are drawn as three quarter hours. A total of the
+/// bars (45m) under the page's exact one (15m) would look like a mistake.
+#[test]
+fn a_strip_gives_no_total_of_its_rounded_bars() {
+    let (conn, user) = conn_with("luke");
+    for hour in 1..=3 {
+        let from = MIDNIGHT + hour * 3600 + 300;
+        block(&conn, user, "web", "cursor", from, from + 300);
+    }
+    let bars = load_bars(&conn, user, MIDNIGHT, MIDNIGHT + 86_400, None).unwrap();
+    assert_eq!(covered_secs(&bars, MIDNIGHT, MIDNIGHT + 86_400), 45 * 60);
+    let caption = |strip: String| {
+        let (_, rest) = strip.split_once("<figcaption class=muted>").unwrap();
+        rest.split_once("</figcaption>").unwrap().0.to_string()
+    };
+    assert_eq!(
+        caption(profile_week(&conn, user, MIDNIGHT + 20_000).unwrap()),
+        "Start and end times are rounded out to a quarter hour."
+    );
+    let receipt = caption(receipt_strip(&conn, user, "web", MIDNIGHT + 20_000).unwrap());
+    assert!(
+        receipt
+            .ends_with("this project only. Start and end times are rounded out to a quarter hour."),
+        "{receipt}"
+    );
+    assert!(!receipt.contains("45m"), "{receipt}");
 }
 
 #[test]
@@ -387,9 +454,16 @@ async fn the_png_is_a_real_1200_by_630_picture_with_the_same_rules() {
 
 #[test]
 fn rendering_draws_text_with_the_bundled_font() {
-    let with = render_png(&fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)).unwrap();
+    let with = render_png(&fingerprint_svg(
+        "luke",
+        &[],
+        &week(3600),
+        MIDNIGHT / 86_400,
+        0,
+    ))
+    .unwrap();
     let without = render_png(
-        &fingerprint_svg("luke", &[], 3600, MIDNIGHT / 86_400, 0)
+        &fingerprint_svg("luke", &[], &week(3600), MIDNIGHT / 86_400, 0)
             .replace("<text", "<text visibility='hidden'"),
     )
     .unwrap();
@@ -427,7 +501,7 @@ async fn the_profile_page_shows_a_strip_and_points_previews_at_the_card() {
     let app = crate::api::router(AppState::new(conn, true));
     let (code, headers, html) = get(&app, "/u/luke").await;
     assert_eq!(code, StatusCode::OK);
-    assert!(html.contains("class=daystrip"), "{html}");
+    assert!(html.contains("class='daystrip week'"), "{html}");
     assert!(html.contains("property='og:image' content='/u/luke/fingerprint.png'"));
     assert!(html.contains("twitter:card"));
     // The policy is unchanged.
@@ -465,7 +539,7 @@ fn write_the_sample_card() {
             private: true,
         });
     }
-    let svg = fingerprint_svg("sample", &bars, 31 * 3600 + 20 * 60, day, 120);
+    let svg = fingerprint_svg("sample", &bars, &week(31 * 3600 + 20 * 60), day, 120);
     std::fs::write(
         concat!(
             env!("CARGO_MANIFEST_DIR"),

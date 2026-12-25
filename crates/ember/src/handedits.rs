@@ -108,7 +108,7 @@ fn repos_dir(dir: &Path) -> PathBuf {
     dir.join("hand-edits")
 }
 
-fn short_hash(parts: &[&str]) -> String {
+pub(crate) fn short_hash(parts: &[&str]) -> String {
     let mut h = Sha256::new();
     for p in parts {
         h.update(p.as_bytes());
@@ -172,7 +172,7 @@ pub fn after_hook(input: &str, event: &Event) {
         return;
     }
     if note(&dir, input, event).is_some() {
-        start_watcher(&dir);
+        crate::activity::start_in_background(&dir, LOCK);
     }
 }
 
@@ -192,7 +192,7 @@ fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
         })?;
     let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
     store::locked("hand-edits", || {
-        std::fs::create_dir_all(repos_dir(dir)).map_err(|e| e.to_string())?;
+        store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
         let mut repo = read_repo(&file).unwrap_or_default();
         repo.project = hooks::project_name(&root);
         repo.root = root;
@@ -229,33 +229,6 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
 }
 
 // ---- the background process ----
-
-fn start_watcher(dir: &Path) {
-    let lock = dir.join(format!("{LOCK}.lock"));
-    if lock.exists() && !store::lock_is_stale(&lock) {
-        return;
-    }
-    let mut cmd = Command::new(store::self_path());
-    cmd.arg("hand-watch")
-        // Not the project folder: Windows won't let a folder in use be deleted.
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own group, so the AI tool cleaning up after its hook leaves it be.
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a hidden console, which the git it runs shares.
-        cmd.creation_flags(0x0800_0000);
-    }
-    let _ = cmd.spawn();
-}
 
 /// `ember hand-watch`: started by hooks, not by people. Runs until no AI tool
 /// was used for a while or hand edits are turned off. A second one gives up.
@@ -302,6 +275,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
         tool: TOOL.into(),
         kind: EventKind::HumanEdit,
         diff: Some(diff),
+        session: None,
     };
     let blocked = |e: &Event| -> Result<bool, String> {
         let c = control::load(dir)?;
@@ -343,7 +317,7 @@ fn look(dir: &Path, repo: &Repo, trees: &mut HashMap<PathBuf, Tree>) -> Result<(
     }
     // "Imported": where this process runs says nothing about the project.
     store::append_imported(vec![event])?;
-    sync::maybe_auto_sync();
+    sync::maybe_auto_sync_and_reap();
     Ok(())
 }
 
@@ -817,6 +791,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = EventKind::Prompt(Default::default());
         let working = [ev(NOW, "codex", prompt.clone())];
@@ -884,6 +859,7 @@ mod tests {
             tool: tool.into(),
             kind,
             diff,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(ember_core::PromptStats::from_text(

@@ -16,12 +16,16 @@
 //!                      With all three set, people sign in at `/auth/login`.
 //!   EMBER_REVIEWER_TOKEN
 //!                      secret that opens `GET /api/audit` for a reviewer. Unset: closed.
+//!   EMBER_HACKATIME    `off` to never read Hackatime. Unset: people can add their
+//!                      Hackatime time to their total (see `hackatime.rs`).
 //!   EMBER_TRUSTED_PROXY
 //!                      comma-separated IP addresses or CIDR ranges of reverse
 //!                      proxies. From these, `X-Forwarded-For` gives the visitor's
 //!                      address for rate limits. Unset: no header is trusted.
+//!   EMBER_MIN_FREE_MB  below this much free disk, uploads are refused (default 500)
 
 mod api;
+mod approved;
 mod auth;
 mod backup;
 mod badge;
@@ -33,6 +37,7 @@ mod card;
 mod db;
 mod device;
 mod graphics;
+mod hackatime;
 mod heartbeats;
 mod heatmap;
 mod keys;
@@ -43,10 +48,14 @@ mod program;
 mod program_board;
 mod program_ui;
 mod programs;
+mod project_card;
 mod proxy;
 mod recap;
 mod release;
+mod review_queue;
 mod seal;
+mod share;
+mod storage;
 mod trackertracker;
 mod users;
 
@@ -62,7 +71,12 @@ fn run_admin_command(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    match run(&conn, args, now) {
+    finish(run(&conn, args, now))
+}
+
+/// Print what an admin command had to say, and exit.
+fn finish(result: Result<String, String>) -> ! {
+    match result {
         Ok(text) => {
             println!("{text}");
             std::process::exit(0)
@@ -80,12 +94,15 @@ const USAGE: &str = "usage:
   ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
   ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
-  ember-server backup <file>        write a consistent copy of the database (safe while the server runs)";
+  ember-server backup <file>        write a consistent copy of the database (safe while the server runs)
+  ember-server backup --into <dir>  the same, named by time, then tidy old backups in <dir>
+  ember-server restore <file>       put a backup in place of the database (stop the server first;
+                                    see `ember-server restore`)";
 
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users" | "programs" | "backup") => Ok(()),
+        None | Some("keys" | "users" | "programs" | "backup" | "restore") => Ok(()),
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -104,16 +121,8 @@ async fn main() {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
         Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
-        Some("backup") => match backup::run(&path, &args[1..]) {
-            Ok(text) => {
-                println!("{text}");
-                std::process::exit(0)
-            }
-            Err(msg) => {
-                eprintln!("{msg}");
-                std::process::exit(if msg.starts_with("usage") { 2 } else { 1 })
-            }
-        },
+        Some("backup") => finish(backup::run(&path, &args[1..])),
+        Some("restore") => finish(backup::restore(&path, &args[1..])),
         _ => {}
     }
     let addr = std::env::var("EMBER_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
@@ -137,9 +146,15 @@ async fn main() {
     let max_devices = env("EMBER_MAX_DEVICES")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(api::DEFAULT_MAX_DEVICES);
+    let min_free = env("EMBER_MIN_FREE_MB")
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(storage::MIN_FREE, |mb| mb.saturating_mul(1 << 20));
+    let hackatime = hackatime::configure(&conn, env("EMBER_HACKATIME").as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
     let mut state = api::AppState::new(conn, open_signup)
         .with_client_addr(client_addr)
         .with_max_devices(max_devices)
+        .with_min_free(min_free)
         .with_seal_key(seal_key);
     match (
         env("EMBER_PUBLIC_URL"),
@@ -160,6 +175,9 @@ async fn main() {
         _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
     }
     state = state.with_reviewer_token(env("EMBER_REVIEWER_TOKEN"));
+    if let Some(source) = hackatime {
+        hackatime::start(state.clone(), source);
+    }
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -194,6 +212,7 @@ mod tests {
         assert!(check_args(&args(&["users", "log"])).is_ok());
         assert!(check_args(&args(&["programs", "list"])).is_ok());
         assert!(check_args(&args(&["backup", "x.db"])).is_ok());
+        assert!(check_args(&args(&["restore", "x.db"])).is_ok());
         let err = check_args(&args(&["--port", "9000"])).unwrap_err();
         assert!(
             err.contains("unexpected argument `--port`") && err.contains("usage"),

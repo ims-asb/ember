@@ -16,7 +16,7 @@
 //! release's version number. See [`report_notice`].
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -104,15 +104,78 @@ impl Http for UreqHttp {
             if status != 200 {
                 return Err(format!("{url} answered {status}"));
             }
-            return res
+            let total = res
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse().ok());
+            let body = res
                 .body_mut()
                 .with_config()
                 .limit(max_bytes as u64)
-                .read_to_vec()
+                .reader();
+            // A bar for the program itself, not for the small text files, and
+            // only where a person is watching.
+            let bar = max_bytes == MAX_BINARY && std::io::stderr().is_terminal();
+            return read_all(body, total, bar.then(std::io::stderr))
                 .map_err(|e| format!("download failed: {e}"));
         }
         Err("too many redirects".into())
     }
+}
+
+/// One line of a progress bar, such as `[#####-----]  50%  2.0 of 4.0 MB`.
+fn bar_line(have: u64, total: Option<u64>) -> String {
+    const WIDTH: u64 = 30;
+    let mb = |b: u64| b as f64 / 1_000_000.0;
+    match total.filter(|t| *t > 0) {
+        Some(total) => {
+            let have = have.min(total);
+            let full = (have * WIDTH / total) as usize;
+            format!(
+                "[{}{}] {:>3}%  {:.1} of {:.1} MB",
+                "#".repeat(full),
+                "-".repeat(WIDTH as usize - full),
+                have * 100 / total,
+                mb(have),
+                mb(total)
+            )
+        }
+        // The server didn't say how big it is.
+        None => format!("{:.1} MB", mb(have)),
+    }
+}
+
+/// Read the whole body, redrawing a progress bar on `bar` as it arrives.
+fn read_all(
+    mut body: impl Read,
+    total: Option<u64>,
+    mut bar: Option<impl Write>,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; 32 * 1024];
+    let mut shown = String::new();
+    let read = loop {
+        match body.read(&mut chunk) {
+            Ok(0) => break Ok(()),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => break Err(e),
+        }
+        if let Some(out) = &mut bar {
+            let line = bar_line(bytes.len() as u64, total);
+            if line != shown {
+                // A bar that can't be drawn is no reason to stop.
+                let _ = write!(out, "\r{line}").and_then(|()| out.flush());
+                shown = line;
+            }
+        }
+    };
+    // End the line, so what comes next doesn't run into the bar.
+    if let Some(out) = bar.as_mut().filter(|_| !shown.is_empty()) {
+        let _ = writeln!(out);
+    }
+    read.map(|()| bytes)
 }
 
 // ---- which release, which file ----
@@ -380,13 +443,16 @@ pub fn installed_tools(home: &Path) -> Vec<&'static str> {
         ),
         ("junie", crate::setup::junie_home(home).join("config.json")),
     ];
-    files
-        .into_iter()
-        .filter(|(tool, path)| {
-            std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
-        })
-        .map(|(tool, _)| tool)
-        .collect()
+    let hooked = files.into_iter().filter(|(tool, path)| {
+        std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
+    });
+    // These three are plugin files that Ember writes whole, so there is no
+    // hook command in them to look for.
+    let plugins = ["opencode", "kilo", "amp"].into_iter().filter(|tool| {
+        std::fs::read_to_string(crate::setup::hook_file_under(home, tool))
+            .is_ok_and(|t| crate::setup::opencode_state(&t, "") != crate::setup::Install::No)
+    });
+    hooked.map(|(tool, _)| tool).chain(plugins).collect()
 }
 
 /// Re-run `ember setup <tool> --write` with the new binary for each tool that
@@ -501,7 +567,7 @@ fn refresh_in_background() {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     // Not waited for: the command you ran finishes now.
-    let _ = command.spawn();
+    crate::store::start_detached(&mut command);
 }
 
 /// Printed after `ember report`. It shows what an earlier lookup found, and if
@@ -699,6 +765,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_download_draws_a_bar_and_keeps_every_byte() {
+        let body = vec![7u8; 100_000];
+        let mut drawn = Vec::new();
+        let got = read_all(body.as_slice(), Some(100_000), Some(&mut drawn)).unwrap();
+        assert_eq!(got, body);
+        let drawn = String::from_utf8(drawn).unwrap();
+        assert!(
+            drawn.ends_with("[##############################] 100%  0.1 of 0.1 MB\n"),
+            "{drawn:?}"
+        );
+        assert_eq!(
+            bar_line(2_000_000, Some(4_000_000)),
+            "[###############---------------]  50%  2.0 of 4.0 MB"
+        );
+        assert_eq!(bar_line(1_500_000, None), "1.5 MB");
+        // More than was promised never overflows the bar.
+        assert!(bar_line(9, Some(3)).contains("100%"));
     }
 
     #[test]
@@ -977,6 +1063,15 @@ mod tests {
         std::fs::write(gemini.join("settings.json"), r#"{"model":"x"}"#).unwrap();
         std::env::remove_var("COPILOT_HOME");
         assert_eq!(installed_tools(&home), vec!["claude-code"]);
+        // A plugin from an older ember is found, somebody else's file is not.
+        let opencode = crate::setup::hook_file_under(&home, "opencode");
+        std::fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+        let older = crate::setup::opencode_plugin(None, "/x/ember").unwrap() + "// old\n";
+        std::fs::write(&opencode, older).unwrap();
+        let kilo = crate::setup::hook_file_under(&home, "kilo");
+        std::fs::create_dir_all(kilo.parent().unwrap()).unwrap();
+        std::fs::write(&kilo, "export const Mine = 1\n").unwrap();
+        assert_eq!(installed_tools(&home), vec!["claude-code", "opencode"]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

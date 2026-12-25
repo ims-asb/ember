@@ -9,9 +9,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
-use crate::{cli, store, sync};
+use crate::{cli, cline_cli, codex, freebuff, hermes, pi, remote, store, sync, taskui};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolSetup {
@@ -25,26 +26,30 @@ pub struct ToolSetup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub tools: Vec<ToolSetup>,
-    pub server: Option<String>,
+    /// Found tools that need no setup.
+    pub auto: Vec<&'static str>,
+    /// The one you're signed in to, or the usual one.
+    pub server: String,
     pub username: Option<String>,
     pub excluded: Vec<Excluded>,
     /// Whether to say when a newer version is out.
     pub update_notices: bool,
+    /// Whether reading and coding by hand count, or none if that can't work here.
+    pub activity: Option<bool>,
+    /// Running from a disk image or a temporary copy: move the app first.
+    pub move_first: bool,
 }
 
 /// Hook state of every tool `ember setup all` knows, under `home`.
 pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
-        .map(|(tool, dir)| {
-            let found = dir
-                .iter()
-                .fold(home.to_path_buf(), |p, d| p.join(d))
-                .is_dir();
+        .map(|(tool, dirs)| {
+            let found = cli::detected(home, dirs);
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
-                "opencode" | "kilo" => setup::opencode_state(&text, exe),
+                "opencode" | "kilo" | "amp" => setup::opencode_state(&text, exe),
                 _ => setup::json_hook_state(&text, tool, exe),
             } {
                 Install::Current => "on",
@@ -60,6 +65,54 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
         .collect()
 }
 
+/// Tools found on this computer that need no setup, because Ember reads the
+/// session files they already write.
+pub fn read_without_setup() -> Vec<&'static str> {
+    let exists = |d: &Path| d.is_dir();
+    let mut found = Vec::new();
+    if codex::sessions_dir().is_some_and(|d| d.parent().is_some_and(exists)) {
+        found.push("codex");
+    }
+    for file in taskui::task_files() {
+        if !found.contains(&file.tool) {
+            found.push(file.tool);
+        }
+    }
+    if !found.contains(&"cline") && cline_cli::sessions_dir().is_some_and(|d| exists(&d)) {
+        found.push("cline");
+    }
+    if pi::roots().iter().any(|d| exists(d)) {
+        found.push("pi");
+    }
+    if hermes::hermes_homes().iter().any(|d| exists(d)) {
+        found.push("hermes");
+    }
+    if freebuff::roots().iter().any(|d| exists(d)) {
+        found.push("freebuff");
+    }
+    found
+}
+
+/// Tools whose work Ember will see: hooked up, or read on their own.
+pub fn connected() -> Result<Vec<String>, String> {
+    let mut on: Vec<String> = tools_at(&setup::home()?, &store::self_path())
+        .into_iter()
+        .filter(|t| t.state == "on")
+        .map(|t| t.tool)
+        .collect();
+    on.extend(read_without_setup().into_iter().map(str::to_string));
+    Ok(on)
+}
+
+/// What the app does in the background, so its numbers move without anyone
+/// running a command: read new Codex, Cline and similar sessions, then send
+/// totals if you're signed in (at most every few minutes).
+pub fn catch_up() {
+    cli::import_local();
+    remote::pull_quietly();
+    sync::maybe_auto_sync_and_reap();
+}
+
 /// Everything the setup screen shows. Asks the server who you are, so it can
 /// take a few seconds when the server is slow; the app calls it on demand only.
 pub fn settings() -> Result<Settings, String> {
@@ -72,17 +125,37 @@ pub fn settings() -> Result<Settings, String> {
                 _ => None,
             },
         );
+    let control = control::load(&dir)?;
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
-        server: cfg.map(|c| c.server),
+        auto: read_without_setup(),
+        server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
         username,
-        excluded: control::load(&dir)?.excluded,
+        activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
+        excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
+        move_first: temporary_mac_location(&store::self_path()),
     })
+}
+
+/// Whether the app should open on its welcome screen: nothing has been recorded
+/// or set up here, and nothing was said yet about reading and hand coding.
+pub fn first_run(
+    actions: usize,
+    signed_in: bool,
+    control: &control::Control,
+    tools: &[ToolSetup],
+) -> bool {
+    actions == 0
+        && !signed_in
+        && control.activity.is_none()
+        && !control.activity_told
+        && tools.iter().all(|t| t.state == "off")
 }
 
 /// Install Ember's hook into every found tool that doesn't have a current one.
 /// Returns the tools it installed. Codex needs nothing; git is per repository.
+/// One tool's broken settings file doesn't stop the others.
 pub fn setup_all() -> Result<Vec<String>, String> {
     let exe = store::self_path();
     if temporary_mac_location(&exe) {
@@ -91,19 +164,32 @@ pub fn setup_all() -> Result<Vec<String>, String> {
         );
     }
     let mut done = Vec::new();
+    let mut failed = Vec::new();
     for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
-            cli::run_setup(&t.tool, true, false)?;
-            done.push(t.tool);
+            match cli::run_setup(&t.tool, true, false) {
+                Ok(()) => done.push(t.tool),
+                Err(e) => failed.push(format!("{}: {e}", t.tool)),
+            }
         }
     }
-    Ok(done)
+    if failed.is_empty() {
+        Ok(done)
+    } else if done.is_empty() {
+        Err(failed.join("; "))
+    } else {
+        Err(format!(
+            "set up {}, but not {}",
+            done.join(", "),
+            failed.join("; ")
+        ))
+    }
 }
 
 /// Whether macOS is running the app from a place that goes away: straight from
 /// the .dmg, or from the read-only copy it makes of a downloaded app. Hooks
 /// pointing there would stop working.
-fn temporary_mac_location(exe: &str) -> bool {
+pub(crate) fn temporary_mac_location(exe: &str) -> bool {
     cfg!(target_os = "macos")
         && (exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/"))
 }
@@ -112,6 +198,16 @@ fn temporary_mac_location(exe: &str) -> bool {
 /// this computer, for testing), no path or login.
 pub fn clean_server(input: &str) -> Result<String, String> {
     let s = input.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return Err("type your Ember server's address (your program gives it to you)".into());
+    }
+    // `ember.example.com` means https. Anything with a `:` or no dot does not.
+    let bare = s.contains('.') && !s.contains(':');
+    let s = &if bare {
+        format!("https://{s}")
+    } else {
+        s.to_string()
+    };
     let (rest, plain) = match s.strip_prefix("https://") {
         Some(r) => (r, false),
         None => (
@@ -132,7 +228,7 @@ pub fn clean_server(input: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
-/// Sign in with Hack Club in the browser, like `ember login --server URL --browser`.
+/// Sign in with Hack Club in the browser, like `ember login --browser`.
 /// Blocks until sign-in finishes or times out; returns your username.
 pub fn sign_in(server: &str) -> Result<String, String> {
     let server = clean_server(server)?;
@@ -157,6 +253,53 @@ pub fn profile_url() -> Result<String, String> {
     match sync::whoami(&cfg, std::time::Duration::from_secs(5)) {
         sync::Who::User(name) => Ok(format!("{}/u/{name}", cfg.server.trim_end_matches('/'))),
         _ => Err("couldn't reach the server".into()),
+    }
+}
+
+/// One row of the art apps list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtApp {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub on: bool,
+    /// The project its time goes to.
+    pub project: String,
+}
+
+/// Every app `ember apps` knows, and which are chosen.
+pub fn art_apps() -> Result<Vec<ArtApp>, String> {
+    let chosen = control::load(&store::data_dir()?)?.apps;
+    Ok(apps::CATALOG
+        .iter()
+        .map(|a| {
+            let project = chosen.get(a.id);
+            ArtApp {
+                id: a.id,
+                name: a.name,
+                on: project.is_some(),
+                project: project
+                    .filter(|p| !p.is_empty())
+                    .map_or(a.name, String::as_str)
+                    .to_string(),
+            }
+        })
+        .collect())
+}
+
+/// Tick or untick an art app, or change its project.
+pub fn set_art_app(id: &str, on: bool, project: Option<&str>) -> Result<(), String> {
+    let dir = store::data_dir()?;
+    if !on {
+        return apps::turn_off(&dir, id).map(|_| ());
+    }
+    match apps::turn_on(&dir, id, project)?.2 {
+        None if !crate::desk::supported() => {
+            Err("added, but it can't work here: Ember can't see the app in front on Wayland".into())
+        }
+        None => Ok(()),
+        Some(e) => Err(format!(
+            "counted, but it won't start with your computer: {e}"
+        )),
     }
 }
 
@@ -195,7 +338,7 @@ mod tests {
         let cursor = t.iter().find(|t| t.tool == "cursor").unwrap();
         assert_eq!((cursor.found, cursor.state), (false, "off"));
 
-        let new = setup::merge_claude_settings(None, exe).unwrap();
+        let new = setup::merge_claude_settings(None, exe, false).unwrap();
         std::fs::write(home.join(".claude").join("settings.json"), new).unwrap();
         let t = tools_at(&home, exe);
         assert_eq!(
@@ -210,12 +353,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_install_opens_on_the_welcome_screen() {
+        let new = control::Control::default();
+        let tool = |state| ToolSetup {
+            tool: "claude-code".into(),
+            found: true,
+            state,
+        };
+        assert!(first_run(0, false, &new, &[tool("off")]));
+        assert!(!first_run(1, false, &new, &[tool("off")]));
+        assert!(!first_run(0, true, &new, &[tool("off")]));
+        assert!(!first_run(0, false, &new, &[tool("on")]));
+        assert!(!first_run(0, false, &new, &[tool("stale")]));
+        for c in [
+            control::Control {
+                activity: Some(false),
+                ..Default::default()
+            },
+            control::Control {
+                activity_told: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!first_run(0, false, &c, &[tool("off")]));
+        }
+    }
+
+    #[test]
+    fn the_usual_server_is_one_the_app_accepts() {
+        assert_eq!(
+            clean_server(sync::DEFAULT_SERVER).unwrap(),
+            sync::DEFAULT_SERVER
+        );
+    }
+
+    #[test]
     fn server_addresses_are_checked() {
         assert_eq!(
             clean_server(" https://a.example.com/ ").unwrap(),
             "https://a.example.com"
         );
-        assert!(clean_server("a.example.com").is_err());
+        assert_eq!(
+            clean_server("a.example.com/").unwrap(),
+            "https://a.example.com"
+        );
+        assert!(clean_server("").is_err());
+        assert!(clean_server("example").is_err());
+        assert!(clean_server("a.example.com/x").is_err());
         assert!(clean_server("https://a.example.com/x").is_err());
         assert!(clean_server("https://user@a.example.com").is_err());
         assert!(clean_server("javascript:alert(1)").is_err());

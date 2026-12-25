@@ -24,7 +24,7 @@ contacts a server.
 localhost addresses. ChatGPT and Claude access is asked for only when you tick
 that box. It does not ask for your tabs or history.
 
-## Install (Chrome, Chromium, Edge, Firefox 128+; macOS and Linux)
+## Install (Chrome, Chromium, Edge, Firefox 128+; macOS, Linux and Windows)
 
 1. `ember setup browser --write` (without `--write` it only shows what it would write).
 2. Chrome/Edge/Chromium: open `chrome://extensions`, turn on Developer mode,
@@ -36,4 +36,8 @@ that box. It does not ask for your tabs or history.
 If `ember` is already installed, update it before using the chat boxes: an older
 one logs chat ticks as localhost time.
 
-Windows is not supported yet (it needs a registry entry for native messaging).
+On Windows, step 1 writes a manifest in your `.ember` folder and a registry key
+for each browser you have, under `HKEY_CURRENT_USER` (no administrator rights).
+The key points the browser at `ember.exe`, so run step 1 again if you move it.
+
+To undo step 1: `ember setup browser --remove --write`.

@@ -22,16 +22,16 @@ use rusqlite::Connection;
 use crate::api::{escape, hours, now, AppState};
 
 // Brand colours.
-const ORANGE: &str = "#FF8C37";
+pub(crate) const ORANGE: &str = "#FF8C37";
 const RED: &str = "#EC3750";
-const INK: &str = "#17171D";
+pub(crate) const INK: &str = "#17171D";
 const CREAM: &str = "#FFF6EB";
 const YELLOW: &str = "#F1C40F";
 const BLUE: &str = "#338EDA";
 const SLATE: &str = "#8492A6";
 const PRIVATE_GREY: &str = "#B5ADA3";
 
-const FONT: &str = "'Phantom Sans',Figtree,system-ui,sans-serif";
+pub(crate) const FONT: &str = "'Phantom Sans',Figtree,system-ui,sans-serif";
 
 /// The only tagline (the same as the README and the site).
 pub const TAGLINE: &str = "Show you did it.";
@@ -184,11 +184,14 @@ pub fn local_day(ts: i64, offset_minutes: i32) -> i64 {
     (ts + i64::from(offset_minutes) * 60).div_euclid(DAY)
 }
 
-/// `Mon 04 Dec` style label for a day number.
+const DAY_NAMES: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+
+/// `Fri Dec 4` for a day number.
 fn day_label(day: i64) -> String {
-    const NAMES: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    let date = ember_core::utc_date(day * DAY);
-    format!("{} {}", NAMES[day.rem_euclid(7) as usize], &date[5..])
+    let date = crate::brand::short_date(&ember_core::utc_date(day * DAY));
+    // The year of an older day is left out: the pictures only show a week.
+    let date = date.split(',').next().unwrap_or_default();
+    format!("{} {date}", DAY_NAMES[day.rem_euclid(7) as usize])
 }
 
 fn hhmm(ts: i64, offset_minutes: i32) -> String {
@@ -263,6 +266,18 @@ fn legend_entries(bars: &[Bar]) -> Vec<(&'static str, &'static str)> {
     seen
 }
 
+const AXIS: &str = "<div class=axis aria-hidden=true><span>12am</span><span>6am</span>\
+    <span>12pm</span><span>6pm</span><span>12am</span></div>";
+
+/// What the colours of some bars mean, as HTML for a page.
+fn key_html(bars: &[Bar]) -> String {
+    let items: String = legend_entries(bars)
+        .into_iter()
+        .map(|(c, name)| format!("<span><i style='background:{c}'></i>{name}</span>"))
+        .collect();
+    format!("<div class=key>{items}</div>")
+}
+
 /// One 24-hour day as an inline SVG for a page: bars on a time axis, coloured
 /// by tool, on the user's own clock. No script; it follows the page's text
 /// colour so it works in light and dark. Empty string when the day has no bars.
@@ -280,67 +295,112 @@ pub fn day_strip(bars: &[Bar], day: i64, offset: i32, caption: &str) -> String {
     let body = strip_body(&today, start, offset, (0.0, 0.0, w, h), "currentColor");
     // The hours and the key are HTML, so they stay readable on a phone, where
     // the picture shrinks.
-    let legend: String = legend_entries(&today)
-        .into_iter()
-        .map(|(c, name)| format!("<span><i style='background:{c}'></i>{name}</span>"))
-        .collect();
     format!(
         "<figure class=daystrip>\
          <svg viewBox='0 0 {w} {h}' preserveAspectRatio='none' style='height:40px' role='img' \
          aria-label='Credited work on {label}, by tool'>{body}</svg>\
-         <div class=axis aria-hidden=true><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>\
-         <div class=key>{legend}</div>\
+         {AXIS}{key}\
          <figcaption class=muted>{cap}</figcaption></figure>",
         label = escape(&day_label(day)),
+        key = key_html(&today),
         cap = escape(caption),
     )
 }
 
-/// The share card: `CARD_DAYS` day strips stacked, the wordmark, the verified
-/// total and the tagline. 1200x630, the size link previews use.
-pub fn fingerprint_svg(
-    username: &str,
-    bars: &[Bar],
-    verified_secs: i64,
-    last_day: i64,
-    offset: i32,
-) -> String {
-    let (cw, ch) = (1200.0, 630.0);
-    let first_day = last_day - (CARD_DAYS - 1);
-    let total = verified_secs;
-
-    let mut s = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {cw} {ch}' \
-         role='img' aria-label='{name}: {total} verified in the last {n} days. {tag}'>",
-        name = escape(username),
-        total = escape(&hours(total)),
-        n = CARD_DAYS,
-        tag = TAGLINE,
-    );
-    s.push_str(&format!(
-        "<rect width='{cw}' height='{ch}' fill='{CREAM}'/>\
-         <rect width='{cw}' height='14' fill='{ORANGE}'/>\
-         <rect y='14' width='400' height='6' fill='{RED}'/>"
-    ));
-    // The wordmark: the v7 "E" from site/favicon.svg without its square, then
+/// The start of every share card, 1200x630 (the size link previews use): the
+/// background, the top band and the wordmark. `label` is plain text.
+pub(crate) fn card_frame(label: &str) -> String {
+    // The wordmark is the v7 "E" from site/favicon.svg without its square, then
     // the name.
-    s.push_str(&format!(
-        "<g transform='translate(55.4 45.5) scale(.46)'>\
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630' role='img' aria-label='{}'>\
+         <rect width='1200' height='630' fill='{CREAM}'/>\
+         <rect width='1200' height='14' fill='{ORANGE}'/>\
+         <rect y='14' width='400' height='6' fill='{RED}'/>\
+         <g transform='translate(55.4 45.5) scale(.46)'>\
          <rect x='10' y='12' width='20' height='76' rx='5' fill='{ORANGE}'/>\
          <rect x='10' y='12' width='56' height='20' rx='5' fill='{ORANGE}'/>\
          <rect x='72' y='12' width='18' height='20' rx='5' fill='{ORANGE}'/>\
          <rect x='10' y='40' width='62' height='20' rx='5' fill='{RED}'/>\
-         <rect x='10' y='68' width='80' height='20' rx='5' fill='{ORANGE}'/></g>"
-    ));
+         <rect x='10' y='68' width='80' height='20' rx='5' fill='{ORANGE}'/></g>\
+         <text x='112' y='86' font-size='44' font-weight='800' fill='{INK}' font-family=\"{FONT}\">ember</text>",
+        escape(label)
+    )
+}
+
+/// The tagline in the bottom corner, and the end of the card.
+pub(crate) fn card_tagline() -> String {
+    format!(
+        "<text x='1140' y='594' font-size='26' font-weight='800' text-anchor='end' fill='{RED}' \
+         font-family=\"{FONT}\">{TAGLINE}</text></svg>"
+    )
+}
+
+/// The numbers a fingerprint card can lead with.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CardFacts {
+    /// Verified by receipts that lie inside the card's week.
+    pub verified_week: i64,
+    /// Verified by any receipt.
+    pub verified_all: i64,
+    /// Days that count toward a streak, all time.
+    pub days: i64,
+    /// The current streak, in days.
+    pub streak: i64,
+}
+
+impl CardFacts {
+    /// The big number and the words under it. Hours are only ever verified
+    /// hours; without any, the card counts days. `None` when there is nothing.
+    fn headline(&self) -> Option<(String, String)> {
+        if self.verified_week >= 60 {
+            let under = format!("verified, last {CARD_DAYS} days");
+            Some((hours(self.verified_week), under))
+        } else if self.verified_all >= 60 {
+            Some((hours(self.verified_all), "verified, all time".into()))
+        } else if self.days > 0 {
+            Some((
+                crate::project_card::days(self.days),
+                "with time logged".into(),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// The share card: `CARD_DAYS` day strips stacked, the wordmark, one big
+/// number (see [`CardFacts`]), the streak and the tagline.
+pub fn fingerprint_svg(
+    username: &str,
+    bars: &[Bar],
+    facts: &CardFacts,
+    last_day: i64,
+    offset: i32,
+) -> String {
+    let first_day = last_day - (CARD_DAYS - 1);
+    let headline = facts.headline();
+    let label = match &headline {
+        Some((big, under)) => format!("{username}: {big} {under}. {TAGLINE}"),
+        None => format!("{username}. {TAGLINE}"),
+    };
+    let mut s = card_frame(&label);
     s.push_str(&format!(
-        "<text x='112' y='86' font-size='44' font-weight='800' fill='{INK}' font-family=\"{FONT}\">ember</text>\
-         <text x='60' y='150' font-size='34' font-weight='700' fill='{INK}' font-family=\"{FONT}\">{name}</text>\
-         <text x='1140' y='86' font-size='64' font-weight='800' text-anchor='end' fill='{INK}' font-family=\"{FONT}\">{total}</text>\
-         <text x='1140' y='122' font-size='22' text-anchor='end' fill='{INK}' fill-opacity='.7' font-family=\"{FONT}\">verified, last {n} days</text>",
-        name = escape(username),
-        total = escape(&hours(total)),
-        n = CARD_DAYS,
+        "<text x='60' y='150' font-size='34' font-weight='700' fill='{INK}' font-family=\"{FONT}\">{}</text>",
+        escape(username)
     ));
+    if let Some((big, under)) = headline {
+        s.push_str(&format!(
+            "<text x='1140' y='86' font-size='64' font-weight='800' text-anchor='end' fill='{INK}' font-family=\"{FONT}\">{big}</text>\
+             <text x='1140' y='118' font-size='22' text-anchor='end' fill='{INK}' fill-opacity='.7' font-family=\"{FONT}\">{under}</text>"
+        ));
+    }
+    if facts.streak >= 2 {
+        s.push_str(&format!(
+            "<text x='1140' y='152' font-size='26' font-weight='800' text-anchor='end' fill='{INK}' font-family=\"{FONT}\">{}-day streak</text>",
+            facts.streak
+        ));
+    }
     // The stacked days, oldest first, today at the bottom.
     let (sx, sw, sh, gap, top) = (170.0, 970.0, 36.0, 12.0, 188.0);
     for i in 0..CARD_DAYS {
@@ -353,8 +413,8 @@ pub fn fingerprint_svg(
             .cloned()
             .collect();
         s.push_str(&format!(
-            "<text x='60' y='{}' font-size='20' fill='{INK}' font-family=\"{FONT}\">{}</text>",
-            y + 26.0,
+            "<text x='60' y='{}' font-size='18' fill='{INK}' font-family=\"{FONT}\">{}</text>",
+            y + 25.0,
             escape(&day_label(day))
         ));
         s.push_str(&strip_body(&todays, start, offset, (sx, y, sw, sh), INK));
@@ -375,7 +435,7 @@ pub fn fingerprint_svg(
     }
     // Legend and tagline.
     let mut lx = 60.0;
-    let ly = ch - 36.0;
+    let ly = 594.0;
     for (c, name) in legend_entries(bars) {
         s.push_str(&format!(
             "<rect x='{lx}' y='{}' width='22' height='12' fill='{c}'/>\
@@ -385,16 +445,13 @@ pub fn fingerprint_svg(
         ));
         lx += 48.0 + name.len() as f64 * 10.0;
     }
-    s.push_str(&format!(
-        "<text x='1140' y='{ly}' font-size='26' font-weight='800' text-anchor='end' fill='{RED}' \
-         font-family=\"{FONT}\">{TAGLINE}</text></svg>"
-    ));
+    s.push_str(&card_tagline());
     s
 }
 
 /// The account's id, or `None` if there is no such (visible) account. A
 /// suspended account looks like no account.
-fn visible_user(conn: &Connection, username: &str) -> rusqlite::Result<Option<i64>> {
+pub(crate) fn visible_user(conn: &Connection, username: &str) -> rusqlite::Result<Option<i64>> {
     let Some(user) = crate::db::user_id(conn, username)? else {
         return Ok(None);
     };
@@ -410,16 +467,35 @@ pub fn card_for(conn: &Connection, username: &str, at: i64) -> rusqlite::Result<
     }
 }
 
-/// Draw the card for an account that is known to be visible. Reads only the
-/// last seven days (blocks and receipts), so it stays cheap under the lock.
+/// Draw the card for an account that is known to be visible. Reads the
+/// last seven days of blocks, and the account's receipts and days for totals.
 fn card_svg(conn: &Connection, user: i64, username: &str, at: i64) -> rusqlite::Result<String> {
     let offset = crate::db::user_offset(conn, user)?;
-    let last = local_day(at, offset);
-    let from = day_start(last - (CARD_DAYS - 1), offset);
-    let to = day_start(last + 1, offset);
-    let bars = load_bars(conn, user, from, to, None)?;
-    let verified = crate::db::verified_secs_in(conn, user, &[], from, to)?;
-    Ok(fingerprint_svg(username, &bars, verified, last, offset))
+    let today = local_day(at, offset);
+    let week = |last: i64| {
+        let from = day_start(last - (CARD_DAYS - 1), offset);
+        (from, day_start(last + 1, offset))
+    };
+    let (from, to) = week(today);
+    let mut bars = load_bars(conn, user, from, to, None)?;
+    let mut last = today;
+    if bars.is_empty() {
+        // After a quiet week, draw the last one that had something in it. Its
+        // rows carry their dates.
+        if let Some(ts) = crate::blocks::last_credited(conn, user, from)? {
+            last = local_day(ts, offset);
+            let (from, to) = week(last);
+            bars = load_bars(conn, user, from, to, None)?;
+        }
+    }
+    let dates = crate::live::qualifying_dates(conn, user)?;
+    let facts = CardFacts {
+        verified_week: crate::db::verified_secs_in(conn, user, &[], from, to)?,
+        verified_all: crate::db::verified_secs(conn, user)?,
+        days: dates.len() as i64,
+        streak: crate::live::streaks(&dates, today).0,
+    };
+    Ok(fingerprint_svg(username, &bars, &facts, last, offset))
 }
 
 /// Finished cards are kept for five minutes, so a busy page (or a crawler)
@@ -428,17 +504,26 @@ const CACHE_TTL: i64 = 300;
 /// The most cards kept. A card is about 15 KB as SVG and 60 KB as PNG.
 const CACHE_CAP: usize = 128;
 
-type CardKey = (i64, i64, bool);
-pub(crate) type Cache =
-    std::sync::Mutex<std::collections::HashMap<CardKey, (i64, std::sync::Arc<Vec<u8>>)>>;
+pub(crate) type CardKey = (i64, i64, bool);
+pub(crate) type Cache<K = CardKey> =
+    std::sync::Mutex<std::collections::HashMap<K, (i64, std::sync::Arc<Vec<u8>>)>>;
 
-fn cache_get(cache: &Cache, key: CardKey, at: i64) -> Option<std::sync::Arc<Vec<u8>>> {
+pub(crate) fn cache_get<K: Eq + std::hash::Hash>(
+    cache: &Cache<K>,
+    key: &K,
+    at: i64,
+) -> Option<std::sync::Arc<Vec<u8>>> {
     let map = cache.lock().unwrap_or_else(|e| e.into_inner());
-    let (when, bytes) = map.get(&key)?;
+    let (when, bytes) = map.get(key)?;
     (at - when < CACHE_TTL).then(|| bytes.clone())
 }
 
-fn cache_put(cache: &Cache, key: CardKey, at: i64, bytes: std::sync::Arc<Vec<u8>>) {
+pub(crate) fn cache_put<K: Eq + std::hash::Hash + Clone>(
+    cache: &Cache<K>,
+    key: K,
+    at: i64,
+    bytes: std::sync::Arc<Vec<u8>>,
+) {
     let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, (when, _)| at - *when < CACHE_TTL);
     if map.len() >= CACHE_CAP && !map.contains_key(&key) {
@@ -446,7 +531,7 @@ fn cache_put(cache: &Cache, key: CardKey, at: i64, bytes: std::sync::Arc<Vec<u8>
         if let Some(oldest) = map
             .iter()
             .min_by_key(|(_, (when, _))| *when)
-            .map(|(k, _)| *k)
+            .map(|(k, _)| k.clone())
         {
             map.remove(&oldest);
         }
@@ -454,9 +539,19 @@ fn cache_put(cache: &Cache, key: CardKey, at: i64, bytes: std::sync::Arc<Vec<u8>
     map.insert(key, (at, bytes));
 }
 
-enum CardError {
+pub(crate) enum CardError {
     NotFound,
     Failed,
+}
+
+/// An SVG card as a PNG, drawn off the async threads.
+pub(crate) async fn draw(svg: String) -> Result<Vec<u8>, CardError> {
+    let _permit = RENDERS.acquire().await.map_err(|_| CardError::Failed)?;
+    tokio::task::spawn_blocking(move || render_png(&svg))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(CardError::Failed)
 }
 
 /// The card as SVG or PNG bytes, from the cache when fresh. The database lock
@@ -475,7 +570,7 @@ async fn card_bytes(
     }
     .ok_or(CardError::NotFound)?;
     let key = (user, at.div_euclid(DAY), png);
-    if let Some(hit) = cache_get(&s.cards, key, at) {
+    if let Some(hit) = cache_get(&s.cards, &key, at) {
         return Ok(hit);
     }
     let svg = {
@@ -483,12 +578,7 @@ async fn card_bytes(
         card_svg(&conn, user, &username, at).map_err(|_| CardError::Failed)?
     };
     let bytes = if png {
-        let _permit = RENDERS.acquire().await.map_err(|_| CardError::Failed)?;
-        tokio::task::spawn_blocking(move || render_png(&svg))
-            .await
-            .ok()
-            .flatten()
-            .ok_or(CardError::Failed)?
+        draw(svg).await?
     } else {
         svg.into_bytes()
     };
@@ -497,28 +587,55 @@ async fn card_bytes(
     Ok(bytes)
 }
 
-/// The strip for the profile page: the newest of the last seven days that has
-/// credited time (so a quiet morning doesn't blank the page).
-pub fn profile_strip(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<String> {
+/// Under every strip. No total here: the bars are rounded out, so their sum is
+/// more than the exact time the page already shows.
+const ROUNDED: &str = "Start and end times are rounded out to a quarter hour.";
+
+/// The picture at the top of a profile: the last seven days, one strip each,
+/// today last. The same bars as the share card. Empty when there are none.
+pub fn profile_week(conn: &Connection, user: i64, at: i64) -> rusqlite::Result<String> {
     let offset = crate::db::user_offset(conn, user)?;
     let last = local_day(at, offset);
-    let from = day_start(last - (CARD_DAYS - 1), offset);
-    let bars = load_bars(conn, user, from, day_start(last + 1, offset), None)?;
-    for day in (last - (CARD_DAYS - 1)..=last).rev() {
-        let start = day_start(day, offset);
-        let secs = covered_secs(&bars, start, start + DAY);
-        if secs > 0 {
-            let when = if day == last {
-                "Today".to_string()
-            } else {
-                day_label(day)
-            };
-            let caption = format!("{when}: {}, to the nearest quarter hour.", hours(secs));
-            return Ok(day_strip(&bars, day, offset, &caption));
-        }
+    let first = last - (CARD_DAYS - 1);
+    let bars = load_bars(
+        conn,
+        user,
+        day_start(first, offset),
+        day_start(last + 1, offset),
+        None,
+    )?;
+    if bars.is_empty() {
+        return Ok(String::new());
     }
-    Ok(String::new())
+    let (w, h) = (720.0, 24.0);
+    let rows: String = (first..=last)
+        .map(|day| {
+            let start = day_start(day, offset);
+            let todays: Vec<Bar> = bars
+                .iter()
+                .filter(|b| b.to > start && b.from < start + DAY)
+                .cloned()
+                .collect();
+            let body = strip_body(&todays, start, offset, (0.0, 0.0, w, h), "currentColor");
+            let name = DAY_NAMES[day.rem_euclid(7) as usize];
+            format!(
+                "<div class=wk><span>{name}</span><svg viewBox='0 0 {w} {h}' \
+                 preserveAspectRatio='none' role='img' aria-label='Credited work on {}, by tool'>{body}</svg></div>",
+                escape(&day_label(day))
+            )
+        })
+        .collect();
+    Ok(format!(
+        "<style>{WEEK_CSS}</style><h2>Last {CARD_DAYS} days</h2><figure class='daystrip week'>{rows}\
+         <div class=wk><span></span>{AXIS}</div>{}\
+         <figcaption class=muted>{ROUNDED}</figcaption></figure>",
+        key_html(&bars)
+    ))
 }
+
+const WEEK_CSS: &str = ".daystrip.week{margin:.6rem 0 0}\
+    .wk{display:grid;grid-template-columns:2.6em minmax(0,1fr);gap:10px;align-items:center;margin-bottom:5px;font-size:.9rem}\
+    .week .wk svg{height:24px}.wk .axis{margin:0}";
 
 /// The strip for a receipt page: this project's credited time on the day the
 /// receipt's window ends. Empty when the account never synced blocks for it.
@@ -532,33 +649,8 @@ pub fn receipt_strip(
     let day = local_day(window_end, offset);
     let start = day_start(day, offset);
     let bars = load_bars(conn, user, start, start + DAY, Some(project))?;
-    let secs = covered_secs(&bars, start, start + DAY);
-    let caption = format!(
-        "{}: {} on this project, to the nearest quarter hour.",
-        day_label(day),
-        hours(secs)
-    );
+    let caption = format!("{}, this project only. {ROUNDED}", day_label(day));
     Ok(day_strip(&bars, day, offset, &caption))
-}
-
-/// The meta tags that make a link to the profile preview as the card.
-/// `base` is the server's public address (empty: a relative link).
-pub fn og_tags(base: &str, username: &str) -> String {
-    // Link previews don't draw SVG, so they get the PNG.
-    let image = format!("{base}/u/{}/fingerprint.png", ember_core::encode(username));
-    format!(
-        "<meta property='og:type' content='profile'>\
-         <meta property='og:title' content='{} on Ember'>\
-         <meta property='og:description' content='{}'>\
-         <meta property='og:image' content='{}'>\
-         <meta property='og:image:type' content='image/png'>\
-         <meta property='og:image:width' content='1200'>\
-         <meta property='og:image:height' content='630'>\
-         <meta name='twitter:card' content='summary_large_image'>",
-        escape(username),
-        escape(TAGLINE),
-        escape(&image)
-    )
 }
 
 /// Two renders at a time at most, so a burst of requests can't tie up the server.

@@ -27,7 +27,7 @@
 <header class="site-head">
  <div class="site-bar">
   <a class="site-brand" href="index.html" aria-current=page><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
-  <nav class="site-nav" aria-label="Site"><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Wrapped</a><a href="review-demo/index.html">Reviewer demo</a></nav>
+  <nav class="site-nav" aria-label="Site"><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Wrapped</a><a href="review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
    <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
@@ -39,67 +39,34 @@
 </header>
 <main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in">
-  <h1 id="h-title"><span>Show you</span><span>did it.</span></h1>
-  <div class="h-row">
+ <div class="h-top">
+  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+  <div class="h-intro">
    <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
   </div>
- </div>
-</section>
-
-<section class="h-play" id="try" aria-labelledby="try-title">
- <div class="h-in">
-  <div class="h-play-head">
-   <h2 id="try-title">Play with an hour.</h2>
-   <p>This strip runs Ember's real counting rules in your browser. Add things you'd do, drag them around, and watch what gets counted.</p>
-  </div>
-  <div id="strip" class="strip" data-noindex>
-   <div class="strip-tools" role="group" aria-label="Add to the hour">
-    <button type="button" data-add="prompt"><i class="k-prompt"></i>Prompt</button>
-    <button type="button" data-add="short"><i class="k-prompt"></i>"continue"</button>
-    <button type="button" data-add="stop"><i class="k-stop"></i>AI finishes</button>
-    <button type="button" data-add="edit"><i class="k-edit"></i>Your edit</button>
-    <button type="button" data-add="test"><i class="k-test"></i>Test run</button>
-    <button type="button" data-add="commit"><i class="k-commit"></i>Commit</button>
-   </div>
-   <div class="strip-board">
-    <div class="strip-lane" aria-hidden="true"></div>
-    <div class="strip-track" role="group" aria-label="The hour from 9:00 to 10:00. Each marker is a button: arrow keys move it, Delete removes it."></div>
-    <div class="strip-axis" aria-hidden="true"><span>9:00</span><span>9:15</span><span>9:30</span><span>9:45</span><span>10:00</span></div>
-   </div>
-   <div class="strip-out">
-    <p class="strip-big"><b id="s-counted">0 min</b><span>counted for you</span></p>
-    <p class="strip-small"><b id="s-inferred">0 min</b><span>of it inferred, reading what the AI did</span></p>
-    <p class="strip-small"><b id="s-agent">0 min</b><span>the AI worked alone, never counted</span></p>
-   </div>
-   <p class="strip-why" id="s-why" aria-live="polite"></p>
-   <div class="strip-legend" aria-hidden="true"><span><i class="l-you"></i>You</span><span><i class="l-inf"></i>Inferred</span><span><i class="l-agent"></i>AI alone</span></div>
-   <div class="strip-presets" role="group" aria-label="Start from">
-    <span>Start from:</span>
-    <button type="button" data-preset="normal">A normal hour</button>
-    <button type="button" data-preset="alone">AI runs alone</button>
-    <button type="button" data-preset="spam">Prompts only</button>
-    <button type="button" data-preset="empty">Nothing</button>
-   </div>
-   <noscript><p class="strip-why">The strip needs JavaScript. <a href="docs/time.html">How time counts</a> explains the same rules in words.</p></noscript>
-  </div>
-  <p class="h-more">The rules, one by one: <a href="docs/time.html">how time counts</a>.</p>
+  <figure class="week">
+    <figcaption><span>A made-up week</span><b>25 h 15 min</b></figcaption>
+    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday."><div class="w-row"><span>Mon</span><b><i class="w-claude" style="left:66.67%;width:5.21%"></i><i class="w-claude" style="left:81.25%;width:6.25%"></i></b></div><div class="w-row"><span>Tue</span><b><i class="w-cursor" style="left:64.58%;width:3.12%"></i><i class="w-claude" style="left:83.33%;width:8.33%"></i></b></div><div class="w-row"><span>Wed</span><b><i class="w-codex" style="left:70.83%;width:4.17%"></i><i class="w-git" style="left:76.04%;width:2.08%"></i><i class="w-claude" style="left:87.50%;width:5.21%"></i></b></div><div class="w-row"><span>Thu</span><b><i class="w-git" style="left:29.17%;width:2.08%"></i><i class="w-cursor" style="left:68.75%;width:9.38%"></i></b></div><div class="w-row"><span>Fri</span><b><i class="w-claude" style="left:79.17%;width:6.25%"></i><i class="w-codex" style="left:86.46%;width:4.17%"></i><i class="w-claude" style="left:92.71%;width:3.12%"></i></b></div><div class="w-row"><span>Sat</span><b><i class="w-claude" style="left:41.67%;width:10.42%"></i><i class="w-cursor" style="left:56.25%;width:7.29%"></i><i class="w-claude" style="left:66.67%;width:4.17%"></i><i class="w-codex" style="left:83.33%;width:6.25%"></i></b></div><div class="w-row"><span>Sun</span><b><i class="w-cursor" style="left:45.83%;width:6.25%"></i><i class="w-claude" style="left:58.33%;width:9.38%"></i><i class="w-git" style="left:70.83%;width:2.08%"></i></b></div>
+    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
+    <ul><li><i class="w-claude"></i>Claude Code</li><li><i class="w-cursor"></i>Cursor</li><li><i class="w-codex"></i>Codex</li><li><i class="w-git"></i>git</li></ul>
+   </figure>
  </div>
 </section>
 
 <section class="h-sec" id="install" aria-labelledby="install-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="install-title">Three steps.</h2>
-  <ol class="h-spine">
+  <ol class="h-steps">
    <li><h3>Install it</h3>
-    <p class="h-os">Mac and Linux</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-    <p class="h-os">Windows, in PowerShell</p><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></li>
-   <li><h3>Connect your AI tools</h3><div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-    <p>It finds the tools in your home folder and shows each change it makes. <a href="docs/tools/index.html">Every tool</a>.</p></li>
+    <div><div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="home-mac" data-os="mac" aria-controls="home-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="home-win" data-os="win" aria-controls="home-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="home-linux" data-os="linux" aria-controls="home-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="home-mac-p" aria-labelledby="home-mac" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-win-p" aria-labelledby="home-win" tabindex="0"><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-linux-p" aria-labelledby="home-linux" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div></div>
+    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
+   <li><h3>Connect your AI tools</h3>
+    <div><div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
    <li><h3>Build like you always do</h3>
-    <p>There's no start button. When you want to see your time, run <code>ember report</code>.</p></li>
+    <div><div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+    <p>There's no start button. Run this when you want to see your time.</p></div></li>
   </ol>
  </div>
 </section>
@@ -109,9 +76,9 @@
   <h2 id="receipt-title">Every hour gets a receipt.</h2>
   <div>
    <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>Your hour above</span><span>receipt preview</span></div>
-    <div id="t-rows"><p class="t-empty">Add something to the hour to fill this in.</p></div>
-    <div class="t-t"><span>Counted</span><span id="t-total">0 min</span></div>
+    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
+    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
+    <div class="t-t"><span>Counted</span><span>13 min</span></div>
    </div>
    <ul class="h-ticks">
     <li><code>ember receipt --submit</code> sends it and prints a link</li>
@@ -124,34 +91,23 @@
 </section>
 
 <section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="privacy-title">Your prompts stay on your computer.</h2>
-  <div>
-   <div class="bars">
-    <h3>Sent when you sign in and sync</h3>
-    <p class="y y1">Time per project, per day</p>
-    <p class="y y2">Start and end of each work block</p>
-    <p class="y y3">How many prompts</p>
-    <p class="y y4">A random device id and your time zone</p>
-    <h3>Never sent</h3>
-    <p class="n">Prompts and AI replies</p>
-    <p class="n">Your code</p>
-    <p class="n">File names and paths</p>
-    <p class="n">Screenshots and keystrokes</p>
-   </div>
-   <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+  <div class="h-sent">
+   <div><h3>Sent when you sign in and sync</h3>
+    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
+   <div><h3>Never sent</h3>
+    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
   </div>
+  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in h-split">
+ <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
-  <div>
-   <p class="h-list">Claude Code, Cursor, GitHub Copilot, Gemini CLI, opencode, Qwen Code, Amp, Antigravity, Factory Droid, Windsurf, Codex, Cline, Roo Code, Kilo Code, Pi, Hermes Agent, Freebuff and git.</p>
-   <p>On <code>main</code>, not released yet: counting code you type by hand, JetBrains Junie CLI, the Cline and Kilo command lines, ChatGPT and Claude web chats, and AI tools on a server you reach over SSH. <a href="whats-new.html">What's new</a>.</p>
-   <p>Mac, Windows and Linux. One small program, no background service, open source under AGPL-3.0.</p>
-  </div>
+  <ul class="h-tools"><li><a href="docs/tools/claude-code.html">Claude Code</a></li><li><a href="docs/tools/codex.html">Codex</a></li><li><a href="docs/tools/cursor.html">Cursor</a></li><li><a href="docs/tools/copilot.html">GitHub Copilot</a></li><li><a href="docs/tools/gemini.html">Gemini CLI</a></li><li><a href="docs/tools/opencode.html">opencode</a></li><li><a href="docs/tools/qwen.html">Qwen Code</a></li><li><a href="docs/tools/amp.html">Amp</a></li><li><a href="docs/tools/antigravity.html">Antigravity</a></li><li><a href="docs/tools/droid.html">Factory Droid</a></li><li><a href="docs/tools/windsurf.html">Windsurf</a></li><li><a href="docs/tools/cline.html">Cline, Roo Code, Kilo Code</a></li><li><a href="docs/tools/pi.html">Pi</a></li><li><a href="docs/tools/hermes.html">Hermes Agent</a></li><li><a href="docs/tools/freebuff.html">Freebuff</a></li><li><a href="docs/tools/junie.html">JetBrains Junie CLI</a></li><li><a href="docs/tools/kilo.html">Kilo Code CLI</a></li><li><a href="docs/tools/browser.html">ChatGPT and Claude web chats</a></li><li><a href="docs/tools/ssh.html">AI tools over SSH</a></li><li><a href="docs/tools/git.html">git commits</a></li></ul>
+  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. <span class="tag later">newer than v0.1.1</span> On <code>main</code>, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -168,7 +124,5 @@
  </div>
 </footer>
 <script src="assets/site.js"></script>
-<script src="assets/credit.js"></script>
-<script src="assets/home.js"></script>
 </body>
 </html>

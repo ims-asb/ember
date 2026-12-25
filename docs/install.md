@@ -22,6 +22,11 @@ by this repository's release workflow. They install to `~/.local/bin` (macOS
 and Linux) or `%LOCALAPPDATA%\Ember\bin` (Windows). Set `EMBER_INSTALL_DIR` to
 choose another folder.
 
+If the default folder is not on your `PATH` (macOS doesn't have it there), the
+install adds it: one line marked `added by Ember` in your shell's startup file on
+macOS and Linux (set `EMBER_NO_PATH_EDIT=1` to skip that), your user `PATH` on
+Windows.
+
 Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
 > **Status:** the scripts need a published `v*` release. Until the first one is
@@ -56,6 +61,12 @@ Only continue if you got the file from
   Applications, not from the disk image, or setup will ask you to move it.
 - **Linux:** no warning. Run `chmod +x ember-app-linux-x86_64.AppImage`, then
   start it. It needs FUSE 2 (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04 and later).
+
+The first time it opens (from the release after v0.1.2), Ember says what it
+records, including reading and hand coding, before any of that starts. **start
+counting** sets up every AI tool it found, and **sign in with Hack Club** already
+has the server's address. A program with its own server gives you that address:
+change it under **server**.
 
 Keep the app (or AppImage file) where it is after you set up your tools: their
 hooks point at it. If you move it, run setup again. The app does not update

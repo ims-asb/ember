@@ -129,6 +129,7 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         });
         let at = t + 400;
         for e in edits.chain(moves::move_events(5, at, ("secret", "game"), (0, at), 240)) {

@@ -1,0 +1,169 @@
+{
+  "name": "ember-time",
+  "displayName": "Ember",
+  "description": "Counts the time you spend typing, testing and debugging, and keeps it apart from time an AI worked alone.",
+  "version": "0.1.0",
+  "publisher": "ember",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ims-asb/ember.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Ember runs git in your folder, so it waits until you trust it."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Ember can only count files that are on a disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ember.pause",
+        "title": "Pause Tracking",
+        "category": "Ember",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "ember.resume",
+        "title": "Resume Tracking",
+        "category": "Ember",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ember.makeReceipt",
+        "title": "Make a Receipt",
+        "category": "Ember",
+        "icon": "$(output)"
+      },
+      {
+        "command": "ember.submitReceipt",
+        "title": "Submit a Receipt…",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.refresh",
+        "title": "Refresh",
+        "category": "Ember",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ember.showPanel",
+        "title": "Show Today's Time",
+        "category": "Ember"
+      },
+      {
+        "command": "ember.installHelp",
+        "title": "How to Install the ember Program",
+        "category": "Ember"
+      }
+    ],
+    "configuration": {
+      "title": "Ember",
+      "properties": {
+        "ember.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path of the `ember` program. Leave empty to look on your PATH and where Ember's installer puts it."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ember",
+          "title": "Ember",
+          "icon": "media/ember.svg"
+        }
+      ]
+    },
+    "views": {
+      "ember": [
+        {
+          "id": "ember.panel",
+          "name": "Today",
+          "icon": "media/ember.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "ember.panel",
+        "contents": "Ember isn't installed on this computer, so nothing is being counted.\n[See the install steps](command:ember.installHelp)\nIf you already have it, set its path in [settings](command:workbench.action.openSettings?%5B%22ember.path%22%5D).\n[Look again](command:ember.refresh)",
+        "when": "ember.state == missing"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ember.pause",
+          "when": "view == ember.panel && ember.state == on",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ember.resume",
+          "when": "view == ember.panel && ember.state == paused",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ember.makeReceipt",
+          "when": "view == ember.panel && ember.state != missing",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ember.refresh",
+          "when": "view == ember.panel",
+          "group": "navigation@3"
+        },
+        {
+          "command": "ember.submitReceipt",
+          "when": "view == ember.panel && ember.state != missing",
+          "group": "receipt@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ember.pause",
+          "when": "ember.state == on"
+        },
+        {
+          "command": "ember.resume",
+          "when": "ember.state == paused"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "check": "tsc -p .",
+    "test": "node --test test/unit.test.js",
+    "test:editor": "node --test test/editor.test.mjs",
+    "package": "node -e \"fs.copyFileSync('../../LICENSE','LICENSE')\" && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.0",
+    "playwright-core": "^1.55.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +22,10 @@ use crate::heartbeats::{self, Beat};
 
 pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
+    // Plans never depend on bound values. Without this SQLite plans a cached
+    // statement again each time its values change, which costs more than
+    // running it.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -231,10 +236,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     )?;
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
     conn.execute_batch(crate::program_board::SCHEMA)?;
+    conn.execute_batch(crate::hackatime::SCHEMA)?;
     // Every sync reads this user's highest entry count; without the index that
     // is a full scan, and a month of syncs at scale slows the server ~100x.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS syncs_user ON syncs(user_id, ledger_entries)",
+        [],
+    )?;
+    // Every profile page adds up its account's receipts.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS submissions_user ON submissions(user_id)",
         [],
     )?;
     // Added with Hack Club sign-in: the Hack Club identity id behind an account.
@@ -288,6 +299,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
+         -- The hourly clean-ups find old rows by time. Without these they read
+         -- the whole table while every other request waits.
+         CREATE INDEX IF NOT EXISTS syncs_at ON syncs(at);
+         CREATE INDEX IF NOT EXISTS heartbeats_time ON heartbeats(time_ms);
          INSERT INTO device_days
            SELECT user_id, 'default', project, date, credited_secs, inferred_secs,
                   agent_alone_secs, prompts, generic_prompts FROM days
@@ -360,6 +375,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     users_ids_never_reused(&conn)?;
     crate::blue::init(&conn)?;
     crate::release::init(&conn)?;
+    crate::review_queue::init(&conn)?;
     Ok(conn)
 }
 
@@ -531,7 +547,11 @@ pub fn reset_from(
     if user_offset(conn, user)? == z.offset_minutes {
         return Ok(None);
     }
-    Ok(z.window_from.map(ember_core::utc_date))
+    // `window_from` is the client's local midnight as a UTC instant; the day
+    // it starts is that instant moved into the client's offset. Taking its
+    // UTC date instead lands one day early east of UTC.
+    Ok(z.window_from
+        .map(|w| ember_core::utc_date(w + i64::from(z.offset_minutes) * 60)))
 }
 
 // One transaction saves everything a sync carries, so it takes it all.
@@ -652,6 +672,27 @@ pub fn save_sync(
         crate::blocks::replace_in(&tx, user, device, from, list)?;
     }
     tx.commit()
+}
+
+/// How many of these rows are for a project and day this computer hasn't sent
+/// before. The others replace what is stored.
+pub fn new_day_rows(
+    conn: &Connection,
+    user: i64,
+    device: &str,
+    rows: &[DayRow],
+) -> rusqlite::Result<usize> {
+    let mut known = conn.prepare_cached(
+        "SELECT 1 FROM device_days
+         WHERE user_id = ?1 AND device = ?2 AND project = ?3 AND date = ?4",
+    )?;
+    let mut new = 0;
+    for r in rows {
+        if !known.exists(params![user, device, r.project, r.date])? {
+            new += 1;
+        }
+    }
+    Ok(new)
 }
 
 /// One computer an account has synced from.
@@ -914,6 +955,29 @@ pub fn submitted_windows(conn: &Connection, user: i64) -> rusqlite::Result<Vec<S
     rows.collect()
 }
 
+/// The clock time claimed on any of this user's receipts between two times,
+/// held or not. Receipts from before stretches were kept give their whole span.
+pub fn receipt_intervals(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT intervals, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND win_from < ?3 AND win_to > ?2",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| {
+        Ok((r.get(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (text, span) = row?;
+        all.extend(parse_intervals(text).unwrap_or_else(|| vec![span]));
+    }
+    Ok(all)
+}
+
 /// The clock time credited on this user's earlier receipts for projects other
 /// than `project`, held or not, merged. Receipts from before stretches were
 /// kept give their whole span, if they are for one of `sources`.
@@ -1111,17 +1175,20 @@ pub fn user_by_identifier(
         conn.query_row(sql, params![p], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
     };
-    if let Some(found) = one(
-        "SELECT id, username FROM users WHERE username = ?1",
-        &ident.to_lowercase(),
-    )? {
-        return Ok(Some(found));
-    }
+    // Slack and Hack Club ids first: they match only as written, and a username
+    // is lowercase, so an account named like someone's Slack id can't stand in
+    // for them.
     for column in ["slack_id", "hc_id"] {
         let sql = format!("SELECT id, username FROM users WHERE {column} = ?1");
         if let Some(found) = one(&sql, ident)? {
             return Ok(Some(found));
         }
+    }
+    if let Some(found) = one(
+        "SELECT id, username FROM users WHERE username = ?1",
+        &ident.to_lowercase(),
+    )? {
+        return Ok(Some(found));
     }
     match ident.parse::<i64>() {
         Ok(id) => conn
@@ -1545,6 +1612,19 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
 /// Raw `syncs` rows older than this are pruned (see `prune_syncs`).
 const SYNC_KEEP_SECS: i64 = 400 * 86_400;
 
+/// Old rows that are not an anchor: an earlier row and a higher one exist for
+/// the same user and device. Each old row is checked on its own through an
+/// index, so the cost follows the old rows, not the size of the log.
+const PRUNE_SYNCS_SQL: &str = "
+    DELETE FROM syncs
+    WHERE at < ?1
+      AND EXISTS (SELECT 1 FROM syncs e
+                  WHERE e.user_id = syncs.user_id AND e.device = syncs.device
+                    AND e.rowid < syncs.rowid)
+      AND EXISTS (SELECT 1 FROM syncs h
+                  WHERE h.user_id = syncs.user_id AND h.device = syncs.device
+                    AND (h.ledger_entries, h.rowid) > (syncs.ledger_entries, syncs.rowid))";
+
 /// Delete `syncs` rows older than 400 days, at most once an hour. Two rows
 /// per user and device always stay: the earliest, and the one with the highest entry
 /// count (the "logs only grow" check and receipt anchoring rely on it).
@@ -1555,17 +1635,7 @@ pub fn prune_syncs(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     if last.is_some_and(|t| now - t < PRUNE_EVERY_SECS) {
         return Ok(0);
     }
-    let gone = tx.execute(
-        "DELETE FROM syncs
-         WHERE at < ?1
-           AND rowid NOT IN (SELECT MIN(rowid) FROM syncs GROUP BY user_id, device)
-           AND rowid NOT IN (
-               SELECT s.rowid FROM syncs s
-               WHERE s.rowid = (SELECT s2.rowid FROM syncs s2
-                                WHERE s2.user_id = s.user_id AND s2.device = s.device
-                                ORDER BY s2.ledger_entries DESC, s2.rowid DESC LIMIT 1))",
-        params![now - SYNC_KEEP_SECS],
-    )?;
+    let gone = tx.execute(PRUNE_SYNCS_SQL, params![now - SYNC_KEEP_SECS])?;
     set_setting(&tx, "syncs_pruned_at", &now.to_string())?;
     tx.commit()?;
     Ok(gone)
@@ -1682,7 +1752,7 @@ pub fn verified_secs_in(
 /// Whether this user hid the project's name on public pages. Other routes
 /// that show a project name publicly should call this.
 pub fn is_private(conn: &Connection, user: i64, project: &str) -> rusqlite::Result<bool> {
-    conn.prepare("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
+    conn.prepare_cached("SELECT 1 FROM private_projects WHERE user_id = ?1 AND project = ?2")?
         .exists(params![user, project])
 }
 
@@ -1877,7 +1947,17 @@ pub fn save_heartbeats(
         )?;
         days.extend(before.map(|t| t.div_euclid(DAY_MS)));
     }
+    // A day that starts before the last prune's cutoff may have lost rows
+    // already, so its stored total is final: rebuilding it from what's left
+    // would shrink it. Only the beat before a new one can be that old, since
+    // new beats are at most about a month old (see `take_heartbeats`).
+    let cut = setting(&tx, "heartbeats_pruned_at")?
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|t| (t - HEARTBEAT_KEEP_SECS) * 1000);
     for day in days {
+        if cut.is_some_and(|cut| day * DAY_MS < cut) {
+            continue;
+        }
         rollup_editor_day(&tx, user, day)?;
     }
     tx.commit()?;
@@ -1888,6 +1968,7 @@ pub fn save_heartbeats(
 /// this are deleted. `editor_days` keeps the totals.
 const HEARTBEAT_KEEP_SECS: i64 = 45 * 86_400;
 const PRUNE_EVERY_SECS: i64 = 3_600;
+const PRUNE_HEARTBEATS_SQL: &str = "DELETE FROM heartbeats WHERE time_ms < ?1";
 
 /// Delete heartbeat rows older than 45 days, at most once an hour (the time of
 /// the last run is kept in `settings`). Returns how many rows went.
@@ -1898,7 +1979,7 @@ pub fn prune_heartbeats(conn: &mut Connection, now: i64) -> rusqlite::Result<usi
         return Ok(0);
     }
     let gone = tx.execute(
-        "DELETE FROM heartbeats WHERE time_ms < ?1",
+        PRUNE_HEARTBEATS_SQL,
         params![(now - HEARTBEAT_KEEP_SECS) * 1000],
     )?;
     set_setting(&tx, "heartbeats_pruned_at", &now.to_string())?;
@@ -2104,6 +2185,15 @@ pub fn project_daily(
         })
     })?;
     rows.collect()
+}
+
+/// Everything an account ever logged. Not verified.
+pub fn logged_secs(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )
 }
 
 /// Everything ever credited to one project, or `None` if the project is
@@ -2372,6 +2462,8 @@ mod prune_tests {
                  INSERT INTO editor_days VALUES ({id}, 'p', '2026-12-01', 30);
                  INSERT INTO external_days VALUES ({id}, 'hackatime', '2026-12-01', 'p', 45, 500);
                  INSERT INTO external_accounts VALUES ({id}, 'hackatime', '77{id}');
+                 INSERT INTO hackatime_links (user_id, since) VALUES ({id}, 1);
+                 INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
@@ -2406,6 +2498,8 @@ mod prune_tests {
         assert_eq!(v["editor_days"][0]["secs"], 30);
         assert_eq!(v["external_days"][0]["secs"], 45);
         assert_eq!(v["external_accounts"][0]["account"], "771");
+        assert_eq!(v["hackatime_spans"][0]["end_ts"], 20);
+        assert_eq!(v["hackatime_links"][0]["since"], 1);
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
         // Tables without their own section still come out, minus user_id.
@@ -2424,7 +2518,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 18);
+        assert_eq!(gone, 20);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -2641,6 +2735,51 @@ mod prune_tests {
         assert_eq!(prune_syncs(&mut conn, now + 60).unwrap(), 0);
         assert_eq!(prune_syncs(&mut conn, now + 3_600).unwrap(), 1);
     }
+
+    #[test]
+    fn each_user_and_device_keeps_its_own_anchors() {
+        let mut conn = open(":memory:").unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, token_hash, created_at)
+               VALUES (1, 'a', 'h1', 0), (2, 'b', 'h2', 0);
+             -- All old. The two 7s tie: the later one is the anchor.
+             INSERT INTO syncs (user_id, device, at, ledger_entries, ledger_head) VALUES
+               (1, 'laptop', 1, 5, 'first'), (1, 'laptop', 2, 7, 'tie'),
+               (1, 'laptop', 3, 7, 'highest'), (1, 'laptop', 4, 6, 'gone'),
+               (1, 'desktop', 5, 2, 'only'),
+               (2, 'laptop', 6, 1, 'first'), (2, 'laptop', 7, 3, 'highest');",
+        )
+        .unwrap();
+        assert_eq!(prune_syncs(&mut conn, 1_000 * 86_400).unwrap(), 2);
+        let left: Vec<i64> = conn
+            .prepare("SELECT at FROM syncs ORDER BY at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(left, vec![1, 3, 5, 6, 7]);
+    }
+
+    /// Both clean-ups run inside a request while it holds the database, so
+    /// neither may read a whole table.
+    #[test]
+    fn the_hourly_clean_ups_do_not_scan_whole_tables() {
+        let conn = open(":memory:").unwrap();
+        for sql in [PRUNE_SYNCS_SQL, PRUNE_HEARTBEATS_SQL] {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([0], |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{plan:?}"
+            );
+        }
+    }
 }
 
 /// Note that `user` presented these log hashes.
@@ -2771,4 +2910,63 @@ pub fn sync_claim_order(conn: &Connection, user: i64, head: &str) -> rusqlite::R
         params![user, head],
         |r| r.get(0),
     )
+}
+
+#[cfg(test)]
+mod heartbeat_prune_tests {
+    use super::*;
+
+    fn editor_secs(conn: &Connection, date: &str) -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(secs), 0) FROM editor_days WHERE date = ?1",
+            params![date],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn coming_back_after_45_days_keeps_a_half_pruned_day() {
+        let mut conn = open(":memory:").unwrap();
+        create_user(&conn, "luke", "tok", 0).unwrap();
+        let day = 1000 * 86_400; // a UTC midnight
+                                 // Ten hours of editor work, a heartbeat every minute.
+        let beats: Vec<Beat> = (0..=600)
+            .map(|m| Beat {
+                time_ms: (day + m * 60) * 1000,
+                project: "game".into(),
+                category: "coding".into(),
+                is_write: false,
+            })
+            .collect();
+        save_heartbeats(&mut conn, 1, &beats).unwrap();
+        let date = ember_core::utc_date(day);
+        let before = editor_secs(&conn, &date);
+        assert_eq!(before, 600 * 60);
+
+        // 45 days and 5 hours later the hourly prune runs (any request does it)
+        // and the first five hours of that day are deleted.
+        let now = day + 45 * 86_400 + 5 * 3_600;
+        prune_heartbeats(&mut conn, now).unwrap();
+        // The editor total for that day is kept, as designed...
+        assert_eq!(editor_secs(&conn, &date), before);
+
+        // ...until the next heartbeat arrives.
+        save_heartbeats(
+            &mut conn,
+            1,
+            &[Beat {
+                time_ms: now * 1000,
+                project: "game".into(),
+                category: "coding".into(),
+                is_write: false,
+            }],
+        )
+        .unwrap();
+        let after = editor_secs(&conn, &date);
+        assert!(
+            after >= before,
+            "that day's editor time dropped from {before} s to {after} s"
+        );
+    }
 }

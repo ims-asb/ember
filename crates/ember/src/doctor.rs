@@ -142,7 +142,9 @@ fn fold_unused_tools(hooks: Vec<Check>) -> Vec<Check> {
                     names.join(", ")
                 ),
             )
-            .with_fix("to track them, run `ember setup all --write`"),
+            .with_fix(
+                "if you use one, run `ember setup all --write` (git: `ember setup git --write` in a project)",
+            ),
         );
     }
     shown
@@ -178,7 +180,7 @@ pub fn render(checks: &[Check]) -> String {
 fn config_checks(env: &Env) -> Vec<Check> {
     let label = "Login";
     let login_fix =
-        "run `ember login --server URL --browser` (the Ember site shows the server address)";
+        "run `ember login --browser` (add `--server URL` if your program has its own server)";
     let path = env.data_dir.join("config.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         // Tracking works on this computer without signing in, so this isn't a failure.
@@ -277,8 +279,46 @@ fn hook_checks(env: &Env) -> Vec<Check> {
             },
         ));
     }
+    out.extend(claude_turn_check(env));
+    out.extend(question_checks(env));
     out.push(git_check(env));
     out
+}
+
+/// Claude Code was updated since `ember setup` ran, and can now say more.
+fn claude_turn_check(env: &Env) -> Option<Check> {
+    let text = std::fs::read_to_string(hook_file(env, "claude-code")).ok()?;
+    (setup::claude_turn_hooks_missing(&text) && setup::claude_has_turn_hooks(&env.home)).then(
+        || {
+            Check::skip(
+                "Claude Code questions",
+                "time spent answering Claude's questions isn't counted yet",
+            )
+            .with_fix("run `ember setup claude-code --write`")
+        },
+    )
+}
+
+/// `ember setup` ran before Ember listened to when these tools ask you something.
+fn question_checks(env: &Env) -> Vec<Check> {
+    [
+        ("copilot", "Copilot"),
+        ("gemini", "Gemini CLI"),
+        ("qwen", "Qwen Code"),
+    ]
+    .into_iter()
+    .filter(|(tool, _)| {
+        std::fs::read_to_string(hook_file(env, tool))
+            .is_ok_and(|text| setup::notification_hook_missing(&text, tool))
+    })
+    .map(|(tool, name)| {
+        Check::skip(
+            &format!("{name} questions"),
+            format!("time spent answering {name}'s questions isn't counted yet"),
+        )
+        .with_fix(&format!("run `ember setup {tool} --write`"))
+    })
+    .collect()
 }
 
 /// Same places `ember setup` writes to, but under the given home folder.
@@ -293,7 +333,7 @@ fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> In
         Install::Current => Check::ok(&label, "installed"),
         Install::Stale => Check::bad(
             &label,
-            "installed, but it points at an old ember location",
+            "installed, but out of date or pointing at an old ember location",
             format!("run `{fix_cmd}`"),
         )
         .essential(),
@@ -310,6 +350,17 @@ fn git_check(env: &Env) -> Check {
         return Check::skip(label, "you're not inside a git repository");
     };
     let path = hooks.join("post-commit");
+    // An older `ember setup git` put its shell line into hooks written in
+    // other languages, which breaks them and logs nothing.
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if !setup::is_shell_hook(&text) && setup::post_commit_state(&text, &env.exe) != Install::No {
+        return Check::bad(
+            label,
+            "Ember's line is in a hook that isn't a shell script, so the hook fails",
+            format!("remove the Ember line from {}", path.display()),
+        )
+        .essential();
+    }
     hook_check("Git commit", "ember setup git --write", &path, |text| {
         setup::post_commit_state(text, &env.exe)
     })
@@ -593,7 +644,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let checks = run(&env);
@@ -688,7 +739,7 @@ mod tests {
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::write(
             &claude,
-            setup::merge_claude_settings(None, &env.exe).unwrap(),
+            setup::merge_claude_settings(None, &env.exe, false).unwrap(),
         )
         .unwrap();
         let cursor = hook_file(&env, "cursor");
@@ -862,6 +913,7 @@ mod tests {
                 tool: "t".into(),
                 kind: ember_core::EventKind::HumanEdit,
                 diff: None,
+                session: None,
             },
         );
         let line = serde_json::to_string(&e1).unwrap();

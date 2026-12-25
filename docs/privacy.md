@@ -15,7 +15,8 @@ into the data; a *receipt* is the file you send to prove your hours.
 ## What Ember never collects
 
 Prompt text, AI replies, code, file contents, file names or paths, window
-titles, keystrokes. Hooks read a prompt once to count its
+titles, which keys you press. Ember does look at *when* you last used the keyboard or
+mouse (see [below](#keyboard-and-mouse-use-on-by-default)). Hooks read a prompt once to count its
 characters and words, then drop it. A test in the repo checks that text from a
 hook does not end up in the log.
 
@@ -29,7 +30,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 
 - `ledger.jsonl`: one line per event. Each line has a timestamp, the project
   name, the tool (`claude-code`, `cursor`, `codex`, `git`, ...), the kind (prompt,
-  agent stop, commit, ...), for prompts only, character count, word count,
+  agent stop, commit, ...), for AI tools a salted hash that tells their sessions apart, for prompts only, character count, word count,
   whether it was generic (4 words or fewer, naming nothing specific) and a salted
   SimHash and MinHash of its words (the salt stays on your computer, so it holds no text and can't
   be reversed into words; within your own account they do show which prompts share words), and for edits and commits the
@@ -57,6 +58,15 @@ doesn't contain anything you wouldn't want on a public page.
 
 Ember also edits the hook files of the tools you ask it to set up (for example
 `~/.claude/settings.json`) and keeps a `.ember-backup` copy of the old file.
+
+## Art apps (only the ones you choose)
+
+For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+last used the keyboard or mouse and whether that app is in front. It logs stretches of
+time with the app's name and your project for it. It never reads keys, window titles,
+file names or what is on screen, and it logs nothing while another app is in front.
+The app's name is part of a receipt you submit, like any tool's name. `ember apps
+remove` stops it.
 
 ## What leaves your computer
 
@@ -105,7 +115,9 @@ keeps only hashes of lines, in memory. The log gets the time, the project and ho
 many lines and bytes changed, like any other edit. No file name or code is written
 down or sent.
 
-**Hackatime totals (optional, off until you say yes).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. The first time, your past days back to 2020-01-01 are sent too, a window at a time over several syncs. After that, at most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
+**One total with Hackatime (optional, off until you say yes).** `ember auto on hackatime` lets the Ember server ask Hackatime for your public time, by the Slack id you signed in with. Hackatime learns that this Ember server asked about you. Your Hackatime key isn't used. The server keeps the start, end and project of each stretch from the last year, and shows hours per project and the sum on your profile and to programs that ask for both. Exact times go only to you and to programs with a key; everyone else gets them rounded to 15 minutes. `ember private on NAME` hides a project's name here too, but `ember exclude` doesn't, because that list never leaves your computer. `ember auto off hackatime` deletes all of it. So does turning off public stats on Hackatime, the next time Ember asks (within 6 hours).
+
+**Hackatime totals read by your computer (only with an older server).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. The first time, your past days back to 2020-01-01 are sent too, a window at a time over several syncs. After that, at most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
 
 ## Who can see what
 
@@ -164,6 +176,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Daily totals (`days`) and editor time (`editor_days`) | until you delete the account | numbers only |
 | Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
+| Hackatime time the server read (`hackatime_links`, `hackatime_spans`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Private-project flags, linked repo URLs | until you delete the account | |
@@ -206,6 +219,10 @@ transaction (program payout records stay, see the table above), and the command 
 you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
 
+The server's backups still hold the account until they are deleted, at most 14 days
+later. If one has to be restored in that time, accounts deleted since are deleted
+again, unless the database that knew about it was lost too.
+
 You can turn your token off without deleting data: `ember logout` forgets it on
 this computer, `ember logout --revoke` turns it off on the server, and
 `ember token rotate` swaps it for a new one. Taking a project private does not
@@ -223,6 +240,27 @@ At most once a day, `ember report` (only in a terminal) and the desktop app ask
 `api.github.com` for Ember's latest release, to say when a newer version is out.
 Nothing about you or your work is in the request; GitHub sees your IP address.
 Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+
+## Keyboard and mouse use (on by default)
+
+This is how reading and coding by hand count. While you use an AI tool, and for 30 minutes
+after, a process on your computer asks the system two things every 5 seconds:
+
+- **How many seconds ago the keyboard or mouse was last used.** Not which key, not where the
+  mouse is.
+- **Which app is in front.** Its name is compared with a list of terminals, editors and AI
+  coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
+
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
+(art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
+They go where your other events go: into your daily totals when you sync, and into a receipt you
+submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
+
+- **You are told first.** Nothing is looked at before `ember setup`, `ember report`,
+  `ember status` or the desktop app has shown you a notice about it, also after an update.
+- **Off switch:** `ember auto off activity`, or the box under setup in the desktop app. `ember pause`
+  stops it too.
+- macOS asks for no permission, because this doesn't read keys or the screen.
 
 ## Token stats (opt-in, local only)
 

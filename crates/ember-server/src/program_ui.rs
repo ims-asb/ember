@@ -5,7 +5,9 @@
 //! a random session id, and the server keeps only its hash (with an 8-hour
 //! expiry and the reviewer's name). Every POST carries a per-session CSRF
 //! token and goes through the same code as the JSON API in `programs.rs`.
-//! Plain HTML forms, no scripts.
+//! Plain HTML forms, no scripts. The waiting list, the page for one receipt
+//! and the decided list are in `review_queue.rs`; sign-in, totals and hardware
+//! hours are here.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -19,50 +21,71 @@ use serde_json::Value;
 use crate::api::{escape, hours, now, AppState};
 use crate::brand::{self, HEADER};
 use crate::db;
-use crate::programs::{self, ManualBody, Program, ReleaseBody, ReviewBody, Week};
-use crate::release::Releases;
+use crate::programs::{self, ManualBody, Program, Week};
 
 const COOKIE: &str = "ember_review";
 /// How long a sign-in lasts.
 const SESSION_SECS: i64 = 8 * 3600;
 
 const EXTRA_CSS: &str = "form{margin:.5rem 0}\
-    button{min-height:44px;margin-top:.4rem}.quiet{background:none;color:var(--fg);border:2px solid var(--fg)}.quiet:hover{background:var(--track)}\
-    .card{border-top:2px solid var(--fg);padding:1rem 0 1.4rem}.card h4{font-size:1.05rem;margin:0 0 .3rem}summary{cursor:pointer;font-weight:600}\
-    .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:0 14px}.pair label{white-space:nowrap}\
-    @media(max-width:480px){.pair{grid-template-columns:minmax(0,1fr)}}\
+    button,.btn{min-height:44px;margin-top:.4rem}.quiet{background:none;color:var(--fg);border:2px solid var(--fg)}.quiet:hover{background:var(--track)}\
     .err{color:#b00020;font-weight:600}.good{color:#070;font-weight:600}\
     .scroll{overflow-x:auto}.scroll table{min-width:29rem}\
-    .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.3rem 0}\
+    .scroll td:first-child{min-width:7rem;overflow-wrap:anywhere}details{margin:.8rem 0}summary{cursor:pointer;font-weight:600}\
     @media(max-width:480px){.scroll table{min-width:0;font-size:.8rem}.scroll td,.scroll th{padding-left:7px}.scroll th{font-size:.7rem}.scroll td:first-child{min-width:4.4rem}}\
     @media(prefers-color-scheme:dark){.err{color:#ff8a80}.good{color:#6d6}}";
 
+/// Rules for the list and the receipt page, which use a wide screen's width.
+const WIDE_CSS: &str = "body{max-width:1040px}\
+    .find{display:flex;flex-wrap:wrap;gap:0 14px;align-items:flex-end;margin:1rem 0}.find>div{min-width:9rem}.find .grow{flex:1 1 14rem}.find input,.find select{height:46px}\
+    .find .go{display:flex;align-items:center;gap:14px;min-width:0}\
+    .queue{list-style:none;padding:0;margin:.6rem 0;border-top:2px solid var(--fg)}\
+    .queue li{display:flex;gap:18px;align-items:flex-start;margin:0;padding:12px 0;border-bottom:1px solid var(--line)}\
+    .queue p{margin:0}.queue .who{flex:1;min-width:0}.queue .num{width:9.5rem;text-align:right;font-variant-numeric:tabular-nums}.queue .num b,.queue .num span{display:block}\
+    .queue .mark{width:9rem}.queue input{width:24px;height:24px;margin:2px 0 0;flex:none;accent-color:var(--red)}\
+    .why{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.9rem}\
+    .heldmark{color:#b00020}\
+    .many{max-width:34rem;margin-top:1.4rem}\
+    .split{display:grid;grid-template-columns:minmax(0,1fr) 19rem;gap:0 48px;align-items:start}\
+    .split h2{font-size:1.15rem;margin:1.5rem 0 .4rem}.split aside{position:sticky;top:12px;border-top:2px solid var(--fg)}.split aside h2{margin-top:.8rem}\
+    .acts{display:flex;gap:10px}.acts button{flex:1}.jump{display:none}\
+    .bars{margin:1.2rem 0}.bars div{display:grid;grid-template-columns:12.5rem 1fr 4.5rem;gap:12px;align-items:center;margin:.35rem 0}.bars b{text-align:right;font-variant-numeric:tabular-nums}\
+    .bars i{display:block;height:14px;background:var(--track)}.bars u{display:block;height:14px}.bars .own{background:var(--bar)}.bars .ai{background:#338eda}\
+    .decided td:nth-child(6){white-space:normal;text-align:left;min-width:12rem}.decided th:nth-child(6){text-align:left}\
+    @media(max-width:760px){.split{grid-template-columns:minmax(0,1fr)}.split aside{position:static;margin-top:2rem}.jump{display:inline}\
+    .queue li{flex-wrap:wrap;gap:4px 14px}.queue .who{flex:1 1 70%}.queue .num,.queue .mark{width:auto;text-align:left}.queue .num b,.queue .num span{display:inline}\
+    .queue .num b::after{content:' '}.find>div{flex:1 1 40%}.find .grow,.find .go{flex-basis:100%}\
+    .bars div{grid-template-columns:1fr auto;gap:2px 12px}.bars i{grid-row:2;grid-column:1/3}}\
+    @media(prefers-color-scheme:dark){.heldmark{color:#ff8a80}}";
+
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/p/{slug}", get(queue_page))
         .route("/p/{slug}/login", get(login_form).post(login_post))
         .route("/p/{slug}/logout", get(logout_form).post(logout_post))
         .route("/p/{slug}/totals", get(totals_page))
-        .route("/p/{slug}/review/{id}", axum::routing::post(review_post))
-        .route("/p/{slug}/release/{id}", axum::routing::post(release_post))
-        .route(
-            "/p/{slug}/release/{id}/undo",
-            axum::routing::post(undo_post),
-        )
-        .route("/p/{slug}/hardware", axum::routing::post(hardware_post))
+        .route("/p/{slug}/hardware", get(hardware_page).post(hardware_post))
 }
 
 // ---- pages ---------------------------------------------------------------------
 
-fn page(title: &str, status: StatusCode, body: &str) -> Response {
+pub(crate) fn page(title: &str, status: StatusCode, body: &str) -> Response {
+    styled_page(title, "", status, body)
+}
+
+/// A page that uses a wide screen's width: the list and one receipt.
+pub(crate) fn wide_page(title: &str, status: StatusCode, body: &str) -> Response {
+    styled_page(title, WIDE_CSS, status, body)
+}
+
+fn styled_page(title: &str, css: &str, status: StatusCode, body: &str) -> Response {
     let html = format!(
-        "{head}<style>{EXTRA_CSS}</style><body>{HEADER}{body}</main>",
+        "{head}<style>{EXTRA_CSS}{css}</style><body>{HEADER}{body}</main>",
         head = brand::head(&escape(title))
     );
     (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
 }
 
-fn notice_html(notice: &Option<(bool, String)>) -> String {
+pub(crate) fn notice_html(notice: &Option<(bool, String)>) -> String {
     match notice {
         Some((true, m)) => format!("<p class=good role=status>{}</p>", escape(m)),
         Some((false, m)) => format!("<p class=err role=alert>{}</p>", escape(m)),
@@ -70,7 +93,7 @@ fn notice_html(notice: &Option<(bool, String)>) -> String {
     }
 }
 
-fn error_text(e: &(StatusCode, axum::Json<Value>)) -> String {
+pub(crate) fn error_text(e: &(StatusCode, axum::Json<Value>)) -> String {
     e.1 .0["error"]
         .as_str()
         .unwrap_or("something went wrong")
@@ -79,9 +102,9 @@ fn error_text(e: &(StatusCode, axum::Json<Value>)) -> String {
 
 // ---- sessions -------------------------------------------------------------------
 
-struct Session {
-    reviewer: String,
-    csrf: String,
+pub(crate) struct Session {
+    pub(crate) reviewer: String,
+    pub(crate) csrf: String,
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -160,11 +183,11 @@ fn to_login(slug: &str) -> Response {
 }
 
 /// Compare without stopping at the first difference.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-fn csrf_refused(slug: &str) -> Response {
+pub(crate) fn csrf_refused(slug: &str) -> Response {
     page(
         "Form expired",
         StatusCode::FORBIDDEN,
@@ -265,7 +288,7 @@ async fn logout_form(
              <form method=post action='/p/{slug}/logout'>\
              <input type=hidden name=csrf value='{}'>\
              <button type=submit>Sign out</button></form>\
-             <p><a href='/p/{slug}'>Back to the queue</a></p>",
+             <p><a href='/p/{slug}'>Back to the list</a></p>",
             escape(&sess.reviewer),
             escape(&sess.csrf),
             slug = escape(&ember_core::encode(&slug)),
@@ -311,581 +334,153 @@ async fn logout_post(
         .into_response()
 }
 
-// ---- the queue ------------------------------------------------------------------------
+// ---- what every page opens with -------------------------------------------------------
 
 #[derive(Deserialize)]
 struct WeekParam {
     week: Option<String>,
 }
 
-fn head_nav(slug: &str, week: &Week, sess: &Session, here: &str) -> String {
+/// The title and the links between the review pages. `here` is the page's own
+/// link, or empty for a page that has none.
+pub(crate) fn nav(slug: &str, sess: &Session, here: &str, title: &str) -> String {
     let slug = escape(&ember_core::encode(slug));
-    let (start, prev, next) = (week.start_date(), week.shifted(-1), week.shifted(1));
+    let links: String = [
+        ("waiting", "", "Waiting"),
+        ("decided", "/decided", "Decided"),
+        ("totals", "/totals", "Totals"),
+        ("hardware", "/hardware", "Hardware hours"),
+    ]
+    .iter()
+    .map(|(key, path, label)| {
+        if *key == here {
+            format!("<b aria-current=page>{label}</b>")
+        } else {
+            format!("<a href='/p/{slug}{path}'>{label}</a>")
+        }
+    })
+    .collect();
     format!(
-        "<h1>{name}</h1>\
-         <p class=muted>Week {start} to {end} (Monday to Sunday, UTC). Signed in as {who}.</p>\
-         <p class=tabs>{queue}{totals}<a href='/p/{slug}/logout'>Sign out</a></p>\
+        "<nav class=tabs aria-label=Review style='margin-top:1rem'>{links}\
+         <a href='/p/{slug}/logout'>Sign out {who}</a></nav><h1>{title}</h1>",
+        who = escape(&sess.reviewer),
+        title = escape(title),
+    )
+}
+
+/// The week a page shows, and links to the ones beside it. `path` is encoded.
+pub(crate) fn week_links(path: &str, week: &Week) -> String {
+    let path = escape(path);
+    format!(
+        "<p class=muted>Week {start} to {end} (Monday to Sunday, UTC).</p>\
          <p class=tabs><a href='{path}?week={prev}'>&larr; Previous week</a>\
          <a href='{path}?week={next}'>Next week &rarr;</a></p>",
-        path = if here == "totals" {
-            format!("/p/{slug}/totals")
-        } else {
-            format!("/p/{slug}")
-        },
-        name = escape(&week_title(here)),
+        start = week.start_date(),
         end = week.end_date(),
-        who = escape(&sess.reviewer),
-        queue = nav_link(&format!("/p/{slug}?week={start}"), "Queue", here == "queue"),
-        totals = nav_link(
-            &format!("/p/{slug}/totals?week={start}"),
-            "Totals",
-            here == "totals"
-        ),
+        prev = week.shifted(-1),
+        next = week.shifted(1),
     )
 }
 
-fn nav_link(href: &str, label: &str, current: bool) -> String {
-    if current {
-        format!("<b aria-current=page>{label}</b>")
-    } else {
-        format!("<a href='{href}'>{label}</a>")
-    }
+/// Sign-in check shared by every page: a live session for this program, or a
+/// redirect to the sign-in form.
+pub(crate) fn guard(
+    conn: &Connection,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<Session, Response> {
+    session(conn, headers, slug).ok_or_else(|| to_login(slug))
 }
 
-fn week_title(here: &str) -> String {
-    if here == "totals" {
-        "Weekly totals".into()
-    } else {
-        "Review queue".into()
-    }
-}
-
-/// `1 note`, `2 notes`; `held` and `released` stay as they are.
-fn counted(n: usize, word: &str) -> String {
-    let s = if n != 1 && word == "note" { "s" } else { "" };
-    format!("{n} {word}{s}")
-}
-
-fn count(v: &Value) -> usize {
-    v.as_array().map_or(0, Vec::len)
-}
-
-/// Hours as a number for a form field: up to 4 decimals, no trailing zeros.
-fn hours_field(secs: i64) -> String {
-    let h = format!("{:.4}", secs as f64 / 3600.0);
-    h.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-fn submission_card(slug: &str, week: &str, csrf: &str, sub: &Value, card: &str) -> String {
-    let id = sub["id"].as_str().unwrap_or("");
-    let verified = sub["verified_secs"].as_i64().unwrap_or(0);
-    let block = |key: &str, label: &str| -> String {
-        let items: String = sub[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|f| {
-                if f.starts_with(ember_core::receipt::MANY_HOURS_NOTE) {
-                    format!("<li><strong>{}</strong></li>", escape(f))
-                } else {
-                    format!("<li>{}</li>", escape(f))
-                }
-            })
-            .collect();
-        if items.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<details><summary>{}</summary><ul>{items}</ul></details>",
-                counted(count(&sub[key]), label)
-            )
-        }
-    };
-    // The many-hours note is shown open, not folded, so a reviewer sees it.
-    let obvious: String = sub["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|n| n.starts_with(ember_core::receipt::MANY_HOURS_NOTE))
-        .map(|n| format!("<p><strong>{}</strong></p>", escape(n)))
-        .collect();
-    let released = sub["released_at"].is_i64();
-    let hold_word = if released { "released" } else { "held" };
-    let flags = obvious + &block("flags", hold_word) + &block("notes", "note") + card;
-    let action = format!(
-        "/p/{}/review/{}",
-        escape(&ember_core::encode(slug)),
-        escape(&ember_core::encode(id))
-    );
-    let hidden = format!(
-        "<input type=hidden name=csrf value='{}'><input type=hidden name=week value='{}'>",
-        escape(csrf),
-        escape(week)
-    );
-    let decided = match sub["decision"]["decision"].as_str() {
-        Some(d) => format!(
-            "<p class=muted>Last decision: {} ({}) by {}: {}</p>",
-            escape(d),
-            hours(sub["decision"]["approved_secs"].as_i64().unwrap_or(0)),
-            escape(sub["decision"]["reviewer"].as_str().unwrap_or("")),
-            escape(sub["decision"]["note"].as_str().unwrap_or(""))
-        ),
-        None => String::new(),
-    };
-    let release = release_html(slug, id, &hidden, sub);
-    format!(
-        "<div class=card><h4>{user}: <a href='/s/{eid}'>{project}</a></h4>\
-         <p>Claimed {claimed} · log supports {supported} · verified {verified_h} · {nflags} {hold_word} · {nnotes}</p>\
-         {flags}{release}{decided}\
-         <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=approve>\
-         <div class=pair><div><label for=h-{eid}>Approved hours</label>\
-         <input id=h-{eid} name=approved_hours type=number step=any min=0 value='{field}'></div>\
-         <div><label for=o-{eid}>Reason, if more than verified</label>\
-         <input id=o-{eid} name=override_reason type=text maxlength=500></div></div>\
-         <label for=n-{eid}>Note</label>\
-         <textarea id=n-{eid} name=note rows=2 maxlength=1000 required></textarea>\
-         <p><button type=submit>Approve</button></p></form>\
-         <details><summary>Reject instead</summary>\
-         <form method=post action='{action}'>{hidden}<input type=hidden name=decision value=reject>\
-         <label for=r-{eid}>Why reject</label>\
-         <textarea id=r-{eid} name=note rows=2 maxlength=1000 required></textarea>\
-         <p><button type=submit class=quiet>Reject</button></p></form></details></div>",
-        user = escape(sub["username"].as_str().unwrap_or("")),
-        project = escape(sub["project"].as_str().unwrap_or("")),
-        eid = escape(&ember_core::encode(id)),
-        claimed = hours(sub["claimed_secs"].as_i64().unwrap_or(0)),
-        supported = hours(sub["supported_secs"].as_i64().unwrap_or(0)),
-        verified_h = hours(verified),
-        nflags = count(&sub["flags"]),
-        nnotes = counted(count(&sub["notes"]), "note"),
-        field = hours_field(verified),
-    )
-}
-
-/// What this program last did about the hold, and the form to release it or
-/// to undo that, or why it can't be released.
-fn release_html(slug: &str, id: &str, hidden: &str, sub: &Value) -> String {
-    let eid = escape(&ember_core::encode(id));
-    let last = &sub["release"];
-    let mut out = String::new();
-    if let Some(at) = last["at"].as_i64() {
-        out = format!(
-            "<p class=muted>{} on {} (UTC) by {}: {}</p>",
-            if last["action"] == "undo" {
-                "Release undone"
-            } else {
-                "Hold released"
-            },
-            ember_core::utc_date(at),
-            escape(last["reviewer"].as_str().unwrap_or("")),
-            escape(last["reason"].as_str().unwrap_or(""))
-        );
-    }
-    let form = |path: &str, label: &str, button: &str| {
-        format!(
-            "<form method=post action='/p/{slug}/release/{eid}{path}'>{hidden}\
-             <label for=l-{eid}>{label} (logged with your name)</label>\
-             <textarea id=l-{eid} name=reason rows=2 maxlength=1000 required></textarea>\
-             <p><button type=submit class=quiet>{button}</button></p></form>",
-            slug = escape(&ember_core::encode(slug)),
+pub(crate) fn week_or_400(raw: Option<&str>) -> Result<Week, Response> {
+    Week::parse(raw).map_err(|e| {
+        page(
+            "Review",
+            e.0,
+            &format!("<p class=err role=alert>{}</p>", escape(&error_text(&e))),
         )
-    };
-    if sub["released_at"].is_i64() {
-        out += &form("/undo", "Why undo the release", "Undo release");
-    } else if sub["can_release"] == true {
-        out += &form("", "Why release the hold for this program", "Release hold");
-    } else if sub["held"] == true {
-        out += "<p class=muted>This hold can't be released: the log or a clock failed a check, \
-                or another account has the same log.</p>";
-    }
-    out
+    })
 }
 
-fn hardware_form(slug: &str, week: &Week, csrf: &str, people: &[String]) -> String {
-    let options: String = people
+pub(crate) fn program_of(conn: &Connection, slug: &str) -> Option<Program> {
+    programs::program_settings(conn, slug).ok().flatten()
+}
+
+// ---- hardware hours -------------------------------------------------------------------
+
+/// What the form holds: from the address at first, then what was typed.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HardwareForm {
+    csrf: String,
+    #[serde(alias = "who")]
+    username: String,
+    week: String,
+    hours: String,
+    evidence_url: String,
+    note: String,
+}
+
+fn hardware_view(
+    conn: &Connection,
+    slug: &str,
+    sess: &Session,
+    f: &HardwareForm,
+    notice: Option<(bool, String)>,
+    status: StatusCode,
+) -> Response {
+    let options: String = programs::roster_usernames(conn, slug)
+        .unwrap_or_default()
         .iter()
-        .map(|p| format!("<option>{}</option>", escape(p)))
+        .map(|p| {
+            let now = if *p == f.username { " selected" } else { "" };
+            format!("<option{now}>{}</option>", escape(p))
+        })
         .collect();
-    format!(
-        "<h2>Add hardware hours</h2>\
+    let week = if f.week.is_empty() {
+        ember_core::utc_date(now())
+    } else {
+        f.week.clone()
+    };
+    let body = format!(
+        "{nav}{notice}\
          <p class=muted>For work Ember can't see, like soldering or CAD.</p>\
          <form method=post action='/p/{slug}/hardware'>\
          <input type=hidden name=csrf value='{csrf}'>\
          <label for=hu>Member</label><select id=hu name=username required>{options}</select>\
          <label for=hw>Any date in the week</label>\
-         <input id=hw name=week type=date value='{start}' required>\
+         <input id=hw name=week type=date value='{week}' required>\
          <label for=hh>Hours</label>\
-         <input id=hh name=hours type=number step=any min=0 max=80 required>\
+         <input id=hh name=hours type=number step=any min=0 max=80 value='{hours}' required>\
          <label for=he>Evidence link (https)</label>\
-         <input id=he name=evidence_url type=url placeholder='https://lapse.hackclub.com/...' required>\
+         <input id=he name=evidence_url type=url placeholder='https://lapse.hackclub.com/...' value='{url}' required>\
          <label for=hn>Note</label>\
-         <textarea id=hn name=note rows=2 maxlength=1000 required></textarea>\
+         <textarea id=hn name=note rows=2 maxlength=1000 required>{note}</textarea>\
          <p><button type=submit>Add hours</button></p></form>",
+        nav = nav(slug, sess, "hardware", "Hardware hours"),
+        notice = notice_html(&notice),
         slug = escape(&ember_core::encode(slug)),
-        csrf = escape(csrf),
-        start = week.start_date(),
-    )
+        csrf = escape(&sess.csrf),
+        week = escape(&week),
+        hours = escape(&f.hours),
+        url = escape(&f.evidence_url),
+        note = escape(&f.note),
+    );
+    page("Hardware hours", status, &body)
 }
 
-/// The folded reviewer card, as this program sees it: with its own releases.
-fn reviewer_card(public_url: &str, conn: &Connection, slug: &str, id: &str) -> String {
-    let Ok(Some(mut l)) = crate::card::load(conn, id) else {
-        return String::new();
-    };
-    let Ok(releases) = Releases::load(conn, slug, l.sub.user) else {
-        return String::new();
-    };
-    releases.apply(id, &mut l.stored);
-    l.sub.verified_secs = releases.verified(conn, id).unwrap_or(l.sub.verified_secs);
-    crate::card::details_html(&l.input(public_url))
-}
-
-fn queue_view(
-    public_url: &str,
-    conn: &Connection,
-    slug: &str,
-    sess: &Session,
-    week: &Week,
-    notice: Option<(bool, String)>,
-    status: StatusCode,
-) -> Response {
-    let data = match programs::queue(conn, slug, week, None, None) {
-        Ok(d) => d,
-        Err(e) => {
-            return page(
-                "Review queue",
-                e.0,
-                &format!("<p class=err>{}</p>", escape(&error_text(&e))),
-            )
-        }
-    };
-    let subs = data["submissions"].as_array().cloned().unwrap_or_default();
-    let mut crews: Vec<(String, String)> = Vec::new();
-    for s in &subs {
-        let key = (
-            s["team"].as_str().unwrap_or("").to_string(),
-            s["crew"].as_str().unwrap_or("").to_string(),
-        );
-        if !crews.contains(&key) {
-            crews.push(key);
-        }
-    }
-    let start = week.start_date();
-    let mut body = head_nav(slug, week, sess, "queue");
-    body.push_str(&notice_html(&notice));
-    let pending: Vec<&Value> = subs.iter().filter(|s| s["state"] == "pending").collect();
-    body.push_str(&format!(
-        "<h2>Waiting for a decision ({})</h2>",
-        pending.len()
-    ));
-    if pending.is_empty() {
-        body.push_str("<p>Nothing is waiting this week.</p>");
-    }
-    for (team, crew) in &crews {
-        let mine: Vec<&&Value> = pending
-            .iter()
-            .filter(|s| s["crew"] == crew.as_str() && s["team"] == team.as_str())
-            .collect();
-        if mine.is_empty() {
-            continue;
-        }
-        body.push_str(&format!(
-            "<h3>{} <span class=muted>({})</span></h3>",
-            escape(crew),
-            escape(team)
-        ));
-        for s in mine {
-            let id = s["id"].as_str().unwrap_or("");
-            let card = reviewer_card(public_url, conn, slug, id);
-            body.push_str(&submission_card(slug, &start, &sess.csrf, s, &card));
-        }
-    }
-    let done: Vec<&Value> = subs.iter().filter(|s| s["state"] != "pending").collect();
-    if !done.is_empty() {
-        body.push_str(
-            "<h2>Already decided</h2><div class=scroll><table>\
-                       <tr><th>Who</th><th>Crew</th><th>Decision</th><th>Hours</th></tr>",
-        );
-        for s in done {
-            body.push_str(&format!(
-                "<tr><td><a href='/s/{}'>{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                escape(&ember_core::encode(s["id"].as_str().unwrap_or(""))),
-                escape(s["username"].as_str().unwrap_or("")),
-                escape(s["crew"].as_str().unwrap_or("")),
-                escape(s["state"].as_str().unwrap_or("")),
-                hours(s["decision"]["approved_secs"].as_i64().unwrap_or(0)),
-            ));
-        }
-        body.push_str("</table></div>");
-        // A decided receipt whose hold was released keeps its forms, so the
-        // release can be undone and the decision changed.
-        for s in subs
-            .iter()
-            .filter(|s| s["state"] != "pending" && s["release"].is_object())
-        {
-            let card = reviewer_card(public_url, conn, slug, s["id"].as_str().unwrap_or(""));
-            body.push_str(&submission_card(slug, &start, &sess.csrf, s, &card));
-        }
-    }
-    let people = programs::roster_usernames(conn, slug).unwrap_or_default();
-    body.push_str(&hardware_form(slug, week, &sess.csrf, &people));
-    page("Review queue", status, &body)
-}
-
-/// Sign-in check shared by every page: a live session for this program, or a
-/// redirect to the sign-in form.
-fn guard(conn: &Connection, headers: &HeaderMap, slug: &str) -> Result<Session, Response> {
-    session(conn, headers, slug).ok_or_else(|| to_login(slug))
-}
-
-fn week_or_400(raw: Option<&str>) -> Result<Week, Response> {
-    Week::parse(raw).map_err(|e| {
-        page(
-            "Review queue",
-            e.0,
-            &format!("<p class=err>{}</p>", escape(&error_text(&e))),
-        )
-    })
-}
-
-async fn queue_page(
+async fn hardware_page(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(slug): Path<String>,
-    Query(q): Query<WeekParam>,
+    Query(f): Query<HardwareForm>,
 ) -> Response {
     let conn = db::lock(&s.conn);
     let sess = match guard(&conn, &headers, &slug) {
         Ok(x) => x,
         Err(r) => return r,
     };
-    let week = match week_or_400(q.week.as_deref()) {
-        Ok(w) => w,
-        Err(r) => return r,
-    };
-    queue_view(
-        &s.public_url,
-        &conn,
-        &slug,
-        &sess,
-        &week,
-        None,
-        StatusCode::OK,
-    )
-}
-
-// ---- deciding --------------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct ReviewForm {
-    #[serde(default)]
-    csrf: String,
-    #[serde(default)]
-    week: String,
-    decision: String,
-    #[serde(default)]
-    approved_hours: String,
-    #[serde(default)]
-    note: String,
-    #[serde(default)]
-    override_reason: String,
-}
-
-fn program_of(conn: &Connection, slug: &str) -> Option<Program> {
-    programs::program_settings(conn, slug).ok().flatten()
-}
-
-async fn review_post(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Path((slug, id)): Path<(String, String)>,
-    Form(f): Form<ReviewForm>,
-) -> Response {
-    let conn = db::lock(&s.conn);
-    let sess = match guard(&conn, &headers, &slug) {
-        Ok(x) => x,
-        Err(r) => return r,
-    };
-    if !same(&f.csrf, &sess.csrf) {
-        return csrf_refused(&slug);
-    }
-    let week = Week::parse(Some(&f.week))
-        .or_else(|_| Week::parse(None))
-        .expect("this week parses");
-    let Some(prog) = program_of(&conn, &slug) else {
-        return page(
-            "Review queue",
-            StatusCode::NOT_FOUND,
-            "<p class=err>No such program.</p>",
-        );
-    };
-    // Blank hours means "what the receipt verified".
-    let approved_secs = match f.approved_hours.trim() {
-        "" => None,
-        h if f.decision == "approve" => match h.parse::<f64>() {
-            Ok(v) if v.is_finite() && v > 0.0 && v <= 200.0 => {
-                let secs = (v * 3600.0).round() as i64;
-                // The prefilled value is rounded for display; don't let that
-                // look like a tiny override.
-                let verified = programs::verified_here(&conn, &slug, &id).unwrap_or(0);
-                Some(if (secs - verified).abs() <= 1 {
-                    verified
-                } else {
-                    secs
-                })
-            }
-            _ => {
-                return queue_view(
-                    &s.public_url,
-                    &conn,
-                    &slug,
-                    &sess,
-                    &week,
-                    Some((false, "Approved hours must be a number more than 0.".into())),
-                    StatusCode::BAD_REQUEST,
-                )
-            }
-        },
-        _ => None,
-    };
-    let body = ReviewBody {
-        decision: f.decision.clone(),
-        approved_secs,
-        note: f.note.clone(),
-        reviewer: sess.reviewer.clone(),
-        override_reason: Some(f.override_reason.clone()).filter(|r| !r.trim().is_empty()),
-    };
-    match programs::decide(&conn, &slug, &prog, &id, &body) {
-        Ok(v) => {
-            let msg = if v["decision"] == "approved" {
-                format!(
-                    "Approved {} for {}.",
-                    hours(v["approved_secs"].as_i64().unwrap_or(0)),
-                    v["username"].as_str().unwrap_or("")
-                )
-            } else {
-                format!(
-                    "Rejected the submission from {}.",
-                    v["username"].as_str().unwrap_or("")
-                )
-            };
-            queue_view(
-                &s.public_url,
-                &conn,
-                &slug,
-                &sess,
-                &week,
-                Some((true, msg)),
-                StatusCode::OK,
-            )
-        }
-        Err(e) => queue_view(
-            &s.public_url,
-            &conn,
-            &slug,
-            &sess,
-            &week,
-            Some((false, error_text(&e))),
-            e.0,
-        ),
-    }
-}
-
-#[derive(Deserialize)]
-struct ReleaseForm {
-    #[serde(default)]
-    csrf: String,
-    #[serde(default)]
-    week: String,
-    #[serde(default)]
-    reason: String,
-}
-
-async fn release_post(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Path((slug, id)): Path<(String, String)>,
-    Form(f): Form<ReleaseForm>,
-) -> Response {
-    release_or_undo(&s, &headers, &slug, &id, f, false)
-}
-
-async fn undo_post(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Path((slug, id)): Path<(String, String)>,
-    Form(f): Form<ReleaseForm>,
-) -> Response {
-    release_or_undo(&s, &headers, &slug, &id, f, true)
-}
-
-fn release_or_undo(
-    s: &AppState,
-    headers: &HeaderMap,
-    slug: &str,
-    id: &str,
-    f: ReleaseForm,
-    undo: bool,
-) -> Response {
-    let conn = db::lock(&s.conn);
-    let sess = match guard(&conn, headers, slug) {
-        Ok(x) => x,
-        Err(r) => return r,
-    };
-    if !same(&f.csrf, &sess.csrf) {
-        return csrf_refused(slug);
-    }
-    let week = Week::parse(Some(&f.week))
-        .or_else(|_| Week::parse(None))
-        .expect("this week parses");
-    let body = ReleaseBody {
-        reason: f.reason,
-        reviewer: sess.reviewer.clone(),
-    };
-    let (notice, status) = match programs::release_hold(&conn, slug, id, &body, undo) {
-        Ok(v) => {
-            let who = v["username"].as_str().unwrap_or("");
-            let approved = v["approved_secs"].as_i64().unwrap_or(0);
-            let msg = if !undo {
-                format!(
-                    "Released the hold for {who}. The receipt now verifies {} in this program.",
-                    hours(v["verified_secs"].as_i64().unwrap_or(0))
-                )
-            } else if approved > 0 {
-                format!(
-                    "Undid the release for {who}. {} is still approved: decide again below to change that.",
-                    hours(approved)
-                )
-            } else {
-                format!("Undid the release for {who}. The receipt is held again.")
-            };
-            ((true, msg), StatusCode::OK)
-        }
-        Err(e) => ((false, error_text(&e)), e.0),
-    };
-    queue_view(
-        &s.public_url,
-        &conn,
-        slug,
-        &sess,
-        &week,
-        Some(notice),
-        status,
-    )
-}
-
-#[derive(Deserialize)]
-struct HardwareForm {
-    #[serde(default)]
-    csrf: String,
-    username: String,
-    week: String,
-    hours: String,
-    evidence_url: String,
-    #[serde(default)]
-    note: String,
+    hardware_view(&conn, &slug, &sess, &f, None, StatusCode::OK)
 }
 
 async fn hardware_post(
@@ -902,33 +497,21 @@ async fn hardware_post(
     if !same(&f.csrf, &sess.csrf) {
         return csrf_refused(&slug);
     }
-    let week = Week::parse(Some(&f.week))
-        .or_else(|_| Week::parse(None))
-        .expect("this week parses");
+    let refuse = |status: StatusCode, msg: String| {
+        hardware_view(&conn, &slug, &sess, &f, Some((false, msg)), status)
+    };
     let Some(prog) = program_of(&conn, &slug) else {
-        return page(
-            "Review queue",
-            StatusCode::NOT_FOUND,
-            "<p class=err>No such program.</p>",
-        );
+        return refuse(StatusCode::NOT_FOUND, "No such program.".into());
     };
     let Ok(hours_value) = f.hours.trim().parse::<f64>() else {
-        return queue_view(
-            &s.public_url,
-            &conn,
-            &slug,
-            &sess,
-            &week,
-            Some((false, "Hours must be a number.".into())),
-            StatusCode::BAD_REQUEST,
-        );
+        return refuse(StatusCode::BAD_REQUEST, "Hours must be a number.".into());
     };
     let body = ManualBody {
-        username: f.username,
-        week: f.week,
+        username: f.username.clone(),
+        week: f.week.clone(),
         hours: hours_value,
-        evidence_url: f.evidence_url,
-        note: f.note,
+        evidence_url: f.evidence_url.clone(),
+        note: f.note.clone(),
         reviewer: sess.reviewer.clone(),
     };
     match programs::add_hours(&conn, &slug, &prog, &body) {
@@ -938,25 +521,21 @@ async fn hardware_post(
                 hours(v["manual_secs"].as_i64().unwrap_or(0)),
                 v["username"].as_str().unwrap_or("")
             );
-            queue_view(
-                &s.public_url,
+            // Keep the week for the next entry; the rest starts blank.
+            let next = HardwareForm {
+                week: f.week.clone(),
+                ..HardwareForm::default()
+            };
+            hardware_view(
                 &conn,
                 &slug,
                 &sess,
-                &week,
+                &next,
                 Some((true, msg)),
                 StatusCode::OK,
             )
         }
-        Err(e) => queue_view(
-            &s.public_url,
-            &conn,
-            &slug,
-            &sess,
-            &week,
-            Some((false, error_text(&e))),
-            e.0,
-        ),
+        Err(e) => refuse(e.0, error_text(&e)),
     }
 }
 
@@ -1011,7 +590,8 @@ async fn totals_page(
             )
         }
     };
-    let mut body = head_nav(&slug, &week, &sess, "totals");
+    let mut body = nav(&slug, &sess, "totals", "Weekly totals");
+    body += &week_links(&format!("/p/{}/totals", ember_core::encode(&slug)), &week);
     body.push_str(
         "<p class=muted>Credited: counted by Ember. Verified: backed by a receipt. \
          Approved: signed off by a reviewer. Manual (hardware): added by hand. \
@@ -1059,7 +639,7 @@ async fn totals_page(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -1069,16 +649,16 @@ mod tests {
     use crate::api::{router, AppState};
 
     /// 2026-12-02 12:00 UTC, a Wednesday. The week is 2026-11-30 to 2026-12-06.
-    const WED: i64 = 1_796_212_800;
-    const WEEK: &str = "2026-12-02";
+    pub(crate) const WED: i64 = 1_796_212_800;
+    pub(crate) const WEEK: &str = "2026-12-02";
 
-    struct Rig {
-        app: Router,
-        conn: std::sync::Arc<std::sync::Mutex<Connection>>,
-        key: String,
+    pub(crate) struct Rig {
+        pub(crate) app: Router,
+        pub(crate) conn: std::sync::Arc<std::sync::Mutex<Connection>>,
+        pub(crate) key: String,
     }
 
-    fn args(a: &[&str]) -> Vec<String> {
+    pub(crate) fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
 
@@ -1091,7 +671,7 @@ mod tests {
 
     /// Program `afterglow` with a key, one crew (with an unfriendly name) and
     /// two members, and receipts for this week.
-    fn rig() -> Rig {
+    pub(crate) fn rig() -> Rig {
         let state = AppState::new(db::open(":memory:").unwrap(), false);
         let conn = state.conn.clone();
         let key = {
@@ -1127,41 +707,8 @@ mod tests {
         r
     }
 
-    #[test]
-    fn the_card_counts_holds_and_notes_apart() {
-        let sub = serde_json::json!({
-            "id": "a1", "username": "ada", "project": "game",
-            "claimed_secs": 3_600, "supported_secs": 3_600, "verified_secs": 0,
-            "flags": ["Activity is unusually regular. Held out of verified time."],
-            "notes": [], "held": true,
-        });
-        let html = submission_card("afterglow", WEEK, "x", &sub, "");
-        assert!(html.contains("1 held · 0 notes"), "{html}");
-        assert!(html.contains("<summary>1 held</summary>"));
-        assert!(!html.contains("<summary>0 notes"));
-        assert!(html.contains("Activity is unusually regular"));
-        assert!(!html.contains("Many hours"));
-        let note = format!(
-            "{} 240 min of credit. The 1 commits show 3 changed lines in 1 files (from the submitter's git). Over 10 min of credit a line.",
-            ember_core::receipt::MANY_HOURS_NOTE
-        );
-        let sub = serde_json::json!({
-            "id": "a1", "username": "ada", "project": "game",
-            "verified_secs": 14_400, "flags": [], "notes": [note], "held": false,
-        });
-        let html = submission_card("afterglow", WEEK, "x", &sub, "");
-        assert!(html.contains("0 held · 1 note"), "{html}");
-        let open = html
-            .find(&format!("<p><strong>{}</strong></p>", escape(&note)))
-            .unwrap();
-        assert!(
-            open < html.find("<details>").unwrap(),
-            "shown before the folds"
-        );
-    }
-
     impl Rig {
-        fn submission(&self, id: &str, user: &str, claimed: i64, verified: i64) {
+        pub(crate) fn submission(&self, id: &str, user: &str, claimed: i64, verified: i64) {
             let c = db::lock(&self.conn);
             let uid = db::user_id(&c, user).unwrap().unwrap();
             let review = serde_json::json!({"review": {"recomputed_secs": claimed,
@@ -1189,7 +736,7 @@ mod tests {
             .unwrap();
         }
 
-        async fn send(
+        pub(crate) async fn send(
             &self,
             method: &str,
             uri: &str,
@@ -1223,7 +770,7 @@ mod tests {
         }
 
         /// Sign in and return the cookie value.
-        async fn login(&self, name: &str) -> String {
+        pub(crate) async fn login(&self, name: &str) -> String {
             let form = format!("key={}&reviewer={}", self.key, ember_core::encode(name));
             let (code, headers, _) = self
                 .send("POST", "/p/afterglow/login", None, Some(&form))
@@ -1239,12 +786,12 @@ mod tests {
         }
     }
 
-    fn csrf_in(html: &str) -> String {
+    pub(crate) fn csrf_in(html: &str) -> String {
         let at = html.find("name=csrf value='").expect("a csrf field") + "name=csrf value='".len();
         html[at..].split('\'').next().unwrap().to_string()
     }
 
-    fn enc(s: &str) -> String {
+    pub(crate) fn enc(s: &str) -> String {
         ember_core::encode(s)
     }
 
@@ -1320,7 +867,15 @@ mod tests {
     #[tokio::test]
     async fn pages_need_a_session_for_this_program() {
         let r = rig();
-        for uri in ["/p/afterglow", "/p/afterglow/totals", "/p/afterglow/logout"] {
+        for uri in [
+            "/p/afterglow",
+            "/p/afterglow/totals",
+            "/p/afterglow/logout",
+            "/p/afterglow/decided",
+            "/p/afterglow/hardware",
+            "/p/afterglow/approved.csv",
+            "/p/afterglow/review/a1",
+        ] {
             let (code, headers, _) = r.send("GET", uri, None, None).await;
             assert_eq!(code, StatusCode::SEE_OTHER, "{uri}");
             assert_eq!(headers[header::LOCATION], "/p/afterglow/login");
@@ -1335,50 +890,6 @@ mod tests {
         let sid = r.login("Mara").await;
         let (code, _, _) = r.send("GET", "/p/other", Some(&sid), None).await;
         assert_eq!(code, StatusCode::SEE_OTHER);
-    }
-
-    #[tokio::test]
-    async fn the_queue_lists_pending_receipts_by_crew_and_escapes_everything() {
-        let r = rig();
-        let sid = r.login("<script>alert(1)</script>").await;
-        let (code, headers, html) = r
-            .send(
-                "GET",
-                &format!("/p/afterglow?week={WEEK}"),
-                Some(&sid),
-                None,
-            )
-            .await;
-        assert_eq!(code, StatusCode::OK);
-        assert!(headers[header::CACHE_CONTROL]
-            .to_str()
-            .unwrap()
-            .contains("no-store"));
-        assert!(html.contains("Week 2026-11-30 to 2026-12-06"));
-        assert!(
-            html.contains("&lt;b&gt;Owls&lt;/b&gt; &amp; co"),
-            "crew names are escaped"
-        );
-        assert!(!html.contains("<b>Owls"), "{html}");
-        assert!(
-            !html.contains("<script>alert"),
-            "the reviewer name is escaped"
-        );
-        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(html.contains("href='/s/a1'") && html.contains("href='/s/g1'"));
-        assert!(html.contains("0 held · 1 note"), "{html}");
-        assert!(html.contains("<summary>1 note</summary>"));
-        assert!(!html.contains("<summary>0 held"));
-        assert!(html.contains("Waiting for a decision (2)"));
-        // Approved hours are prefilled with the verified time.
-        assert!(html.contains("value='1'"), "ada's 3600 s verified");
-        assert!(html.contains("value='2'"), "grace's 7200 s verified");
-        assert!(html.contains("Add hardware hours") && html.contains("<option>ada</option>"));
-        assert!(!html.contains("<script"), "no scripts on the page");
-        let (code, _, _) = r
-            .send("GET", "/p/afterglow?week=soon", Some(&sid), None)
-            .await;
-        assert_eq!(code, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1420,132 +931,11 @@ mod tests {
         assert_eq!(m, 0);
     }
 
-    async fn csrf_for(r: &Rig, sid: &str) -> String {
+    pub(crate) async fn csrf_for(r: &Rig, sid: &str) -> String {
         let (_, _, html) = r
-            .send("GET", &format!("/p/afterglow?week={WEEK}"), Some(sid), None)
+            .send("GET", "/p/afterglow/hardware", Some(sid), None)
             .await;
         csrf_in(&html)
-    }
-
-    #[tokio::test]
-    async fn approving_in_the_page_matches_the_json_api() {
-        let r = rig();
-        let sid = r.login("Mara").await;
-        let csrf = csrf_for(&r, &sid).await;
-        // The prefilled value goes back as it came.
-        let form = format!(
-            "csrf={csrf}&week={WEEK}&decision=approve&approved_hours=1&override_reason=&note={}",
-            enc("commits match the devlog")
-        );
-        let (code, _, html) = r
-            .send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
-            .await;
-        assert_eq!(code, StatusCode::OK, "{html}");
-        assert!(html.contains("Approved 1h 00m for ada."), "{html}");
-        assert!(html.contains("Waiting for a decision (1)"));
-
-        let (reviewer, secs, note): (String, i64, String) = db::lock(&r.conn)
-            .query_row(
-                "SELECT reviewer, approved_secs, note FROM approvals WHERE submission_id = 'a1'",
-                [],
-                |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            (reviewer.as_str(), secs, note.as_str()),
-            ("Mara", 3_600, "commits match the devlog"),
-            "the reviewer's name comes from the session"
-        );
-        // The JSON API sees the same decision.
-        let req = Request::builder()
-            .uri(format!(
-                "/api/programs/afterglow/submissions?week={WEEK}&status=approved"
-            ))
-            .header("authorization", format!("Bearer {}", r.key))
-            .body(Body::empty())
-            .unwrap();
-        let res = r.app.clone().oneshot(req).await.unwrap();
-        let v: Value =
-            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(v["submissions"][0]["id"], "a1");
-        assert_eq!(v["submissions"][0]["decision"]["reviewer"], "Mara");
-
-        // More than verified needs a reason, and the page says so.
-        let over = format!("csrf={csrf}&week={WEEK}&decision=approve&approved_hours=3&note=ok");
-        let (code, _, html) = r
-            .send("POST", "/p/afterglow/review/g1", Some(&sid), Some(&over))
-            .await;
-        assert_eq!(code, StatusCode::BAD_REQUEST);
-        assert!(html.contains("override_reason"), "{html}");
-        let with_reason = format!("{over}&override_reason={}", enc("hardware part, see video"));
-        let (code, _, html) = r
-            .send(
-                "POST",
-                "/p/afterglow/review/g1",
-                Some(&sid),
-                Some(&with_reason),
-            )
-            .await;
-        assert_eq!(code, StatusCode::OK, "{html}");
-        assert!(html.contains("Approved 3h 00m for grace."));
-
-        // Rejecting needs a note; a bad number is refused politely.
-        let (code, _, _) = r
-            .send(
-                "POST",
-                "/p/afterglow/review/a1",
-                Some(&sid),
-                Some(&format!("csrf={csrf}&week={WEEK}&decision=reject&note=")),
-            )
-            .await;
-        assert_eq!(code, StatusCode::BAD_REQUEST);
-        let (code, _, html) = r
-            .send(
-                "POST",
-                "/p/afterglow/review/a1",
-                Some(&sid),
-                Some(&format!(
-                    "csrf={csrf}&week={WEEK}&decision=approve&approved_hours=lots&note=x"
-                )),
-            )
-            .await;
-        assert_eq!(code, StatusCode::BAD_REQUEST);
-        assert!(html.contains("must be a number"));
-        let (code, _, html) = r
-            .send(
-                "POST",
-                "/p/afterglow/review/a1",
-                Some(&sid),
-                Some(&format!(
-                    "csrf={csrf}&week={WEEK}&decision=reject&note={}",
-                    enc("receipt is for another repo")
-                )),
-            )
-            .await;
-        assert_eq!(code, StatusCode::OK);
-        assert!(html.contains("Rejected the submission from ada."));
-        assert!(html.contains("Already decided"));
-    }
-
-    #[tokio::test]
-    async fn the_weekly_cap_error_shows_in_the_page() {
-        let r = rig();
-        programs::run(&db::lock(&r.conn), &args(&["cap", "afterglow", "2"]), 0).unwrap();
-        let sid = r.login("Mara").await;
-        let csrf = csrf_for(&r, &sid).await;
-        let form = format!(
-            "csrf={csrf}&week={WEEK}&decision=approve&approved_hours=2.5&override_reason=x&note=ok"
-        );
-        let (code, _, html) = r
-            .send("POST", "/p/afterglow/review/g1", Some(&sid), Some(&form))
-            .await;
-        assert_eq!(code, StatusCode::CONFLICT);
-        assert!(html.contains("caps approved time"), "{html}");
-        assert!(html.contains("class=err"));
-        let n: i64 = db::lock(&r.conn)
-            .query_row("SELECT COUNT(*) FROM approvals", [], |x| x.get(0))
-            .unwrap();
-        assert_eq!(n, 0);
     }
 
     #[tokio::test]
@@ -1684,18 +1074,15 @@ mod tests {
     fn sign_in_is_rate_limited_like_other_sign_ins() {
         let (class, ..) = crate::api::rates_for("/p/afterglow/login");
         assert_eq!(class, "signin");
+        // Not the same allowance: this one takes a key someone could guess.
         let (class, ..) = crate::api::rates_for("/auth/login");
-        assert_eq!(class, "signin");
+        assert_eq!(class, "browser-signin");
         let (class, ..) = crate::api::rates_for("/p/afterglow");
         assert_ne!(class, "signin");
     }
 
     #[test]
-    fn hours_fill_in_without_noise() {
-        assert_eq!(hours_field(3_600), "1");
-        assert_eq!(hours_field(5_400), "1.5");
-        assert_eq!(hours_field(3_601), "1.0003");
-        assert_eq!(hours_field(0), "0");
+    fn tokens_match_only_when_equal() {
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
     }
 }

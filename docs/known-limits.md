@@ -2,20 +2,31 @@
 
 Ember makes inflating hours harder and leaves a trail. It does not make it
 impossible. This page lists what it cannot do, what is not proven yet, and what is
-not finished. Each line was checked against `main`.
+not finished. Last checked on 2026-12-24 against `main` (`948b29e`).
+
+Ember is one thing a reviewer can look at. It should not be the only one: compare
+the receipt with the project's repository and with what was actually made.
 
 ## What it cannot stop
 
 - **Faking work on your own machine.** The log is hash-chained and the server seals
   it at each sync, so nobody can edit or backdate it afterwards. But a log of
-  made-up activity, written live, looks like a log of real activity. No tracker
-  that runs on the person's computer can fix that.
+  made-up activity, written live, looks like a log of real activity. Ember takes
+  your computer's word for what happened, including that a test ran. A script
+  that reports activity as it goes can get verified time with no hold, and the
+  reviewer may see only a mild note. No tracker that runs on the person's computer
+  can fully fix that.
 - **A script that really changes a file each time.** Rule 9 ignores edits that
   change zero lines, so the plain "touch a file every two minutes" cron earns
   nothing. A cron that really edits a file each time (with a bit of random timing)
   looks like a person typing. The regular-rhythm and "no 20-minute break in 6 hours"
   holds catch crude versions. A careful one is only caught by a reviewer looking at
   the receipt and the repository.
+- **A script that sends long prompts and also edits.** Typing time for prompts sent
+  while the agent runs has a 10 minute allowance that hand work fills up again. Faking
+  an edit now and then gets it filled once an hour, so such a script gains up to about
+  10 minutes an hour over a plain loop. One that hops between folders shows more time
+  on its own computer, and its receipts are held after 30 minutes of it in a day.
 - **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
   leaves out changes made while a known agent works. Small edits by a tool with no
   Ember hook or log reader look like typing. A script that writes new lines of code
@@ -25,6 +36,17 @@ not finished. Each line was checked against `main`.
   AI event. Put such files in `.gitignore`.
   The watcher never connects to servers you added over SSH, so an agent on a server
   that edits a folder shared with this computer can look like you too.
+- **Something that moves the mouse.** Active time (rule 13) can't tell a mouse mover from
+  a person. With a coding app in front it gets up to 2 hours in a project without an
+  edit, test or commit, and it stops 30 minutes after the last prompt or agent stop. A
+  script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
+  nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
+  time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
+  a long receipt is active time. A person who only used the AI in another project can trip that hold.
+- **Another project's window.** Active time goes to the project you last did something in. Work in an
+  editor on something else within those 30 minutes goes there too. `ember move` puts it right.
+- **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
+  unless the desktop app is open. Reading a page in a browser never counts.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
@@ -54,17 +76,36 @@ not finished. Each line was checked against `main`.
   hour count once in the rhythm check, so a script that pauses every hour is not
   held. Over 30 minutes of ticks that are also over half a receipt's credit get a
   note for the reviewer.
+- **A very small or short piece of scripted work.** Several checks need a minimum
+  number of prompts, edits or actions before they can judge, so a little can pass.
+- **The same hours in two programs.** One program's approval limits only that
+  program. Verified time counts in every program the person is in, and a reviewer
+  is not told that another program already approved the same receipt.
+- **Claude Code older than 2.1.335.** It can't say when it asked you something or
+  was stopped, so answering its questions earns nothing and pressing Esc can leave
+  your next prompt undercounted.
+- **Made-up time on Hackatime.** Someone who fakes heartbeats there can show those hours on their Ember
+  profile, up to 24 a day. They are on their own line, marked as not checked by Ember, and never in
+  verified time, approvals or leaderboards.
 - **Hours that were never at a keyboard.** A receipt proves the log was not changed
   and the hours follow the rules. It cannot prove who typed the prompts.
 - **Hours of edits over commits that changed almost nothing.** These are only
   noted (first and in bold for the reviewer), not held, so honest work on images,
   docs or a long debug is not zeroed. `rt22b_...` stays ignored on purpose.
+- Art apps (`ember apps`) have nothing but keyboard and mouse use behind them. Something
+  that moves the mouse over Blender earns up to 3 hours for each 10 minute pause it
+  takes, and a program renamed to look like an art app counts as one. A reviewer is
+  told how much of a receipt is art time, and has to ask for the work. Over 3 hours of
+  it on one date is held, so faked art time under that still verifies.
+- Art apps were tried for real only on Linux (X11), with Blender, Krita, GIMP and
+  Inkscape. The names used on a Mac and on Windows, and every other app on the list,
+  have not been checked against the real program.
 
 ## What holds time, and the cost of it
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
 reworded or uniform prompts, repeated diffstats, and a log another account synced
-first are *holds*. The receipt's time stays out of
+first are *holds*, and so is over 3 hours of art app time on one date. The receipt's time stays out of
 verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
@@ -81,16 +122,25 @@ that made it, can be undone, and is logged both times.
 ## Not proven yet
 
 - Nobody has used it on a real program. No program has adopted it.
+- [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
+  where the true time is known. The keyboard and mouse use in them is made up too, and
+  tidier than real life. Where Ember can't see it (Wayland, SSH, turned off), your time comes out
+  too low, most of all when you read for over 5 minutes, code by hand, or send more
+  than 3 prompts in a row without a commit, edit or test (rule 8).
 - The credit rules have never been calibrated against a large group of real people.
+  The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
   Hermes and the git hook are run for real against a fake model
-  (`scripts/real-tools/run.py`). Cursor, Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS
-  Code extensions need a sign-in or a screen, so they are only tested against fixtures.
-- It has not been run on a real Windows laptop or an old machine.
-- Hack Club sign-in has not been shown against the real Hack Club Auth.
-- The server's cost and speed numbers come from a load test whose write-up is in an
-  open pull request (#22), not in `main`. No running server is confirmed yet, so
-  there is no production number.
+  (`scripts/real-tools/run.py`) on Linux, macOS and Windows test machines. Cursor,
+  Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS Code
+  extensions need a sign-in or a screen, so they are
+  only tested against fixtures.
+- It has not been tried on a real Windows laptop or an old machine.
+- A server runs at <https://ember.luke1i.hackclub.app>, run by the author on Hack
+  Club's Nest. Hack Club sign-in was switched on there on 2026-12-24 and only the
+  author has tried it.
+- Speed with many users comes from a load test on a shared cloud machine
+  ([stress-tests.md](stress-tests.md)), not from the live server.
 - Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
   It was tested on a virtual screen with no window manager, not on a real desktop.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
@@ -100,20 +150,27 @@ that made it, can be undone, and is logged both times.
 
 ## Not finished
 
-- **Kindle needs v0.1.1 or newer.** `ember update` gets the latest release.
+- **Kindle and the desktop app need v0.1.1 or newer.** `ember update` gets the
+  latest release. The desktop app's installers are not signed, so your system warns
+  you, and the app does not update itself.
 - **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
   summary (counts, times and a hash) to a receipt, never pictures or video. The
   server cannot check that summary, and it changes no hours. If a program wants to
   see the timelapse, you share the video by hand. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
-- **CI runs on GitHub Actions** (fmt, clippy, tests, installers on Linux, macOS
-  and Windows). Run the same checks by hand before a pull request:
-  `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
-  and `cargo test --workspace`.
-- Editor tracking through Ember replaces Hackatime. Ember can instead read your daily totals from Hackatime (`ember auto on hackatime`). They are shown apart and not checked by Ember.
-- The browser extension works on macOS and Linux only.
-- Plain syncs are self-reported: they show on the public profile as logged time.
+- A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
+  can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
+  no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
+  Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the
+  sum too, and so does an AI tool that Hackatime sees as ordinary coding, on a computer
+  without Ember. That is why it is labelled, never verified and kept off receipts' hours.
+- The browser extension is loaded by hand from the `extension/` folder; it is
+  not in any browser store.
+- Plain syncs are self-reported: they show on the public profile as logged time,
+  and streaks, the heatmap, leaderboards, program boards and the server's public
+  total hours are built from them. Days can be filled in after the fact, back to
+  about when the account was made and at most about a month.
   Only a receipt (with its checks) adds *verified* time.
 - Receipts include commit subjects. Receipt pages hide your other projects.
 - Reviewer sign-in uses a shared program key, not a login per reviewer.

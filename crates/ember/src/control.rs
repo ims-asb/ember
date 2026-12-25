@@ -18,6 +18,7 @@
 //! Freebuff) are matched on their project name only: where `ember` happens to
 //! run says nothing about the folder those sessions ran in.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ember_core::Event;
@@ -44,6 +45,17 @@ pub struct Control {
     /// Watch for code you change yourself between prompts (`handedits`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hand_edits: bool,
+    /// Count the time you use the keyboard or mouse in a work app (`activity`).
+    /// `None` means you never chose, and acts as on once `activity_told` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<bool>,
+    /// You were shown what `activity` sees and how to turn it off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_told: bool,
+    /// Art apps whose active time is counted (`ember apps`): id to project,
+    /// empty for the app's own name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, String>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -60,8 +72,8 @@ pub fn load(dir: &Path) -> Result<Control, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path(dir).display()))
 }
 
-fn save(dir: &Path, control: &Control) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+pub(crate) fn save(dir: &Path, control: &Control) -> Result<(), String> {
+    store::create_private_dir(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(control).expect("json");
     store::write_private(&path(dir), &text)
 }
@@ -88,6 +100,21 @@ pub fn set_hackatime(dir: &Path, on: bool) -> Result<(), String> {
 pub fn set_hand_edits(dir: &Path, on: bool) -> Result<(), String> {
     let mut c = load(dir)?;
     c.hand_edits = on;
+    save(dir, &c)
+}
+
+/// Turn counting active time on or off.
+pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.activity = Some(on);
+    c.activity_told = true;
+    save(dir, &c)
+}
+
+/// Remember that the person was told about it.
+pub fn set_activity_told(dir: &Path) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.activity_told = true;
     save(dir, &c)
 }
 
@@ -161,10 +188,13 @@ pub fn filter(dir: &Path, events: Vec<Event>, here: bool) -> Result<Vec<Event>, 
     } else {
         None
     };
-    Ok(events
+    let (dropped, kept): (Vec<Event>, Vec<Event>) = events
         .into_iter()
-        .filter(|e| !c.blocks(e, cwd.as_deref()))
-        .collect())
+        .partition(|e| c.blocks(e, cwd.as_deref()));
+    if !c.paused {
+        crate::activity::note_excluded(dir, dropped.iter());
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -179,6 +209,7 @@ mod tests {
             tool: "cli".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
     }
 

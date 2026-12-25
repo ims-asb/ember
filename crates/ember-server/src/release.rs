@@ -114,7 +114,7 @@ impl Releases {
         // latest decision here approves time. `held_intervals` is missing for a
         // receipt held only later or stored before releases: `intervals` has
         // all of its credited time then.
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.project, s.win_to, s.review, COALESCE(h.at, 0),
                     COALESCE(h.intervals, '[]'),
                     h.id IS NOT NULL AND NOT EXISTS (
@@ -205,11 +205,10 @@ impl Releases {
             return Ok(intervals::total(&r.stretches));
         }
         let (secs, text): (i64, Option<String>) = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT verified_secs, verified_intervals FROM submissions WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            )?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .unwrap_or_default();
         Ok(match text {
@@ -218,6 +217,26 @@ impl Releases {
                 &self.reserved(|r| r.submission != id),
             )),
             _ => secs,
+        })
+    }
+
+    /// The stretches `verified` adds up.
+    pub fn counted(&self, conn: &Connection, id: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
+        if let Some(r) = self.of(id) {
+            return Ok(r.stretches.clone());
+        }
+        let (secs, text): (i64, Option<String>) = conn
+            .prepare_cached(
+                "SELECT verified_secs, verified_intervals FROM submissions WHERE id = ?1",
+            )?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_default();
+        Ok(match text {
+            Some(t) if secs > 0 => {
+                intervals::subtract(&parse(&t), &self.reserved(|r| r.submission != id))
+            }
+            _ => Vec::new(),
         })
     }
 
@@ -266,19 +285,18 @@ fn counted_everywhere(conn: &Connection, user: i64) -> rusqlite::Result<Stretche
 
 /// This program's latest release or undo of a submission: who, why and when.
 pub fn latest(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT action, reason, reviewer, at FROM hold_releases
          WHERE program = ?1 AND submission_id = ?2 ORDER BY id DESC LIMIT 1",
-        params![slug, id],
-        |r| {
-            Ok(json!({
-                "action": r.get::<_, String>(0)?,
-                "reason": r.get::<_, String>(1)?,
-                "reviewer": r.get::<_, String>(2)?,
-                "at": r.get::<_, i64>(3)?,
-            }))
-        },
-    )
+    )?
+    .query_row(params![slug, id], |r| {
+        Ok(json!({
+            "action": r.get::<_, String>(0)?,
+            "reason": r.get::<_, String>(1)?,
+            "reviewer": r.get::<_, String>(2)?,
+            "at": r.get::<_, i64>(3)?,
+        }))
+    })
     .optional()
 }
 
@@ -589,6 +607,7 @@ mod tests {
         let mut log: Vec<Entry> = Vec::new();
         for i in 0..=30 {
             let event = Event {
+                session: None,
                 ts: start + i * 60,
                 project: "robot".into(),
                 tool: "cursor".into(),
@@ -1128,7 +1147,12 @@ mod tests {
         let cookie = cookie.split(';').next().unwrap().to_string();
         let signed_in = [form, ("cookie", cookie.as_str())];
         let (_, _, page) = r
-            .send("GET", "/p/afterglow", &signed_in[1..], String::new())
+            .send(
+                "GET",
+                &format!("/p/afterglow/review/{id}"),
+                &signed_in[1..],
+                String::new(),
+            )
             .await;
         assert!(page.contains("Release hold"), "{page}");
         let csrf = page.split("name=csrf value='").nth(1).unwrap();
@@ -1140,29 +1164,145 @@ mod tests {
         assert_eq!(code, StatusCode::SEE_OTHER, "not signed in");
         assert_eq!(r.releases(), 0);
         let body = format!("csrf={csrf}&reason=%3Cb%3Elong+day%3C%2Fb%3E");
-        let (code, _, page) = r.send("POST", &uri, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &uri, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
         assert!(page.contains("Released the hold for ada."), "{page}");
         assert!(page.contains("by Mara: &lt;b&gt;long day&lt;/b&gt;"));
-        assert!(page.contains("1 released · "));
+        assert!(page.contains("1 released"));
         assert!(!page.contains("Release hold</button>"));
         assert!(page.contains("1 hold, released by a reviewer of this program on"));
 
         // Approved, it can still be undone, and the page says the hours stay.
         let body = format!("csrf={csrf}&decision=approve&note=ok");
         let review = format!("/p/afterglow/review/{id}");
-        let (code, _, page) = r.send("POST", &review, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &review, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
+        assert!(page.contains("Approved"), "{page}");
+        let (_, _, page) = r.send("GET", &review, &signed_in[1..], String::new()).await;
         assert!(page.contains("Undo release</button>"), "{page}");
         let undo = format!("{uri}/undo");
         let (code, _, _) = r.send("POST", &undo, &signed_in, "reason=x".into()).await;
         assert_eq!(code, StatusCode::FORBIDDEN, "no token");
         let body = format!("csrf={csrf}&reason=wrong+receipt");
-        let (code, _, page) = r.send("POST", &undo, &signed_in, body).await;
-        assert_eq!(code, StatusCode::OK, "{page}");
+        let (code, headers, page) = r.send("POST", &undo, &signed_in, body).await;
+        assert_eq!(code, StatusCode::SEE_OTHER, "{page}");
+        let to = headers["location"].to_str().unwrap();
+        let (_, _, page) = r.send("GET", to, &signed_in[1..], String::new()).await;
         assert!(page.contains("Undid the release for ada."), "{page}");
         assert!(page.contains("is still approved"));
         assert!(page.contains("Release undone on") && page.contains("by Mara: wrong receipt"));
         assert!(page.contains("Release hold</button>") && page.contains("Reject</button>"));
+    }
+
+    #[tokio::test]
+    async fn a_held_receipt_approved_with_a_reason_gets_its_own_paste_text() {
+        let r = rig().await;
+        let (id, _) = r.submit(&r.ada, &even_log(now() - 3_600)).await;
+        let public = format!("/api/submissions/{id}");
+        let (_, v) = r.call("GET", &public, "", json!(null)).await;
+        assert_eq!(v["justification"], Value::Null, "held");
+        assert_eq!(
+            r.row("afterglow", &r.key, &id).await["justification"],
+            Value::Null
+        );
+
+        let uri = format!("/api/programs/afterglow/submissions/{id}/review");
+        let body = json!({"decision": "approve", "approved_secs": 1_800, "note": "ok",
+                          "reviewer": "Mara", "override_reason": "watched the whole recording"});
+        let (code, v) = r.call("POST", &uri, &r.key, body).await;
+        assert_eq!(code, StatusCode::CREATED, "{v}");
+        let text = v["justification"].as_str().unwrap().to_string();
+        for part in [
+            "Alternate tracking method: Ember",
+            "held by Ember, 1 hold not released:\n- ",
+            "0.50 h, although Ember held it.\nReason: watched the whole recording\n",
+            "Verified: 0.00 h.",
+        ] {
+            assert!(text.contains(part), "{part:?} not in {text}");
+        }
+        let row = r.row("afterglow", &r.key, &id).await;
+        assert_eq!(row["justification"], json!(text));
+
+        // Nothing of it, or of the reason, is public.
+        let (_, v) = r.call("GET", &public, "", json!(null)).await;
+        assert_eq!(v["justification"], Value::Null);
+        let (_, _, page) = r.send("GET", &format!("/s/{id}"), &[], String::new()).await;
+        assert!(!page.contains("watched the whole recording"));
+        // Another program gets no text from this one's approval.
+        let second = r.second_program().await;
+        assert_eq!(
+            r.row("second", &second, &id).await["justification"],
+            Value::Null
+        );
+        // A rejection takes it away again.
+        r.decide(&id, "reject").await;
+        assert_eq!(
+            r.row("afterglow", &r.key, &id).await["justification"],
+            Value::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn the_approved_list_shows_each_project_beside_its_receipts() {
+        let r = rig().await;
+        let (id, reply) = r.submit(&r.ada, &hand_log()).await;
+        assert_eq!(reply["held"], false, "{reply}");
+        let (_, v) = r
+            .call("GET", &format!("/api/submissions/{id}"), "", json!(null))
+            .await;
+        let secs = v["verified_secs"].as_i64().unwrap();
+        let text = v["justification"].as_str().unwrap();
+        assert!(text.ends_with(&format!("Receipt id: {id}")), "{text}");
+        r.decide(&id, "approve").await;
+
+        let copy = r#"[{"code_url":"https://github.com/Ada/Robot.git","hours":3,"ysws":"Terra"}]"#;
+        let list =
+            |r: &Rig| crate::approved::list(&db::lock(&r.conn), "https://e.test", Some(copy));
+        let got = list(&r).unwrap();
+        assert!(got.csv.contains("\"no code link\""), "{}", got.csv);
+
+        let (code, v) = r
+            .call(
+                "PUT",
+                "/api/projects/robot",
+                &r.ada,
+                json!({"repo_url": "https://github.com/ada/robot"}),
+            )
+            .await;
+        assert!(code.is_success(), "{v}");
+        let got = list(&r).unwrap();
+        let hours = format!("{:.2}", secs as f64 / 3_600.0);
+        let row = format!(
+            "\"afterglow\",\"ada\",\"robot\",\"{hours}\",\"{hours}\",\"1 clean\",\
+             \"https://e.test/s/{id}\",\"https://github.com/ada/robot\",\"yes\",\"Terra\",\"3\",\"\""
+        );
+        assert!(got.csv.contains(&row), "{row}\n{}", got.csv);
+        assert!(
+            got.summary.starts_with("1 approved projects"),
+            "{}",
+            got.summary
+        );
+
+        // A private project is not in the list at all.
+        let (code, v) = r
+            .call(
+                "PUT",
+                "/api/projects/robot/visibility",
+                &r.ada,
+                json!({"private": true}),
+            )
+            .await;
+        assert!(code.is_success(), "{v}");
+        let got = list(&r).unwrap();
+        assert_eq!(got.csv.lines().count(), 1, "{}", got.csv);
+        assert!(
+            got.summary.contains("Left out: 1 private"),
+            "{}",
+            got.summary
+        );
     }
 }

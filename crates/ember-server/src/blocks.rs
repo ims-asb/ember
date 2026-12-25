@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -145,6 +145,22 @@ pub fn replace_in(
     Ok(())
 }
 
+/// How many more blocks this device has after [`replace_in`] with `count` blocks.
+pub fn added(
+    conn: &Connection,
+    user: i64,
+    device: &str,
+    from: i64,
+    count: usize,
+) -> rusqlite::Result<usize> {
+    let replaced: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM blocks WHERE user_id = ?1 AND device = ?2 AND end_ts > ?3",
+        params![user, device, from],
+        |r| r.get(0),
+    )?;
+    Ok(count.saturating_sub(replaced as usize))
+}
+
 /// [`replace_in`] in its own transaction.
 #[cfg(test)]
 pub fn replace(
@@ -186,6 +202,17 @@ pub(crate) fn blur(rows: Vec<BlockRow>) -> Vec<BlockRow> {
 
 /// start, end, project, tool, kind
 pub(crate) type BlockRow = (i64, i64, String, String, String);
+
+/// The start of the newest credited stretch before `before`, if any.
+pub fn last_credited(conn: &Connection, user: i64, before: i64) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT start_ts FROM blocks WHERE user_id = ?1 AND start_ts < ?2 AND kind <> 'agent'
+         ORDER BY start_ts DESC LIMIT 1",
+        params![user, before],
+        |r| r.get(0),
+    )
+    .optional()
+}
 
 /// Blocks that touch `from..to` (unix seconds, `to` not included), oldest
 /// first, at most `limit`.
