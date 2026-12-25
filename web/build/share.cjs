@@ -13,7 +13,7 @@ const FONT = 'data:font/woff2;base64,' + fs.readFileSync(path.join(WEB, 'assets'
 
 // [file, title, line under it, orange like the home page]
 const CARDS = [
-  ['home', 'Ember', 'A time tracker for building with AI.', true],
+  ['home', 'Show you did it.', 'A time tracker for building with AI.', true],
   ['help', 'Ember help', 'Install it, connect your AI tools, read your time, send a receipt.'],
   ['download', 'Download Ember', 'For Mac, Windows and Linux.'],
   ['whats-new', 'What\u2019s new in Ember', 'What changed in each release.'],

@@ -77,7 +77,7 @@ def home():
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
  <div class="h-top">
-  <h1 id="h-title"><span>A time tracker for</span> <span>building with AI.</span></h1>
+  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
   <div class="h-intro">
    <p>Ember counts the time you spend prompting, reading, testing and fixing things. If the AI runs for 20 minutes while you make a sandwich, that's 20 minutes for the AI and none for you.</p>
    <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
@@ -145,12 +145,12 @@ def home():
 </section>
 
 <section class="h-close" aria-labelledby="close-title">
- <h2 id="close-title">It’s free and open source.</h2>
- <p>It's also new. No program has used it yet, and the <a href="{REPO}/blob/main/docs/known-limits.md">list of known limits</a> is long. If your time looks wrong, <a href="{REPO}/issues">open an issue</a>.</p>
+ <h2 id="close-title">Show you did it.</h2>
+ <p>Ember is free and open source. It's also new, and the <a href="{REPO}/blob/main/docs/known-limits.md">list of known limits</a> is long. If your time looks wrong, <a href="{REPO}/issues">open an issue</a>.</p>
  <a class="h-btn" href="download.html">Download Ember</a>
 </section>
 </main>'''
-    return frame("index.html", "Ember, a time tracker for building with AI",
+    return frame("index.html", "Ember: show you did it",
                  "Ember counts the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt someone can check.",
                  content, share="home", css=("assets/home.css",),
                  body_class="page-home")

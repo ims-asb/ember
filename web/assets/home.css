@@ -37,8 +37,9 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 .h-hero{background:var(--site-orange);color:var(--site-ink)}
 @media(min-width:981px){.page-home .site-bar{max-width:none;padding-inline:max(4vw,20px)}}
 .h-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:clamp(20px,2.6vw,36px) 40px;align-items:end;padding:clamp(32px,4vw,64px) max(4vw,20px)}
-.h-hero h1{grid-column:1/-1;font-size:clamp(46px,11.2vw,240px);letter-spacing:-.06em;line-height:.9;margin:0}
-@media(min-width:701px){.h-hero h1 span{display:block;white-space:nowrap}}
+.h-hero h1{grid-column:1/-1;font-size:clamp(60px,13.8vw,300px);letter-spacing:-.065em;line-height:.86;margin:0}
+.h-hero h1 span{display:block}
+@media(min-width:701px){.h-hero h1{white-space:nowrap}.h-hero h1 span{display:inline}}
 .h-intro{display:contents}
 .h-top p{font-size:clamp(18px,1.7vw,24px);font-weight:600;max-width:52ch;margin:0}
 .h-top .h-cta{display:flex;gap:10px;flex-wrap:wrap}
