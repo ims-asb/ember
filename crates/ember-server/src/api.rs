@@ -2413,7 +2413,12 @@ impl Around {
         earlier_verified: &[db::EarlierVerified],
         now: i64,
     ) -> receipt::Nearby {
-        let mut seen: HashSet<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
+        // Only what counts here. Another project's entries are in this receipt
+        // too, as bare links, and must still be judged with it.
+        let mut seen: HashSet<String> = receipt::counted_events(r)
+            .into_iter()
+            .map(|(hash, _)| hash)
+            .collect();
         let mut nearby = receipt::Nearby {
             events: Vec::new(),
             verified: intervals::merge(
