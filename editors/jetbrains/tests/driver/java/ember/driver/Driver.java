@@ -251,6 +251,12 @@ final class Driver implements AppLifecycleListener {
             failed.add(what);
         }
         report.append('\n');
+        // So that a run that hangs says how far it got.
+        try {
+            Files.writeString(Path.of(RESULT + ".part"), report);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /** What the plugin says on its settings page, to explain a failure. */

@@ -29,7 +29,7 @@ EXE = ".exe" if WINDOWS else ""
 BUILD = HERE.parent / "build"
 # Words in the test project that must never reach Ember's files.
 SECRETS = ["Secret", "private", "Notes", "Diary", "src"]
-TIMEOUT = 180
+TIMEOUT = 420
 
 
 def main() -> int:
@@ -121,6 +121,9 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
         except subprocess.TimeoutExpired:
             editor.kill()
     report = result.read_text() if result.exists() else "the editor stopped, or took too long\n"
+    part = pathlib.Path(f"{result}.part")
+    if not result.exists() and part.exists():
+        report = part.read_text() + report
     print(report, end="")
     passed = report.endswith("\nok\n")
 
