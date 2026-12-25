@@ -219,8 +219,13 @@ pub fn turn_on(
 /// Stop counting an app; with the last one gone, stop starting with the computer.
 pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
     let had = remove(dir, id)?;
-    if had && control::load(dir)?.apps.is_empty() {
+    let c = control::load(dir)?;
+    if had && c.apps.is_empty() {
         autostart::remove(&setup::home()?)?;
+        // Nothing left to ask GNOME for.
+        if !activity::is_on(&c) {
+            crate::desk::remove_gnome_extension();
+        }
     }
     Ok(had)
 }

@@ -358,8 +358,23 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 /// hook must never fail over this.
 pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
-    let on = control::load(&dir).is_ok_and(|c| allowed(&c)) && desk::supported();
+    // Every hook comes through here, so the desktop itself isn't asked: the
+    // watcher does that, under its lock, and remembers a "no" for a while.
+    let on = desk::possible()
+        && control::load(&dir).is_ok_and(|c| allowed(&c))
+        && !refused_lately(&dir, store::now());
     on.then(|| start_in_background(&dir, LOCK)).flatten()
+}
+
+/// When the watcher last found that this desktop can't say.
+const REFUSED_FILE: &str = "activity_unsupported";
+/// Short, so logging out and in again to get the GNOME extension is soon noticed.
+const ASK_AGAIN: i64 = 2 * 60;
+
+fn refused_lately(dir: &Path, now: i64) -> bool {
+    let at = std::fs::read_to_string(dir.join(REFUSED_FILE)).ok();
+    at.and_then(|t| t.trim().parse::<i64>().ok())
+        .is_some_and(|at| (0..ASK_AGAIN).contains(&(now - at)))
 }
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
@@ -409,10 +424,15 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.
 pub fn watch() -> Result<(), String> {
     let dir = store::ensure_dir()?;
-    if !desk::supported() {
+    if !desk::possible() {
         return Ok(());
     }
     store::locked(LOCK, || {
+        if !desk::supported() {
+            let _ = std::fs::write(dir.join(REFUSED_FILE), store::now().to_string());
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(dir.join(REFUSED_FILE));
         let mut stretch = Stretch::default();
         let mut log = Vec::new();
         let (mut read_at, mut imported_at) = (0, 0);
@@ -830,5 +850,18 @@ mod tests {
             ..Default::default()
         };
         assert!(is_on(&c) && !must_tell(&c));
+    }
+
+    #[test]
+    fn a_desktop_that_said_no_is_asked_again_soon() {
+        let dir = std::env::temp_dir().join(format!("ember-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!refused_lately(&dir, 1_000));
+        std::fs::write(dir.join(REFUSED_FILE), "1000").unwrap();
+        assert!(refused_lately(&dir, 1_000 + ASK_AGAIN - 1));
+        assert!(!refused_lately(&dir, 1_000 + ASK_AGAIN));
+        // The clock was set back.
+        assert!(!refused_lately(&dir, 999));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

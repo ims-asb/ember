@@ -521,6 +521,13 @@ fn remove_all(write: bool) -> Result<(), String> {
             }
         }
     }
+    if crate::desk::has_gnome_extension() {
+        any = true;
+        println!("== GNOME extension ==\ntake Ember's extension out of GNOME");
+        if write {
+            crate::desk::remove_gnome_extension();
+        }
+    }
     match native_host::remove(write) {
         Ok(removed) => any |= removed,
         Err(e) => {

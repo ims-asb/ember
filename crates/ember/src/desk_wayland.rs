@@ -307,9 +307,8 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
             handle::Event::State { state } => {
                 if let Some(w) = windows.open.get_mut(&id) {
                     let activated = handle::State::Activated as u32;
-                    w.next = state
-                        .chunks_exact(4)
-                        .any(|s| s == activated.to_ne_bytes().as_slice());
+                    let (states, _) = state.as_chunks::<4>();
+                    w.next = states.iter().any(|s| u32::from_ne_bytes(*s) == activated);
                 }
             }
             handle::Event::Done => windows.done(&id),
@@ -545,6 +544,10 @@ pub fn install_extension() -> Result<(), String> {
     enable(true).ok_or_else(|| {
         format!("it is in place but couldn't be switched on: gnome-extensions enable {EXTENSION}")
     })
+}
+
+pub fn has_extension() -> bool {
+    extension_dir().is_some_and(|d| d.exists())
 }
 
 /// Returns whether there was one.

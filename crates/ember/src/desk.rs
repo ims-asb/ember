@@ -21,10 +21,19 @@ pub enum Support {
     No,
 }
 
+/// What can be told without asking the desktop: not in a shell on another
+/// computer, and on Linux only with a screen. Cheap enough for a hook.
+pub fn possible() -> bool {
+    !set("SSH_CONNECTION")
+        && (cfg!(any(windows, target_os = "macos"))
+            || cfg!(target_os = "linux") && (set("DISPLAY") || set("WAYLAND_DISPLAY")))
+}
+
 /// Not in a shell on another computer, and on Wayland only where the desktop
-/// has a way to say (`desk_wayland.rs`).
+/// has a way to say (`desk_wayland.rs`). Asking a Wayland desktop can hang if
+/// it does, so hooks use [`possible`].
 pub fn support() -> Support {
-    if set("SSH_CONNECTION") {
+    if !possible() {
         return Support::No;
     }
     if cfg!(any(windows, target_os = "macos")) {
@@ -34,11 +43,7 @@ pub fn support() -> Support {
     if set("WAYLAND_DISPLAY") {
         return wayland::support();
     }
-    if cfg!(target_os = "linux") && set("DISPLAY") {
-        Support::Yes
-    } else {
-        Support::No
-    }
+    Support::Yes
 }
 
 pub fn supported() -> bool {
@@ -86,6 +91,13 @@ pub fn install_gnome_extension() -> Result<(), String> {
     return wayland::install_extension();
     #[cfg(not(target_os = "linux"))]
     Err("there is no GNOME here".into())
+}
+
+pub fn has_gnome_extension() -> bool {
+    #[cfg(target_os = "linux")]
+    return wayland::has_extension();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// Take it out again. Returns whether it was there.
