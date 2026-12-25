@@ -22,6 +22,9 @@ const JUDGEMENT: &[&str] = &[
     "hours of credit in one day (over 16)",
     "with no break of 20 minutes or more",
     "sent too many receipts from around that time",
+    "come from receipts with prompts but no edit, test or commit",
+    "count only because the keyboard or mouse was in use",
+    "are art app time, with only keyboard and mouse use behind it",
 ];
 
 /// Whether a reviewer may release this hold (a text from `Review::flags`).

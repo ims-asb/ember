@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ember_core::{DiffStat, Event, EventKind};
+use ember_core::{DiffStat, Event, EventKind, PromptStats};
 use serde_json::Value;
 
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
@@ -39,6 +39,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
         tool: "claude-code".into(),
         kind,
         diff,
+        session: None,
     }))
 }
 
@@ -97,22 +98,60 @@ fn cursor_edit_diff(v: &Value) -> Option<DiffStat> {
 }
 
 /// The project a folder belongs to: the name of the nearest folder holding `.git`,
-/// or the folder's own name when it is not in a git repository.
+/// or the folder's own name when it is not in a git repository. A linked git
+/// worktree belongs to the repository it was made from, so work in
+/// `game/.claude/worktrees/fix-jump` is work on `game`.
 pub fn project_name(dir: &Path) -> String {
-    let mut cur = Some(dir);
-    while let Some(d) = cur {
-        if d.join(".git").exists() {
-            return folder_name(d);
-        }
-        cur = d.parent();
+    git_project_name(dir).unwrap_or_else(|| folder_name(dir))
+}
+
+/// [`project_name`] for a folder inside a git repository, else `None`.
+pub(crate) fn git_project_name(dir: &Path) -> Option<String> {
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    Some(worktree_repo_name(root).unwrap_or_else(|| folder_name(root)))
+}
+
+/// The name of the repository `root` is a linked worktree of. A worktree's
+/// `.git` is a file that says `gitdir: <repository>/worktrees/<name>`. A
+/// submodule's points into `modules/` instead, and keeps its own name.
+fn worktree_repo_name(root: &Path) -> Option<String> {
+    // Reading a normal repository's `.git` folder as a file fails here.
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let worktrees = Path::new(gitdir).parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
     }
-    folder_name(dir)
+    // The path can be relative (`git worktree add --relative-paths`).
+    let repo = root.join(worktrees.parent()?);
+    let repo = repo.canonicalize().unwrap_or(repo);
+    let name = repo.file_name()?.to_str()?;
+    if name.starts_with('.') {
+        // `game/.git`, or a bare repository kept in `game/.bare`.
+        return Some(folder_name(repo.parent()?));
+    }
+    // A bare repository: `game.git`.
+    Some(name.strip_suffix(".git").unwrap_or(name).to_string())
 }
 
 fn folder_name(d: &Path) -> String {
     d.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// An answer quicker than this was given by a program, not a person.
+pub(crate) const MIN_ANSWER_SECS: i64 = 2;
+
+/// Prompt counts for your answer to a question the agent asked. Picking "Yes"
+/// is a real answer, and giving it twice is not a repeat.
+pub(crate) fn answer_stats(stats: PromptStats) -> PromptStats {
+    PromptStats {
+        generic: false,
+        sim: None,
+        bag: None,
+        ..stats
+    }
 }
 
 /// Map one Cursor hook payload to an event.
@@ -149,6 +188,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "cursor".into(),
         kind,
         diff,
+        session: None,
     }))
 }
 
@@ -184,6 +224,7 @@ pub fn from_copilot(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "copilot".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -209,6 +250,7 @@ pub fn from_gemini(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "gemini".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -223,11 +265,16 @@ pub fn copilot_reply() -> &'static str {
 }
 
 /// Map one event from Ember's opencode plugin. The plugin sends
-/// `{"event":"prompt"|"stop"|"tool","cwd":...,"prompt":...}`.
+/// `{"event":"prompt"|"answer"|"stop"|"tool","cwd":...,"prompt":...}`. An
+/// `answer` is what you replied to a question the agent asked.
 pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
     let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
         "prompt" => prompt_kind(&v),
+        "answer" => {
+            let text = v.get("prompt").and_then(Value::as_str).unwrap_or("");
+            EventKind::Prompt(answer_stats(crate::store::live_prompt_stats(text)))
+        }
         "stop" => EventKind::AgentStop,
         "tool" => EventKind::AgentTool,
         _ => return Ok(None),
@@ -238,6 +285,7 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "opencode".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -262,6 +310,7 @@ pub fn from_qwen(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "qwen".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -278,7 +327,7 @@ pub fn qwen_reply() -> &'static str {
 /// event is also recognised by the fields it carries. The latest user prompt
 /// is in `lastUserInput`. A model call counts as a prompt only for the first
 /// call of a turn (`invocationNum` 0 or 1); later calls in the same turn are the
-/// agent working.
+/// agent working. [`crate::editors`] tells 0 and 1 apart.
 pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> {
     let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let name = match v.get("hookEventName").and_then(Value::as_str) {
@@ -320,6 +369,7 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
         tool: "antigravity".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -363,6 +413,7 @@ pub fn from_droid(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "droid".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -406,6 +457,7 @@ pub fn from_windsurf(input: &str, now: i64) -> Result<Option<Event>, String> {
         tool: "windsurf".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -449,7 +501,7 @@ pub fn from_junie(input: &str, now: i64, state_dir: &Path) -> Result<Option<Even
     match (&named, name) {
         (Some(project), _) => {
             let text = serde_json::json!({ "project": project, "ts": now }).to_string();
-            std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+            crate::store::create_private_dir(state_dir).map_err(|e| e.to_string())?;
             crate::store::write_private(&state, &text)?;
         }
         // A new session or prompt somewhere unnamed: the old project is stale.
@@ -471,6 +523,7 @@ pub fn from_junie(input: &str, now: i64, state_dir: &Path) -> Result<Option<Even
         tool: "junie".into(),
         kind,
         diff: None,
+        session: None,
     }))
 }
 
@@ -636,6 +689,41 @@ mod tests {
         std::fs::create_dir_all(root.join("repo-name").join(".git")).unwrap();
         assert_eq!(project_name(&nested), "repo-name");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_its_repository() {
+        let base = std::env::temp_dir().join(format!("ember-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let linked = |at: &str, gitdir: &str| {
+            let dir = base.join(at);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+            project_name(&dir.join("src"))
+        };
+        let main = base.join("game").join(".git");
+        std::fs::create_dir_all(main.join("worktrees").join("fix")).unwrap();
+        std::fs::create_dir_all(base.join("tool.git").join("worktrees").join("a")).unwrap();
+        std::fs::create_dir_all(base.join("site").join(".bare").join("worktrees")).unwrap();
+        let at = |p: &str| base.join(p).to_string_lossy().into_owned();
+
+        let inside = "game/.claude/worktrees/fix";
+        assert_eq!(linked(inside, &at("game/.git/worktrees/fix")), "game");
+        assert_eq!(linked("fix2", &at("game/.git/worktrees/fix2")), "game");
+        assert_eq!(linked("fix3", "../game/.git/worktrees/fix3"), "game");
+        // Bare repositories.
+        assert_eq!(linked("a", &at("tool.git/worktrees/a")), "tool");
+        assert_eq!(linked("b", &at("site/.bare/worktrees/b")), "site");
+        // A submodule is its own project, also inside a worktree.
+        assert_eq!(linked("game/lib", "../.git/modules/lib"), "lib");
+        let nested = at("game/.git/worktrees/fix/modules/lib");
+        assert_eq!(linked("fix2/lib2", &nested), "lib2");
+        // The repository was moved away: its name is still in the path.
+        assert_eq!(linked("lost", &at("gone/.git/worktrees/lost")), "gone");
+        // Something else in `.git`.
+        std::fs::write(base.join("lost").join(".git"), "hello").unwrap();
+        assert_eq!(project_name(&base.join("lost")), "lost");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

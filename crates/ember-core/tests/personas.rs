@@ -38,6 +38,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "sim".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 /// A real edit: tools that can measure report a diffstat, and no two real edits are
@@ -478,5 +479,81 @@ fn print_persona_table() {
             hours(c),
             hours(wall)
         );
+    }
+}
+
+/// Someone steering an AI for four hours: they read and answer when it stops,
+/// and often type the next prompt while it still runs. Every `work_every`
+/// minutes they edit something themselves.
+fn prompt_heavy(seed: u64, chars: (i64, i64), work_every: Option<i64>) -> Vec<Event> {
+    let mut rng = Rng(seed * 7_919 + 1);
+    let (mut t, mut next) = (0, work_every.unwrap_or(i64::MAX / 60) * MIN);
+    let mut events = Vec::new();
+    let typed = |t: i64, rng: &mut Rng| {
+        let chars = rng.range(chars.0, chars.1) as u32;
+        let stats = PromptStats {
+            chars,
+            words: chars / 6 + 1,
+            ..Default::default()
+        };
+        // Typed at about 60 words a minute, after a moment to think.
+        let took = rng.range(5, 20) + i64::from(chars) / 5;
+        (ev(t + took, "app", EventKind::Prompt(stats)), t + took)
+    };
+    while t < 4 * HOUR {
+        let (e, at) = typed(t + rng.range(10, 60), &mut rng);
+        events.push(e);
+        t = at;
+        // None to three more while it runs.
+        for _ in 0..rng.range(0, 3) {
+            let (e, at) = typed(t + rng.range(20, 200), &mut rng);
+            events.push(e);
+            t = at;
+        }
+        t += rng.range(60, 300);
+        events.push(stop(t, "app"));
+        if t > next {
+            t += 60;
+            events.push(edit(t, "app"));
+            next = t + work_every.unwrap_or_default() * MIN;
+        }
+    }
+    events
+}
+
+/// What the typing allowance (rule 6) costs someone honest who mostly prompts.
+#[test]
+fn prompt_heavy_people_keep_most_of_their_typing_time() {
+    let flat = Rules {
+        busy_prompt_cap: 15,
+        typing_window: 120,
+        ..Rules::default()
+    };
+    let unlimited = Rules {
+        typing_allowance: 100_000,
+        ..Rules::default()
+    };
+    for (name, chars) in [("medium", (40, 160)), ("long", (100, 300))] {
+        for work_every in [Some(30), Some(60), None] {
+            let mut secs = [0; 3];
+            let mut prompts = 0;
+            for seed in 1..=30 {
+                let events = prompt_heavy(seed, chars, work_every);
+                for (sum, rules) in secs.iter_mut().zip([flat, Rules::default(), unlimited]) {
+                    let t = credit(&events, rules)["app"];
+                    *sum += t.credited;
+                    prompts = t.prompts;
+                }
+            }
+            let [old, new, free] = secs.map(|s| s / 30 / MIN);
+            println!(
+                "{name} prompts, about {prompts}, hand work every {work_every:?} min: \
+                 flat 15 s {old}m, now {new}m, with no allowance limit {free}m"
+            );
+            assert!(new >= old + 9, "{old} {new}");
+            if work_every.is_some() {
+                assert!(new * 100 >= free * 80, "{new} of {free}");
+            }
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -24,6 +24,7 @@ use crate::db::{self, DayRow};
 use crate::heartbeats::{self, Verdict};
 use crate::limit::{self, Rate};
 use crate::seal;
+use crate::share::Shared;
 use ember_core::intervals;
 use ember_core::ledger::SegmentEntry;
 use ember_core::receipt::{self, Receipt, Seal};
@@ -53,8 +54,14 @@ pub struct AppState {
     max_devices: i64,
     /// Finished share cards, kept per server so tests never share them.
     pub(crate) cards: Arc<crate::graphics::Cache>,
+    pub(crate) project_cards: Arc<crate::project_card::Cache>,
     /// `/.well-known/trackertracker.json`: when it was worked out, and the body.
     pub(crate) totals: Arc<Mutex<Option<(i64, serde_json::Value)>>>,
+    /// How much each account has stored lately, in bytes.
+    stored: Arc<crate::limit::Limiter>,
+    /// Where the database is, and how much free disk uploads must leave there.
+    pub(crate) data_dir: Option<std::path::PathBuf>,
+    pub(crate) min_free: u64,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
     pub(crate) reviewer_token: Option<String>,
 }
@@ -66,7 +73,11 @@ impl AppState {
     pub fn new(conn: Connection, open_signup: bool) -> Self {
         let seal_key = seal::load_key(&conn, None).expect("seal key can be stored");
         crate::live::init(&conn).expect("goals table can be created");
+        let data_dir = conn.path().and_then(crate::storage::dir_of);
         AppState {
+            stored: Arc::default(),
+            data_dir,
+            min_free: crate::storage::MIN_FREE,
             conn: Arc::new(Mutex::new(conn)),
             hub: Arc::new(crate::live::Hub::new()),
             open_signup,
@@ -80,6 +91,7 @@ impl AppState {
             seal_key: Arc::new(seal_key),
             max_devices: DEFAULT_MAX_DEVICES,
             cards: Arc::default(),
+            project_cards: Arc::default(),
             totals: Arc::default(),
             reviewer_token: None,
         }
@@ -94,6 +106,30 @@ impl AppState {
     pub fn with_max_devices(mut self, max: i64) -> Self {
         self.max_devices = max.max(1);
         self
+    }
+
+    /// Change how much free disk uploads must leave.
+    pub fn with_min_free(mut self, bytes: u64) -> Self {
+        self.min_free = bytes;
+        self
+    }
+
+    /// Refuse when this account has stored too much in the last day. `bytes` is
+    /// about what this request will add.
+    fn charge_storage(&self, user: i64, bytes: usize) -> Result<(), (StatusCode, String)> {
+        let ok = self.stored.take(
+            &user.to_string(),
+            bytes as f64,
+            crate::storage::PER_ACCOUNT,
+            now() as f64,
+        );
+        if ok {
+            return Ok(());
+        }
+        Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "this account has sent more data than one account can store in a day; try again tomorrow",
+        ))
     }
 
     pub fn with_seal_key(mut self, key: Vec<u8>) -> Self {
@@ -153,7 +189,7 @@ fn heartbeat_routes(mut router: Router<AppState>) -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     heartbeat_routes(Router::new())
         .route("/", get(landing))
-        .route("/healthz", get(|| async { "ok" }))
+        .merge(crate::storage::routes())
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/api/signup", post(signup))
         // Blocks make a sync bigger than the usual body limit allows.
@@ -195,17 +231,24 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::brand::routes())
         .merge(crate::device::routes())
         .merge(crate::graphics::routes())
+        .merge(crate::project_card::routes())
         .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
+        .merge(crate::review_queue::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
         .merge(crate::program_board::routes())
         .merge(crate::recap::routes())
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
+        .merge(crate::hackatime::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::storage::refuse_when_full,
+        ))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
@@ -250,10 +293,16 @@ async fn openapi_yaml() -> Response {
 /// address limit always applies, so making up new tokens doesn't help.
 pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
     match path {
-        "/api/signup" | "/auth/login" | "/auth/callback" | "/api/token/rotate" | "/api/token"
-        | "/api/me" | "/api/me/export" | "/api/device/start" | "/auth/login/device" => {
+        "/api/signup" | "/api/token/rotate" | "/api/token" | "/api/me/export" => {
             ("signin", Rate::per_minute(10), None)
         }
+        // One person signing in asks for about five of these. A club or a
+        // classroom signs up at the same moment from one address, and nothing
+        // here can be guessed: Hack Club does the signing in.
+        "/auth/login" | "/auth/login/device" | "/auth/callback" | "/api/me" => {
+            ("browser-signin", Rate::per_minute(120), None)
+        }
+        "/api/device/start" => ("device-start", Rate::per_minute(30), None),
         // Hooks sync every 5 minutes at most. A school network can put many
         // people behind one address, so the address limit is generous.
         // The terminal polls every 2 seconds for up to 10 minutes.
@@ -264,7 +313,7 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
-        p if p.starts_with("/api/external/") => (
+        p if p.starts_with("/api/external/") || p == "/api/hackatime" => (
             "external",
             Rate::per_minute(300),
             Some(Rate::per_minute(10)),
@@ -313,7 +362,9 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         }
         // Drawing the card reads a week of blocks, so it is held tighter.
         p if p.starts_with("/u/")
-            && (p.ends_with("/fingerprint.svg") || p.ends_with("/fingerprint.png")) =>
+            && (p.ends_with("/fingerprint.svg")
+                || p.ends_with("/fingerprint.png")
+                || p.ends_with("/card.png")) =>
         {
             ("fingerprint", Rate::per_minute(60), None)
         }
@@ -334,7 +385,7 @@ async fn rate_limit(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
-    let ip = s.client_addr.visitor(peer, req.headers());
+    let ip = s.client_addr.limit_key(peer, req.headers());
     if s.client_addr.is_direct() && req.headers().contains_key("x-forwarded-for") {
         // Every visitor will share one allowance until the proxy is trusted.
         if let Some(p) = peer.filter(|_| !s.proxy_hint.swap(true, Ordering::Relaxed)) {
@@ -981,6 +1032,19 @@ async fn sync(
     };
     let blocks = blocks.as_deref().zip(body.blocks_from).map(|(b, f)| (f, b));
 
+    // Sending the same days again costs nothing: only what's new takes room.
+    let days = db::new_day_rows(&conn, user, &device, &body.days).map_err(internal)?;
+    let added = match blocks {
+        Some((from, list)) => {
+            crate::blocks::added(&conn, user, &device, from, list.len()).map_err(internal)?
+        }
+        None => 0,
+    };
+    s.charge_storage(
+        user,
+        days * crate::storage::DAY_ROW_COST + added * crate::storage::BLOCK_COST,
+    )?;
+
     let at = now();
     // This log state now belongs to this account. A receipt from another
     // account that carries the same hash is a copy (see `submit`).
@@ -1140,6 +1204,7 @@ async fn put_external_hackatime(
         .filter(|r| r.secs > 0)
         .map(|r| (r.date.clone(), r.project.clone(), r.secs))
         .collect();
+    s.charge_storage(user, rows.len() * crate::storage::EXTERNAL_ROW_COST)?;
     db::put_external(
         &mut conn,
         user,
@@ -1210,6 +1275,7 @@ fn take_heartbeats(s: &AppState, headers: &HeaderMap, body: &[u8], bulk: bool) -
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, &token)?;
     let items = heartbeats::parse_body(body).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    s.charge_storage(user, items.len() * crate::storage::HEARTBEAT_COST)?;
 
     // Like sync: nothing from before the account existed (one day of slack) or
     // from over a month back. A little slack for clocks running ahead.
@@ -1346,6 +1412,16 @@ fn profile_data(
             json!({"project": name, "secs": secs})
         })
         .collect();
+    // Ember's total plus the Hackatime time Ember didn't see. Kept apart from
+    // the numbers above, which stay Ember's own.
+    let combined = crate::hackatime::profile_json(&conn, user, (&since, &today), total, |p| {
+        if private.contains(p) {
+            PRIVATE_NAME.to_string()
+        } else {
+            p.to_string()
+        }
+    })
+    .map_err(internal)?;
     // Totals the person's computer reported from Hackatime. Not checked, and
     // never added to anything above.
     let (ext, ext_last) =
@@ -1389,6 +1465,7 @@ fn profile_data(
         "editor_today_secs": editor_today,
         "editor_projects": editor_projects,
         "external": external,
+        "combined": combined,
         "projects": projects,
         "daily": daily,
     }))
@@ -1419,7 +1496,7 @@ pub(crate) fn hours(secs: i64) -> String {
     }
 }
 
-fn ago(secs: i64) -> String {
+pub(crate) fn ago(secs: i64) -> String {
     match secs.max(0) {
         s if s < 90 => "just now".into(),
         s if s < 5_400 => format!("{} min ago", s / 60),
@@ -1544,7 +1621,7 @@ fn synced_text(last_sync_at: Option<i64>) -> String {
 }
 
 /// `/u/{user}/{project}` with both parts percent-encoded.
-fn project_path(username: &str, project: &str) -> String {
+pub(crate) fn project_path(username: &str, project: &str) -> String {
     format!(
         "/u/{}/{}",
         ember_core::encode(username),
@@ -1576,6 +1653,10 @@ fn editor_html(data: &serde_json::Value, days: i64) -> String {
 }
 
 fn external_html(data: &serde_json::Value, days: i64) -> String {
+    // The combined total already has this time, read from Hackatime itself.
+    if !data["combined"].is_null() {
+        return String::new();
+    }
     let h = &data["external"]["hackatime"];
     let total = h["secs"].as_i64().unwrap_or(0);
     if total == 0 {
@@ -1629,6 +1710,7 @@ async fn profile_html(
     }
     let editor = editor_html(&data, days);
     let external = external_html(&data, days);
+    let combined = crate::hackatime::profile_html(&data, days);
     let name = escape(&username);
     // The week above already has a bar for each of the last few days.
     let chart = if days > 7 {
@@ -1651,67 +1733,106 @@ async fn profile_html(
             format!("<a href='?days={n}#projects'>{n} days</a>")
         }
     };
-    let (strip, badges, year) = {
+    let stats = crate::live::stats_for(&s, &username)?;
+    let (week, badges, year, proved, days_building, logged) = {
         let conn = db::lock(&s.conn);
         match db::user_id(&conn, &username).map_err(internal)? {
             Some(user) => {
                 let today = local_now(&data).div_euclid(86_400);
                 (
-                    crate::graphics::profile_strip(&conn, user, now()).map_err(internal)?,
+                    crate::graphics::profile_week(&conn, user, now()).map_err(internal)?,
                     crate::badges::earned(&conn, user, today).map_err(internal)?,
                     crate::heatmap::profile_heatmap(&conn, user, now()).map_err(internal)?,
+                    crate::project_card::verified(&conn, user).map_err(internal)?,
+                    crate::live::qualifying_dates(&conn, user)
+                        .map_err(internal)?
+                        .len() as i64,
+                    db::logged_secs(&conn, user).map_err(internal)?,
                 )
             }
             None => Default::default(),
         }
     };
-    let zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0));
+    let verified = data["verified_secs"].as_i64().unwrap_or(0);
+    let link = ember_core::encode(&username);
+    let shared = Shared {
+        title: format!("{username} on Ember"),
+        description: crate::share::describe(
+            verified,
+            stats["streak"]["current"].as_i64().unwrap_or(0),
+            days_building,
+        ),
+        page: format!("/u/{link}"),
+        image: format!("/u/{link}/fingerprint.png"),
+        badge: format!("/badge/{link}.svg"),
+        file: format!("ember-{username}.png"),
+    };
+    // A blank card is not worth passing on.
+    let share = if verified + logged > 0 {
+        crate::share::panel(&s.public_url, &shared)
+    } else {
+        String::new()
+    };
     let body = format!(
-        "<h1>{name}</h1>{badges}\
-         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
-         <span id=synced>{synced}</span></p>\
-         {live}{strip}\
+        "<h1>{name}</h1>{badges}{lead}{facts}\
+         {share}{week}{proved}{year}{live}\
          <h2 id=projects>Projects</h2><p class=tabs>{}{}{}</p>\
          {total}<p><a href='/recap/{link}'>Weekly recap</a></p>\
-         {chart}{table}{year}\
-         {editor}{external}<script>{script}</script>{SOURCE_FOOTER}",
+         {chart}{table}{combined}\
+         {editor}{external}{JOIN}<script>{script}</script><script>{share_script}</script>{SOURCE_FOOTER}",
         tab(7),
         tab(30),
         tab(60),
-        total = match data["verified_secs"].as_i64().unwrap_or(0) {
-            // Someone new: the line under this already says there is no time.
-            0 if rows.is_empty() => String::new(),
-            verified => format!(
-                "<p><strong>{}</strong> in the last {days} days. \
-                 <strong>{}</strong> backed by receipts the server checked, all time.</p>",
-                hours(data["total_credited_secs"].as_i64().unwrap_or(0)),
-                hours(verified),
-            ),
+        total = if rows.is_empty() {
+            // The line under this already says there is no time.
+            String::new()
+        } else {
+            format!(
+                "<p><strong>{}</strong> in the last {days} days.</p>",
+                hours(data["total_credited_secs"].as_i64().unwrap_or(0))
+            )
         },
-        today = hours(data["today_credited_secs"].as_i64().unwrap_or(0)),
-        synced = synced_text(data["last_sync_at"].as_i64()),
-        zone = zone,
-        link = ember_core::encode(&username),
-        strip = strip,
-        badges = crate::badges::html(&badges),
-        live = crate::live::panel(&crate::live::stats_for(&s, &username)?),
-        script = crate::live::SCRIPT,
-    );
-    let json_url = escape(&format!(
-        "/api/users/{}?days={days}",
-        ember_core::encode(&username)
-    ));
-    let page = live_page(&format!("{name} on Ember"), &json_url, &body);
-    // Link previews show the fingerprint card.
-    let page = page.replacen(
-        "<title>",
-        &format!(
-            "{}<title>",
-            crate::graphics::og_tags(&s.public_url, &username)
+        lead = lead(verified, logged),
+        facts = crate::live::facts(
+            &stats,
+            days_building,
+            &synced_text(data["last_sync_at"].as_i64()),
         ),
-        1,
+        badges = crate::badges::html(&badges),
+        proved = crate::project_card::verified_html(&username, &proved),
+        live = crate::live::panel(&stats),
+        script = crate::live::SCRIPT,
+        share_script = crate::share::SCRIPT,
     );
-    Ok(Html(page).into_response())
+    let json_url = escape(&format!("/api/users/{link}?days={days}"));
+    Ok(Html(shared_page(&s, &shared, &json_url, &body)).into_response())
+}
+
+/// The big number at the top of a profile or project: verified time, or, until
+/// there is some, the time logged. Always says which.
+fn lead(verified: i64, logged: i64) -> String {
+    let (secs, what) = match (verified, logged) {
+        (1.., _) => (verified, "backed by receipts the server checked, all time."),
+        (_, 1..) => (logged, "logged, all time. None of it is verified yet."),
+        _ => return "<p>No time logged yet.</p>".into(),
+    };
+    format!(
+        "<p class=today>{}</p><p class=muted>{what}</p>",
+        hours(secs)
+    )
+}
+
+/// For a visitor who doesn't use Ember.
+const JOIN: &str =
+    "<p style='margin-top:2.5rem'><a href='/'>Track your own time with Ember</a></p>";
+
+/// A live page with the tags that make its link preview as its card.
+fn shared_page(s: &AppState, shared: &Shared, json_url: &str, body: &str) -> String {
+    live_page(&escape(&shared.title), json_url, body).replacen(
+        "<title>",
+        &format!("{}<title>", crate::share::og_tags(&s.public_url, shared)),
+        1,
+    )
 }
 
 pub(crate) fn project_json_for(
@@ -1750,6 +1871,13 @@ fn project_data(
         .iter()
         .find(|d| d.date == today)
         .map_or(0, |d| d.credited_secs);
+    // Added by Hackatime, all the time that was read. Not in the total.
+    let hackatime_secs: i64 =
+        crate::hackatime::by_project(&conn, user, "2020-01-01", &today, &[project.to_string()])
+            .map_err(internal)?
+            .iter()
+            .map(|r| r.1)
+            .sum();
     let receipts: Vec<serde_json::Value> = db::project_receipts(&conn, user, project)
         .map_err(internal)?
         .into_iter()
@@ -1773,6 +1901,7 @@ fn project_data(
         "total_credited_secs": total,
         "today_credited_secs": today_secs,
         "verified_secs": db::project_verified_secs(&conn, user, project).map_err(internal)?,
+        "hackatime_secs": hackatime_secs,
         "last_sync_at": db::last_sync_at(&conn, user).map_err(internal)?,
         "repo_url": db::repo_for(&conn, user, project).map_err(internal)?,
         "daily": daily,
@@ -1819,12 +1948,20 @@ async fn project_html(
     Path((username, project)): Path<(String, String)>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
-    let days = q.days.unwrap_or(7);
+    let days = q.days.unwrap_or(30);
     let data = project_data(&s, &username, &project, days)?;
     if data["suspended"] == true {
         return Ok(suspended_html(&username));
     }
-    let secs = |k: &str| hours(data[k].as_i64().unwrap_or(0));
+    let span = {
+        let conn = db::lock(&s.conn);
+        match db::user_id(&conn, &username).map_err(internal)? {
+            Some(user) => crate::project_card::span(&conn, user, &project).map_err(internal)?,
+            None => None,
+        }
+    };
+    let secs = |k: &str| data[k].as_i64().unwrap_or(0);
+    let (verified, logged) = (secs("verified_secs"), secs("total_credited_secs"));
     let repo = match data["repo_url"].as_str() {
         Some(url) => format!(
             "<p><a href='{u}' rel=noopener>{}</a></p>",
@@ -1833,32 +1970,64 @@ async fn project_html(
         ),
         None => String::new(),
     };
+    let user_enc = ember_core::encode(&username);
+    let page = project_path(&username, &project);
+    let days_on_it = span.map_or(0, |s| s.0);
+    let shared = Shared {
+        title: format!("{project} by {username} on Ember"),
+        description: crate::share::describe(verified, 0, days_on_it),
+        image: format!("{page}/card.png"),
+        badge: format!("/badge{}.svg", &page[2..]),
+        file: "ember-project.png".into(),
+        page,
+    };
+    let share = if verified + logged > 0 {
+        crate::share::panel(&s.public_url, &shared)
+    } else {
+        String::new()
+    };
+    let when = match span {
+        Some((_, first, last)) if first < last => format!(
+            "{} to {}. ",
+            crate::project_card::date(first),
+            crate::project_card::date(last)
+        ),
+        _ => String::new(),
+    };
     let body = format!(
-        "<h1>{name}</h1><p>by <a href='/u/{user_enc}'>{user}</a></p>{repo}\
-         <p class=today id=today>{today}</p><p class=muted>today ({zone}). \
-         <span id=synced>{synced}</span></p>\
-         {chart}{CHART_KEY}\
-         <p><strong>{total}</strong> on this project, all time. \
-         <strong>{verified}</strong> backed by receipts the server checked.</p>\
-         <h2>Receipts</h2>{receipts}{SOURCE_FOOTER}",
-        user_enc = escape(&ember_core::encode(&username)),
+        "<h1>{name}</h1><p>by <a href='/u/{user_enc}'>{user}</a></p>{repo}{lead}\
+         <div class=facts><p><b>{logged}</b> logged</p>\
+         <p><b>{days_on_it}</b> {day_word}</p>\
+         <p><b id=today>{today}</b> today ({zone})</p></div>\
+         <p class=muted>{when}<span id=synced>{synced}</span></p>{share}\
+         <h2>Last {shown} days</h2>{chart}{CHART_KEY}{hackatime}\
+         <h2>Receipts</h2>{receipts}{JOIN}<script>{share_script}</script>{SOURCE_FOOTER}",
+        user_enc = escape(&user_enc),
         user = escape(&username),
         name = escape(&project),
-        today = secs("today_credited_secs"),
+        lead = lead(verified, logged),
+        logged = hours(logged),
+        day_word = if days_on_it == 1 { "day" } else { "days" },
+        today = hours(secs("today_credited_secs")),
         synced = synced_text(data["last_sync_at"].as_i64()),
+        shown = days.clamp(1, 60),
         chart = day_chart(&data, days.clamp(1, 60), local_now(&data)),
-        zone = zone_label(data["utc_offset_minutes"].as_i64().unwrap_or(0)),
-        total = secs("total_credited_secs"),
-        verified = secs("verified_secs"),
+        zone = zone_label(secs("utc_offset_minutes")),
+        hackatime = match data["hackatime_secs"].as_i64().unwrap_or(0) {
+            0 => String::new(),
+            more => format!(
+                "<p><strong>{}</strong> more from Hackatime, that Ember didn't see.</p>",
+                hours(more)
+            ),
+        },
         receipts = receipt_list(&data),
+        share_script = crate::share::SCRIPT,
     );
     let json_url = escape(&format!(
-        "/api/users/{}/projects/{}?days={days}",
-        ember_core::encode(&username),
+        "/api/users/{user_enc}/projects/{}?days={days}",
         ember_core::encode(&project)
     ));
-    let title = format!("{} on Ember", escape(&project));
-    Ok(Html(live_page(&title, &json_url, &body)).into_response())
+    Ok(Html(shared_page(&s, &shared, &json_url, &body)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1955,6 +2124,10 @@ const WITNESS_WINDOW: i64 = 6 * 3_600;
 const EARLIEST_TS: i64 = 1_577_836_800;
 /// More seals than this in one receipt is not a real log.
 const MAX_SEALS: usize = 1_000;
+/// The most log entries one receipt may carry. The 16 MB body limit already
+/// caps full entries at roughly this many; redacted entries are smaller, so
+/// this bounds them too. Far more than any real window of work produces.
+const MAX_RECEIPT_ENTRIES: usize = 100_000;
 
 /// When the server first saw each part of a log, from a set of syncs and seals.
 struct Witnesses {
@@ -2234,11 +2407,17 @@ impl Around {
                     .flat_map(|(_, v)| v.iter().copied())
                     .collect(),
             ),
+            typing: Vec::new(),
+            active: Vec::new(),
+            art: Vec::new(),
         };
         for text in &self.receipts {
             let Ok(other) = serde_json::from_str::<Receipt>(text) else {
                 continue;
             };
+            nearby.typing.extend(receipt::typing_only(&other));
+            nearby.active.extend(receipt::doubted(&other));
+            nearby.art.extend(receipt::art_time(&other));
             for (hash, event) in receipt::counted_events(&other) {
                 if seen.insert(hash) {
                     nearby.events.push(event);
@@ -2364,6 +2543,15 @@ async fn submit(
             "receipt is empty or malformed",
         ));
     }
+    // A guard well above any honest receipt: it bounds the work one request can
+    // ask for (re-running the credit rules, and the public JSON this receipt is
+    // later served as) so a single huge upload can't tie the server up.
+    if r.entries.len() > MAX_RECEIPT_ENTRIES {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "too many log entries in one receipt: make a receipt for a shorter window",
+        ));
+    }
     if r.from < EARLIEST_TS || r.to > now().saturating_add(SLACK) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -2380,6 +2568,7 @@ async fn submit(
         ));
     }
     let span = r.event_span();
+    let receipt_text = serde_json::to_string(&r).map_err(internal)?;
     let (user, username, heads, earlier, earlier_verified, around) = {
         let conn = db::lock(&s.conn);
         let (user, username) = writer(&conn, token)?;
@@ -2394,6 +2583,7 @@ async fn submit(
             ));
         }
         let device = device_name(Some(&r.device))?;
+        s.charge_storage(user, receipt_text.len())?;
         let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
         let earlier = match span {
             Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
@@ -2531,7 +2721,6 @@ async fn submit(
         "card": card,
         "analysis": analysis,
     });
-    let receipt_text = serde_json::to_string(&*r).map_err(internal)?;
     let review_text = review_json.to_string();
     let new = db::NewSubmission {
         id: &id,
@@ -2586,6 +2775,16 @@ fn owner_suspended(s: &AppState, sub: &db::Submission) -> Result<bool, (StatusCo
     db::is_suspended(&db::lock(&s.conn), sub.user).map_err(internal)
 }
 
+/// Hackatime time for a receipt's project and window that Ember didn't see.
+fn hackatime_on_receipt(
+    conn: &rusqlite::Connection,
+    id: &str,
+    sub: &db::Submission,
+) -> Result<i64, (StatusCode, String)> {
+    let window = (sub.win_from, sub.win_to);
+    crate::hackatime::on_receipt(conn, id, sub.user, &sub.project, window).map_err(internal)
+}
+
 async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
@@ -2597,14 +2796,21 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
     // A computer's id never goes on a public page or API.
     receipt.device = Default::default();
     let review: serde_json::Value = serde_json::from_str(&sub.review).map_err(internal)?;
-    let (private, private_source) = {
+    let justification = {
+        let conn = db::lock(&s.conn);
+        crate::card::load(&conn, &id)
+            .map_err(internal)?
+            .and_then(|l| crate::card::paste_text(&l.input(&s.public_url)))
+    };
+    let (private, private_source, hackatime_secs) = {
         let conn = db::lock(&s.conn);
         let mut private_source = false;
         for from in receipt::other_projects(&receipt) {
             private_source |= db::is_private(&conn, sub.user, from).map_err(internal)?;
         }
         let private = db::is_private(&conn, sub.user, &sub.project).map_err(internal)?;
-        (private, private_source)
+        let hackatime_secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (private, private_source, hackatime_secs)
     };
     // A private project's name, commit subjects and raw events (which carry the
     // name) stay off the public JSON, like the HTML page. The review still shows.
@@ -2626,7 +2832,10 @@ async fn submission_json(State(s): State<AppState>, Path(id): Path<String>) -> A
         "held": db::review_held(&review),
         "verified_secs": sub.verified_secs,
         "witnessed_secs": review["witnessed_secs"],
+        // Counted by Hackatime, not by this receipt, and in none of its hours.
+        "hackatime_secs": hackatime_secs,
         "card": crate::card::public_card(&review, private),
+        "justification": justification,
         "anchored_heads": review["anchored_heads"],
         "sealed": review["sealed"],
         "tools": tools_json(&receipt),
@@ -2651,7 +2860,10 @@ const MAX_TOOL_NAME: usize = 40;
 
 /// A small table of credited time per tool. Tool names come from the client,
 /// so they are escaped, cut short, and any the server doesn't know is called out.
-fn tools_html(receipt: &Receipt) -> String {
+/// `checked`: what the log supported when the receipt was submitted. The table
+/// is worked out now, so after the counting rules change it can add up to
+/// something else, and the page says why.
+fn tools_html(receipt: &Receipt, checked: Option<i64>) -> String {
     let rows = receipt::tool_secs(receipt);
     if rows.is_empty() {
         return String::new();
@@ -2680,9 +2892,16 @@ fn tools_html(receipt: &Receipt) -> String {
             rows.len() - MAX_TOOL_ROWS
         ));
     }
+    let total: i64 = rows.iter().map(|(_, secs)| secs).sum();
+    let changed = if checked.is_some_and(|c| c != total) {
+        " The counting rules have changed since this receipt was checked, so this \
+         table does not add up to the number checked then, which still stands."
+    } else {
+        ""
+    };
     format!(
         "<h2>Credited time by tool</h2>\
-         <p class=muted>Tool names come from the submitter's computer.</p>\
+         <p class=muted>Tool names come from the submitter's computer.{changed}</p>\
          <table><tr><th>Tool</th><th>Credited</th></tr>{body}</table>"
     )
 }
@@ -2780,6 +2999,44 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     out
 }
 
+/// What a receipt says was done: time by tool, the timelapse summary and the
+/// commits. A private project's commits are counted, not shown.
+pub(crate) fn work_html(
+    receipt: &Receipt,
+    private: bool,
+    repo: Option<&str>,
+    checked: Option<i64>,
+) -> String {
+    let commits: String = receipt
+        .commits
+        .iter()
+        .filter(|_| !private)
+        .map(|c| {
+            format!(
+                "<li>{} {}</li>",
+                commit_hash(repo, &c.hash),
+                escape(&c.subject)
+            )
+        })
+        .collect();
+    let commits = if private && !receipt.commits.is_empty() {
+        format!(
+            "<p>{} hidden: this is a private project.</p>",
+            receipt.commits.len()
+        )
+    } else if commits.is_empty() {
+        "<p>None in this window.</p>".to_string()
+    } else {
+        format!("<ul>{commits}</ul>")
+    };
+    format!(
+        "{}{}<h2>Commits</h2>\
+         <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
+        tools_html(receipt, checked),
+        timelapse_html(receipt)
+    )
+}
+
 async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let sub = load_submission(&s, &id)?;
     if owner_suspended(&s, &sub)? {
@@ -2799,10 +3056,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         (private, repo)
     };
     // When in the day the work happened (grey, with no name, if private).
-    let strip = {
+    let (strip, hackatime) = {
         let conn = db::lock(&s.conn);
-        crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
-            .map_err(internal)?
+        let strip = crate::graphics::receipt_strip(&conn, sub.user, &sub.project, receipt.to)
+            .map_err(internal)?;
+        let secs = hackatime_on_receipt(&conn, &id, &sub)?;
+        (strip, crate::hackatime::receipt_html(secs))
     };
     let heading = if private {
         escape(PRIVATE_NAME)
@@ -2812,28 +3071,6 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
             escape(&project_path(&sub.username, &sub.project)),
             escape(&sub.project)
         )
-    };
-    let commits: String = receipt
-        .commits
-        .iter()
-        .filter(|_| !private)
-        .map(|c| {
-            format!(
-                "<li>{} {}</li>",
-                commit_hash(repo.as_deref(), &c.hash),
-                escape(&c.subject)
-            )
-        })
-        .collect();
-    let commits = if private && !receipt.commits.is_empty() {
-        format!(
-            "<p>{} hidden: this is a private project.</p>",
-            receipt.commits.len()
-        )
-    } else if commits.is_empty() {
-        "<p>None in this window.</p>".to_string()
-    } else {
-        format!("<ul>{commits}</ul>")
     };
     let card = crate::card::card_html(&crate::card::Input {
         id: &id,
@@ -2853,8 +3090,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
          {HEADER}<h1>{heading}</h1><p>by <a href='/u/{user_enc}'>{user}</a>, {from} to {to} (UTC)</p>\
          <p class=today>{verified}</p><p class=muted>{state} The server re-ran the credit rules on this log.</p>\
          {strip}{card}\
-         {tools}{timelapse}<h2>Commits</h2>\
-         <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}{SOURCE_FOOTER}",
+         {hackatime}{work}{SOURCE_FOOTER}",
         verified = hours(sub.verified_secs),
         state = if db::review_held(&review) {
             format!("verified of {} claimed. Held.", hours(claimed))
@@ -2864,8 +3100,12 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
         from = brand::short_date(&ember_core::utc_date(sub.win_from)),
         to = brand::short_date(&ember_core::utc_date(sub.win_to)),
         head = brand::head("Ember receipt"),
-        tools = tools_html(&receipt),
-        timelapse = timelapse_html(&receipt),
+        work = work_html(
+            &receipt,
+            private,
+            repo.as_deref(),
+            review["review"]["recomputed_secs"].as_i64(),
+        ),
         strip = strip,
         user_enc = escape(&ember_core::encode(&sub.username)),
         user = escape(&sub.username),
@@ -2892,6 +3132,25 @@ fn not_set_up() -> (StatusCode, String) {
 struct LoginQuery {
     /// The code `ember login --browser` shows, when the sign-in is for a terminal.
     device: Option<String>,
+    /// Set on the redirect from another address of this server.
+    moved: Option<String>,
+}
+
+/// Where to send a sign-in that started on another address of this server (an
+/// old domain, say). Hack Club returns to the public address, which never sees a
+/// cookie set elsewhere. `moved` stops a loop behind a proxy that rewrites Host.
+fn sign_in_elsewhere(s: &AppState, headers: &HeaderMap, q: &LoginQuery) -> Option<String> {
+    s.hackclub.as_ref()?;
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let (_, public_host) = s.public_url.split_once("://")?;
+    if q.moved.is_some() || host.eq_ignore_ascii_case(public_host) {
+        return None;
+    }
+    let mut to = format!("{}/auth/login?moved=1", s.public_url);
+    if let Some(code) = &q.device {
+        to = format!("{to}&device={}", ember_core::encode(code));
+    }
+    Some(to)
 }
 
 const DEVICE_COOKIE: &str = "ember_device";
@@ -2907,7 +3166,14 @@ fn cookie_flags(s: &AppState) -> &'static str {
 /// Send the browser to Hack Club to sign in. For a terminal sign-in
 /// (`?device=CODE`) it first asks the person to check the code, so a link
 /// someone else made can't sign you in to their terminal without you looking.
-async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult {
+async fn login(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> ApiResult {
+    if let Some(to) = sign_in_elsewhere(&s, &headers, &q) {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, to)]).into_response());
+    }
     let Some(code) = q.device.as_deref() else {
         return begin_signin(&s, None);
     };
@@ -2966,7 +3232,32 @@ async fn login_device(
             "Open the sign-in link from your terminal again.",
         ));
     }
-    begin_signin(&s, Some(&f.code))
+    Ok(move_on_by_page(begin_signin(&s, Some(&f.code))?))
+}
+
+/// Turn a redirect into a page that goes there by itself. Our `form-action
+/// 'self'` also covers where a form's redirects lead, so Chrome and Edge
+/// silently blocked a redirect from the confirm button to Hack Club. A page
+/// that moves on is a new navigation, however many hosts Hack Club uses.
+fn move_on_by_page(mut res: Response) -> Response {
+    let Some(to) = res.headers_mut().remove(header::LOCATION) else {
+        return res;
+    };
+    let to = escape(to.to_str().unwrap_or_default());
+    let html = format!(
+        "{head}<meta http-equiv=refresh content=\"0;url={to}\">{HEADER}<h1>Going to Hack Club</h1>\
+         <p><a href=\"{to}\">Continue</a> if nothing happens.</p>{SOURCE_FOOTER}",
+        head = brand::head("Going to Hack Club"),
+    );
+    *res.status_mut() = StatusCode::OK;
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    *res.body_mut() = axum::body::Body::from(html);
+    res
 }
 
 fn begin_signin(s: &AppState, device: Option<&str>) -> ApiResult {
@@ -3105,6 +3396,8 @@ async fn callback(
         "{head}{HEADER}<h1>You're in</h1><p>{intro}</p>\
          <p>Run this once on each computer you code on. Keep the token private: it's your password for syncing.</p>\
          <pre>{command}</pre>\
+         <p>No <code>ember</code> command yet? <a href='https://github.com/ims-asb/ember#install'>Install it</a> first, \
+         then run <code>ember setup all --write</code>.</p>\
          <p>Your public profile: <a href='/u/{name}'>/u/{name}</a></p>{SOURCE_FOOTER}"
     );
     Ok((
@@ -3304,8 +3597,87 @@ mod tests {
 
     #[test]
     fn account_routes_use_the_signin_rate_class() {
-        assert_eq!(rates_for("/api/me").0, "signin");
+        assert_eq!(rates_for("/api/me").0, "browser-signin");
         assert_eq!(rates_for("/api/me/export").0, "signin");
+    }
+
+    #[test]
+    fn a_club_can_sign_in_together_from_one_address() {
+        let l = limit::Limiter::default();
+        for _person in 0..20 {
+            for path in [
+                "/api/device/start",
+                "/auth/login",
+                "/auth/login/device",
+                "/auth/callback",
+                "/api/me",
+            ] {
+                let (class, rate, _) = rates_for(path);
+                assert!(l.allow(class, rate, 0.0), "{path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_rows_in_a_sync_count_toward_what_an_account_stores() {
+        use crate::storage::{BLOCK_COST, DAY_ROW_COST};
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let token = signup_token(&app, "ann").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &token)
+            .unwrap()
+            .unwrap();
+        let today = ember_core::utc_date(now());
+        // Empty rows with made-up names take room too.
+        let body = |name: &str, blocks: i64| {
+            let days: Vec<_> = (0..100)
+                .map(|i| {
+                    json!({"project": format!("{name}{i}"), "date": today, "credited_secs": 0,
+                           "inferred_secs": 0, "agent_alone_secs": 0, "prompts": 0,
+                           "generic_prompts": 0})
+                })
+                .collect();
+            let from = now() - 3_600;
+            let blocks: Vec<_> = (0..blocks)
+                .map(|i| {
+                    json!({"start": from + i * 60, "end": from + i * 60 + 30, "project": "p",
+                           "tool": "codex", "kind": "agent"})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "days": days,
+                   "blocks_from": from, "blocks": blocks})
+        };
+        // Room for exactly one sync like this.
+        let cost = 100 * DAY_ROW_COST + 20 * BLOCK_COST;
+        s.charge_storage(user, 100_000_000 - cost).unwrap();
+        let send = |b| call(&app, "POST", "/api/sync", Some(&token), b);
+        for _ in 0..5 {
+            let (code, text) = send(body("a", 20)).await;
+            assert_eq!(code, StatusCode::OK, "{text}");
+        }
+        for more in [body("b", 20), body("a", 21)] {
+            let (code, text) = send(more).await;
+            assert_eq!(code, StatusCode::TOO_MANY_REQUESTS, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_account_can_only_store_so_much_a_day() {
+        let s = AppState::new(db::open(":memory:").unwrap(), true);
+        let app = router(s.clone());
+        let a = signup_token(&app, "hoarder").await;
+        let b = signup_token(&app, "calm").await;
+        let (user, _) = db::user_for_token(&db::lock(&s.conn), &a).unwrap().unwrap();
+        s.charge_storage(user, 99_998_500).unwrap();
+        let url = "/api/v1/users/current/heartbeats";
+        let beat = json!({"time": now(), "project": "p"});
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&a), beat.clone()).await;
+        assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+        assert!(text.contains("try again tomorrow"), "{text}");
+        let (code, text) = call(&app, "POST", url, Some(&b), beat).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{text}");
     }
 
     #[tokio::test]
@@ -3438,7 +3810,8 @@ mod tests {
         call(&app, "POST", "/api/sync", Some(&token),
             json!({"ledger_entries": 1, "ledger_head": HEAD, "days": [day("<img src=x onerror=alert(1)>", 60)]})).await;
         let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
-        assert!(!html.contains("<img"));
+        // The page has one picture of its own: the share card.
+        assert!(!html.contains("<img src=x"));
         assert!(html.contains("&lt;img"));
     }
 
@@ -3459,6 +3832,7 @@ mod tests {
             tool: "t".into(),
             kind,
             diff: None,
+            session: None,
         };
         let prompt = || {
             EventKind::Prompt(PromptStats {
@@ -3834,12 +4208,23 @@ mod tests {
                 tool: tool.to_string(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), e);
             ledger.push(next);
         }
         let r = receipt::build(&ledger, "game", base, base + 600, vec![]);
         serde_json::to_value(&r).unwrap()
+    }
+
+    #[test]
+    fn the_tool_table_says_when_the_counting_rules_have_changed() {
+        let r = parse(receipt_by_tools(&["cursor", "cursor", "git"]));
+        let now = receipt::recompute(&r).credited;
+        let changed = "counting rules have changed";
+        assert!(!tools_html(&r, Some(now)).contains(changed));
+        assert!(!tools_html(&r, None).contains(changed));
+        assert!(tools_html(&r, Some(now - 60)).contains(changed));
     }
 
     #[tokio::test]
@@ -3865,6 +4250,7 @@ mod tests {
         assert!(!html.contains("<img"), "tool names must be escaped");
         assert!(html.contains("&lt;img"));
         assert!(!html.contains(&long), "long names are cut short");
+        assert!(!html.contains("counting rules have changed"), "{html}");
 
         let (_, json_body) = call(
             &app,
@@ -4056,6 +4442,7 @@ mod tests {
                 (k * k * 7 + 3 * k) % 23
             };
             let e = Event {
+                session: None,
                 ts: base + offset + nudge,
                 project: project.to_string(),
                 tool: "cursor".into(),
@@ -4198,6 +4585,80 @@ mod tests {
         assert!(
             a > 1_000 && b > 1_000,
             "both still keep their own time: {a} {b}"
+        );
+    }
+
+    #[tokio::test]
+    async fn program_totals_count_a_resubmitted_receipts_new_time() {
+        // Two `ember receipt --submit` runs on one day: the second 24-hour
+        // window overlaps the first. The account's verified time is the whole
+        // 30 minutes; the program's verified column should be too.
+        let state = AppState::new(db::open(":memory:").unwrap(), true);
+        let conn = state.conn.clone();
+        let app = router(state);
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        crate::programs::run(&db::lock(&conn), &args(&["create", "glow", "Glow"]), 1).unwrap();
+        let out = crate::programs::run(&db::lock(&conn), &args(&["key", "glow"]), 2).unwrap();
+        let key = out
+            .lines()
+            .find(|l| l.starts_with("ember_pk_"))
+            .unwrap()
+            .to_string();
+        let token = signup_token(&app, "luke").await;
+        let events: Vec<(&str, i64)> = (0..=30).map(|m| ("p", m * 60)).collect();
+        let (base, ledger) = edits_ledger(&events);
+        // Each receipt right after its own sync, as `ember receipt --submit` does.
+        let first = &ledger[..21];
+        sync_ledger(&app, &token, first).await;
+        submit_ok(&app, &token, receipt_for(first, "p", base, base + 1_230)).await;
+        let after_first = verified_of(&app, "/api/users/luke/projects/p").await;
+        sync_ledger(&app, &token, &ledger).await;
+        submit_ok(&app, &token, receipt_for(&ledger, "p", base, base + 1_800)).await;
+        let after_second = verified_of(&app, "/api/users/luke/projects/p").await;
+        assert!(
+            after_first > 1_000 && after_second > after_first + 500,
+            "{after_first} {after_second}"
+        );
+
+        let (code, body) = call(
+            &app,
+            "POST",
+            "/api/programs/glow/crews",
+            Some(&key),
+            json!({"name": "Owls", "team": "Sun"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        let crew = reply(&body)["id"].as_i64().unwrap();
+        let (code, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/programs/glow/crews/{crew}/members/luke"),
+            Some(&key),
+            json!({"project": "p"}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let week = ember_core::utc_date(base + 1_800);
+        // The two receipts end ten minutes apart. If a week starts between
+        // them they fall in different weeks and this check means nothing.
+        let monday = |t: i64| (t.div_euclid(86_400) + 3).div_euclid(7);
+        if monday(base + 1_200) != monday(base + 1_800) {
+            return;
+        }
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/programs/glow/totals?week={week}"),
+            Some(&key),
+            json!(null),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let t = reply(&body);
+        assert_eq!(
+            t["crews"][0]["members"][0]["verified_secs"], after_second,
+            "{t}"
         );
     }
 
@@ -4635,6 +5096,7 @@ mod tests {
                 tool: "t".into(),
                 kind: EventKind::HumanEdit,
                 diff: None,
+                session: None,
             };
             let next = Entry::next(ledger.last(), event);
             ledger.push(next);
@@ -4685,6 +5147,7 @@ mod tests {
                     headless: false,
                 }),
                 diff: None,
+                session: None,
             });
             events.push(Event {
                 ts: t + gap / 2,
@@ -4692,6 +5155,7 @@ mod tests {
                 tool: "claude-code".into(),
                 kind: EventKind::AgentStop,
                 diff: None,
+                session: None,
             });
             t += gap;
         }
@@ -4701,6 +5165,7 @@ mod tests {
             tool: "git".into(),
             kind: EventKind::Commit,
             diff: None,
+            session: None,
         });
         let mut ledger: Vec<Entry> = Vec::new();
         for e in events {
@@ -4822,6 +5287,40 @@ mod tests {
             AppState::new(db::open(":memory:").unwrap(), false)
                 .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/"),
         )
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_on_an_old_address_moves_to_the_public_one() {
+        let app = hc_app();
+        let go = |uri: &'static str, host: &'static str| {
+            let app = app.clone();
+            async move {
+                let req = Request::get(uri).header(header::HOST, host);
+                let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let loc = res.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                (loc, res.headers().contains_key(header::SET_COOKIE))
+            }
+        };
+        let (loc, cookie) = go("/auth/login", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1");
+        assert!(!cookie);
+        let (loc, _) = go("/auth/login?device=AB-CD", "old.example").await;
+        assert_eq!(loc, "https://ember.example/auth/login?moved=1&device=AB-CD");
+        // On the public address, or already moved once, sign-in starts.
+        for (uri, host) in [
+            ("/auth/login", "ember.example"),
+            ("/auth/login?moved=1", "old.example"),
+        ] {
+            let (loc, cookie) = go(uri, host).await;
+            assert!(
+                !loc.starts_with("https://ember.example/auth/login"),
+                "{loc}"
+            );
+            assert!(cookie);
+        }
     }
 
     /// Start a sign-in; returns the state and the cookie header to send back.
@@ -4964,12 +5463,11 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         let res = post_confirm(Some(confirm_cookie), nonce).await;
-        assert_eq!(res.status(), StatusCode::FOUND);
-        let loc = res.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_string();
-        let state = loc.split("state=").nth(1).unwrap().to_string();
+        // A page that moves on, not a redirect: `form-action 'self'` would
+        // block a redirect from this form to Hack Club.
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::LOCATION).is_none());
+        assert_eq!(res.headers()["content-security-policy"], CSP);
         let cookie = res.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -4977,6 +5475,11 @@ mod tests {
             .next()
             .unwrap()
             .to_string();
+        let page = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec())
+            .unwrap();
+        let refresh = "content=\"0;url=https://auth.example/authorize?state=";
+        let state = page.split(refresh).nth(1).unwrap();
+        let state = state.split('"').next().unwrap().to_string();
         let (status, page) = finish_login(
             &app,
             &format!("/auth/callback?code=c1&state={state}"),
@@ -6128,6 +6631,7 @@ mod tests {
             // 60 to 119 seconds apart, not evenly (even gaps look scripted).
             ts += if i == 0 { 0 } else { 60 + (i * 37) % 60 };
             let e = Event {
+                session: None,
                 ts,
                 project: "game".into(),
                 tool: tool.into(),
@@ -6649,7 +7153,7 @@ mod tests {
         assert!(html.contains("Claimed") && html.contains("Log supports"));
         assert!(html.contains("id=today") && html.contains("id=synced"));
         assert!(html.contains("<svg"));
-        assert!(html.contains("data-json='/api/users/luke/projects/game?days=7'"));
+        assert!(html.contains("data-json='/api/users/luke/projects/game?days=30'"));
         assert!(html.contains("<noscript><meta http-equiv=refresh"));
         assert!(html.contains("setInterval") && html.contains("30000"));
 
@@ -6683,7 +7187,7 @@ mod tests {
         assert!(!html.contains("<script>alert"), "name must be escaped");
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co"));
         assert!(html.contains(&format!(
-            "data-json='/api/users/luke/projects/{enc}?days=7'"
+            "data-json='/api/users/luke/projects/{enc}?days=30'"
         )));
 
         let v = get_json(&app, &format!("/api/users/luke/projects/{enc}")).await;
@@ -7616,6 +8120,7 @@ mod tests {
             tool: "claude-code".into(),
             kind,
             diff: None,
+            session: None,
         };
         let stats = PromptStats {
             chars: 60,
@@ -8172,6 +8677,59 @@ mod tests {
         let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "device": device,
             "utc_offset_minutes": offset, "window_from": now() - 3 * 86_400, "days": rows});
         call(app, "POST", "/api/sync", Some(token), body).await
+    }
+
+    #[tokio::test]
+    async fn offset_change_keeps_the_day_before_the_window() {
+        let (app, conn) = app_and_conn();
+        let t = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        // What the client sends (cli.rs window_start and credit_by_day_at).
+        let window_start =
+            |days: i64, off: i64| (now() + off - days * 86_400).div_euclid(86_400) * 86_400 - off;
+        let sync_at = |minutes: i32, days: i64| {
+            let off = i64::from(minutes) * 60;
+            let from = window_start(days, off);
+            let rows: Vec<_> = (0..=days)
+                .map(|i| {
+                    json!({"date": ember_core::utc_date(from + off + i * 86_400),
+                           "project": "game", "credited_secs": 60, "inferred_secs": 0,
+                           "agent_alone_secs": 0, "prompts": 1, "generic_prompts": 0})
+                })
+                .collect();
+            json!({"ledger_entries": 1, "ledger_head": HEAD, "device": "aaaa",
+                   "utc_offset_minutes": minutes, "window_from": from, "days": rows})
+        };
+        let stored = |date: &str| -> i64 {
+            db::lock(&conn)
+                .query_row(
+                    "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE date = ?1",
+                    rusqlite::params![date],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        // East of UTC (UTC+8): a week of days synced.
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(480, 6)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        // The offset moves an hour (travel, or summer time), and the usual
+        // automatic sync (`--days 2`) runs.
+        let new_off = 540 * 60;
+        let from = window_start(2, new_off);
+        let before_window = ember_core::utc_date(from + new_off - 86_400);
+        assert_eq!(stored(&before_window), 60);
+        let (c, b) = call(&app, "POST", "/api/sync", Some(&t), sync_at(540, 2)).await;
+        assert_eq!(c, StatusCode::OK, "{b}");
+        assert_eq!(
+            stored(&before_window),
+            60,
+            "{before_window} is outside the new sync's window but was deleted"
+        );
     }
 
     #[tokio::test]

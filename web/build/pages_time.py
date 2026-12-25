@@ -17,7 +17,7 @@ def time_page():
     ex = ''.join(f'<tr><td>{a}</td><td><b>{b}</b></td><td>{c}</td></tr>' for a, b, c in EXAMPLES)
     body = f'''
 <h1>How time counts</h1>
-<p class="lead">Ember counts the time you are there, steering, reading and fixing. It never counts time the AI runs while you're away.</p>
+<p class="lead">If you're there prompting, reading or fixing, it counts. If the AI is running and you've wandered off, it doesn't.</p>
 
 <h2 id="idea" style="margin-top:28px">The idea</h2>
 <p>Ember watches for <b>your</b> actions: a prompt, a hand edit, a test run, a commit. Each one earns the time since your last action, as long as that gap is short. A long gap means you stepped away, so it earns nothing.</p>
@@ -47,28 +47,28 @@ def time_page():
 <li><b>5 minutes after the AI stops.</b> Acting again within 5 minutes counts as reading (inferred). If what you do next is a prompt, it can claim at most <b>60 seconds plus 3 seconds per word</b>. A one-line "ok" didn't take 5 minutes of reading.</li>
 <li><b>AI alone never counts.</b> It's still shown, so you can see it.</li>
 <li><b>Generic prompts: 1 minute at most.</b> A prompt of 4 words or fewer that names no file or code, like "continue" or "make it better".</li>
-<li><b>Busy prompts: 15 seconds at most.</b> A prompt sent while the AI is still running, straight after another prompt.</li>
+<li><b>Busy prompts: the time they take to type, 1 minute at most.</b> A prompt sent while the AI is still running, straight after another prompt, claims 10 seconds plus its length at your typing pace, and never less than 15 seconds. The pace starts at 40 words a minute and follows your own prompts, worked out from their length and the gap before them. Ember never sees your keys. It still counts when your last action was up to 30 minutes ago. What this adds comes out of 10 minutes per project, and only an edit, test or commit (once an hour at most) or a 4 hour break fills that up again, so a script can't live off it. After that, busy prompts get 15 seconds at most. Pasted text and generic prompts get 15 seconds at most, which is what v0.1.0 gives every busy prompt.</li>
 <li><b>One commit per 5 minutes</b> per project earns time.</li>
-<li><b>Prompt streaks: 15 seconds at most.</b> After 3 prompts in a row with no edit, test or commit between them, each extra prompt is capped. People steering an AI still test and fix things now and then. A script that only sends prompts doesn't. An edit of 2 or more lines, a test run that took time or changed files, or a commit starts the count again.</li>
+<li><b>Prompt streaks: 15 seconds at most.</b> After 3 prompts in a row with no edit, test or commit between them, each extra prompt is capped, unless you typed it while the AI was running (rule 6). People steering an AI still test and fix things now and then. A script that only sends prompts doesn't. An edit of 2 or more lines, a test run that took time or changed files, or a commit starts the count again.</li>
 <li><b>Edits with no size:</b> after more than 10 of them in a row, with nothing else between, each one is capped at 15 seconds.</li>
 <li><b>Nothing counts twice.</b> When you switch projects, the new project's time starts from your last action anywhere.</li>
 </ol>
 <p>If the AI never reported that it stopped (say you interrupted it), Ember adds no AI-alone time for that run. It doesn't guess.</p>
 
-<h2 id="hand">Coding by hand between prompts <span class="tag later">newer than v0.1.0</span></h2>
+<h2 id="hand">Coding by hand between prompts</h2>
 <p>Twenty minutes of fixing a bug by hand after the agent stops looks like a break, because no AI tool tells Ember about it. To count it, turn it on. It's off until you do.</p>
 {cmd("ember auto on hand-edits")}
-<p>The rules above don't change. After you use an AI tool in a git repository, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
+<p>The rules above don't change. After you use an AI tool in a git repo, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
 <p>These aren't counted as yours:</p>
 <ul>
-<li>Anything that changed while an agent was working in that repository, or within 10 seconds of one of its events.</li>
+<li>Anything that changed while an agent was working in that repo, or within 10 seconds of one of its events.</li>
 <li>Anything that changed with a commit, pull, checkout or stash.</li>
 <li>More than 200 lines or 10 files at once.</li>
 <li>Whitespace, moved lines, deleted files, lock files, logs, ignored files and files that aren't text.</li>
 </ul>
 <p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. Turn it off with <code>ember auto off hand-edits</code>.</p>
 
-<h2 id="move">Time under the wrong project <span class="tag later">newer than v0.1.0</span></h2>
+<h2 id="move">Time under the wrong project</h2>
 <p>Ember names a project after its folder, so work can land under the wrong name. Move it:</p>
 {cmd("ember move --from OLD --to NEW")}
 <p>Add <code>--date 2026-12-20</code> to move one day, and <code>--start 14:00 --end 16:00</code> for part of it. <code>ember move list</code> shows your moves and <code>ember move undo</code> takes the newest back.</p>
@@ -129,7 +129,7 @@ def time_page():
 </div>
 
 <h2 id="yours">See your own</h2>
-<p><code>ember explain --web</code> draws your last week as a timeline in your browser, with the reason for each stretch. <span class="tag later">newer than v0.1.0</span></p>
+<p><code>ember explain --web</code> draws your last week as a timeline in your browser, with the reason for each stretch.</p>
 <p>For your real day, <code>ember explain</code> lists every break and every rule that changed an action. <code>ember explain --all</code> lists every action, and <code>--date 2026-12-20</code> picks another day.</p>
 <p>Days split at your local midnight in <code>report</code> and <code>explain</code>. The website stores them by UTC day.</p>
 <div class="pager"><a href="tools/index.html">← Tools</a><a href="privacy.html">Privacy →</a></div>

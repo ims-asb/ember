@@ -23,7 +23,7 @@
 //!   ember journal [--project NAME] [--hours N] [--print]
 //!                                 draft a devlog entry from local data
 //!   ember export [--days N]       per-day totals as JSON: exactly what a sync would send
-//!   ember login --server URL --browser   (sign in with Hack Club in your browser)
+//!   ember login [--server URL] --browser   (sign in with Hack Club in your browser)
 //!   ember login --server URL [--token TOKEN]
 //!                                 (without --token: reads EMBER_TOKEN, or asks for it)
 //!   ember sync [--days N]          send daily totals (the export) to the server
@@ -44,7 +44,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off hackatime|hand-edits] [--yes]
+//!   ember auto [on|off activity|hackatime|hand-edits] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -70,9 +70,10 @@
 use std::io::{IsTerminal, Read};
 
 use crate::{
-    args, codex, commits, control, device, diffstat, doctor, explain, explain_page, goals,
-    hackatime, handedits, hooks, journal, kindle, logread, moves, native_host, preview, remote,
-    setup, store, sync, taskui, tokens, tz, update, wakatime,
+    activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
+    editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
+    logread, moves, native_host, preview, remote, session_notes, setup, store, sync, taskui,
+    tokens, turns, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -89,7 +90,7 @@ const USAGE: &str = "usage:
   ember verify
   ember journal [--project NAME] [--hours N] [--print]
   ember export [--days N]
-  ember login --server URL --browser
+  ember login [--server URL] --browser
   ember login --server URL [--token TOKEN]   (--token lands in your shell history;
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
@@ -117,7 +118,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
-  ember auto [on|off hackatime|hand-edits] [--yes]
+  ember auto [on|off activity|hackatime|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -132,7 +133,7 @@ fn overview(next: &str) -> String {
          \x20 ember report              see your time\n\
          \n\
          When you want a profile and receipts\n\
-         \x20 ember login --server URL --browser   sign in (URL is your Ember server's address)\n\
+         \x20 ember login --browser                sign in (add --server URL for your program's own server)\n\
          \x20 ember sync                           send your daily totals\n\
          \x20 ember receipt --submit               send a receipt a reviewer can check\n\
          \n\
@@ -148,15 +149,13 @@ fn next_step() -> String {
     let log_empty = store::data_dir()
         .map(|d| std::fs::metadata(d.join("ledger.jsonl")).map_or(true, |m| m.len() == 0))
         .unwrap_or(true);
-    let tools = setup::home()
-        .map(|h| !update::installed_tools(&h).is_empty())
-        .unwrap_or(false);
+    let tools = appctl::connected().is_ok_and(|on| !on.is_empty());
     if log_empty && !tools {
         "run `ember setup all --write`".into()
     } else if log_empty {
         "use your AI tool as usual, then run `ember report`".into()
     } else if sync::load_config().is_err() {
-        "run `ember report`. To sign in later: `ember login --server URL --browser`".into()
+        "run `ember report`. To sign in later: `ember login --browser`".into()
     } else {
         "run `ember report`, or `ember doctor` if something looks off".into()
     }
@@ -183,6 +182,10 @@ pub fn run() -> ExitCode {
     update::cleanup_old_binary();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // A browser on Windows starts us with its own arguments, not a command.
+    if native_host::launched_by_browser(&args) {
+        return result(native_host::serve());
+    }
     if let Err(msg) = args::check(&args) {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
@@ -214,6 +217,7 @@ pub fn run() -> ExitCode {
         ["report", rest @ ..] => {
             let done = report(rest);
             if done.is_ok() {
+                activity::tell();
                 update::report_notice();
             }
             result(done)
@@ -240,11 +244,16 @@ pub fn run() -> ExitCode {
             update::refresh();
             ExitCode::SUCCESS
         }
+        ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
-        ["status"] => result(status()),
+        ["status"] => {
+            let done = status();
+            activity::tell();
+            result(done)
+        }
         ["live"] => result(live_cmd()),
         ["doctor"] => doctor::run_cli(),
         ["kindle", rest @ ..] => result(kindle::run(rest)),
@@ -258,6 +267,9 @@ pub fn run() -> ExitCode {
         ["wakatime", rest @ ..] => result(wakatime::run(rest)),
         ["auto", "on", "hand-edits"] => result(handedits::set(true)),
         ["auto", "off", "hand-edits"] => result(handedits::set(false)),
+        ["auto", "on", "activity"] => result(activity::set(true)),
+        ["auto", "off", "activity"] => result(activity::set(false)),
+        ["activity-watch"] => result(activity::watch()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
@@ -306,33 +318,48 @@ fn run_hook(tool: &str) -> Result<(), String> {
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let mut earlier = Vec::new();
     let event = match tool {
-        "claude-code" => hooks::from_claude_code(&input, store::now())?,
+        // Cursor also runs these hooks. If its own hooks are set up, they log it.
+        "claude-code"
+            if setup::home().is_ok_and(|home| editors::logged_by_cursor_hooks(&input, &home)) =>
+        {
+            None
+        }
+        "claude-code" => {
+            let start = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty());
+            let start = start.as_ref().map(std::path::Path::new);
+            earlier = claude_code::from_hook(&input, store::now(), &store::data_dir()?, start)?;
+            earlier.pop()
+        }
         "cursor" => {
             // Answer Cursor first so a logging problem can never block a prompt.
             if let Some(reply) = hooks::cursor_reply(&input) {
                 println!("{reply}");
             }
-            hooks::from_cursor(&input, store::now())?
+            editors::from_cursor(&input, store::now(), &store::data_dir()?)?
         }
         "copilot" => {
             println!("{}", hooks::copilot_reply());
-            hooks::from_copilot(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "gemini" => {
             // Gemini CLI parses stdout as JSON, so answer first and print nothing else.
             println!("{}", hooks::gemini_reply());
-            hooks::from_gemini(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "opencode" => hooks::from_opencode(&input, store::now())?,
         "kilo" => hooks::from_kilo(&input, store::now())?,
         "qwen" => {
             println!("{}", hooks::qwen_reply());
-            hooks::from_qwen(&input, store::now())?
+            earlier = turns::from_hook(tool, &input, store::now(), &store::data_dir()?)?;
+            earlier.pop()
         }
         "antigravity" => {
             println!("{}", hooks::antigravity_reply(&input));
-            hooks::from_antigravity(&input, store::now())?
+            editors::from_antigravity(&input, store::now(), &store::data_dir()?)?
         }
         "amp" => hooks::from_amp(&input, store::now())?,
         // Droid reads hook stdout like Claude Code does: print nothing.
@@ -343,38 +370,88 @@ fn run_hook(tool: &str) -> Result<(), String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     if let Some(event) = event {
-        store::append(event.clone())?;
+        earlier.push(event.clone());
+        // Only tools checked to name the same session in every hook. The others
+        // share one session, as before.
+        if SESSION_TOOLS.contains(&tool) {
+            if let Some(id) = session_notes::id_in(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+                earlier = gone::follow(earlier, &id, &input, &store::data_dir()?);
+            }
+        } else if matches!(tool, "cursor" | "antigravity") {
+            if let Some(id) = editors::chat_id(&input) {
+                earlier = session_notes::tagged(earlier, &id);
+            }
+        }
+        // A stop that is only found out later is logged after what came in
+        // between. Going back past that would look like a changed clock.
+        if earlier.iter().any(|e| e.ts < store::now()) {
+            let last = store::last_ts().unwrap_or(i64::MIN);
+            for e in &mut earlier {
+                e.ts = e.ts.max(last);
+            }
+        }
+        store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
+        let _ = activity::start();
     }
     Ok(())
 }
 
-/// Tools `ember setup all` looks for: the name, and the folder whose presence
-/// means it is installed. `git` is left out: it is per repository.
+/// Tools whose hooks were seen to name the same session from prompt to stop.
+const SESSION_TOOLS: &[&str] = &[
+    "claude-code",
+    "copilot",
+    "gemini",
+    "qwen",
+    "opencode",
+    "kilo",
+];
+
+/// Tools `ember setup all` looks for: the name, and the folders any one of
+/// which means it is installed. `git` is left out: it is per repository.
 pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("claude-code", &[".claude"]),
     ("cursor", &[".cursor"]),
     ("copilot", &[".copilot"]),
     ("gemini", &[".gemini"]),
-    ("opencode", &[".config", "opencode"]),
-    ("kilo", &[".config", "kilo"]),
+    ("opencode", &[".config/opencode"]),
+    ("kilo", &[".config/kilo"]),
     ("qwen", &[".qwen"]),
+    ("amp", &[".config/amp"]),
+    (
+        "antigravity",
+        &[".gemini/antigravity", ".gemini/antigravity-cli"],
+    ),
     ("droid", &[".factory"]),
-    ("windsurf", &[".codeium", "windsurf"]),
+    ("windsurf", &[".codeium/windsurf"]),
     ("junie", &[".junie"]),
 ];
+
+pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+    dirs.iter().any(|d| home.join(d).is_dir())
+}
 
 /// `ember setup all`: set up every supported tool found in your home folder.
 fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dir)| dir.iter().fold(home.clone(), |p, d| p.join(d)).is_dir())
+        .filter(|(_, dirs)| detected(&home, dirs))
         .map(|(name, _)| *name)
         .collect();
     if found.is_empty() {
-        println!("No supported tools found in your home folder. Codex needs no setup.");
+        let read = appctl::read_without_setup();
+        if read.is_empty() {
+            println!("No supported tools found in your home folder. Codex needs no setup.");
+        } else {
+            println!(
+                "Found: {}. Nothing to set up: Ember reads their session files.",
+                read.join(", ")
+            );
+            println!("\nNext step: use your AI tool as usual, then run `ember report`.");
+        }
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
@@ -384,6 +461,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
+        activity::tell();
         println!("{}", after_setup_hint());
     } else {
         println!("\nNext step: run `ember setup all --write` to install these.");
@@ -397,7 +475,7 @@ fn after_setup_hint() -> String {
         "\nNext step: use your AI tool as usual, then run `ember report` (or `ember doctor` to check everything).".into()
     } else {
         "\nNext step: use your AI tool as usual, then run `ember report`. Tracking works without signing in;\n\
-         to get a profile and receipts, run `ember login --server URL --browser` later."
+         to get a profile and receipts, run `ember login --browser` later."
             .into()
     }
 }
@@ -421,6 +499,33 @@ fn remove_all(write: bool) -> Result<(), String> {
         if let Err(e) = remove_setup(tool, write) {
             eprintln!("{tool}: {e}");
             failed.push(*tool);
+        }
+    }
+    // The startup entry art apps add, and the choices that need it.
+    if let Ok(dir) = store::data_dir() {
+        let chosen: Vec<String> = crate::control::load(&dir)?.apps.into_keys().collect();
+        if !chosen.is_empty() {
+            any = true;
+            println!(
+                "== art apps ==\nstop counting {} and starting with your computer",
+                chosen.join(", ")
+            );
+            if write {
+                for id in chosen {
+                    if let Err(e) = crate::apps::turn_off(&dir, &id) {
+                        eprintln!("art apps: {e}");
+                        failed.push("art apps");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    match native_host::remove(write) {
+        Ok(removed) => any |= removed,
+        Err(e) => {
+            eprintln!("browser: {e}");
+            failed.push("browser");
         }
     }
     if !failed.is_empty() {
@@ -454,6 +559,14 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
 /// `ember setup <tool> --remove [--write]`: show (or do) taking Ember out of
 /// one tool. The old file is backed up first, and your own hooks stay.
 fn remove_setup(target: &str, write: bool) -> Result<(), String> {
+    if target == "browser" {
+        if !native_host::remove(write)? {
+            println!("Ember isn't set up for any browser.");
+        } else if !write {
+            println!("Run again with --write to do it.");
+        }
+        return Ok(());
+    }
     let path = if target == "git" {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         setup::git_hooks_dir(&cwd)
@@ -570,9 +683,11 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
-            let path = setup::home()?.join(".claude").join("settings.json");
+            let home = setup::home()?;
+            let path = home.join(".claude").join("settings.json");
             let old = std::fs::read_to_string(&path).ok();
-            let new = setup::merge_claude_settings(old.as_deref(), &exe)?;
+            let newer = setup::claude_has_turn_hooks(&home);
+            let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
             (
                 path,
                 new,
@@ -673,7 +788,34 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                     path.display()
                 ));
             }
+            // A linked hook is often one script shared by every hook name
+            // (Overcommit) or a team script tracked in the repository. Writing
+            // through the link would change that script for every hook, or
+            // change a tracked file, so leave it to the user.
+            let by_hand = || {
+                format!(
+                    "To have Ember log your commits, make that hook run this \
+                     command after each commit:\n\n    {}",
+                    setup::post_commit_line(&exe)
+                )
+            };
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "Ember won't add itself to {}: it is a link to another file, which \
+                     other hooks or other people may share. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let old = std::fs::read_to_string(&path).ok();
+            if old.as_deref().is_some_and(|t| !setup::is_shell_hook(t)) {
+                return Err(format!(
+                    "Ember won't add itself to {}: that hook isn't a shell script, and \
+                     Ember's line is a shell command. {}",
+                    path.display(),
+                    by_hand()
+                ));
+            }
             let new = setup::merge_post_commit(old.as_deref(), &exe);
             (
                 path,
@@ -700,6 +842,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         println!("Installed Ember into {}. {after}", path.display());
         if hint && target != "git" {
+            activity::tell();
             println!("{}", after_setup_hint());
         }
     } else {
@@ -763,6 +906,7 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         tool,
         kind,
         diff,
+        session: None,
     })?;
     sync::maybe_auto_sync();
     Ok(())
@@ -785,7 +929,13 @@ fn report(rest: &[&str]) -> Result<(), String> {
         .collect();
     let totals = credit(&events, Rules::default());
     if totals.is_empty() {
-        println!("No tracked time yet.");
+        match days {
+            Some(d) => println!("No tracked time in the last {d} days."),
+            None if appctl::connected().is_ok_and(|on| !on.is_empty()) => println!(
+                "No tracked time yet.\nUse your AI tool as usual, then look again (`ember doctor` if nothing shows)."
+            ),
+            None => println!("No tracked time yet.\nNext step: run `ember setup all --write`"),
+        }
         return Ok(());
     }
     let window = days
@@ -809,6 +959,10 @@ fn report(rest: &[&str]) -> Result<(), String> {
         );
     }
     println!("\nTotal credited: {}", duration(sum));
+    if sum < 60 {
+        // Someone who just started: 0m looks broken without this.
+        println!("Time counts between your actions, so it shows after your next prompt or two.");
+    }
     Ok(())
 }
 
@@ -985,8 +1139,9 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
     let since = now - hours * 3_600;
     let events: Vec<Filed> = store::load_filed()?
         .into_iter()
-        .filter(|e| e.ts >= since && e.project == project)
+        .filter(|e| e.ts >= since)
         .collect();
+    // Credit the whole window, then pick the project (rule 11).
     let totals = credit(&events, Rules::default())
         .remove(&project)
         .ok_or(format!(
@@ -1039,7 +1194,7 @@ fn import_codex() -> Result<usize, String> {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1073,7 +1228,9 @@ fn import_taskui() -> Result<usize, String> {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
             match taskui::read_new(file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(found),
+                Ok(found) => {
+                    events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.path.display()),
             }
         }
@@ -1170,7 +1327,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     receipt.timelapse = timelapse;
     if receipt.claimed_secs == 0 {
         return Err(format!(
-            "no tracked time for `{project}` in the last {hours} hours"
+            "no tracked time for `{project}` in the last {hours} hours{}",
+            other_projects_hint(&project, from)
         ));
     }
     let mut review = ember_core::receipt::review(&receipt);
@@ -1211,12 +1369,20 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Wrote {out}: {} for `{project}`.",
             duration(receipt.claimed_secs)
         );
+    } else if std::io::stdout().is_terminal() {
+        // A person is reading: the file itself is pages of hashes.
+        print!(
+            "{}",
+            preview::text(&receipt, &duration(receipt.claimed_secs)).replacen(
+                "This will be sent to your server and shown on a public page:",
+                "Nothing has been sent. Submitted, this goes on a public page:",
+                1,
+            )
+        );
+        println!(
+            "\nRun the same command with `--submit` to send it, or `--out receipt.json` to save the whole file."
+        );
     } else {
-        if std::io::stdout().is_terminal() {
-            eprintln!(
-                "This is the receipt itself. Save it with `--out FILE`, or send it for review with `--submit`."
-            );
-        }
         println!("{json}");
         return Ok(());
     }
@@ -1224,6 +1390,28 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{f}");
     }
     Ok(())
+}
+
+/// Which other projects do have time since `from`: the usual reason a receipt
+/// is empty is running it in the wrong folder.
+fn other_projects_hint(project: &str, from: i64) -> String {
+    let Ok(events) = store::load_filed() else {
+        return String::new();
+    };
+    let events: Vec<Filed> = events.into_iter().filter(|e| e.ts >= from).collect();
+    let names: Vec<String> = credit(&events, Rules::default())
+        .into_iter()
+        .filter(|(name, t)| t.credited > 0 && name != project)
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nProjects with time: {}. Pick one with `--project NAME`.",
+            names.join(", ")
+        )
+    }
 }
 
 /// The review as CLI lines: holds as `held:`, then notes as `note:`.
@@ -1316,35 +1504,21 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let since = window_start(store::now(), days, offset);
     // `filed` gives every entry but the moves, in log order.
     let logged = entries.iter().filter(|e| !e.event.kind.is_move());
-    let events: Vec<Filed> = ember_core::moves::filed(&entries)
+    let own = ember_core::moves::filed(&entries)
         .into_iter()
         .zip(logged)
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
-        .map(|(f, _)| f)
-        .filter(|e| e.ts >= since)
-        .collect();
-    let mut totals = ember_core::credit_by_day_at(&events, Rules::default(), offset);
+        .map(|(f, _)| f);
+    let events = sendable_events(own, since);
+    let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
     for (date, project) in emptied_by_moves(&entries, since, offset) {
-        totals.entry((date, project)).or_default();
+        emptied.push((date, sendable_project(&project)));
     }
     let (blocks_from, blocks) = block_window(&events, since);
-    let rows: Vec<serde_json::Value> = totals
-        .into_iter()
-        .map(|((date, project), t)| {
-            serde_json::json!({
-                "date": date,
-                "project": project,
-                "credited_secs": t.credited,
-                "inferred_secs": t.inferred,
-                "agent_alone_secs": t.agent_alone,
-                "prompts": t.prompts,
-                "generic_prompts": t.generic_prompts,
-            })
-        })
-        .collect();
+    let rows = day_rows(&events, offset, emptied);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -1380,6 +1554,60 @@ fn emptied_by_moves(
         }
     }
     out
+}
+
+/// The longest project name the server takes, in bytes.
+const MAX_PROJECT_BYTES: usize = 100;
+
+/// A project name cut to what the server takes, on a character boundary. A
+/// project is named after its folder, and a long folder name (35 Japanese
+/// characters is already 105 bytes) would otherwise get every sync refused.
+/// Names are cut before crediting, so two that end up the same become one row.
+fn sendable_project(name: &str) -> String {
+    let mut end = name.len().min(MAX_PROJECT_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
+}
+
+/// The events a sync covers, from `since` on, with names the server takes.
+fn sendable_events(events: impl Iterator<Item = Filed>, since: i64) -> Vec<Filed> {
+    events
+        .filter(|e| e.ts >= since)
+        .map(|mut e| {
+            e.event.project = sendable_project(&e.event.project);
+            e.project = sendable_project(&e.project);
+            e
+        })
+        .collect()
+}
+
+/// One row per day and project, as the server's `days` takes them. Days and
+/// projects in `emptied` get a row even when nothing is left there.
+fn day_rows(
+    events: &[Filed],
+    offset: i64,
+    emptied: Vec<(String, String)>,
+) -> Vec<serde_json::Value> {
+    let mut totals = ember_core::credit_by_day_at(events, Rules::default(), offset);
+    for key in emptied {
+        totals.entry(key).or_default();
+    }
+    totals
+        .into_iter()
+        .map(|((date, project), t)| {
+            serde_json::json!({
+                "date": date,
+                "project": project,
+                "credited_secs": t.credited,
+                "inferred_secs": t.inferred,
+                "agent_alone_secs": t.agent_alone,
+                "prompts": t.prompts,
+                "generic_prompts": t.generic_prompts,
+            })
+        })
+        .collect()
 }
 
 /// The most blocks one sync carries. The server refuses more.
@@ -1432,12 +1660,12 @@ fn ask_for_token() -> Result<String, String> {
 
 fn login(rest: &[&str]) -> Result<(), String> {
     remote::check_may_sync()?;
-    let server = flag(rest, "--server")?.ok_or(
-        "login needs your Ember server's address, for example:\n  ember login --server https://YOUR-SERVER --browser\n\
-         (the Ember site shows the address; tracking works without signing in)",
+    let server = login_server(
+        flag(rest, "--server")?,
+        sync::load_config().ok().map(|c| c.server),
+        rest.contains(&"--browser"),
     )?;
     if rest.contains(&"--browser") {
-        let server = server.trim_end_matches('/').to_string();
         let token = sync::browser_login(&server)?;
         sync::save_config(&sync::Config {
             server: server.clone(),
@@ -1456,10 +1684,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
         None => token_for_login(Some(&ask_for_token()?), None)
             .ok_or("no token given: set EMBER_TOKEN or paste it when asked")?,
     };
-    let cfg = sync::Config {
-        server: server.trim_end_matches('/').to_string(),
-        token,
-    };
+    let cfg = sync::Config { server, token };
     sync::save_config(&cfg)?;
     // Ask the server right away, so a wrong address or token shows up now.
     match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
@@ -1485,10 +1710,49 @@ fn login(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The server to sign in to: `--server`, or the one you used before (so "run
+/// `ember login` again" works). A browser sign-in with neither goes to the
+/// usual server. A pasted token never does: it belongs to whichever server made
+/// it, and mustn't be sent anywhere else. A bare `ember.example.com` means https.
+fn login_server(
+    flag: Option<&str>,
+    saved: Option<String>,
+    browser: bool,
+) -> Result<String, String> {
+    let server = match flag {
+        Some(s) => s.trim().to_string(),
+        None => saved
+            .or_else(|| browser.then(|| sync::DEFAULT_SERVER.to_string()))
+            .ok_or(
+                "a token needs the address of the server it came from, for example:\n  ember login --server https://YOUR-SERVER --token TOKEN\n\
+                 (or `ember login --browser`, which needs no address)",
+            )?,
+    };
+    let server = server.trim_end_matches('/');
+    Ok(if server.contains("://") {
+        server.to_string()
+    } else {
+        format!("https://{server}")
+    })
+}
+
 /// Only an explicit yes counts. Empty, unknown or closed input is no.
 fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
+
+/// What the question at sign-in says. A "no" keeps you off the boards only: the
+/// profile page is public either way (docs/privacy.md, "Who can see what").
+const BOARD_QUESTION: &str = "
+Show up on Ember's leaderboard? You may land on the front page :D
+Your profile page is public either way: your username, project names, hours per
+project and day (time the AI worked alone too) and roughly when you worked.
+Yes also puts your username and hours on the leaderboards, and counts your hours
+in Ember's public totals.
+To hide a project's name on your profile: `ember private on --project NAME`
+(a receipt you submit still shows it).
+Your prompts and code are never sent.
+Change it any time: `ember leaderboard join|leave`.";
 
 /// Sign-in ends with one question: join the public board? Asked only at a
 /// terminal, only if you are not on it already, and the default is no.
@@ -1501,23 +1765,17 @@ fn offer_public_board() {
     if sync::leaderboard_joined(&cfg).unwrap_or(true) {
         return;
     }
-    eprintln!(
-        "\nMake your data public? You may land on the Ember front page :D\n\
-         Public: your username and daily and weekly hours, and your hours\n\
-         count in Ember's public totals (a sum for all public accounts).\n\
-         Never public: project names, prompts, AI time.\n\
-         Change it any time: `ember leaderboard join|leave`."
-    );
-    eprint!("Go public? [y/N] ");
+    eprintln!("{BOARD_QUESTION}");
+    eprint!("Join the leaderboard? [y/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line).is_err() || !is_yes(&line) {
-        println!("Staying private.");
+        println!("Not joining. Your profile page is still public.");
         return;
     }
     match sync::set_leaderboard(&cfg, true) {
-        Ok(()) => println!("You are public: {}/leaderboard.", cfg.server),
-        Err(e) => println!("Still private ({e}). Try `ember leaderboard join`."),
+        Ok(()) => println!("You are on the leaderboard: {}/leaderboard.", cfg.server),
+        Err(e) => println!("Not on the leaderboard yet ({e}). Try `ember leaderboard join`."),
     }
 }
 
@@ -1829,6 +2087,10 @@ fn parse_on_off(mode: &str) -> Result<bool, String> {
 
 fn pause(on: bool) -> Result<(), String> {
     let changed = control::set_paused(&store::data_dir()?, on)?;
+    if !on {
+        // The watcher ended when you paused.
+        activity::start();
+    }
     match (on, changed) {
         (true, true) => println!("Paused. Nothing is recorded until you run `ember resume`."),
         (true, false) => println!("Already paused."),
@@ -1913,6 +2175,10 @@ fn status() -> Result<(), String> {
         "{}",
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
+    println!("{}", activity::status_line(&c));
+    if let Some(line) = crate::apps::status_line(&c) {
+        println!("{line}");
+    }
     println!("{}", handedits::status_line(&dir, c.hand_edits));
     import_quietly();
     for line in remote::status_lines() {
@@ -1994,6 +2260,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_sign_in_question_does_not_promise_privacy() {
+        let q = BOARD_QUESTION;
+        assert!(q.contains("public either way") && q.contains("ember private on"));
+        for wrong in ["Never public", "Staying private", "Make your data public"] {
+            assert!(!q.contains(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn login_takes_a_bare_host_and_remembers_the_server() {
+        let ok =
+            |flag, saved: Option<&str>| login_server(flag, saved.map(String::from), false).unwrap();
+        assert_eq!(ok(Some("ember.example/"), None), "https://ember.example");
+        assert_eq!(
+            ok(Some("http://127.0.0.1:8787"), Some("https://old")),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(ok(None, Some("https://old.example")), "https://old.example");
+        assert!(login_server(None, None, false).is_err());
+        // A browser sign-in needs no address; a pasted token is never sent to
+        // the usual server, since another server may have made it.
+        assert_eq!(
+            login_server(None, None, true).unwrap(),
+            sync::DEFAULT_SERVER
+        );
+        assert_eq!(
+            login_server(None, Some("https://old.example".into()), true).unwrap(),
+            "https://old.example"
+        );
+    }
+
+    #[test]
     fn the_cli_prints_holds_as_held_and_notes_as_note() {
         let review: ember_core::receipt::Review = serde_json::from_value(serde_json::json!({
             "chain_ok": true, "recomputed_secs": 0, "claimed_secs": 0, "inferred_secs": 0,
@@ -2033,7 +2331,39 @@ mod tests {
             tool: "vscode".into(),
             kind: EventKind::HumanEdit,
             diff: None,
+            session: None,
         }
+    }
+
+    #[test]
+    fn long_project_names_are_cut_to_what_the_server_takes() {
+        // 35 Japanese characters, 105 bytes: a folder name the server refused.
+        let long = "\u{3042}".repeat(35);
+        let cut = sendable_project(&long);
+        assert_eq!(cut, "\u{3042}".repeat(33));
+        assert!(cut.len() <= MAX_PROJECT_BYTES);
+        assert_eq!(sendable_project("game"), "game");
+
+        // Two names that only differ past the cut become one row, so the
+        // server never sees the same day and project twice.
+        let a = format!("{}a", "x".repeat(100));
+        let b = format!("{}b", "x".repeat(100));
+        let events = sendable_events(
+            [edit_at(10, &a), edit_at(1000, &a), edit_at(1060, &b)]
+                .into_iter()
+                .map(|event| Filed {
+                    project: event.project.clone(),
+                    event,
+                    budget: None,
+                }),
+            500,
+        );
+        assert_eq!(events.len(), 2);
+        let (_, blocks) = block_window(&events, 500);
+        assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
+        let rows = day_rows(&events, 0, vec![("1970-01-01".into(), "x".repeat(100))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["project"], "x".repeat(100));
     }
 
     #[test]

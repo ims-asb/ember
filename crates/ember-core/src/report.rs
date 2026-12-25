@@ -199,6 +199,7 @@ mod tests {
     fn cheat_events(project: &str) -> Vec<Event> {
         (0..30)
             .map(|i| Event {
+                session: None,
                 diff: None,
                 ts: T0 + i * 290,
                 project: project.into(),
@@ -219,6 +220,7 @@ mod tests {
         events.insert(
             2,
             Event {
+                session: None,
                 diff: None,
                 ts: T0 + 400,
                 project: "secret-project".into(),
@@ -241,6 +243,7 @@ mod tests {
         let events: Vec<Event> = [0, 37, 95, 140, 233]
             .iter()
             .map(|d| Event {
+                session: None,
                 diff: None,
                 ts: T0 + 36_000 + d,
                 project: "game".into(),

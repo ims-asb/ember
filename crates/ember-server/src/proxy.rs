@@ -115,7 +115,21 @@ impl ClientAddr {
         matches!(self, ClientAddr::Direct)
     }
 
-    /// The address to rate-limit this request under. Empty if nothing is known.
+    /// The name to rate-limit this request under: the visitor's address, or for
+    /// IPv6 its /64. One home or phone gets a whole /64, so limiting single
+    /// IPv6 addresses would limit nobody.
+    pub fn limit_key(&self, peer: Option<IpAddr>, headers: &HeaderMap) -> String {
+        let visitor = self.visitor(peer, headers);
+        match visitor.parse() {
+            Ok(IpAddr::V6(ip)) => {
+                let [a, b, c, d, ..] = ip.segments();
+                format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+            }
+            _ => visitor,
+        }
+    }
+
+    /// The address this request came from. Empty if nothing is known.
     pub fn visitor(&self, peer: Option<IpAddr>, headers: &HeaderMap) -> String {
         let peer_text = peer.map(|p| p.to_canonical().to_string());
         match self {
@@ -291,6 +305,15 @@ mod tests {
             c.visitor(ip("10.0.0.1"), &xff("[2001:db8::2]:443")),
             "2001:db8::2"
         );
+    }
+
+    #[test]
+    fn one_ipv6_network_is_one_visitor() {
+        let c = proxies("10.0.0.1");
+        let key = |a: &str| c.limit_key(ip("10.0.0.1"), &xff(a));
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("198.51.100.7"), "198.51.100.7");
     }
 
     #[test]

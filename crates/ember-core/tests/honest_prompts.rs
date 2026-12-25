@@ -134,6 +134,7 @@ fn ledger_for(texts: &[String], salt: &[u8], rng: &mut Rng) -> Vec<Entry> {
             tool: "claude-code".into(),
             kind: EventKind::Prompt(PromptStats::from_text_salted(text, salt)),
             diff: None,
+            session: None,
         };
         ledger.push(Entry::next(ledger.last(), event));
         t += rng.range(30, 600) as i64;

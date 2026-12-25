@@ -18,13 +18,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::logread::{self, env_dir, event, home};
-use crate::store;
+use crate::{session_notes, store};
 
 const TOOL: &str = "cline";
 /// Files bigger than this are skipped rather than loaded into memory.
 const MAX_FILE: u64 = 64 << 20;
 
-fn sessions_dir() -> Option<PathBuf> {
+pub(crate) fn sessions_dir() -> Option<PathBuf> {
     env_dir("CLINE_DATA_DIR")
         .or_else(|| env_dir("CLINE_DIR").map(|d| d.join("data")))
         .or_else(|| home().map(|h| h.join(".cline").join("data")))
@@ -45,6 +45,9 @@ pub struct FileState {
     pub open: bool,
     /// The time of the last thing Cline did for that prompt.
     pub last: i64,
+    /// When Cline asked you something you haven't answered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<i64>,
 }
 
 pub fn import() -> Result<usize, String> {
@@ -59,7 +62,8 @@ pub fn import() -> Result<usize, String> {
         for file in logread::files_under(&dir, "json", &is_messages) {
             let key = file.to_string_lossy().into_owned();
             let st = progress.files.entry(key).or_default();
-            events.extend(read_new_at(now, &file, st));
+            let found = read_new_at(now, &file, st);
+            events.extend(session_notes::tagged(found, &file.to_string_lossy()));
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
@@ -108,6 +112,29 @@ fn typed(message: &Value) -> Option<String> {
     })
 }
 
+const QUESTION: &str = "ask_question";
+
+/// The part of a message about Cline's question tool, if it has one.
+fn question_part<'a>(message: &'a Value, kind: &str) -> Option<&'a Value> {
+    message.get("content")?.as_array()?.iter().find(|p| {
+        p.get("type").and_then(Value::as_str) == Some(kind)
+            && p.get("name").and_then(Value::as_str) == Some(QUESTION)
+    })
+}
+
+fn asks(message: &Value) -> bool {
+    question_part(message, "tool_use").is_some()
+}
+
+/// What you replied to Cline's question.
+fn answer(message: &Value) -> Option<&str> {
+    let part = question_part(message, "tool_result")?;
+    if part.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Some("");
+    }
+    Some(part.get("content").and_then(Value::as_str).unwrap_or(""))
+}
+
 pub(crate) fn read_new_at(now: i64, file: &Path, st: &mut FileState) -> Vec<Event> {
     let mut out = Vec::new();
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -153,12 +180,24 @@ pub(crate) fn read_new_at(now: i64, file: &Path, st: &mut FileState) -> Vec<Even
         let ts = ms / 1000;
         match m.get("role").and_then(Value::as_str) {
             Some("user") => {
+                if let Some(said) = answer(m) {
+                    let waited = st
+                        .asked
+                        .take()
+                        .is_some_and(|t| ts - t >= crate::hooks::MIN_ANSWER_SECS);
+                    if waited && !said.trim().is_empty() {
+                        let stats = crate::hooks::answer_stats(store::prompt_stats(said));
+                        out.push(event(ts, TOOL, cwd, EventKind::Prompt(stats)));
+                    }
+                    st.last = ts;
+                    continue;
+                }
                 let Some(text) = typed(m) else { continue };
                 if text.trim().is_empty() {
                     continue;
                 }
                 // A turn that never got a final reply ends at its last activity.
-                if st.open {
+                if st.open && st.asked.take().is_none() {
                     out.push(event(st.last.min(ts), TOOL, cwd, EventKind::AgentStop));
                 }
                 let stats = store::prompt_stats(&text);
@@ -177,7 +216,11 @@ pub(crate) fn read_new_at(now: i64, file: &Path, st: &mut FileState) -> Vec<Even
                         })
                     });
                 st.last = ts;
-                if !working {
+                if asks(m) {
+                    // It waits for you, so its run ends here.
+                    st.asked = Some(ts);
+                    out.push(event(ts, TOOL, cwd, EventKind::AgentStop));
+                } else if !working {
                     st.open = false;
                     out.push(event(ts, TOOL, cwd, EventKind::AgentStop));
                 }
@@ -213,6 +256,28 @@ mod tests {
         let file = dir.join("s1.messages.json");
         std::fs::write(&file, MESSAGES).unwrap();
         (dir, file)
+    }
+
+    #[test]
+    fn a_question_ends_the_run_and_the_answer_is_yours() {
+        let (dir, file) = session("ask", true);
+        std::fs::write(
+            &file,
+            r#"{"version":1,"agent":"lead","messages":[
+      {"role":"user","ts":1795082400000,"content":[{"type":"text","text":"<user_input mode=\"act\">paint the menu for me</user_input>"}]},
+      {"role":"assistant","ts":1795082405000,"content":[{"type":"tool_use","id":"c1","name":"ask_question","input":{}}]},
+      {"role":"user","ts":1795082445000,"content":[{"type":"tool_result","tool_use_id":"c1","name":"ask_question","content":"dark red"}]},
+      {"role":"user","ts":1795082445002,"content":[{"type":"text","text":"<hook_context>The user has answered</hook_context>"}]},
+      {"role":"assistant","ts":1795082460000,"content":[{"type":"text","text":"done"}]}]}"#,
+        )
+        .unwrap();
+        let events = read_new_at(NOW, &file, &mut FileState::default());
+        let got: Vec<(i64, bool)> = events
+            .iter()
+            .map(|e| (e.ts - 1_795_082_400, matches!(e.kind, EventKind::Prompt(_))))
+            .collect();
+        assert_eq!(got, [(0, true), (5, false), (45, true), (60, false)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

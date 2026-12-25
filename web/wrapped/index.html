@@ -9,7 +9,8 @@
 <title>Ember Wrapped</title>
 <meta name="description" content="A year in review for Ember: drop in your Ember export and swipe through bold slides about your logged time, projects, AI tools and streaks, then save a summary picture. The file never leaves your browser.">
 <meta name="claude:search" content="A year in review for Ember: drop in your Ember export and swipe through bold slides about your logged time, projects, AI tools and streaks, then save a summary picture. The file never leaves your browser.">
-<meta name="theme-color" content="#ff8c37">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="Ember Wrapped">
@@ -31,8 +32,8 @@
 <a class="site-skip" href="#start">Skip to content</a>
 <header class="site-head">
  <div class="site-bar">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
-  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html" aria-current=page>Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a></nav>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html" aria-current=page>Wrapped</a><a href="../review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
    <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
@@ -47,27 +48,28 @@
 
   <section class="hero">
     <div class="pitch">
-      <h1>Your year in Ember, slide by slide.</h1>
-      <p class="lede">Drop in your Ember export to see your logged time, top project, favorite AI tool, longest streak and more, then save a summary picture to share.</p>
+      <h1>Your year in Ember, as slides</h1>
+      <p class="lede">Give this page your Ember export and it makes slides from it: how long you built, on what, with which AI tool, your longest streak. At the end you can save a picture to share.</p>
       <noscript><p class="private"><b>Ember Wrapped needs JavaScript.</b> It reads your file inside this tab, so turn JavaScript on for this page to use it.</p></noscript>
-      <p class="private"><b>Your file stays on this computer.</b> This page reads it inside your browser tab. Nothing is uploaded, saved or tracked, and closing the tab forgets it.</p>
+      <p class="private">Your file stays on this computer. The page reads it inside this tab, uploads nothing, and forgets it when you close the tab.</p>
     </div>
 
+    <div>
     <label id="drop" class="drop" for="file">
-      <span class="stack" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span class="droptext"><b>Drop your Ember export here</b><span>or tap to choose the file</span></span>
+      <span class="droptext"><b>Drop your Ember export here</b><span>or click to choose the file</span></span>
       <input id="file" type="file" accept=".json,application/json,text/plain">
     </label>
 
     <div class="tryrow">
       <button id="sample" class="ghost" type="button">Try it with sample data</button>
-      <span>Made-up projects and hours, clearly marked as a sample.</span>
+      <span>The sample's projects and hours are made up.</span>
     </div>
     <div id="err" class="err" role="alert" hidden><b id="errTitle"></b><p id="errText"></p></div>
+    </div>
   </section>
 
   <section class="how">
-    <h2>Make your file in one command</h2>
+    <h2>How to make the file</h2>
     <div class="cmd"><code id="cmd">ember export --days 366 &gt; ember-year.json</code><button id="copy" type="button">Copy</button></div>
     <p>That's the file Ember's own sync sends, for a whole year: daily totals per project and your session blocks. It holds times, project names and tool names, never code or prompt text.</p>
     <p>Signed in to an Ember server? <code>ember account export --out my-ember-data.json</code> works too. That file has no time zone in it, so hours of the day use this browser's.</p>
@@ -97,9 +99,9 @@
 <!--site:foot-->
 <footer class="site-foot">
  <div class="site-in">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>
 <script src="../assets/site.js"></script>

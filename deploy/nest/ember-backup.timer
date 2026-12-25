@@ -1,9 +1,9 @@
 [Unit]
-Description=Back up the Ember database every day
+Description=Back up the Ember database every 6 hours
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=30min
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=15min
 # Run at the next boot if the machine was off at the usual time.
 Persistent=true
 

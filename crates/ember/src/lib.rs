@@ -3,20 +3,27 @@
 
 //! Ember's local engine: everything the `ember` command and the desktop app share.
 
+pub mod activity;
 pub mod appctl;
+pub mod apps;
 pub mod args;
+pub mod autostart;
+pub mod claude_code;
 pub mod cli;
 pub mod cline_cli;
 pub mod codex;
 pub mod commits;
 pub mod control;
+pub mod desk;
 pub mod device;
 pub mod diffstat;
 pub mod doctor;
+pub mod editors;
 pub mod explain;
 pub mod explain_page;
 pub mod freebuff;
 pub mod goals;
+pub mod gone;
 pub mod hackatime;
 pub mod handedits;
 pub mod headless;
@@ -38,11 +45,13 @@ pub mod reader_fixtures;
 pub mod recap;
 pub mod reminder;
 pub mod remote;
+mod session_notes;
 pub mod setup;
 pub mod store;
 pub mod sync;
 pub mod taskui;
 pub mod tokens;
+pub mod turns;
 pub mod tz;
 pub mod update;
 pub mod wakatime;

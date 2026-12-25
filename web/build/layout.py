@@ -10,10 +10,10 @@ SITE_URL = os.environ.get("EMBER_SITE_URL", "https://ims-asb.github.io/ember/").
 REPO = "https://github.com/ims-asb/ember"
 
 MARK = ('<svg viewBox="0 0 100 100" aria-hidden="true" focusable="false">'
-        '<g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/>'
+        '<g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/>'
         '<rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/>'
-        '<rect x="10" y="40" width="62" height="20" rx="5"/>'
-        '<rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>')
+        '<rect x="10" y="68" width="80" height="20" rx="5"/></g>'
+        '<rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>')
 
 SUN = ('<svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">'
        '<circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg>')
@@ -26,7 +26,7 @@ NAV = [
     ("docs/index.html", "Help"),
     ("whats-new.html", "What's new"),
     ("wrapped/index.html", "Wrapped"),
-    ("review-demo/index.html", "Reviewer demo"),
+    ("review-demo/index.html", "Reviewers"),
 ]
 
 FOOT_NAV = [
@@ -60,11 +60,15 @@ def head(path, title, desc, share):
     picture in assets/share/ that link previews show."""
     root = root_of(path)
     img = f"{SITE_URL}assets/share/{share}.png"
+    # The home page's header is orange, in light and dark.
+    theme = '<meta name="theme-color" content="#ff8c37">' if path == "index.html" else (
+        '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">\n'
+        '<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">')
     url = SITE_URL + ("" if path == "index.html" else path)
     return f'''<title>{esc(title)}</title>
 <meta name="description" content="{esc(desc)}">
 <meta name="claude:search" content="{esc(desc)}">
-<meta name="theme-color" content="#ff8c37">
+{theme}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="{esc(title)}">
@@ -108,7 +112,7 @@ def foot(path):
  <div class="site-in">
   <a class="site-brand" href="{root}index.html">{MARK}ember</a>
   <nav aria-label="Footer">{nav}<a href="{REPO}">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>'''
 

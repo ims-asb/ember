@@ -20,7 +20,9 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_ADDR` | listen address (default `127.0.0.1:8787`) |
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
+| `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
+| `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -29,7 +31,7 @@ app at auth.hackclub.com/developer/apps with redirect URI
 requested.
 
 Ember can run on Hack Club Nest or on Fly.io. For Nest, `deploy/nest/` has a systemd
-unit, a settings example and a daily backup: see [hosting.md](hosting.md). For Fly.io,
+unit, a settings example and backups every 6 hours: see [hosting.md](hosting.md). For Fly.io,
 a `Dockerfile` and `fly.toml` are included: one machine and a 10 GB volume. Run one
 machine only, since the data is one SQLite file.
 
@@ -51,11 +53,13 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
-| GET | `/healthz` | no | `ok` |
+| GET | `/healthz` | no | `ok`, or 503 when the database doesn't answer |
+| GET | `/healthz/full` | no | `{ok, database, disk, backup}`; 503 when one of them needs the operator |
 | POST | `/api/signup` | no, and off by default | `{"username": "luke"}` returns `{username, token}` |
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
+| GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id. See [events.md](events.md#one-total-with-hackatime) |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -65,6 +69,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | DELETE | `/api/me` | token | delete the account and all its data; body `{"confirm": "<username>"}` |
 | GET | `/api/users/{username}?days=N` | no | profile data as JSON |
 | GET | `/u/{username}` | no | public profile page |
+| GET | `/u/{username}/{project}/card.png` | no | a project's share card (1200x630). 404 for a private or unknown project |
 | GET | `/recap/{username}?date=YYYY-MM-DD` | no | public page for one week (Monday to Sunday, the user's own dates). `date` is any day in the week, today or up to 400 days back. Without it: last week, or this week when last week is empty |
 | GET | `/api/leaderboard?period=day\|week&date=YYYY-MM-DD&limit=N` | no | daily or weekly board (UTC; weeks run Monday to Sunday) as JSON: `{period, from, to, people, entries: [{rank, username, credited_secs}]}` |
 | GET | `/leaderboard?period=day\|week` | no | the board as a page |
@@ -127,7 +132,8 @@ the sync is from the device `"default"`. See "Several computers" in
 `last_sync_at`, `verified_secs` (from clean receipts), per-project totals and a
 `daily` list. `external.hackatime` (`secs`, `projects`, `last_received_at`) holds totals the person's
 computer reported from Hackatime: `reported_by` is the user's computer and `checked` is false. They are
-never part of any other number.
+never part of any other number. `combined` (null when off) is Ember's total plus the
+Hackatime time Ember didn't see: `total_secs`, `ember_secs`, `hackatime_secs`.
 
 ### POST /api/submissions
 
@@ -136,12 +142,16 @@ recomputes the hours, compares with earlier sync heads and returns the review.
 The review has `flags` (holds) and `notes`, and `held` is true when the time is held.
 See [reviewing-receipts.md](reviewing-receipts.md).
 
+`GET /api/submissions/{id}` also has `justification`: the receipt page's text for the
+"Override Hours Spent Justification" field, or `null` when the receipt is held.
+
 `GET /api/submissions/{id}` also has `tools: [{tool, secs, known}]`: credited seconds
 per tool, most first. `verified_secs` is the receipt's verified time now (it drops to
 0 if the receipt is held later), and `card` holds the reviewer card's counts:
 `human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
 `commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
-`commit_sizes` (left out for a private project, or when no commit reports a size)
+`active_secs` and `active_unbacked_secs` (credited only because the keyboard or mouse was in use, and
+the part of it with no edit, test or commit near it), `commit_sizes` (left out for a private project, or when no commit reports a size)
 and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
 `null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
@@ -151,13 +161,18 @@ Per minute, per client address (and per token where noted):
 
 | Routes | Address | Token |
 | --- | --- | --- |
-| signup, sign-in, token rotate and revoke | 10 | |
+| signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
+| Hack Club sign-in, `/api/me` | 120 | |
+| `/api/device/start` | 30 | |
 | `/api/sync` | 300 | 30 |
 | `/api/submissions` | 30 | 10 |
 | `/api/external/*` | 300 | 10 |
 | everything else | 240 | |
 
-Bodies are capped at 256 KB, receipts at 16 MB. Behind Fly, the client address
+Bodies are capped at 256 KB, receipts at 16 MB. IPv6 visitors are counted by /64. One
+account can store about 100 MB a day in receipts, heartbeats and new synced
+rows (then 429). When the
+server's disk is nearly full, uploads get 507 until there is room. Behind Fly, the client address
 comes from `Fly-Client-IP`. Behind any other proxy, set `EMBER_TRUSTED_PROXY`: when a
 request arrives from one of those addresses, the client address is the first entry
 from the right in `X-Forwarded-For` that is not itself a trusted proxy, and from any
@@ -214,19 +229,30 @@ A suspended account has no badge.
 
 Two pictures made of bars, drawn on the server as SVG. Neither runs script.
 
-- **Day strip.** Profile pages (`/u/<name>`) show the newest of the last seven days
-  that has credited time. Receipt pages (`/s/<id>`) show the day the receipt's window
+- **Day strip.** Profile pages (`/u/<name>`) show the last seven days, one strip each,
+  today last. Receipt pages (`/s/<id>`) show the day the receipt's window
   ends, for that project only. Each bar is a credited stretch, coloured by tool
   (claude-code orange, codex red, cursor blue, git yellow, anything else slate). The
   axis is the account's own clock (the UTC offset its last sync sent). The strip is
   inline SVG, so the page's content security policy is unchanged.
 - **Fingerprint card.** `GET /u/<name>/fingerprint.svg` is a 1200x630 card: seven day
-  strips stacked, the ember wordmark, the total of server-verified time for those
-  seven days, and the tagline. `GET /u/<name>/fingerprint.png` is the same card as a PNG
+  strips stacked, the ember wordmark, one big number, the current streak (from 2 days)
+  and the tagline. The number is the server-verified time for those seven days; if there
+  is none, all server-verified time; if there is none of that either, the count of days
+  with time logged. Unverified hours are never on a card. After a week with no bars it
+  draws the last week that had some, with its dates. `GET /u/<name>/fingerprint.png` is the same card as a PNG
   (link previews in Slack, Discord and X don't draw SVG), drawn with `resvg` and the
   bundled Figtree Bold and ExtraBold fonts (SIL Open Font License, `crates/ember-server/assets/`). Profile
   pages point `og:image` (the PNG) and `twitter:card=summary_large_image` at it. See
   `docs/fingerprint-sample.svg` and `docs/fingerprint-sample.png`.
+- **Project card.** `GET /u/<name>/<project>/card.png` (PNG only) has the project's name,
+  its linked repo, its verified time (or its days, as above) and a bar of logged time for
+  each of up to 60 days, ending on the last active one. Project pages point `og:image` at
+  it. A name with characters outside printable ASCII is left off, because the bundled font
+  can't draw it. Privacy and suspension are checked on every request, before the cache.
+
+Profile and project pages have a **Share** button that opens the card with a copy-link
+button, an image download and the README badge's Markdown.
 
 Where the bars come from: the same session blocks as `GET /api/users/<name>/blocks`
 (credited stretches only; the agent's own time is never drawn). These are what the

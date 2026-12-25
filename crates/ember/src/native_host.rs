@@ -14,7 +14,7 @@
 //! title or page text can arrive: other fields are ignored, not stored.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ember_core::{Event, EventKind};
 use serde_json::{json, Value};
@@ -137,6 +137,7 @@ fn ping(msg: &Value) -> Result<bool, String> {
         tool: tool.into(),
         kind: EventKind::TestRun,
         diff: None,
+        session: None,
     })?;
     store::ensure_dir()?;
     store::write_private(&last_path()?, &now.to_string())?;
@@ -160,25 +161,43 @@ pub fn serve() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a browser started us itself, with no `native-host` argument. That is
+/// how it goes on Windows, where the manifest names `ember.exe` directly: a
+/// batch-file wrapper would break on user names outside the console's code
+/// page. Chrome and Edge pass the extension's origin (then `--parent-window`),
+/// Firefox passes the manifest's path and then the extension's ID. Only our own
+/// extension is recognised.
+pub fn launched_by_browser(args: &[&str]) -> bool {
+    let origin = format!("chrome-extension://{CHROME_EXTENSION_ID}/");
+    match args {
+        [first, ..] if *first == origin => true,
+        [manifest, id, ..] => *id == FIREFOX_EXTENSION_ID && manifest.ends_with(".json"),
+        _ => false,
+    }
+}
+
+/// The manifest a browser reads to find us. Chromium browsers and Firefox name
+/// the allowed extension differently.
+fn manifest(path: &str, firefox: bool) -> String {
+    let mut m = json!({
+        "name": HOST_NAME,
+        "description": "Ember browser time",
+        "path": path,
+        "type": "stdio",
+    });
+    if firefox {
+        m["allowed_extensions"] = json!([FIREFOX_EXTENSION_ID]);
+    } else {
+        m["allowed_origins"] = json!([format!("chrome-extension://{CHROME_EXTENSION_ID}/")]);
+    }
+    m.to_string()
+}
+
 /// The native messaging manifests to write: (path, text).
-pub fn manifests(home: &std::path::Path, wrapper: &str, mac: bool) -> Vec<(PathBuf, String)> {
+pub fn manifests(home: &Path, wrapper: &str, mac: bool) -> Vec<(PathBuf, String)> {
     let file = format!("{HOST_NAME}.json");
-    let chrome = json!({
-        "name": HOST_NAME,
-        "description": "Ember browser time",
-        "path": wrapper,
-        "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{CHROME_EXTENSION_ID}/")],
-    })
-    .to_string();
-    let firefox = json!({
-        "name": HOST_NAME,
-        "description": "Ember browser time",
-        "path": wrapper,
-        "type": "stdio",
-        "allowed_extensions": [FIREFOX_EXTENSION_ID],
-    })
-    .to_string();
+    let chrome = manifest(wrapper, false);
+    let firefox = manifest(wrapper, true);
     // (config folder that must already exist, folder to write into, manifest)
     let spots: Vec<(&str, &str, &String)> = if mac {
         vec![
@@ -230,10 +249,173 @@ pub fn manifests(home: &std::path::Path, wrapper: &str, mac: bool) -> Vec<(PathB
         .collect()
 }
 
+/// On Windows a browser finds the manifest through a registry key, not a folder.
+struct WindowsBrowser {
+    /// Exists once the browser has been used.
+    profile: PathBuf,
+    /// Under `HKEY_CURRENT_USER`, so no administrator rights are needed.
+    key: String,
+    firefox: bool,
+}
+
+fn windows_browsers(local: &Path, roaming: &Path) -> Vec<WindowsBrowser> {
+    [
+        (local.join("Google").join("Chrome"), r"Google\Chrome", false),
+        (local.join("Chromium"), "Chromium", false),
+        (
+            local.join("Microsoft").join("Edge"),
+            r"Microsoft\Edge",
+            false,
+        ),
+        (roaming.join("Mozilla"), "Mozilla", true),
+    ]
+    .into_iter()
+    .map(|(profile, vendor, firefox)| WindowsBrowser {
+        profile,
+        key: format!(r"HKCU\Software\{vendor}\NativeMessagingHosts\{HOST_NAME}"),
+        firefox,
+    })
+    .collect()
+}
+
+fn installed_windows_browsers() -> Result<Vec<WindowsBrowser>, String> {
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{k} isn't set"))
+    };
+    Ok(windows_browsers(&var("LOCALAPPDATA")?, &var("APPDATA")?))
+}
+
+/// The two manifest files Ember keeps in its own folder on Windows.
+fn windows_manifest_path(firefox: bool) -> Result<PathBuf, String> {
+    let kind = if firefox { "firefox" } else { "chrome" };
+    Ok(store::data_dir()?.join(format!("native-host-{kind}.json")))
+}
+
+/// Run Windows' `reg.exe`, by full path so one lying next to `ember.exe` (in
+/// Downloads, say) is never picked up.
+fn reg(args: &[&str]) -> Result<std::process::Output, String> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::process::Command::new(PathBuf::from(root).join("System32").join("reg.exe"))
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run reg.exe: {e}"))
+}
+
+fn setup_windows(write: bool) -> Result<(), String> {
+    let found: Vec<WindowsBrowser> = installed_windows_browsers()?
+        .into_iter()
+        .filter(|b| b.profile.is_dir())
+        .collect();
+    if found.is_empty() {
+        return Err("found no Chrome, Chromium, Edge or Firefox profile folder".into());
+    }
+    let exe = store::self_path();
+    if write {
+        store::ensure_dir()?;
+    }
+    for firefox in [false, true] {
+        if !found.iter().any(|b| b.firefox == firefox) {
+            continue;
+        }
+        let path = windows_manifest_path(firefox)?;
+        let text = manifest(&exe, firefox);
+        if write {
+            store::write_private(&path, &text)?;
+            println!("Wrote {}", path.display());
+        } else {
+            println!("Ember would write {}:\n\n{text}\n", path.display());
+        }
+    }
+    for b in &found {
+        let path = windows_manifest_path(b.firefox)?;
+        let value = path.to_string_lossy();
+        if !write {
+            println!("and set the registry key {} to {value}", b.key);
+            continue;
+        }
+        let out = reg(&["add", &b.key, "/ve", "/t", "REG_SZ", "/d", &value, "/f"])?;
+        if !out.status.success() {
+            return Err(format!(
+                "cannot set {}: {}",
+                b.key,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        println!("Set {}", b.key);
+    }
+    if write {
+        println!("{LOAD_HINT}");
+    } else {
+        println!("\nRun again with --write to install it.");
+    }
+    Ok(())
+}
+
+const LOAD_HINT: &str = "Now load the extension from the `extension/` folder (see extension/README.md) and tick the box in its popup.";
+
+/// `ember setup browser --remove [--write]`. `Ok(false)` if there was nothing to
+/// remove.
+pub fn remove(write: bool) -> Result<bool, String> {
+    let mut files = Vec::new();
+    let mut keys = Vec::new();
+    if cfg!(windows) {
+        for firefox in [false, true] {
+            let path = windows_manifest_path(firefox)?;
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+        // The registry isn't under the home folder, so only touch it when this
+        // Ember folder shows that it wrote the keys.
+        if !files.is_empty() {
+            for b in installed_windows_browsers()? {
+                if reg(&["query", &b.key])?.status.success() {
+                    keys.push(b.key);
+                }
+            }
+        }
+    } else {
+        let wrapper = store::data_dir()?.join("native-host.sh");
+        files = manifests(
+            &setup::home()?,
+            &wrapper.to_string_lossy(),
+            cfg!(target_os = "macos"),
+        )
+        .into_iter()
+        .map(|(path, _)| path)
+        .chain([wrapper])
+        .filter(|p| p.is_file())
+        .collect();
+    }
+    if files.is_empty() && keys.is_empty() {
+        return Ok(false);
+    }
+    for key in &keys {
+        if !write {
+            println!("Ember would delete the registry key {key}.");
+        } else if reg(&["delete", key, "/f"])?.status.success() {
+            println!("Deleted {key}");
+        } else {
+            return Err(format!("cannot delete {key}"));
+        }
+    }
+    for p in &files {
+        if !write {
+            println!("Ember would delete {}.", p.display());
+        } else {
+            std::fs::remove_file(p).map_err(|e| format!("cannot delete {}: {e}", p.display()))?;
+            println!("Deleted {}", p.display());
+        }
+    }
+    Ok(true)
+}
+
 /// `ember setup browser [--write]`.
 pub fn setup(write: bool) -> Result<(), String> {
     if cfg!(windows) {
-        return Err("browser setup isn't supported on Windows yet".into());
+        return setup_windows(write);
     }
     let home = setup::home()?;
     let exe = store::self_path();
@@ -265,7 +447,7 @@ pub fn setup(write: bool) -> Result<(), String> {
         std::fs::write(p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
         println!("Wrote {}", p.display());
     }
-    println!("Now load the extension from the `extension/` folder (see extension/README.md) and tick the box in its popup.");
+    println!("{LOAD_HINT}");
     Ok(())
 }
 
@@ -336,6 +518,48 @@ mod tests {
             None
         );
         assert_eq!(requested_project(&json!({})), None);
+    }
+
+    #[test]
+    fn only_our_extension_starts_the_host_without_a_subcommand() {
+        let chrome = format!("chrome-extension://{CHROME_EXTENSION_ID}/");
+        assert!(launched_by_browser(&[&chrome]));
+        assert!(launched_by_browser(&[&chrome, "--parent-window=1234"]));
+        assert!(launched_by_browser(&[
+            r"C:\Users\a b\.ember\native-host-firefox.json",
+            FIREFOX_EXTENSION_ID
+        ]));
+        assert!(!launched_by_browser(&[]));
+        assert!(!launched_by_browser(&["report"]));
+        assert!(!launched_by_browser(&["chrome-extension://someoneelse/"]));
+        assert!(!launched_by_browser(&["receipt", FIREFOX_EXTENSION_ID]));
+    }
+
+    #[test]
+    fn windows_keys_are_per_user_and_point_at_the_right_browser() {
+        let all = windows_browsers(Path::new("local"), Path::new("roaming"));
+        let keys: Vec<&str> = all.iter().map(|b| b.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                r"HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.ember.host",
+                r"HKCU\Software\Chromium\NativeMessagingHosts\dev.ember.host",
+                r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\dev.ember.host",
+                r"HKCU\Software\Mozilla\NativeMessagingHosts\dev.ember.host",
+            ]
+        );
+        assert_eq!(all.iter().filter(|b| b.firefox).count(), 1);
+    }
+
+    #[test]
+    fn a_windows_path_survives_the_manifest() {
+        let exe = r"C:\Users\Zoë 余\bin\ember.exe";
+        for firefox in [false, true] {
+            let m: Value = serde_json::from_str(&manifest(exe, firefox)).unwrap();
+            assert_eq!(m["path"], exe);
+            assert_eq!(m.get("allowed_extensions").is_some(), firefox);
+            assert_eq!(m.get("allowed_origins").is_some(), !firefox);
+        }
     }
 
     #[test]

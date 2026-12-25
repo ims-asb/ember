@@ -1,8 +1,9 @@
 # Ember website
 
-One static site about Ember: a home page with a playable hour, download steps
+One static site about Ember: a home page, download steps
 for each computer, what's new, the help site, the reviewer demo and Ember
 Wrapped. Nothing here is built into Ember itself, and no workflow deploys it.
+To serve it on Hack Club Nest, see `deploy/nest/website.sh`.
 
 ```
 python3 web/build/build.py          # writes the pages
@@ -21,10 +22,11 @@ the right address (the default is a guess: `https://ims-asb.github.io/ember/`).
   HTML.
 - `review-demo/` and `wrapped/`: written by hand. The build only swaps in the
   shared header and footer between their `<!--site:...-->` markers.
-- `assets/`: shared styles (`site.css`, `pages.css`), the theme switch
+- `assets/`: shared styles (`site.css`, `pages.css` and
+  `home.css`, which keeps the home page orange), the theme switch
   (`theme.js`), search (`site.js`, `search-index.js`), fonts, the logo, the
   share pictures, and `credit.js`, a port of Ember's counting rules that drives
-  the playable hour.
+  the timeline demo on `docs/time.html`.
 - `build/release.json`: the latest release and its files. The download page
   only links files listed here. `python3 web/build/fetch_release.py` refreshes
   it, then rebuild.
@@ -39,7 +41,7 @@ into the repository points at a file that isn't there, a download link isn't in
 kind that `crates/ember/src/args.rs`, `setup.rs` or `cli.rs` doesn't have. It
 also checks that every page has a title, a description, a share picture, one
 `main`, and no outside scripts, styles, pictures or cookies. With `--online` it
-also checks the live release and that linked pull requests are merged.
+also checks the live release and that linked PRs are merged.
 
 `build/run_commands.py target/debug/ember` asks a real build too: it runs
 every command on the site with a made-up flag at the end, which Ember refuses

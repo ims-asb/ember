@@ -6,11 +6,12 @@ and a server re-runs the same code on receipts.
 
 ## What earns time
 
-Only actions by you start a stretch of credit:
+Only actions by you start a stretch of credit. [Using the keyboard or mouse](#reading-and-coding-by-hand)
+in a coding app carries it on. The actions:
 
 | Event | Source |
 | --- | --- |
-| prompt | Claude Code, Cursor, Codex |
+| prompt | Claude Code, Cursor, Codex. Answering a question the AI asks you, or approving its plan, counts as a prompt too (see below for which tools) |
 | hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
@@ -35,11 +36,15 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 5. A generic prompt (4 words or fewer, naming no file or code: "continue", "make it
    better") can claim at most **1 minute**.
 6. A prompt sent while the agent is still running, straight after another prompt,
-   can claim at most **15 seconds**.
+   can claim the time it takes to type, from **15 seconds** up to **1 minute** (see
+   [below](#typing-while-the-agent-runs)). It can still claim that when your last
+   action was up to 30 minutes ago. What this adds comes out of an allowance of 10
+   minutes, which only an edit, test or commit fills up again.
 7. At most one commit per project per **5 minutes** earns credit. Empty commits and
    commits with an AI `Co-Authored-By` trailer are not logged as yours.
 8. After **3 prompts in a row** with no edit, test or commit between them, each
-   further prompt can claim at most **15 seconds**. A person steering an AI still
+   further prompt can claim at most **15 seconds**, or its typing time if you sent
+   it while the agent was running (rule 6). A person steering an AI still
    works by hand now and then; a script that only sends prompts does not. A test or
    commit starts the count again, and so does an edit of 3 lines or more, unless its
    diffstat is exactly the previous edit's.
@@ -55,6 +60,85 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 12. Time moved to another project with `ember move` is worked out under the project
     it was logged in, then counted for the new one. The total never changes.
 
+13. While you use the keyboard or mouse with a terminal, code editor or AI app in
+    front, that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
+    It only adds seconds no other rule counted. It stops 30 minutes after your last
+    action or the agent's last stop, and after **2 hours** with no edit of yours, test or
+    commit. A break of 4 hours starts those 2 hours again.
+14. In an [art app you chose](#art-apps) the same use counts with no action near it, up to
+    **3 hours** without a break of 10 minutes.
+
+## Reading and coding by hand
+
+AI tools don't tell Ember that you are reading a long change or fixing a bug by hand.
+So while you use an AI tool, and for 30 minutes after, Ember checks every 5 seconds:
+
+- how long ago you last used the keyboard or mouse, and
+- whether a terminal, code editor or AI coding app is in front.
+
+Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
+nothing has finished since your last action, they have to be at most 30 seconds apart: a touch
+now and then is only watching it. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
+neither does a browser, a game or any app Ember doesn't know as a coding app.
+
+- **It is on by default, but not before you were told.** `ember setup`, `ember report`,
+  `ember status` and the desktop app say what it does, once. Until then it doesn't run. `ember
+  auto off activity` turns it off within seconds.
+- **The time goes to the project you last did something in.** Ember doesn't look at
+  which project a window shows, so commit or prompt in the new one when you switch. After you prompt in an excluded
+  folder, nothing is counted this way until you do something in one that isn't.
+- **It eases the strict rules only while you are there.** Reading for over 5 minutes and
+  prompts after the third in a row count in full then. With no sign of you, rules 3
+  and 8 are as strict as before.
+- **A mouse mover looks like a person to it.** That is what the 30 minutes and the 2
+  hours are for. A receipt also shows reviewers how much time has nothing but this
+  behind it, and is held when that passes 2 hours in a day. Time like this with no AI tool
+  used in the half hour before is held after 2 hours too: Ember isn't looking then.
+- **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
+  screen, where the other rules count as before. Tools without a hook, like Codex, start it only
+  while the desktop app is open or after another tool's hook did.
+
+What it keeps is in [privacy.md](privacy.md#keyboard-and-mouse-use-on-by-default).
+
+## Typing while the agent runs
+
+Ember never sees your keys. It estimates how long a prompt took to type from the
+word and character counts that are already in the log:
+
+> 10 seconds to think and start, plus the prompt's length at your typing pace.
+
+- **Your pace** starts at 40 words a minute in each project and moves with every
+  prompt whose gap looks like typing: a quarter of the way to it when you were
+  faster, an eighth when you were slower. It stays between 25 and 100 words a minute.
+- **The gap before it** is the limit: a prompt sent 20 seconds after your last action
+  can't earn more than 20 seconds.
+- **Pasted text** (faster than 150 words a minute), generic prompts and prompts a
+  script sent get no estimate. They can claim 15 seconds after a short gap, and
+  nothing once your last action was over 2 minutes ago.
+
+**The allowance.** Without a limit, a script that sends long prompts in a loop would
+earn a minute for each one. So the time this rule adds, on top of the 15 seconds (or
+nothing after a long gap) a prompt gets anyway, comes out of 10 minutes per project.
+A real edit, test or commit fills it up again (the same kind that starts rule 8's
+count again), once an hour at most, and so does a break of 4 hours. When it is used
+up, these prompts go back to 15 seconds, or nothing after a long gap. If you only ever
+prompt, that happens after about 15 long prompts or 30 medium ones. Commits with an AI `Co-Authored-By`
+trailer are not logged as yours, so they don't fill it up.
+
+Receipts from one account that show typing time and no hand work are also added up by
+date: once they pass 30 minutes in a day, the next one is held for a reviewer. That
+stops a script from starting a new project each time the allowance runs out.
+
+The pace is worked out from the log each time, so the server gets the same number
+from a receipt as you do. It is learned again in each project, each day of the daily
+totals and each receipt, because a receipt shows nothing else to learn it from.
+
+| At the starting pace, 90 s after your last prompt | Credited |
+| --- | --- |
+| 5 words (30 characters) | 19 s |
+| 15 words (90 characters) | 37 s |
+| 27 words (160 characters) | 58 s |
+
 ## Examples
 
 | What happened | Credited |
@@ -66,18 +150,21 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 | Agent stops, you send "continue" 4 min later | 1 min (generic cap) |
 | Agent stops, you send a 10-word prompt 4 min later | 1.5 min (60 s + 10 x 3 s) |
 | Agent stops, you edit a file 4 min later | 4 min (inferred) |
+| Agent stops, you scroll through its change in your editor for 8 min, then prompt | 8 min |
+| Agent stops, you watch a video for 8 min, then prompt | 0 |
 
 ## Coding by hand between prompts
 
-AI tools don't tell Ember about code you type yourself, so 20 minutes of fixing a
-bug by hand after the agent stops looks like a break and earns nothing. To count
-it, run `ember auto on hand-edits`. It is off until you do.
+Rule 13 counts the time you code by hand. `ember auto on hand-edits` also logs
+the edits themselves, so a reviewer sees them and they count as hand work for rules 6, 8
+and 13. It works where rule 13 can't (Wayland, SSH). It is off until you turn it on.
 
 The rules above don't change. This only logs the hand edits they already count.
 After you use an AI tool in a git repository, a small background process looks at
 the repository every 20 to 50 seconds. When code changed, it logs a hand edit with
 the time the file was saved. It ends 30 minutes after an AI tool was last used
-there: coding with no AI around is Hackatime's job.
+there: coding with no AI around is Hackatime's job
+(see [One total with Hackatime](#one-total-with-hackatime)).
 
 Not counted as yours:
 
@@ -95,9 +182,83 @@ Save often: only the gap before a save counts, up to the usual 2 minutes.
 Running a program or a debugger leaves no trace here. Log that with
 `ember event test_run`.
 
-Editor time from a WakaTime plugin, and Hackatime totals, stay on their own lines and
-are never added to this, so Ember does not count the same minutes twice. They
-overlap: do not add them together.
+Editor time from a WakaTime plugin pointed at Ember stays on its own line and is
+never added to this. The two overlap: do not add them together.
+
+## One total with Hackatime
+
+`ember auto on hackatime` adds the time Hackatime has and Ember doesn't, so code
+you type by hand with no AI around counts too. It is off until you say yes. The
+Ember server asks Hackatime itself, by the Slack id you signed in with. Nothing
+your computer says is used.
+
+Your profile then shows Ember's hours, Hackatime's part and the sum. Programs that read
+your hours get Ember's own, and the sum only if they ask for it (`hackatime=true`).
+What is left out of Hackatime's part:
+
+- **Any minute Ember already judged.** Time Ember credited, time the AI ran alone and
+  time on any of your receipts comes off first. So editor activity while an agent
+  runs adds nothing, the same as without Hackatime.
+- **AI coding**, and browsing, meetings and chat, as Hackatime labels them. When one
+  stretch mixes AI and hand coding, Ember asks Hackatime about smaller and smaller parts
+  of it and never adds more than Hackatime's own count without AI. What it can't check
+  in one go is left out, and the total says it is partial.
+- **A second project at the same moment.** The one that started first has it.
+- **As much time as Ember can't place on the clock.** If a computer's totals for a day,
+  credited or AI alone, are more than the times it sent can hold, the rest comes off, in
+  case it is the same minutes. Old versions of `ember` sent totals with no times.
+- **More than 4,000 stretches in 30 days, or 20,000 in all.** The newest stay, and the
+  total says it is partial. Heavy real use is about a thousand a month.
+- Projects Kairos copied to Hackatime (`kairos - NAME`), and names with a comma, which
+  Hackatime can't be asked about.
+
+A day never passes 24 hours. The time is read about every half hour, goes back one
+year, and is removed if Hackatime bans the account or its public stats are off.
+
+Hackatime counts its part by its own rule: up to 2 minutes after each heartbeat. Ember
+didn't check it. So it is **never verified time**, a receipt shows it on its own line
+outside the receipt's hours, and it is not in approvals, leaderboards, streaks,
+badges, share cards or the server's public totals.
+
+| What happened | Added from Hackatime |
+| --- | --- |
+| You code by hand for 2 hours on a computer with no Ember | 2 h |
+| Ember credits 10:00 to 10:30, your editor sent heartbeats 10:00 to 11:00 | 30 min |
+| Your editor sends heartbeats while Claude runs alone for 40 min | 0 |
+| Hackatime has 3 hours of "ai coding" | 0 |
+
+## Art apps
+
+Drawing and modelling have no prompts or commits. Pick the apps you work in with
+`ember apps add blender` (or under "art apps" in the desktop app), and time counts
+while that app is in front and you are using the keyboard or mouse. `ember apps`
+lists them: Blender, Krita, Aseprite, Figma (the desktop app), Blockbench, GIMP,
+Inkscape, Photoshop, Illustrator, Clip Studio Paint, Affinity, Pixelorama,
+LibreSprite, MediBang Paint, FireAlpaca, Paint.NET, MagicaVoxel, KiCad and FreeCAD.
+The list is fixed, so a game can't be added.
+
+- The time goes to a project named after the app. `--project NAME` picks another,
+  and `ember move` can move time later.
+- A pause of more than 1 minute with no key or mouse use doesn't count.
+- After 3 hours of art app time with no break of 10 minutes, it stops counting until
+  you take one (rule 14). All art apps share this.
+- No second is counted twice, and nothing here needs an AI tool.
+- A receipt with more than 30 minutes of it tells the reviewer to ask for the art
+  files.
+- More than 3 hours of it on one date, added up over your receipts from around then, is
+  held out of verified time until a program's reviewer has seen the files and released
+  it. Your own totals still have it.
+- While any app is chosen, Ember starts with your computer (one entry for your user:
+  a LaunchAgent, an `autostart` file or a `Run` value). Removing the last app removes
+  it, and so does `ember setup all --remove --write`.
+- Deleting Ember or the desktop app doesn't remove that entry. Run `ember setup all
+  --remove --write` first (the desktop app's program takes the same words), or delete it
+  yourself: the `Run` value named Ember, `ember-apps.desktop` or
+  `com.hackclub.ember.apps.plist`.
+- It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
+  or inside a browser tab (so not Figma on the web).
+- Update the server before a client release with this: an older one doesn't know
+  these tool names.
 
 ## Seeing it for your own time
 
@@ -114,6 +275,93 @@ writes it somewhere else without opening it (some Linux browsers can't read
 If you send a new prompt and the previous run never reported a stop (you
 interrupted it, for example), Ember adds no AI alone time for that run. It does not
 guess.
+
+A tool that is killed or crashes says nothing. On macOS and Linux, Ember notices at your
+next prompt that the program is gone (Claude Code, Copilot, Gemini, Qwen and opencode), and
+ends its run when its session file was last written, or at your last prompt if there is none.
+
+## Two AIs in one project
+
+Ember tells the sessions of one tool apart by a scrambled number made from the session's
+id. When you come back to a session that finished, the time since your last action in any
+session counts as reading it (rule 3). Opening a new one while another works counts for
+at most 15 s. Rules 7 and 8 look at all the sessions of a project together, and no second
+is counted twice, so running more of them never earns more. AI alone time counts each second once too,
+however many agents ran. Tools that don't name their session (or that Ember hasn't been
+tested with) share one.
+
+How close all of this gets to the truth is measured, misses included, in
+[scripts/accuracy](../scripts/accuracy/README.md). Anyone can rerun it.
+
+## Claude Code: what is you and what is not
+
+Claude Code runs its prompt hook for more than what you type, so Ember sorts them:
+
+- **Not you:** a background job that finished, a message from another session, and a
+  `/loop` or scheduled prompt firing. They count as the agent working. If you type
+  exactly the same text as a prompt that is scheduled in that session, it isn't
+  counted either.
+- **You:** answering a question Claude asks, or approving its plan. While it waits,
+  the agent is not running, so the wait is not AI alone time. Your answer follows
+  the same rules as a prompt sent after the agent stops: 60 s plus 3 s per word of
+  the answer at most, and rule 8. An answer within 2 seconds came from a program
+  and is ignored.
+- **Waiting for "allow this?":** the wait is not AI alone time either. Allowing a
+  command earns nothing.
+- **Stopped:** pressing Esc, closing the terminal, or a turn that fails with an error,
+  ends the run, so your next prompt counts as one sent after the agent stopped.
+
+Questions, plans, permissions, Esc and closing the terminal need Claude Code 2.1.335 or newer. After updating Claude
+Code, run `ember setup claude-code --write` once (`ember doctor` tells you when).
+
+## Other AI tools: what is you and what is not
+
+The same rules, as far as each tool says what is going on. Each line was checked by
+running the real program with a fake model.
+
+| Tool | Not counted as you | Your answers to its questions | When you interrupt it |
+|---|---|---|---|
+| Codex | Subagents, their results | Counted | The run ends there |
+| Copilot CLI | Subagents, "agent finished" notes | Counted | Found at your next prompt |
+| opencode, Kilo | Subagents, finished background tasks, Kilo's timers | Counted | The run ends there |
+| Qwen Code | Finished background work, scheduled prompts | Counted, and approving a plan | The run ends there |
+| Gemini CLI | Subagents | Counted | Found at your next prompt |
+| Cline CLI | Subagents | Counted | Not recorded: the run ends at its last activity |
+| Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
+| Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
+
+Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. The
+wait for "allow this?" is left out of AI alone time in Qwen only. In the other tools
+it still counts as the AI working.
+
+Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
+`ember setup <tool> --write` once after updating. `ember doctor` says when that is
+needed.
+
+Cursor and Antigravity need a sign-in, so what Ember does with them comes from their
+documentation and was never checked in the real programs:
+
+- Antigravity: each prompt counts once, however often it calls the model and whichever
+  model you pick. Its subagents, and it going on by itself after background work, are
+  not you. Interrupting it ends the run.
+- Cursor: interrupting it, or closing the chat or window while it works, ends the run.
+  Cursor also runs the hooks in Claude Code's settings; Ember ignores those, so a turn
+  is not logged twice. Run `ember setup cursor --write` to track Cursor.
+- In both, two chats in one project are told apart. Your answers to their questions
+  are not seen: neither has a hook for them.
+
+Not checked, because they need a sign-in or a screen: Amp,
+Droid, Windsurf, Junie, Freebuff and the VS Code extensions. Ember counts what
+their hooks report and may still be off in the ways above. Droid's documentation says
+it reports no stop when you interrupt it.
+
+## Which project it goes to
+
+The project is the name of the git repository's folder. A linked git worktree goes
+to the repository it was made from. Before this, each worktree was a project of its
+own; `ember move --from WORKTREE --to PROJECT` puts older time in the right place.
+Outside git, Claude Code time goes to the folder you started it in, even when
+Claude moves to another one.
 
 ## Why it is built this way
 

@@ -144,7 +144,7 @@ pub fn routes() -> Router<AppState> {
 // ---------------------------------------------------------------- numbers
 
 /// Days since 1970-01-01 for a `YYYY-MM-DD` date.
-fn day_number(date: &str) -> Option<i64> {
+pub(crate) fn day_number(date: &str) -> Option<i64> {
     ember_core::parse_rfc3339(&format!("{date}T00:00:00Z")).map(|t| t.div_euclid(86_400))
 }
 
@@ -380,18 +380,32 @@ fn hm(secs: i64) -> String {
     api::hours(secs)
 }
 
+/// The line about the streak. Visitors read it too, so it states facts and
+/// doesn't tell the reader to log time.
 fn streak_note(streak: &Value) -> String {
-    let longest = streak["longest"].as_i64().unwrap_or(0);
-    let min = hm(streak["min_secs"].as_i64().unwrap_or(0));
-    let current = streak["current"].as_i64().unwrap_or(0);
-    let state = if streak["today_done"].as_bool().unwrap_or(false) {
-        "Today counts.".to_string()
-    } else if current > 0 {
-        format!("Log {min} today to keep it.")
-    } else {
-        format!("Log {min} today to start one.")
-    };
-    format!("{state} Best: {longest}.")
+    format!(
+        "Best streak: {}. A day counts from {}.",
+        streak["longest"].as_i64().unwrap_or(0),
+        hm(streak["min_secs"].as_i64().unwrap_or(0))
+    )
+}
+
+/// The small numbers at the top of a profile. `days` is how many days count
+/// toward a streak, all time; `synced` says when the last sync was.
+pub fn facts(stats: &Value, days: i64, synced: &str) -> String {
+    let streak = &stats["streak"];
+    let zone = stats["zone"].as_str().unwrap_or("UTC");
+    format!(
+        "<div class=facts><p><b id=streak-n>{}</b> day streak</p>\
+         <p><b>{days}</b> {} building</p>\
+         <p><b id=today>{}</b> today ({})</p></div>\
+         <p class=muted><span id=streak-note>{}</span> <span id=synced>{synced}</span></p>",
+        streak["current"].as_i64().unwrap_or(0),
+        if days == 1 { "day" } else { "days" },
+        hm(stats["today_secs"].as_i64().unwrap_or(0)),
+        api::escape(zone),
+        streak_note(streak),
+    )
 }
 
 fn goal_row(id: &str, label: &str, secs: i64, goal: i64) -> String {
@@ -414,11 +428,9 @@ fn goal_text(secs: i64, goal: i64) -> String {
     format!("{} of {}", hm(secs), hm(goal))
 }
 
-/// The streak, goals and week, rendered on the server so the page works
+/// The goals and the week, rendered on the server so the page works
 /// without scripts. The script in [`SCRIPT`] updates these same elements.
 pub fn panel(stats: &Value) -> String {
-    let streak = &stats["streak"];
-    let current = streak["current"].as_i64().unwrap_or(0);
     let today_secs = stats["today_secs"].as_i64().unwrap_or(0);
     let week_secs = stats["week_secs"].as_i64().unwrap_or(0);
     let daily = stats["goals"]["daily_secs"].as_i64().unwrap_or(0);
@@ -468,14 +480,11 @@ pub fn panel(stats: &Value) -> String {
     }
     format!(
         "<style>{CSS}</style><section id=live-panel>\
-         <div class=streak><p class=sn><b id=streak-n>{current}</b> <span>day streak</span></p>\
-         <p class=muted id=streak-note>{note}</p></div>\
-         <div class=goals id=goals{goals_hidden}>{g_day}{g_week}</div>\
          <h2>This week <span class=muted id=week-total>{week_total}</span></h2>\
          <div class=strips id=strips role=group aria-label='Time per day this week'>{strips}</div>\
          <p class=muted id=goal-key{key_hidden}>Line: daily goal.</p>\
+         <div class=goals id=goals{goals_hidden}>{g_day}{g_week}</div>\
          </section>",
-        note = streak_note(streak),
         goals_hidden = if has_goals { "" } else { " hidden" },
         g_day = goal_row("day", "Today", today_secs, daily),
         g_week = goal_row("week", "Week", week_secs, weekly),
@@ -487,8 +496,6 @@ pub fn panel(stats: &Value) -> String {
 const CSS: &str = "#live-panel{margin:1.5rem 0}\
     #live-panel h2{display:flex;justify-content:space-between;align-items:baseline;margin:1.8rem 0 .6rem}#week-total{color:var(--fg);font-size:1rem}\
     #live-panel [hidden]{display:none}\
-    .sn{margin:0;font-size:1.1rem}.sn b{font-size:2rem;font-weight:800;line-height:1;margin-right:.2rem}\
-    .streak .muted{margin:.2rem 0 0}\
     .goals{display:grid;gap:.8rem;margin-top:1rem}\
     .gl{display:flex;justify-content:space-between;gap:1rem;font-weight:600;margin-bottom:.3rem}\
     .meter{height:10px;border-radius:3px;background:var(--track);overflow:hidden}\
@@ -517,7 +524,7 @@ $('g-'+id+'-t').textContent=hm(secs)+' of '+hm(goal);$('g-'+id+'-b').style.width
 function show(d){if(d.suspended){if(es)es.close();location.reload();return}var t=$('today');if(t)t.textContent=hm(d.today_secs);\
 var sy=$('synced');if(sy)sy.textContent=d.last_sync_at?'Last synced '+ago(Date.now()/1000-d.last_sync_at)+'.':'Not synced yet.';\
 var st=d.streak;$('streak-n').textContent=st.current;\
-$('streak-note').textContent=(st.today_done?'Today counts.':'Log '+hm(st.min_secs)+' today to '+(st.current>0?'keep it.':'start one.'))+' Best: '+st.longest+'.';\
+$('streak-note').textContent='Best streak: '+st.longest+'. A day counts from '+hm(st.min_secs)+'.';\
 var g=d.goals;$('goals').hidden=!(g.daily_secs>0||g.weekly_secs>0);\
 goal('day',d.today_secs,g.daily_secs);goal('week',d.week_secs,g.weekly_secs);\
 $('week-total').textContent=hm(d.week_secs);$('goal-key').hidden=!(g.daily_secs>0);\
@@ -692,8 +699,9 @@ mod tests {
             .unwrap();
         let v = stats(&conn, user, "luke", friday_noon()).unwrap();
         let html = panel(&v);
-        assert!(html.contains("<b id=streak-n>2</b>"), "{html}");
-        assert!(html.contains("Today counts. Best: 2."));
+        let top = facts(&v, 2, "");
+        assert!(top.contains("<b id=streak-n>2</b> day streak"), "{top}");
+        assert!(top.contains("Best streak: 2. A day counts from 10m."));
         assert!(html.contains("1h 30m of 2h"));
         assert!(html.contains("2h 30m of 10h"));
         assert_eq!(html.matches("class='strip").count(), 7);
@@ -708,7 +716,9 @@ mod tests {
         let html = panel(&stats(&conn, user, "luke", friday_noon()).unwrap());
         assert!(html.contains("id=goals hidden"));
         assert!(!html.contains("class=tick"));
-        assert!(html.contains("Log 10m today to start one. Best: 0."));
+        // A visitor reads the page too: it never tells the reader to log time.
+        let top = facts(&stats(&conn, user, "luke", friday_noon()).unwrap(), 0, "");
+        assert!(top.contains("Best streak: 0.") && !top.contains("Log "));
     }
 
     #[test]

@@ -32,9 +32,10 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+// Off the window's thread: it reads the whole log and is asked every 3 seconds.
 #[tauri::command]
-fn snapshot() -> Result<serde_json::Value, String> {
-    json(ember::live::snapshot()?)
+async fn snapshot() -> Result<serde_json::Value, String> {
+    blocking(|| json(ember::live::snapshot()?)).await
 }
 
 #[tauri::command]
@@ -86,6 +87,12 @@ fn set_update_notices(on: bool) -> Result<(), String> {
     ember::update::set_notices(on)
 }
 
+/// Whether Ember may look at how long ago the keyboard or mouse was used.
+#[tauri::command]
+fn set_activity(on: bool) -> Result<(), String> {
+    ember::control::set_activity(&ember::store::ensure_dir()?, on)
+}
+
 #[tauri::command]
 fn open_releases() {
     ember::appctl::open_url(&ember::update::releases_url());
@@ -105,6 +112,16 @@ async fn exclude_folder(app: tauri::AppHandle) -> Result<Option<serde_json::Valu
 #[tauri::command]
 fn include_folder(path: String) -> Result<bool, String> {
     Ok(ember::appctl::include_folder(&PathBuf::from(path))?.is_some())
+}
+
+#[tauri::command]
+fn art_apps() -> Result<serde_json::Value, String> {
+    json(ember::appctl::art_apps()?)
+}
+
+#[tauri::command]
+async fn set_art_app(id: String, on: bool, project: Option<String>) -> Result<(), String> {
+    blocking(move || ember::appctl::set_art_app(&id, on, project.as_deref())).await
 }
 
 #[tauri::command]
@@ -130,6 +147,16 @@ fn watch_streak(app: tauri::AppHandle) {
                 .show();
         }
         std::thread::sleep(Duration::from_secs(600));
+    });
+}
+
+/// Codex, Cline and a few others have no hook: Ember reads their session
+/// files. Do that every minute (and sync), or the app shows nothing for them
+/// until someone runs a command.
+fn watch_sessions() {
+    std::thread::spawn(|| loop {
+        ember::appctl::catch_up();
+        std::thread::sleep(Duration::from_secs(60));
     });
 }
 
@@ -169,10 +196,13 @@ fn main() -> std::process::ExitCode {
             open_explain,
             exclude_folder,
             include_folder,
+            art_apps,
+            set_art_app,
             reminders_on,
             set_reminders,
             update_notice,
             set_update_notices,
+            set_activity,
             open_releases
         ])
         .setup(|app| {
@@ -191,6 +221,7 @@ fn main() -> std::process::ExitCode {
                 })
                 .build(app)?;
             watch_streak(app.handle().clone());
+            watch_sessions();
             Ok(())
         })
         .on_window_event(|window, event| {

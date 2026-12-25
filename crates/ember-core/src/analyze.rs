@@ -206,6 +206,7 @@ fn kind_label(k: &EventKind) -> &'static str {
         EventKind::HumanEdit => "human_edit",
         EventKind::TestRun => "test_run",
         EventKind::Commit => "commit",
+        EventKind::Active { .. } => "active",
         EventKind::MovedOut { .. } | EventKind::MovedIn { .. } | EventKind::MoveUndone { .. } => {
             "move"
         }
@@ -820,6 +821,7 @@ mod tests {
 
     fn ev(ts: i64, kind: EventKind) -> Event {
         Event {
+            session: None,
             diff: None,
             ts,
             project: "game".into(),
@@ -1064,6 +1066,7 @@ mod tests {
         events.insert(
             3,
             Event {
+                session: None,
                 diff: None,
                 ts: T0 + 3_600 * 9 + 30,
                 project: "secret-project".into(),

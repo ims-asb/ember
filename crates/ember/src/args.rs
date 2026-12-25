@@ -20,6 +20,12 @@ struct Command {
 
 const COMMANDS: &[Command] = &[
     Command {
+        name: "apps",
+        positional: &["[add|remove]", "[APP]"],
+        valued: &[("--project", "NAME")],
+        switches: &[],
+    },
+    Command {
         name: "hook",
         positional: &["<tool>"],
         valued: &[],
@@ -104,7 +110,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "setup",
-        positional: &["<tool>"],
+        positional: &["<tool|all>"],
         valued: &[],
         switches: &["--write", "--remove"],
     },
@@ -249,6 +255,12 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "hand-watch",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
+        name: "activity-watch",
         positional: &[],
         valued: &[],
         switches: &[],
@@ -464,7 +476,10 @@ mod tests {
             &["auto", "off", "hackatime"],
             &["auto", "on", "hand-edits"],
             &["auto", "off", "hand-edits"],
+            &["auto", "on", "activity"],
+            &["auto", "off", "activity"],
             &["hand-watch"],
+            &["activity-watch"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

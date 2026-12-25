@@ -19,6 +19,7 @@ fn ev(ts: i64, project: &str, kind: EventKind) -> Event {
         tool: "vscode".into(),
         kind,
         diff: None,
+        session: None,
     }
 }
 
@@ -294,6 +295,7 @@ fn receipts_next_to_each_other_are_compared_by_the_time_they_hold_after_moves() 
     let near = |every: &dyn Fn(i64) -> i64| receipt::Nearby {
         events: (1..=60).map(|i| edit(T0 - every(i), "other")).collect(),
         verified: vec![],
+        ..Default::default()
     };
     let holds = receipt::nearby_holds(&r, &near(&|i| i * 60));
     assert!(
