@@ -933,24 +933,28 @@ fn read_now() -> Result<(), String> {
     let running = distros(true)?;
     let mut failed = false;
     for l in &all {
-        let up = running.iter().any(|r| r.eq_ignore_ascii_case(&l.distro));
-        if up && !l.left {
+        let look = |asked: bool| {
+            store::locked(LOCK, || {
+                let Some(mut l) = load(&dir)?.into_iter().find(|x| x.id == l.id) else {
+                    return Ok((0, true));
+                };
+                if asked {
+                    l.asked = Some(store::now());
+                }
+                read(&dir, &mut l, true).map(|r| (r.events, l.left))
+            })
+        };
+        // It may have written that it let go: then it isn't asked.
+        let (before, left) = look(false).unwrap_or((0, l.left));
+        let up = running.iter().any(|r| r.eq_ignore_ascii_case(&l.distro)) && !left;
+        if up {
             if let Err(e) = ask(l, "", &format!("wsl flush --id {}", l.id), 60) {
                 eprintln!("ember: {e}");
                 failed = true;
             }
         }
-        let result = store::locked(LOCK, || {
-            let Some(mut l) = load(&dir)?.into_iter().find(|x| x.id == l.id) else {
-                return Ok(Read::default());
-            };
-            if up {
-                l.asked = Some(store::now());
-            }
-            read(&dir, &mut l, true)
-        });
-        match result {
-            Ok(r) => println!("Read {} new events from {}.", r.events, l.name()),
+        match look(up) {
+            Ok((events, _)) => println!("Read {} new events from {}.", before + events, l.name()),
             Err(e) => {
                 eprintln!("ember: {e}");
                 failed = true;

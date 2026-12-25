@@ -507,6 +507,8 @@ fn a_linked_distro_does_not_sync_until_it_is_let_go() {
     assert_eq!(w.credited("Ubuntu"), 0, "not twice");
     w.log("Ubuntu", &ten_minutes(t + 1_500, "game"));
     assert_eq!(w.credited("Ubuntu"), 600);
+    let out = w.ok("windows", &["wsl", "read"]);
+    assert!(out.contains("Read 11 new events"), "{out}");
     assert_eq!(w.credited("windows"), 600);
     assert!(w.ok("windows", &["wsl"]).contains("no longer shares"));
 

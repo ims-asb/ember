@@ -95,6 +95,14 @@ def codex_log(project, t):
     return f"rollout-2026-01-01T00-00-00-{sid}.jsonl", "".join(json.dumps(l) + "\n" for l in lines)
 
 
+def hook_ms(distro):
+    """What one hook costs the AI tool, in the middle of ten."""
+    script = "mkdir -p /root/speed; cd /root/speed\nfor i in 1 2 3 4 5 6 7 8 9 10; do a=$(date +%s%N)\n"
+    script += f"ember hook claude-code <<'X'\n{hook('/root/speed', 'go')}\nX\n"
+    out = inside(distro, script + "echo $((($(date +%s%N) - a) / 1000000)); done\n")
+    return sorted(int(n) for n in out.split())[5]
+
+
 def stops(distro, seconds=60):
     return wait(f"{distro} to stop", seconds, lambda: distro not in running())
 
@@ -152,9 +160,11 @@ def main():
     if VERSION == 2:
         print("== The clock in WSL fell behind")
         prompt_inside(A, "snail", "make the snail slower")
-        out = inside(A, "date -s '-20 minutes' >/dev/null && date +%s")
-        behind = time.time() - int(out.split()[-1])
-        prompt_inside(A, "late", "make the snail even slower than that")
+        # In one go: WSL sets the clock right when the next command starts.
+        folder = "/root/late"
+        out = inside(A, f"mkdir {folder}; cd {folder}; date -s '-20 minutes' >/dev/null && date +%s\n"
+                        f"ember hook claude-code <<'X'\n{hook(folder, 'make the snail even slower than that')}\nX\n")
+        behind = time.time() - int(out.split()[0])
         # The distro's own log must show the wrong time, or this proves nothing.
         raw = [json.loads(l)["event"] for l in inside(A, "cat ~/.ember/ledger.jsonl").splitlines()]
         raw = [e["ts"] for e in raw if e["project"] == "late"]
@@ -195,10 +205,12 @@ def main():
           for w in ("jump", "private-client", "/root", "/mnt", A, B)), f"{len(texts)} files")
 
     print("== Ending it")
+    linked = hook_ms(B)
     ember("verify")
     ember("wsl", "remove", B)
     out = inside(B, "ember status")
     check("the distro is on its own again", "on its own" in out)
+    print(f"  one hook takes {linked} ms linked, {hook_ms(B)} ms not linked")
     inside(A, "ember remote release")
     ember("wsl", "read")
     out = ember("wsl")
