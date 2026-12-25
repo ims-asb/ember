@@ -7,8 +7,9 @@ counted](../../docs/how-time-is-counted.md)) decide what that earns. The plugin
 has no rules of its own.
 
 Needs version 2024.2 or newer and [Ember](../../README.md) installed. It uses
-only parts that all JetBrains editors share, but it has been tried in IntelliJ
-IDEA alone, on Linux.
+only parts that all JetBrains editors share. It has been tested in IntelliJ IDEA
+(2024.2 on Linux and Windows, 2025.3 on Linux) and PyCharm Community (2024.2 and
+2026.3 on Linux). Not on a Mac, and not in WebStorm, CLion, Rider or the others.
 
 ## Install
 
@@ -101,7 +102,7 @@ cargo build -p ember
 python3 tests/run.py --ide /path/to/idea --ember ../../target/debug/ember
 ```
 
-The last one opens a real IntelliJ IDEA on Linux in a temporary project with its
+The last one opens a real IntelliJ IDEA or PyCharm, on Linux or Windows, in a temporary project with its
 own home folder, presses real keys and buttons, plays the part of an AI tool, and
 reads what the real `ember` wrote to its ledger. It needs the keyboard and mouse
 to itself. To keep it off your screen, give it one of its own with a small window

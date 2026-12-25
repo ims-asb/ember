@@ -388,12 +388,16 @@ V012 = [
     ]),
 ]
 
-# Merged after v0.1.2. Move these to a list of their own when the next release is out.
-SINCE_RELEASE = [
+V013 = [
     ("For you", [
-        ("Sign in without typing a URL", "<code>ember login --browser</code> knows the public server, and the desktop app has a welcome screen that sets up your tools and signs you in. A program with its own server still gives you its URL.", [192]),
-        ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192]),
-        ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [192]),
+        ("One-click setup", "The desktop app's welcome screen says what Ember records, then one button sets up your tools and another signs you in with Hack Club. <code>ember login --browser</code> knows the public server; a program with its own server still gives you its URL.", [199]),
+        ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192, 214]),
+        ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [199]),
+    ]),
+    ("Fixes", [
+        ("The Windows app no longer freezes", "It could sit on a blank screen for many seconds.", [214]),
+        ("Signing in from the terminal or app", "The Hack Club button now works in Chrome and Edge.", [209]),
+        ("Clear about what is public", "The question at sign-in says that your profile page is public whether or not you join the leaderboard.", [221]),
     ]),
     ("For servers and reviewers", [
         ("Safer to run in public", "Restoring from a backup, limits on storage, and ways to notice when the server is down.", [201, 205]),
@@ -402,6 +406,14 @@ SINCE_RELEASE = [
     ]),
 ]
 
+# Merged after v0.1.3. Move these to a list of their own when the next release is out.
+SINCE_RELEASE = [
+    ("Counting", [
+        ("Coding by hand with no AI", "Saved changes and commits count in repositories Ember knows, even with no AI tool in use. It starts only after Ember has told you, and so does adding Hackatime time to your total.", [224]),
+    ]),
+]
+
+V012_RELEASE = {"tag": "v0.1.2", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.2"}
 V011_RELEASE = {"tag": "v0.1.1", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.1"}
 FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
 
@@ -421,9 +433,10 @@ def whats_new():
     prev = V011_RELEASE
     plain = lambda groups: "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in groups)
     since = plain(SINCE_RELEASE)
+    mid = V012_RELEASE
     gid = lambda g: "wn-" + "-".join(g.lower().split())
-    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V012)
-    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V012) + f'<a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V013)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V013) + f'<a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
@@ -437,10 +450,15 @@ def whats_new():
  <h2 id="wn-main">Not in a release yet</h2>
  {since}
 </section>
-<section class="wn-rel" aria-labelledby="wn-012">
- <h2 id="wn-012">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
+<section class="wn-rel" aria-labelledby="wn-013">
+ <h2 id="wn-013">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
  <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
+</section>
+<section class="wn-rel" aria-labelledby="wn-012">
+ <h2 id="wn-012">{mid["tag"]} <span class="wn-date">{mid["date"]}</span></h2>
+ <p><a href="{mid["url"]}">Release notes</a>.</p>
+ {plain(V012)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-011">
  <h2 id="wn-011">{prev["tag"]} <span class="wn-date">{prev["date"]}</span></h2>
@@ -456,7 +474,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {mid['tag']}, {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 

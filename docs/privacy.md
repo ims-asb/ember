@@ -46,6 +46,9 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   far each was read), and `remote_pauses.json`: when you paused Ember, so a server's
   events from then are left out. Never uploaded. On such a server,
   `remote_reader.json` holds a hash standing for the computer that reads it.
+- `ssh_hosts.json`: servers Ember noticed you using over SSH, so it can offer to count AI tools
+  there, ones you said no to, and ones it put its program on. It reads the words your running `ssh`
+  programs were started with, never what you type in them. Never uploaded. Turn it off with `ember auto off servers`.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it

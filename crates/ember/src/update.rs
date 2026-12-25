@@ -254,6 +254,11 @@ pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, Strin
             latest: release.tag_name,
         });
     }
+    files(release, asset).map(Found::Newer)
+}
+
+/// The two downloads of a release: `asset` and its checksums.
+fn files(release: ReleaseJson, asset: &str) -> Result<Release, String> {
     let find = |name: &str| {
         release
             .assets
@@ -274,11 +279,21 @@ pub fn check(http: &dyn Http, current: &str, asset: &str) -> Result<Found, Strin
             return Err(format!("release points at a download I won't use: {url}"));
         }
     }
-    Ok(Found::Newer(Release {
+    Ok(Release {
         tag: release.tag_name,
         asset_url,
         sums_url,
-    }))
+    })
+}
+
+/// One version's program for some system, checked against its checksums. Used to
+/// put this same version on a server (`ember remote add --install`).
+pub fn release_binary(http: &dyn Http, version: &str, asset: &str) -> Result<Vec<u8>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/v{version}");
+    let body = http.get(&url, MAX_TEXT)?;
+    let release: ReleaseJson =
+        serde_json::from_slice(&body).map_err(|e| format!("odd reply from GitHub: {e}"))?;
+    download_verified(http, &files(release, asset)?, asset)
 }
 
 // ---- checksums ----
@@ -785,6 +800,25 @@ mod tests {
         assert_eq!(bar_line(1_500_000, None), "1.5 MB");
         // More than was promised never overflows the bar.
         assert!(bar_line(9, Some(3)).contains("100%"));
+    }
+
+    #[test]
+    fn a_release_is_fetched_by_version_and_checked() {
+        let by_version =
+            "https://api.github.com/repos/ims-asb/ember/releases/tags/v0.2.0".to_string();
+        let mut http = fake("v0.2.0", b"program", b"program");
+        http.answers
+            .insert(by_version.clone(), release_json("v0.2.0", ASSET_URL));
+        assert_eq!(
+            release_binary(&http, "0.2.0", ASSET).unwrap(),
+            b"program".to_vec()
+        );
+        assert!(release_binary(&http, "0.3.0", ASSET).is_err());
+
+        let mut http = fake("v0.2.0", b"something else", b"program");
+        http.answers
+            .insert(by_version, release_json("v0.2.0", ASSET_URL));
+        assert!(release_binary(&http, "0.2.0", ASSET).is_err());
     }
 
     #[test]

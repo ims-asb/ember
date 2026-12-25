@@ -12,7 +12,10 @@ use serde::Serialize;
 use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
-use crate::{cli, cline_cli, codex, freebuff, hackatime, hermes, pi, remote, store, sync, taskui};
+use crate::{
+    cli, cline_cli, codex, freebuff, hackatime, hermes, pi, remote, server_setup, ssh_seen, store,
+    sync, taskui,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolSetup {
@@ -102,6 +105,48 @@ pub fn connected() -> Result<Vec<String>, String> {
         .collect();
     on.extend(read_without_setup().into_iter().map(str::to_string));
     Ok(on)
+}
+
+/// A server you use over SSH whose AI tools aren't counted yet, and what a yes
+/// to it allows. Looking connects to nothing.
+#[derive(Debug, Serialize)]
+pub struct ServerOffer {
+    pub host: String,
+    pub steps: Vec<String>,
+    pub limits: &'static str,
+    pub shared: &'static str,
+}
+
+pub fn server_offer() -> Result<Option<ServerOffer>, String> {
+    let first = ssh_seen::offers(&store::data_dir()?).into_iter().next();
+    Ok(first.map(|s| ServerOffer {
+        steps: server_setup::steps(&s.host),
+        host: s.host,
+        limits: server_setup::LIMITS,
+        shared: server_setup::SHARED,
+    }))
+}
+
+/// You pressed yes to that offer. Any other name is refused, so the page can't
+/// choose where Ember connects. Returns what happened, as text.
+pub fn set_up_server(host: &str) -> Result<String, String> {
+    if !ssh_seen::offers(&store::data_dir()?)
+        .iter()
+        .any(|s| s.host == host)
+    {
+        return Err(format!("{host} is no longer offered"));
+    }
+    let mut last = String::new();
+    server_setup::set_up(host, &mut |line| {
+        if line.starts_with("Done.") {
+            last = line.to_string();
+        }
+    })?;
+    Ok(last)
+}
+
+pub fn skip_server(host: &str) -> Result<(), String> {
+    ssh_seen::refuse(host)
 }
 
 /// What the app does in the background, so its numbers move without anyone

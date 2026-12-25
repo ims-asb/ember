@@ -75,7 +75,7 @@ CMDS = [
     # Server
     ("login", "Sign in and sync", ["ember login --server URL --browser", "ember login --server URL [--token TOKEN]"],
      "Signs in to an Ember server. The public one is <code>https://ember.luke1i.hackclub.app</code>; a program with its own server gives you its URL.",
-     [("--server URL", "The server's URL. v0.1.2 needs it the first time. Newer builds use the public server if you leave it out."),
+     [("--server URL", "The server's URL. With <code>--browser</code> you can leave it out to use the public server (v0.1.3 and newer)."),
       ("--browser", "Sign in through your browser. Easiest."),
       ("--token TOKEN", "Use a token you already have. It ends up in your shell history, so the <code>EMBER_TOKEN</code> variable, or pasting it when asked, is safer.")]),
     ("sync", "Sign in and sync", ["ember sync [--days N]"],
@@ -127,7 +127,7 @@ CMDS = [
      "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",
      [("--yes", "Go ahead even though the plugin sends somewhere else now.")]),
     ("apps", "Other time sources", ["ember apps", "ember apps add APP [--project NAME]", "ember apps remove APP"],
-     "<span class=\"tag later\">newer than v0.1.2</span> Counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP, while you use the keyboard or mouse in them. <code>ember apps</code> lists what's chosen and what you can add. While any app is chosen, Ember starts with your computer to see it. It doesn't work on Wayland or over SSH.",
+     "Counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP, while you use the keyboard or mouse in them. <code>ember apps</code> lists what's chosen and what you can add. While any app is chosen, Ember starts with your computer to see it. It doesn't work on Wayland or over SSH.",
      [("add APP", "Start counting an app."),
       ("remove APP", "Stop counting it."),
       ("--project NAME", "With <code>add</code>: which project the time goes to. Default: the app's name.")]),

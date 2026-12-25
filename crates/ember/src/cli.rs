@@ -33,7 +33,8 @@
 //!   ember devices [remove ID_PREFIX]
 //!                                 list the computers this account syncs from, or
 //!                                 retire one (its counted time stays)
-//!   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
+//!   ember remote [list | add HOST [--install | --setup] | skip HOST | remove HOST [--uninstall]
+//!                 | pull [HOST] | watch | release]
 //!                                 count the AI agents you run on a server over SSH
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
@@ -44,7 +45,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off activity|hackatime|hand-coding|hand-edits] [--yes]
+//!   ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -72,8 +73,8 @@ use std::io::{IsTerminal, Read};
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
-    logread, moves, native_host, preview, remote, session_notes, setup, store, sync, taskui,
-    tokens, turns, tz, update, wakatime,
+    logread, moves, native_host, preview, remote, session_notes, setup, ssh_seen, store, sync,
+    taskui, tokens, turns, tz, update, wakatime,
 };
 use std::process::ExitCode;
 
@@ -95,7 +96,8 @@ const USAGE: &str = "usage:
                                               prefer EMBER_TOKEN or the prompt)
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
-  ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
+  ember remote [list | add HOST [--install | --setup] | skip HOST | remove HOST [--uninstall]
+                | pull [HOST] | watch | release]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -119,7 +121,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
-  ember auto [on|off activity|hackatime|hand-coding|hand-edits] [--yes]
+  ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -219,6 +221,7 @@ pub fn run() -> ExitCode {
             let done = report(rest);
             if done.is_ok() {
                 tell_news();
+                ssh_seen::tell();
                 update::report_notice();
             }
             result(done)
@@ -253,6 +256,7 @@ pub fn run() -> ExitCode {
         ["status"] => {
             let done = status();
             tell_news();
+            ssh_seen::tell();
             result(done)
         }
         ["live"] => result(live_cmd()),
@@ -272,6 +276,8 @@ pub fn run() -> ExitCode {
         ["auto", "off", "activity"] => result(activity::set(false)),
         ["auto", "on", "hand-coding"] => result(activity::set_alone(true)),
         ["auto", "off", "hand-coding"] => result(activity::set_alone(false)),
+        ["auto", "on", "servers"] => result(ssh_seen::set(true)),
+        ["auto", "off", "servers"] => result(ssh_seen::set(false)),
         ["activity-watch"] => result(activity::watch()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
@@ -1787,7 +1793,7 @@ fn login_server(
 }
 
 /// Only an explicit yes counts. Empty, unknown or closed input is no.
-fn is_yes(answer: &str) -> bool {
+pub(crate) fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 

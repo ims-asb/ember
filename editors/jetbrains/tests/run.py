@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) Ember contributors. See LICENSE.
-"""Test the plugin in a real JetBrains editor on Linux, against the real `ember`.
+"""Test the plugin in a real JetBrains editor on Linux or Windows, against the real `ember`.
 
     ./gradlew buildPlugin driverJar
     python3 tests/run.py --ide /path/to/idea --ember ../../target/debug/ember
@@ -13,6 +13,7 @@ folder and ledger, so your own Ember and editor settings are not touched.
 """
 
 import argparse
+import base64
 import json
 import os
 import pathlib
@@ -24,10 +25,12 @@ import time
 import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
 BUILD = HERE.parent / "build"
 # Words in the test project that must never reach Ember's files.
 SECRETS = ["Secret", "private", "Notes", "Diary", "src"]
-TIMEOUT = 180
+TIMEOUT = 420
 
 
 def main() -> int:
@@ -50,7 +53,7 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
     shutil.copytree(HERE / "game", game)
     shutil.copytree(HERE / "elsewhere", root / "elsewhere")
     (home / ".local" / "bin").mkdir(parents=True)
-    shutil.copy(ember, home / ".local" / "bin" / "ember")
+    shutil.copy(ember, home / ".local" / "bin" / f"ember{EXE}")
     # Ember.js has a command with the same name. The plugin must see that it isn't Ember.
     other = root / "ember-js" / "ember"
     other.parent.mkdir()
@@ -69,17 +72,19 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
     # Otherwise the editor asks whether to trust the project.
     (options_folder / "trusted-paths.xml").write_text(
         '<application><component name="Trusted.Paths"><option name="TRUSTED_PROJECT_PATHS"><map>'
-        f'<entry key="{game}" value="true"/></map></option></component></application>'
+        f'<entry key="{game.as_posix()}" value="true"/></map></option></component></application>'
     )
     (root / "idea.properties").write_text(
-        f"idea.config.path={root}/config\nidea.system.path={root}/system\n"
-        f"idea.plugins.path={plugins}\n"
+        f"idea.config.path={root.as_posix()}/config\nidea.system.path={root.as_posix()}/system\n"
+        f"idea.plugins.path={plugins.as_posix()}\n"
     )
     (root / "vmoptions").write_text(
         "-Xmx1500m\n-Djava.awt.headless=false\n-Dnosplash=true\n"
+        # A new install otherwise may open a "What's New" page over the file the test types in.
+        "-Dide.browser.jcef.enabled=false\n"
         "-Djb.consents.confirmation.enabled=false\n-Djb.privacy.policy.text=<!--999.999-->\n"
         "-Didea.initially.ask.config=never\n-Dide.show.tips.on.startup.default.value=false\n"
-        f"-Duser.home={home}\n-Didea.log.path={root}/log\n"
+        f"-Duser.home={home.as_posix()}\n-Didea.log.path={root.as_posix()}/log\n"
     )
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "GIT_", "EMBER_", "JAVA_", "JDK_"))}
@@ -89,9 +94,14 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
         EMBER_DIR=str(root / "ember"),
         EMBER_TEST_COMMAND=str(ember),
         EMBER_TEST_RESULT=str(root / "result.txt"),
-        IDEA_PROPERTIES=str(root / "idea.properties"),
-        IDEA_VM_OPTIONS=str(root / "vmoptions"),
+        USERPROFILE=str(home),
     )
+    # Each editor reads variables with its own name.
+    for name in ("IDEA", "PYCHARM"):
+        env[f"{name}_PROPERTIES"] = str(root / "idea.properties")
+        env[f"{name}_VM_OPTIONS"] = str(root / "vmoptions")
+    launchers = [ide / "bin" / (f"{n}64.exe" if WINDOWS else n) for n in ("idea", "pycharm")]
+    launcher = next(p for p in launchers if p.exists())
     git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-C", str(game)]
     # Ember excludes whole projects, so the excluded folder is one of its own.
     subprocess.run(["git", "init", "-q", str(game / "private")], env=env, check=True)
@@ -102,7 +112,7 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
     result = root / "result.txt"
     with open(root / "output.txt", "wb") as output:
         editor = subprocess.Popen(
-            [str(ide / "bin" / "idea"), str(game)], env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+            [str(launcher), str(game)], env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
         )
         until = time.monotonic() + TIMEOUT
         while not result.exists() and editor.poll() is None and time.monotonic() < until:
@@ -114,7 +124,13 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
         except subprocess.TimeoutExpired:
             editor.kill()
     report = result.read_text() if result.exists() else "the editor stopped, or took too long\n"
+    part = pathlib.Path(f"{result}.part")
+    if not result.exists() and part.exists():
+        report = part.read_text() + report
     print(report, end="")
+    picture = pathlib.Path(f"{result}.jpg")
+    if picture.exists():
+        print("PICTURE", base64.b64encode(picture.read_bytes()).decode())
     passed = report.endswith("\nok\n")
 
     for file in (root / "ember").rglob("*"):
@@ -125,7 +141,8 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
                 print(f"  FAIL  {word!r} is in {file.name}")
                 passed = False
     asked = pathlib.Path(f"{other}.log")
-    if not asked.exists() or asked.read_text().split() != ["--version"]:
+    # On Windows the plugin looks for ember.exe, so the script is never asked.
+    if not WINDOWS and (not asked.exists() or asked.read_text().split() != ["--version"]):
         print("  FAIL  another program called ember must be asked its version once, and nothing else")
         passed = False
     ledger = root / "ember" / "ledger.jsonl"

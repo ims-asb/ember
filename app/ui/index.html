@@ -13,6 +13,15 @@
   <section id="tell-ht" hidden><h2>new: one total with Hackatime</h2>
     <p>From tomorrow, the Ember server asks Hackatime for your public time and adds what Ember didn't see, AI coding left out. Time while Ember is paused is left out. Your profile shows both and the sum to anyone. Projects only Hackatime has show there as &quot;Private project&quot;, until you run <code>ember auto on hackatime</code>. It is never verified time or on leaderboards. Your Hackatime key isn't used.</p>
     <div class="actions"><button id="ht-ok" class="btn on">got it</button><button id="ht-off" class="btn">turn it off</button></div></section>
+  <section id="server-offer" hidden><h2 id="offer-n"></h2>
+    <p id="offer-why">You use it over SSH, and AI tools you run there aren't counted yet.</p>
+    <div class="actions" id="offer-first"><button id="offer-see" class="btn on">see what it does</button><button id="offer-no" class="btn">don't ask again</button></div>
+    <div id="offer-plan" hidden><p>If you say yes, Ember connects to it and does this:</p>
+      <ol id="offer-steps"></ol>
+      <p id="offer-more"></p>
+      <div class="actions"><button id="offer-yes" class="btn on">yes, set it up</button><button id="offer-later" class="btn">not now</button></div></div>
+    <p class="msg" id="offer-msg" role="status"></p>
+    <div class="actions" id="offer-done" hidden><button id="offer-ok" class="btn">ok</button></div></section>
   <section><h2>today<button id="why" class="x">why did this count?</button></h2>
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>
