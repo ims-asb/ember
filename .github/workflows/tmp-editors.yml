@@ -1,0 +1,94 @@
+name: tmp-editors
+on:
+  push:
+    branches: [claude/project-thread-8mjvzv]
+permissions:
+  contents: read
+jobs:
+  vscode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - run: cargo build --bins --locked
+      - run: npm ci
+        working-directory: editors/vscode
+      - run: npm test
+        working-directory: editors/vscode
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:editor
+        working-directory: editors/vscode
+      - if: runner.os == 'Windows'
+        run: npm run test:editor
+        working-directory: editors/vscode
+  jetbrains:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: pycharm-2024.2, url: "https://download.jetbrains.com/python/pycharm-community-2024.2.5.tar.gz" }
+          - { os: ubuntu-latest, name: idea-latest, code: IIC, key: linux }
+          - { os: ubuntu-latest, name: pycharm-latest, code: PCP, key: linux }
+          - { os: windows-latest, name: idea-2024.2, url: "https://download.jetbrains.com/idea/ideaIC-2024.2.5.win.zip" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    name: jetbrains ${{ matrix.os }} ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: cargo build -p ember --locked
+      - run: ./gradlew buildPlugin driverJar test --no-daemon
+        working-directory: editors/jetbrains
+        shell: bash
+      - name: Get the editor
+        shell: bash
+        run: |
+          url="${{ matrix.url }}"
+          if [ -z "$url" ]; then
+            url=$(curl -fsSL "https://data.services.jetbrains.com/products/releases?code=${{ matrix.code }}&latest=true&type=release" |
+              python -c 'import json,sys; r=next(iter(json.load(sys.stdin).values()))[0]; print(r["downloads"]["${{ matrix.key }}"]["link"])')
+          fi
+          echo "$url"
+          mkdir ide
+          curl -fsSL -o archive "$url"
+          if [[ "$url" == *.zip ]]; then 7z x -oide archive >/dev/null; else tar -xzf archive -C ide --strip-components=1; fi
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy openbox xvfb
+          cd editors/jetbrains
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c 'openbox & python3 tests/run.py --ide ../../ide --ember ../../target/debug/ember --keep "$RUNNER_TEMP/kept"'
+      - if: runner.os == 'Windows'
+        run: python editors/jetbrains/tests/run.py --ide ide --ember target/debug/ember.exe --keep "$env:RUNNER_TEMP\kept"
+      - if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/kept" || exit 0
+          tail -50 output.txt || true
+          grep -E 'ERROR|SEVERE|Exception|ember' log/idea.log | tail -60 || true
+  godot-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - run: cargo build -p ember --locked
+      - shell: bash
+        run: |
+          curl -fsSL -o g.zip https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_win64.exe.zip
+          7z x g.zip >/dev/null
+          python editors/godot/tests/run.py --window --godot Godot_v4.5.1-stable_win64_console.exe --ember target/debug/ember.exe
