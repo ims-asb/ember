@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! Token stats per model. Off until you run `ember tokens on`.
+//! Token stats per model. On, but only read when you ask. `ember tokens off` stops it.
 //!
 //! Claude Code and Codex already write how many tokens each reply used into
-//! their own session logs. When you turn this on, `ember tokens` reads those
+//! their own session logs. `ember tokens` reads those
 //! logs and adds the numbers up per model. It keeps nothing: no new file, no
 //! ledger entry, and nothing is ever uploaded or synced. Prompt text, file
 //! names and project names are never read out of the logs, only the model name,
@@ -54,11 +54,11 @@ fn usage_of(model: &str, reply: Reply) -> Usage {
 }
 
 fn flag_path() -> Result<PathBuf, String> {
-    Ok(store::data_dir()?.join("tokens_on"))
+    Ok(store::data_dir()?.join("tokens_off"))
 }
 
 pub fn enabled() -> bool {
-    flag_path().is_ok_and(|p| p.exists())
+    flag_path().is_ok_and(|p| !p.exists())
 }
 
 fn num(v: &Value, key: &str) -> u64 {
@@ -304,8 +304,11 @@ pub fn render(stats: &BTreeMap<String, Usage>, days: i64) -> String {
 pub fn run(rest: &[&str]) -> Result<(), String> {
     match rest {
         ["on"] => {
-            store::ensure_dir()?;
-            store::write_private(&flag_path()?, "on\n")?;
+            match std::fs::remove_file(flag_path()?) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
             println!("Token stats are on. Run `ember tokens` to see them.");
             println!(
                 "They are read from Claude Code and Codex logs when you ask, and never uploaded."
@@ -313,11 +316,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             Ok(())
         }
         ["off"] => {
-            match std::fs::remove_file(flag_path()?) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
+            store::ensure_dir()?;
+            store::write_private(&flag_path()?, "off\n")?;
             println!("Token stats are off.");
             Ok(())
         }
