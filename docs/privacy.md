@@ -76,16 +76,24 @@ Nothing leaves until you run `ember login`. After that:
 
 **Sync.** Hooks start a background sync at most every 5 minutes. Set
 `EMBER_AUTO_SYNC=0` to turn that off and run `ember sync` yourself. A sync sends
-what `ember export` prints, one row per project per UTC day, plus the log's entry
-count and latest hash:
+what `ember export` prints. That is one row per project per UTC day:
 
 ```json
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
 
-Run `ember export` to see exactly what would go. No events, no times within the
-day, no text.
+and one work block for each stretch of time, with its **start and end**, project,
+tool, and whether it was you, inferred, or the AI alone:
+
+```json
+{"start": 1798159408, "end": 1798159479, "project": "my-game",
+ "tool": "claude-code", "kind": "human"}
+```
+
+plus the log's entry count and latest hash, a random device id and your time zone's
+offset. Run `ember export` to see exactly what would go. No prompts, code, file names
+or other text.
 
 **Receipt.** Only when you run `ember receipt --submit`. It contains:
 
@@ -121,7 +129,8 @@ down or sent.
 
 ## Who can see what
 
-Public, no sign-in needed: your username, hours per project and per day,
+Public, no sign-in needed, whether or not you join the leaderboards: your username,
+hours per project and per day, when in the day you worked (rounded to 15 minutes),
 your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
@@ -160,7 +169,7 @@ Club. The server asks Hack Club for the `name` and `slack_id` scopes. It uses
 the name to pick a username and does not store your name. Your Slack id is
 stored with your account (it lets programs that use Slack ids look you up).
 
-Also kept: daily totals, one row per sync (time, entry count, head hash),
+Also kept: daily totals, work blocks, one row per sync (time, entry count, head hash),
 private-project and linked-repo settings, editor-time rows, and any receipts
 you submit in full.
 
@@ -174,6 +183,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | --- | --- | --- |
 | Account (username, token hash, Hack Club id, created and last-sync times) | until you delete the account | the token itself is never stored |
 | Daily totals (`days`) and editor time (`editor_days`) | until you delete the account | numbers only |
+| Work blocks (`blocks`: start, end, project, tool) | until you delete the account | other people get the times rounded to 15 minutes |
 | Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
 | Hackatime time the server read (`hackatime_links`, `hackatime_spans`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |

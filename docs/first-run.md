@@ -6,6 +6,11 @@ confusing. Everything below is the program's own output, with the home folder
 shown as `~` and the paths shortened. Lines that start with `$` are what was
 typed; `[exit N]` is the exit code when it is not 0.
 
+**This run is from before v0.1.0, so some messages have changed since.** The
+installer now adds its folder to your `PATH` itself, `ember receipt` prints a short
+summary (`--out FILE` saves the whole receipt), and v0.1.2 needs the server's address
+the first time you sign in: `ember login --server https://ember.luke1i.hackclub.app --browser`.
+
 What the run used:
 
 - a release build of `ember` from this branch, served from a local folder
