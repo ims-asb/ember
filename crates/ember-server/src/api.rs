@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -3219,7 +3219,32 @@ async fn login_device(
             "Open the sign-in link from your terminal again.",
         ));
     }
-    begin_signin(&s, Some(&f.code))
+    Ok(move_on_by_page(begin_signin(&s, Some(&f.code))?))
+}
+
+/// Turn a redirect into a page that goes there by itself. Our `form-action
+/// 'self'` also covers where a form's redirects lead, so Chrome and Edge
+/// silently blocked a redirect from the confirm button to Hack Club. A page
+/// that moves on is a new navigation, however many hosts Hack Club uses.
+fn move_on_by_page(mut res: Response) -> Response {
+    let Some(to) = res.headers_mut().remove(header::LOCATION) else {
+        return res;
+    };
+    let to = escape(to.to_str().unwrap_or_default());
+    let html = format!(
+        "{head}<meta http-equiv=refresh content=\"0;url={to}\">{HEADER}<h1>Going to Hack Club</h1>\
+         <p><a href=\"{to}\">Continue</a> if nothing happens.</p>{SOURCE_FOOTER}",
+        head = brand::head("Going to Hack Club"),
+    );
+    *res.status_mut() = StatusCode::OK;
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    *res.body_mut() = axum::body::Body::from(html);
+    res
 }
 
 fn begin_signin(s: &AppState, device: Option<&str>) -> ApiResult {
@@ -5425,12 +5450,11 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         let res = post_confirm(Some(confirm_cookie), nonce).await;
-        assert_eq!(res.status(), StatusCode::FOUND);
-        let loc = res.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_string();
-        let state = loc.split("state=").nth(1).unwrap().to_string();
+        // A page that moves on, not a redirect: `form-action 'self'` would
+        // block a redirect from this form to Hack Club.
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::LOCATION).is_none());
+        assert_eq!(res.headers()["content-security-policy"], CSP);
         let cookie = res.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -5438,6 +5462,11 @@ mod tests {
             .next()
             .unwrap()
             .to_string();
+        let page = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec())
+            .unwrap();
+        let refresh = "content=\"0;url=https://auth.example/authorize?state=";
+        let state = page.split(refresh).nth(1).unwrap();
+        let state = state.split('"').next().unwrap().to_string();
         let (status, page) = finish_login(
             &app,
             &format!("/auth/callback?code=c1&state={state}"),
