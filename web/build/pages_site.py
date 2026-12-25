@@ -139,7 +139,7 @@ def home():
  <div class="h-in">
   <h2 id="tools-title">Works with your tools.</h2>
   <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. <span class="tag later">newer than v0.1.1</span> On <code>main</code>, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
+  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. A small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
  </div>
 </section>
 
@@ -290,7 +290,7 @@ def download():
 <li><p>Inside a project, let your own commits count too.</p>{cmd("ember setup git --write")}</li>
 <li><p>Build as usual, then look at your time.</p>{cmd("ember report")}</li>
 </ol>
-<p>Signing in is only for a public profile and receipts. Your program gives you the server address. <a href="docs/index.html#signin">Signing in</a>.</p>
+<p>Signing in is only for a public profile and receipts. The help has the command, with the server's address. <a href="docs/index.html#signin">Signing in</a>.</p>
 </section>
 
 <section aria-labelledby="dl-check">
@@ -367,7 +367,7 @@ V010 = [
 ]
 
 
-SINCE_RELEASE = [
+V012 = [
     ("Counting", [
         ("Typing while the agent runs", "A prompt you send while the AI is still working now counts the time it takes to type, up to a minute, instead of 15 seconds at most. The allowance for it runs low without edits, tests or commits. <a href=\"docs/time.html#rules\">The rules</a>.", [169]),
         ("Reading and coding by hand", "Using the keyboard or mouse in a terminal, editor or AI app counts while you use an AI tool and for 30 minutes after. It's on by default once Ember has told you, and <code>ember auto off activity</code> turns it off. <a href=\"docs/privacy.html#activity\">What it looks at</a>.", [193]),
@@ -386,6 +386,21 @@ SINCE_RELEASE = [
     ]),
 ]
 
+# Merged after v0.1.2. Move these to a list of their own when the next release is out.
+SINCE_RELEASE = [
+    ("For you", [
+        ("Sign in without typing an address", "<code>ember login --browser</code> knows the public server, and the desktop app has a welcome screen that sets up your tools and signs you in. A program with its own server still gives you its address.", [192]),
+        ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192]),
+        ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [192]),
+    ]),
+    ("For servers and reviewers", [
+        ("Safer to run in public", "Restoring from a backup, limits on storage, and ways to notice when the server is down.", [201, 205]),
+        ("Holds for unusual activity", "Keyboard and mouse time or test runs with no AI use near them are held for a reviewer.", [202]),
+        ("Server pages on big screens", "Pages fill wide screens, and the leaderboard shows open places instead of a blank page.", [203]),
+    ]),
+]
+
+V011_RELEASE = {"tag": "v0.1.1", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.1"}
 FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
 
 
@@ -400,10 +415,12 @@ def _items(items, h="h4"):
 def whats_new():
     rel = release()
     first = FIRST_RELEASE
-    since = "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in SINCE_RELEASE)
+    prev = V011_RELEASE
+    plain = lambda groups: "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in groups)
+    since = plain(SINCE_RELEASE)
     gid = lambda g: "wn-" + "-".join(g.lower().split())
-    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V011)
-    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V011) + f'<a href="#wn-010">{first["tag"]}</a>'
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V012)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V012) + f'<a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-hero p-yellow" aria-labelledby="wn-title">
  <div class="p-in">
@@ -417,10 +434,15 @@ def whats_new():
  <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
  {since}
 </section>
-<section class="wn-rel" aria-labelledby="wn-011">
- <h2 id="wn-011"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
+<section class="wn-rel" aria-labelledby="wn-012">
+ <h2 id="wn-012"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
  <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
+</section>
+<section class="wn-rel" aria-labelledby="wn-011">
+ <h2 id="wn-011"><span class="wn-tag">{prev["tag"]}</span> Released {prev["date"]}</h2>
+ <p><a href="{prev["url"]}">Release notes</a>.</p>
+ {plain(V011)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-010">
  <h2 id="wn-010"><span class="wn-tag">{first["tag"]}</span> The first release, {first["date"]}</h2>
@@ -431,7 +453,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember, in plain words: what's in {rel['tag']}, and what was in v0.1.0.",
+                 f"What changed in Ember, in plain words: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 

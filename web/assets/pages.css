@@ -122,6 +122,7 @@ pre code{background:none;border:0;padding:0;font:inherit;overflow-wrap:normal}
 .p-steps li::marker{font-weight:800;color:var(--site-muted)}
 .p-steps p{margin-bottom:8px}
 
+.dl-detect[hidden]{display:none}
 .dl-detect{font-weight:700;font-size:18px;background:var(--site-ink);color:var(--site-cream);display:inline-block;border-radius:6px;padding:10px 16px;margin:6px 0 0;max-width:62ch}
 .dl-get{margin-top:22px}
 .p-hero .dl-get a.h-btn{color:var(--site-cream);min-height:64px;font-size:clamp(20px,2.4vw,26px);padding:16px 32px;background:#17171d;border-color:#17171d}

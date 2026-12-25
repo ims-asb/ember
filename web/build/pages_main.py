@@ -1,8 +1,12 @@
 """Start here, Privacy, Organizers and FAQ pages."""
 from layout import cmd, os_tabs, page
 
-SERVER_NOTE = ('<div class="note"><p><b>Your server address.</b> Signing in needs the address of an Ember server, '
-               'like <code>https://YOUR-SERVER</code>. Ember does not have one built in. The program you are building for gives it to you. '
+# The public server. Main has it built in (crates/ember, DEFAULT_SERVER); v0.1.2 needs it typed.
+SERVER = "https://ember.luke1i.hackclub.app"
+LOGIN = f"ember login --server {SERVER} --browser"
+
+SERVER_NOTE = (f'<div class="note"><p><b>Which server?</b> <code>{SERVER}</code> is the public one. '
+               'If your program runs its own Ember server, it gives you that address: use it instead. '
                'Tracking works without signing in.</p></div>')
 
 
@@ -21,13 +25,13 @@ def start():
         "inst",
         '<p>Open <b>Terminal</b> and paste this:</p>'
         + cmd("curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh")
-        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it then says to add that folder to your PATH, run the line it shows you, then open a new Terminal window.</p>',
+        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. It also adds that folder to your PATH, so open a new Terminal window when it finishes.</p>',
         '<p>Open <b>PowerShell</b> and paste this:</p>'
         + cmd("irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex")
         + '<p>It puts <code>ember.exe</code> in <code>%LOCALAPPDATA%\\Ember\\bin</code> and adds that folder to your PATH. Open a new PowerShell window after it finishes.</p>',
         '<p>Open a terminal and paste this:</p>'
         + cmd("curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh")
-        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. If it says to add that folder to your PATH, add the line it shows to <code>~/.bashrc</code> or <code>~/.zshrc</code>, then open a new terminal.</p>',
+        + '<p>It puts <code>ember</code> in <code>~/.local/bin</code>. It adds that folder to your PATH if it isn\'t there yet. Open a new terminal when it finishes.</p>',
     )
 
     body = f'''
@@ -36,7 +40,7 @@ def start():
 {install}
 <p>Check that it worked:</p>
 {cmd("ember --version")}
-<p class="out">You should see <code>ember 0.1.1</code> or newer.</p>
+<p class="out">You should see <code>ember 0.1.2</code> or newer.</p>
 <p>Release builds exist for Mac (Apple chips and Intel), Windows (64-bit Intel/AMD) and Linux (64-bit Intel/AMD and ARM). On anything else, build it yourself with Rust:</p>
 {cmd("cargo install --git https://github.com/ims-asb/ember ember")}
 <div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
@@ -69,11 +73,12 @@ def start():
 <h2 id="signin">4. Sign in</h2>
 <p>You only need to sign in to get a public profile, sync your totals and send receipts.</p>
 {SERVER_NOTE}
-{cmd("ember login --server https://YOUR-SERVER --browser")}
-<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the address it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes.</p>
+{cmd(LOGIN)}
+<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the address it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes. That question is only about the boards: your profile page, with your project names and hours, is public either way. <a href="privacy.html#who">Who can see what</a>.</p>
+<p><b>Does "Continue with Hack Club" do nothing?</b> Some browsers block that button. Open <a href="{SERVER}/auth/login">{SERVER}/auth/login</a> instead, sign in there, and run the command it shows you.</p>
 <p>After you sign in, Ember sends your daily totals by itself, at most every 5 minutes, while you work. To send them now:</p>
 {cmd("ember sync")}
-<p>Already have a sign-in token from your Ember site? Run <code>ember login --server https://YOUR-SERVER</code> and paste it when it asks. Ember checks it with the server straight away.</p>
+<p>Already have a sign-in token from your Ember site? Run <code>ember login --server {SERVER}</code> and paste it when it asks. Ember checks it with the server straight away.</p>
 
 <h2 id="receipt">5. Send your first receipt</h2>
 <p>A receipt is proof of your hours that a reviewer can check. It covers one project, for the last 24 hours unless you say otherwise. Run it <b>inside the project folder</b>, so your git commits are included:</p>
@@ -141,7 +146,7 @@ def privacy():
 <p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>
 <div class="note"><p><b>Pick project names you're happy to show.</b> The project name is your folder's name, and it shows on your public profile once you sync. To hide it, run <code>ember private on</code> in that folder.</p></div>
 
-<h2 id="activity">Keyboard and mouse use <span class="tag later">newer than v0.1.1</span></h2>
+<h2 id="activity">Keyboard and mouse use</h2>
 <p>This is how reading and coding by hand count, and it is <b>on by default</b>. While you use an AI tool, and for 30 minutes after, a process on your computer asks the system every 5 seconds how long ago the keyboard or mouse was last used, and which app is in front.</p>
 <ul>
 <li>It doesn't see which keys you press or where the mouse is. The app's name is compared with a built-in list of terminals, editors and AI coding apps, then dropped. No window titles.</li>
@@ -174,7 +179,7 @@ def privacy():
 <ul>
 <li><code>ember link</code> sends the GitHub address you give it.</li>
 <li><code>ember wakatime on</code> points your editor's WakaTime plugin at your Ember server. The plugin sends file paths and line numbers; the server throws those away and keeps only the time, project, category and whether you saved.</li>
-<li><code>ember auto on hackatime</code> sends your daily Hackatime totals. Your Hackatime key only ever goes to Hackatime.</li>
+<li><code>ember auto on hackatime</code> lets the server ask Hackatime for your public time, by the Slack id you signed in with. With an older server, your computer reads and sends your daily Hackatime totals instead. Your Hackatime key only ever goes to Hackatime.</li>
 <li>Once a day at most, Ember asks GitHub whether a newer release is out. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops it.</li>
 </ul>
 <h3 id="remote-data">Servers you read over SSH</h3>
@@ -183,7 +188,7 @@ def privacy():
 <p>With "Count time on" ticked for ChatGPT or Claude in the browser extension, Ember writes down the times you were active in a chat and its project. It never reads what you or the AI wrote. <a href="tools/browser.html">More</a>.</p>
 
 <h2 id="who">Who can see what</h2>
-<p><b>Anyone</b> can see your username, hours per project and per day, your verified hours, when you last synced, your receipts, and repo links you added. Profiles are at <code>/u/your-name</code>, receipts at <code>/s/id</code>.</p>
+<p><b>Anyone</b> can see your username, hours per project and per day, your verified hours, when you last synced, your receipts, and repo links you added. They can also see when in the day you worked, rounded to 15 minutes. Profiles are at <code>/u/your-name</code>, receipts at <code>/s/id</code>. This is so whether or not you join the boards.</p>
 <ul>
 <li><code>ember private on</code> shows a project as "Private project" on your profile. Its hours still count. A receipt's data still includes the project's name.</li>
 <li>The public boards are off until you run <code>ember leaderboard join</code>. They show your username, rank and time, never project names.</li>
@@ -240,7 +245,7 @@ HOLDS = [
     ("Activity is unusually regular, or repeats the same pattern every N s", "Events on an even beat, or a short loop. Looks like a script."),
     ("A day claims over 16 hours", "Honest marathons can trip this. Ask."),
     ("Over 6 hours with no break of 20 minutes", "People stop to eat and rest."),
-    ("N minutes of typing time in one day come from receipts with prompts but no edit, test or commit", "Several receipts of nothing but prompts. It can be a script hopping between folders, or a day of steering AIs. Ask what was made. Newer than v0.1.1."),
+    ("N minutes of typing time in one day come from receipts with prompts but no edit, test or commit", "Several receipts of nothing but prompts. It can be a script hopping between folders, or a day of steering AIs. Ask what was made."),
     ("Another account synced this same log first", "One account is a copy. The copy is held; if nobody was first, both are."),
     ("N min of the time moved here from another project was already submitted on an earlier receipt", "The same time was sent twice under two project names. Serious."),
     ("More than 500 moves between projects on one receipt", "None of the moves were read."),
@@ -277,7 +282,7 @@ def organizers():
 
 <h2 id="accept" style="margin-top:28px">Accept Ember in your program</h2>
 <ol class="steps">
-<li><b>Tell people which server to use.</b> They need your Ember server's address to sign in: <code>ember login --server https://YOUR-SERVER --browser</code>.</li>
+<li><b>Tell people which server to use.</b> They need its address to sign in. For the public server that's <code>{LOGIN}</code>.</li>
 <li><b>Ask for a receipt link.</b> Each person runs <code>ember receipt --submit</code> inside their project and sends you the link it prints. It looks like <code>https://YOUR-SERVER/s/…</code>. Anyone can open it. You don't need Ember installed.</li>
 <li><b>Read the reviewer card</b> at the top of the receipt (below).</li>
 <li><b>Paste the justification.</b> A receipt with no holds has ready-made text. It is meant for the "Optional - Override Hours Spent Justification" field in your program's YSWS Airtable base. It lists the project, the window, the hours, prompts, commits, the checks, every note, and the link.</li>
@@ -388,7 +393,7 @@ FAQ = [
         ("My commits don't count",
          "<p>Run <code>ember setup git --write</code> inside that project. It's per project. Empty commits, and commits with an AI <code>Co-Authored-By</code> line, count as the AI's, not yours.</p>"),
         ("ember: command not found",
-         "<p>The install folder isn't on your PATH. On Mac or Linux, add <code>~/.local/bin</code> to it (the installer prints the exact line), then open a new terminal. On Windows, open a new PowerShell window.</p>"),
+         "<p>Open a new terminal first: the installer adds its folder to your PATH, and terminals that were already open don't see that. Still nothing on Mac or Linux? Add <code>~/.local/bin</code> to your PATH yourself. On Windows, open a new PowerShell window.</p>"),
     ]),
     ("My time looks wrong", [
         ("Why so little time?",
@@ -402,7 +407,9 @@ FAQ = [
     ]),
     ("Signing in and receipts", [
         ("What is my server address?",
-         "<p>Ember has none built in. Your program gives it to you. Use it as <code>ember login --server https://YOUR-SERVER --browser</code>.</p>"),
+         "<p>The public server is <code>" + SERVER + "</code>. Use it as <code>" + LOGIN + "</code>. If your program runs its own server, it gives you that address: use it instead.</p>"),
+        ("\"Continue with Hack Club\" does nothing",
+         "<p>Some browsers block that button on the page <code>ember login --browser</code> opens. Open <a href=\"" + SERVER + "/auth/login\">" + SERVER + "/auth/login</a> instead, sign in there, and run the command it shows you.</p>"),
         ("\"Your token was replaced or revoked\"",
          "<p>Your sign-in was switched off on the server, or swapped for a new one on another computer. Sign in again with <code>ember login</code>.</p>"),
         ("\"not submitting: there is no terminal to ask you\"",

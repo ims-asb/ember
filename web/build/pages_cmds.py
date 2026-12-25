@@ -74,8 +74,8 @@ CMDS = [
 
     # Server
     ("login", "Sign in and sync", ["ember login --server URL --browser", "ember login --server URL [--token TOKEN]"],
-     "Signs in to an Ember server. You get the server address from your program; Ember has none built in.",
-     [("--server URL", "Your Ember server's address. Required."),
+     "Signs in to an Ember server. The public one is <code>https://ember.luke1i.hackclub.app</code>; a program with its own server gives you its address.",
+     [("--server URL", "The server's address. v0.1.2 needs it the first time. Newer builds use the public server if you leave it out."),
       ("--browser", "Sign in through your browser. Easiest."),
       ("--token TOKEN", "Use a token you already have. It ends up in your shell history, so the <code>EMBER_TOKEN</code> variable, or pasting it when asked, is safer.")]),
     ("sync", "Sign in and sync", ["ember sync [--days N]"],
@@ -121,7 +121,7 @@ CMDS = [
 
     # Other sources
     ("auto", "Other time sources", ["ember auto", "ember auto on hackatime [--yes]", "ember auto off hackatime", "ember auto on hand-edits", "ember auto off hand-edits", "ember auto on activity", "ember auto off activity"],
-     "Lists the automatic things and turns each on or off. <code>hackatime</code> shows your Hackatime totals next to Ember's, never added in (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>). <span class=\"tag later\">newer than v0.1.1</span> <code>activity</code> counts keyboard and mouse use around your AI sessions, and is on by default (<a href=\"privacy.html#activity\">more</a>).",
+     "Lists the automatic things and turns each on or off. <code>hackatime</code> adds the time Hackatime has and Ember didn't see to one total, never verified (<a href=\"tools/wakatime.html#hackatime\">more</a>). <code>hand-edits</code> counts code you write yourself between prompts (<a href=\"time.html#hand\">more</a>). <code>activity</code> counts keyboard and mouse use around your AI sessions, and is on by default (<a href=\"privacy.html#activity\">more</a>).",
      [("--yes", "Turn it on without asking.")]),
     ("wakatime", "Other time sources", ["ember wakatime [status]", "ember wakatime on [--yes]", "ember wakatime off"],
      "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",

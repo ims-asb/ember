@@ -67,6 +67,17 @@ cd my-project && ember setup git --write
 ember report --days 7
 ```
 
+Signing in is optional. It gives you a public profile and receipts:
+
+```sh
+ember login --server https://ember.luke1i.hackclub.app --browser
+ember receipt --submit    # inside a project
+```
+
+That is the public server. A program with its own server gives you its address. If
+"Continue with Hack Club" does nothing on the page that opens, sign in at
+<https://ember.luke1i.hackclub.app/auth/login> and run the command it shows you.
+
 ```
 Ember report (last 7 days)
 
@@ -96,7 +107,7 @@ Other commands:
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
-| `ember apps [add\|remove APP] [--project NAME]` | count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
+| `ember apps [add\|remove APP] [--project NAME]` | (newer than v0.1.2) count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
 | `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them with an estimated cost |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |

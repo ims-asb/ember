@@ -45,7 +45,7 @@
 <article>
 <p><a href="index.html">All tools</a></p><h1>Browser: localhost and web chats</h1>
 <p class="lead">The Ember browser extension counts the time you spend in the browser on your project: testing it on <code>localhost</code>, and chatting about it on ChatGPT or Claude. It works in Chrome, Chromium, Edge and Firefox 128 or newer, on Mac and Linux.</p>
-<p><span class="tag later">newer than v0.1.1</span> Windows works too, on <code>main</code>.</p>
+<p>Windows works too, from v0.1.2 on.</p>
 <div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no address, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
 <ol class="steps">
@@ -63,7 +63,7 @@
 <p>Use a page you turned on for a minute. Then run <code>ember status</code>. "Events logged" should end with <code>via browser</code>, <code>via chatgpt-web</code> or <code>via claude-web</code>.</p>
 <h2 id="fixes">Common fixes</h2>
 <ul>
-<li><b>"browser setup isn't supported on Windows yet".</b> v0.1.1 has no Windows support. It's on <code>main</code> for the next release.</li>
+<li><b>"browser setup isn't supported on Windows yet".</b> v0.1.1 has no Windows support. Run <code>ember update</code> to get v0.1.2, which does.</li>
 <li><b>"found no Chrome, Chromium, Edge or Firefox profile folder".</b> Open your browser once so it makes its profile folder, then run setup again.</li>
 <li><b>"no project yet".</b> Ember doesn't know which project you're testing. Send one prompt with your AI tool first, or type a project in the popup.</li>
 <li><b>A chat isn't counted.</b> Chats need a project in the popup, and the tab has to be in front.</li>

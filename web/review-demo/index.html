@@ -98,20 +98,20 @@
     <ol class="steps">
       <li>
         <h3>Pick the Ember server your program uses</h3>
-        <p>People sign in to one server, and their receipts live there. <strong>The repo doesn't name a public server yet</strong>: its docs write <code>https://YOUR-SERVER</code>. Ask Ember's maintainer which server to use, or host one yourself with the guide in <code>docs/hosting.md</code>, which covers Hack Club Nest and Fly.io.</p>
+        <p>People sign in to one server, and their receipts live there. The public one is <code>https://ember.luke1i.hackclub.app</code>, run by Ember's author on Hack Club's Nest. Use that, or host one yourself with the guide in <code>docs/hosting.md</code>, which covers Hack Club Nest and Fly.io.</p>
       </li>
       <li>
         <h3>Tell participants how to set up</h3>
         <p>They install Ember and run four commands. The message at the end of this page has all of it.</p>
         <pre id="setup-cmds" tabindex="0" aria-label="Setup commands"><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
 ember setup all --write
-ember login --server https://YOUR-SERVER --browser
+ember login --server https://ember.luke1i.hackclub.app --browser
 cd my-project &amp;&amp; ember setup git --write &amp;&amp; ember link https://github.com/you/my-project</code></pre>
         <p class="small">Windows uses <code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code>. The install scripts fetch the latest release.</p>
       </li>
       <li>
         <h3>Ask for a receipt link with each submission</h3>
-        <p>When they ship, they run <code>ember receipt --submit</code> inside the project. It shows what will be public, asks first, then prints a link like <code>https://YOUR-SERVER/s/…</code>. Add a field for that link to your submission form.</p>
+        <p>When they ship, they run <code>ember receipt --submit</code> inside the project. It shows what will be public, asks first, then prints a link like <code>https://ember.luke1i.hackclub.app/s/…</code>. Add a field for that link to your submission form.</p>
       </li>
       <li>
         <h3>Review from the link</h3>
@@ -149,7 +149,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
         <ul>
           <li>No program has used it yet, and the counting rules haven't been checked against a large group of real people.</li>
           <li>The first release, v0.1.0, came out on Dec 13, 2026. Kindle timelapses, the reviewer-only analysis and backups need v0.1.1 or newer.</li>
-          <li>Hack Club sign-in hasn't been shown working against the real Hack Club Auth, and no running server is confirmed.</li>
+          <li>The public server is new: Hack Club sign-in was switched on there on Dec 24, 2026, and only Ember's author had tried it by then.</li>
           <li>Most editor and agent hooks are tested against sample files, not seen working in each real tool. It hasn't been run on a real Windows laptop.</li>
           <li>An honest long day can trip a hold. You can approve hours with a written reason, and a program reviewer can also release some holds, with a reason. Holds about broken logs or wrong clocks can never be released. <a href="../docs/organizers.html#release">How releasing works</a>.</li>
         </ul>
@@ -164,7 +164,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
     <p class="intro">Fill in your program and server, then copy the message.</p>
     <div class="msgfields">
       <label for="m-prog">Program name<input id="m-prog" type="text" value="" placeholder="My YSWS" maxlength="80" autocomplete="off"></label>
-      <label for="m-server">Ember server address<input id="m-server" type="url" value="" placeholder="https://YOUR-SERVER" maxlength="200" autocomplete="off"></label>
+      <label for="m-server">Ember server address<input id="m-server" type="url" value="https://ember.luke1i.hackclub.app" placeholder="https://YOUR-SERVER" maxlength="200" autocomplete="off"></label>
     </div>
     <div class="msgbox">
       <textarea id="m-text" rows="16" readonly aria-label="Message to post"></textarea>
