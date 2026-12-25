@@ -222,6 +222,14 @@ impl EventKind {
         )
     }
 
+    /// Whether this event shows an AI tool in use.
+    pub fn is_ai(&self) -> bool {
+        matches!(
+            self,
+            EventKind::Prompt(_) | EventKind::AgentTool | EventKind::AgentStop
+        )
+    }
+
     /// The move this belongs to, if it is half of one or half of an undo.
     pub fn move_id(&self) -> Option<u64> {
         match self {

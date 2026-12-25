@@ -140,13 +140,13 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | Tool | Version | Average miss | Worst session | Total | Counted while you were away |
 | --- | --- | --- | --- | --- | --- |
 | claude-code | v0.1.1 | 41% | 72% | -42% | 20% |
-| claude-code | this version | 6% | 23% | +6% | 8% |
+| claude-code | this version | 6% | 23% | +5% | 8% |
 | codex | v0.1.1 | 34% | 67% | -35% | 15% |
 | codex | this version | 8% | 23% | +7% | 10% |
 | copilot | v0.1.1 | 39% | 76% | -38% | 25% |
 | copilot | this version | 8% | 20% | +7% | 9% |
 | opencode | v0.1.1 | 28% | 55% | -28% | 17% |
-| opencode | this version | 6% | 16% | +5% | 8% |
+| opencode | this version | 5% | 16% | +5% | 8% |
 | gemini | v0.1.1 | 46% | 75% | -49% | 16% |
 | gemini | this version | 9% | 23% | +9% | 11% |
 | qwen | v0.1.1 | 39% | 70% | -39% | 10% |
@@ -159,13 +159,13 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | Tool | Version | Average miss | Worst session | Total |
 | --- | --- | --- | --- | --- |
 | claude-code | v0.1.1 | 19% | 51% | +18% |
-| claude-code | this version | 2% | 4% | -2% |
+| claude-code | this version | 2% | 4% | -1% |
 | codex | v0.1.1 | 5% | 15% | -2% |
-| codex | this version | 1% | 5% | -1% |
+| codex | this version | 1% | 5% | -0% |
 | copilot | v0.1.1 | 22% | 31% | -15% |
 | copilot | this version | 2% | 6% | -1% |
 | opencode | v0.1.1 | 15% | 41% | -7% |
-| opencode | this version | 1% | 4% | -1% |
+| opencode | this version | 0% | 4% | -0% |
 | gemini | v0.1.1 | 15% | 30% | -8% |
 | gemini | this version | 6% | 44% | +4% |
 | qwen | v0.1.1 | 21% | 38% | +20% |

@@ -5,13 +5,15 @@
 //!
 //! People who also type code by hand have that time on Hackatime, not in an
 //! agent's hooks. When someone turns this on, the server asks Hackatime itself
-//! for their public time, by the Slack id Hack Club sign-in gave us. Nothing
-//! the person's computer says is used, so it can't be made up here.
+//! for their public time, by the Slack id Hack Club sign-in gave us. Their
+//! computer only says when Ember was paused, which can only take time away, so
+//! no time can be made up here.
 //!
 //! What is added is only what is left after taking out:
 //!
 //! - every stretch Ember already judged: credited, AI alone, or on a receipt;
 //! - time Hackatime calls "ai coding", browsing, meetings or chat;
+//! - time while the person had Ember paused;
 //! - time in a second Hackatime project at the same moment;
 //! - on days where Ember's time (credited or AI alone) isn't fully placed on
 //!   the clock, as much Hackatime time as Ember has unplaced.
@@ -25,10 +27,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::{Json, Router};
 use ember_core::{encode, intervals, BlockKind};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -65,6 +68,9 @@ const MAX_ROWS: usize = 20_000;
 const MAX_REQUESTS: u32 = 400;
 /// A single stretch with AI time in it is not split finer than this.
 const FINEST: i64 = 600;
+/// Pauses taken from one request, and kept for one account.
+const MAX_PAUSES_SENT: usize = 1_000;
+const MAX_PAUSES: i64 = 10_000;
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS hackatime_links (
@@ -76,7 +82,9 @@ pub const SCHEMA: &str = "
         next_at    INTEGER NOT NULL DEFAULT 0,
         -- The oldest UTC midnight read so far, and when that walk began.
         oldest     INTEGER,
-        walk_at    INTEGER
+        walk_at    INTEGER,
+        -- 0: project names only Hackatime has stay hidden on public pages.
+        names      INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS hackatime_links_next ON hackatime_links(next_at);
     -- Hackatime's own time for the person, AI coding left out.
@@ -86,7 +94,14 @@ pub const SCHEMA: &str = "
         start_ts INTEGER NOT NULL,
         end_ts   INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS hackatime_spans_user ON hackatime_spans(user_id, start_ts);";
+    CREATE INDEX IF NOT EXISTS hackatime_spans_user ON hackatime_spans(user_id, start_ts);
+    -- When the person had Ember paused. No end: still paused.
+    CREATE TABLE IF NOT EXISTS hackatime_pauses (
+        user_id  INTEGER NOT NULL REFERENCES users(id),
+        start_ts INTEGER NOT NULL,
+        end_ts   INTEGER,
+        PRIMARY KEY (user_id, start_ts)
+    );";
 
 // ---- reading Hackatime ----------------------------------------------------
 
@@ -611,6 +626,8 @@ pub struct Link {
     pub checked_at: Option<i64>,
     /// How far back time has been read (a UTC midnight).
     pub oldest: Option<i64>,
+    /// Whether public pages may name projects that only Hackatime has.
+    pub names: bool,
 }
 
 /// `None` when the person hasn't turned this on, or the server has it off.
@@ -619,7 +636,7 @@ pub fn link(conn: &Connection, user: i64) -> rusqlite::Result<Option<Link>> {
         return Ok(None);
     }
     conn.query_row(
-        "SELECT status, partial, checked_at, oldest FROM hackatime_links WHERE user_id = ?1",
+        "SELECT status, partial, checked_at, oldest, names FROM hackatime_links WHERE user_id = ?1",
         params![user],
         |r| {
             Ok(Link {
@@ -627,6 +644,7 @@ pub fn link(conn: &Connection, user: i64) -> rusqlite::Result<Option<Link>> {
                 partial: r.get(1)?,
                 checked_at: r.get(2)?,
                 oldest: r.get(3)?,
+                names: r.get(4)?,
             })
         },
     )
@@ -763,6 +781,12 @@ pub fn pieces(conn: &Connection, user: i64, from: &str, to: &str) -> rusqlite::R
     // Receipts say where their time was on their own, so sending wrong blocks
     // doesn't free those minutes.
     seen.extend(db::receipt_intervals(conn, user, lo, hi)?);
+    let mut stmt = conn.prepare(
+        "SELECT start_ts, COALESCE(end_ts, ?3) FROM hackatime_pauses
+         WHERE user_id = ?1 AND start_ts < ?3 AND (end_ts IS NULL OR end_ts > ?2)",
+    )?;
+    let paused = stmt.query_map(params![user, lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    seen.extend(paused.collect::<rusqlite::Result<Vec<Iv>>>()?);
     let (credited, seen) = (intervals::merge(credited), intervals::merge(seen));
 
     // Cut at the person's midnights.
@@ -977,17 +1001,21 @@ pub fn receipt_html(secs: i64) -> String {
 // ---- the switch -----------------------------------------------------------
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/hackatime",
-        get(show_link).put(turn_on).delete(turn_off),
-    )
+    Router::new()
+        .route(
+            "/api/hackatime",
+            get(show_link).put(turn_on).delete(turn_off),
+        )
+        .route("/api/hackatime/pauses", put(put_pauses))
 }
 
 fn link_json(link: Option<&Link>) -> Value {
     match link {
-        None => json!({ "on": false }),
+        // `names` is here too, so a client can tell that hiding them works.
+        None => json!({ "on": false, "names": false }),
         Some(l) => json!({
             "on": true,
+            "names": l.names,
             "status": l.status.as_str(),
             "partial": l.partial,
             "checked_at": l.checked_at,
@@ -1008,8 +1036,68 @@ async fn show_link(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     Ok(Json(link_json(link.as_ref())).into_response())
 }
 
-/// `PUT /api/hackatime`: add my Hackatime time to my total.
-async fn turn_on(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
+/// `[[start, end], ...]`, where a null end means still paused.
+fn read_pauses(v: &Value) -> Option<Vec<(i64, Option<i64>)>> {
+    let list = v["pauses"].as_array()?;
+    if list.len() > MAX_PAUSES_SENT {
+        return None;
+    }
+    list.iter()
+        .map(|p| {
+            let start = p[0].as_i64()?;
+            let end = match &p[1] {
+                Value::Null => None,
+                v => Some(v.as_i64()?),
+            };
+            (start > 0 && end.is_none_or(|e| e >= start)).then_some((start, end))
+        })
+        .collect()
+}
+
+fn save_pauses(
+    conn: &Connection,
+    user: i64,
+    pauses: &[(i64, Option<i64>)],
+) -> rusqlite::Result<()> {
+    for (start, end) in pauses {
+        conn.execute(
+            "INSERT INTO hackatime_pauses (user_id, start_ts, end_ts) VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id, start_ts) DO UPDATE SET end_ts = excluded.end_ts",
+            params![user, start, end],
+        )?;
+    }
+    conn.execute(
+        "DELETE FROM hackatime_pauses WHERE user_id = ?1 AND start_ts NOT IN
+           (SELECT start_ts FROM hackatime_pauses WHERE user_id = ?1
+            ORDER BY start_ts DESC LIMIT ?2)",
+        params![user, MAX_PAUSES],
+    )?;
+    Ok(())
+}
+
+/// `PUT /api/hackatime/pauses`: leave out what Hackatime has from while Ember
+/// was paused. Never turns the total on.
+async fn put_pauses(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult {
+    let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
+    let mut conn = db::lock(&s.conn);
+    let (user, _) = writer(&conn, token)?;
+    let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let pauses = read_pauses(&sent).ok_or(err(StatusCode::BAD_REQUEST, "bad list of pauses"))?;
+    let link = link(&conn, user).map_err(internal)?;
+    if link.is_some() {
+        let tx = conn.transaction().map_err(internal)?;
+        save_pauses(&tx, user, &pauses).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        s.hub.notify(user);
+    }
+    Ok(Json(link_json(link.as_ref())).into_response())
+}
+
+/// `PUT /api/hackatime`: add my Hackatime time to my total. `{"names": false}`
+/// keeps project names Ember doesn't already show off public pages. It never
+/// hides names the person chose to show; a PUT without it shows them, which is
+/// what older clients told people it does.
+async fn turn_on(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, token)?;
@@ -1026,9 +1114,12 @@ async fn turn_on(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
             "sign in with Hack Club first: Ember finds your Hackatime account by your Slack id",
         ));
     }
+    let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let names = sent["names"] != false;
     conn.execute(
-        "INSERT INTO hackatime_links (user_id, since) VALUES (?1, ?2) ON CONFLICT (user_id) DO NOTHING",
-        params![user, now()],
+        "INSERT INTO hackatime_links (user_id, since, names) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id) DO UPDATE SET names = MAX(names, excluded.names)",
+        params![user, now(), names],
     )
     .map_err(internal)?;
     // Totals the person's computer reported are replaced by Hackatime's own.
@@ -1043,7 +1134,7 @@ async fn turn_off(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     let mut conn = db::lock(&s.conn);
     let (user, _) = writer(&conn, token)?;
     let tx = conn.transaction().map_err(internal)?;
-    for table in ["hackatime_spans", "hackatime_links"] {
+    for table in ["hackatime_spans", "hackatime_pauses", "hackatime_links"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE user_id = ?1"),
             params![user],
