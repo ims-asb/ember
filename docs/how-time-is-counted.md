@@ -93,7 +93,8 @@ neither does a browser, a game or any app Ember doesn't know as a coding app.
 - **A mouse mover looks like a person to it.** That is what the 30 minutes and the 2
   hours are for. A receipt also shows reviewers how much time has nothing but this
   behind it, and is held when that passes 2 hours in a day. Time like this with no AI tool
-  used in the half hour before is held after 2 hours too: Ember isn't looking then.
+  used in the half hour before is held after 2 hours too: Ember isn't looking then. If you
+  used the AI in another project meanwhile, send that project's receipt first.
 - **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
   screen, where the other rules count as before. Tools without a hook, like Codex, start it only
   while the desktop app is open or after another tool's hook did.

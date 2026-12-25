@@ -42,7 +42,10 @@ the receipt with the project's repository and with what was actually made.
   script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
   nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
   time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
-  a long receipt is active time. A person who only used the AI in another project can trip that hold.
+  a long receipt is active time. A person who only used the AI in another project trips that hold too,
+  unless a receipt for the other project was sent first and shows it (`ember receipt` says so). A test
+  run straight after a measured edit isn't in it, so a day of editing and testing with no AI isn't held for that.
+  Edits with no size, like the JetBrains plugin's, don't count for this.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks

@@ -1333,6 +1333,10 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     }
     let mut review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
+    let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
+    if let Some(hint) = vouch_hint(&vouching) {
+        eprintln!("{hint}\n");
+    }
     if submit {
         confirm_submit(&receipt, yes)?;
         let cfg = sync::load_config()?;
@@ -1390,6 +1394,22 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{f}");
     }
     Ok(())
+}
+
+/// What to do when this receipt will be held only because the AI ran in another
+/// project, which the server can't see.
+fn vouch_hint(projects: &[String]) -> Option<String> {
+    let names: Vec<String> = projects.iter().map(|p| format!("`{p}`")).collect();
+    let names = match names.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    };
+    Some(format!(
+        "ember: note: over 2 hours of this have no AI tool used in this project near them, so the server \
+         will hold them for a reviewer.\nYou used one in {names} then. Submit a receipt for it first (it gets \
+         a public page too), with the same `--hours`, and this one isn't held for it."
+    ))
 }
 
 /// Which other projects do have time since `from`: the usual reason a receipt
@@ -2251,6 +2271,15 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hint_names_every_project_to_send_first() {
+        assert_eq!(vouch_hint(&[]), None);
+        let hint = |p: &[&str]| vouch_hint(&p.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert!(hint(&["site"]).unwrap().contains("in `site` then"));
+        let three = hint(&["a", "b", "c"]).unwrap();
+        assert!(three.contains("in `a`, `b` and `c` then"), "{three}");
+    }
 
     #[test]
     fn login_takes_a_bare_host_and_remembers_the_server() {
