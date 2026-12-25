@@ -95,8 +95,10 @@ tool, and whether it was you, inferred, or the AI alone:
 ```
 
 plus the log's entry count and latest hash, a random device id and your time zone's
-offset. Run `ember export` to see exactly what would go. No prompts, code, file names
-or other text.
+offset. Run `ember export` to see exactly what would go. No prompts, code, file names,
+commit messages or other text. Before anyone but you sees the blocks, their times are
+rounded to 15 minutes, the tool is dropped and private project names are hidden (see
+"Who can see what").
 
 **Receipt.** Only when you run `ember receipt --submit`. It contains:
 
@@ -134,7 +136,7 @@ down or sent.
 
 Public, no sign-in needed, whether or not you join the leaderboards: your username,
 hours per project and per day, when in the day you worked (rounded to 15 minutes),
-your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
+your time zone, your current streak, your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
 
@@ -212,9 +214,10 @@ reason is dropped).
 ember account export --out my-ember-data.json
 ```
 
-(`GET /api/me/export`, bearer.) One JSON file with your account, days, syncs,
-receipts, heartbeats, editor time, private projects and repo links. Token hashes
-are left out. The file is created readable only by you.
+(`GET /api/me/export`, bearer.) One JSON file with your account (including your
+Hack Club and Slack ids), days, syncs, receipts, heartbeats, editor time,
+private projects and repo links. Token hashes are left out. The file is created
+readable only by you.
 
 ## Deleting
 
