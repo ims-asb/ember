@@ -278,6 +278,6 @@ func expect(what: String, kind: String) -> Dictionary:
 	var kinds := new.map(func(event: Dictionary) -> String: return event.kind)
 	check("%s: logged %s" % [what, kinds], kinds == ([] if kind == "" else [kind]))
 	print("checked: %s" % what)
-	# The plugin sends at most one edit every 20 seconds. Don't wait for that.
-	ember_plugin.evidence._last_edit = -INF
+	# The plugin waits 15 to 35 seconds between edits. Don't wait for that.
+	ember_plugin.evidence._next_edit = -INF
 	return new[0] if new.size() == 1 else {}

@@ -18,8 +18,11 @@ const MAX_CHARS_PER_KEY := 3
 ## whether you were there for the save.
 const STALE_SECS := 120.0
 ## Saves closer together than this are one edit. Ember's rules only look at the
-## time between events, so more would add nothing.
-const MIN_GAP_SECS := 20.0
+## time between events, so more would add nothing. The gap is random between
+## these, as in the VS Code plugin: someone who saves all the time would
+## otherwise look as regular as a script, and Ember holds receipts for that.
+const MIN_GAP_SECS := 15.0
+const MAX_GAP_SECS := 35.0
 ## Bigger files are compared whole instead of line by line.
 const MAX_LINE_BYTES := 512 * 1024
 
@@ -27,7 +30,7 @@ const MAX_LINE_BYTES := 512 * 1024
 var _pending := {}
 # File -> fingerprints of the versions already seen.
 var _seen := {}
-var _last_edit := -INF
+var _next_edit := -INF
 
 
 ## Whether a text change came from typing: `keys` keys were pressed right before
@@ -89,9 +92,9 @@ func saved(path: String, now: float) -> bool:
 		return false
 	var changed: float = _pending[path]
 	_pending.erase(path)
-	if not is_new or now - changed > STALE_SECS or now - _last_edit < MIN_GAP_SECS:
+	if not is_new or now - changed > STALE_SECS or now < _next_edit:
 		return false
-	_last_edit = now
+	_next_edit = now + randf_range(MIN_GAP_SECS, MAX_GAP_SECS)
 	return true
 
 
