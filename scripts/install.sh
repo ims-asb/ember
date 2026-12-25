@@ -146,4 +146,6 @@ Then check that tracking works:
 
 Later, inside each project:  $run setup git --write
 To sign in (optional):       $run login --server URL --browser
+
+Ember updates itself about once a day. To stop that: $run update --auto off
 NEXT

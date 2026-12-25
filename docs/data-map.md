@@ -15,20 +15,23 @@ Not legal advice.
 | Submitted receipts | `~/.ember/submitted.jsonl` | Project, window, time and device id of each receipt sent from here, so `ember move` leaves that time alone. |
 | Move waiting to sync | `~/.ember/resend_from` | How far back the next sync has to reach. |
 | SimHash salt | `~/.ember/simhash_salt` | Random, private file mode. Never sent anywhere. |
-| Update notice | `update_check.json`, `update_tried`, `update_notice_off` | The latest version seen, when it was last looked up, and the off switch. |
+| Update notice | `update_check.json`, `update_tried`, `update_notice_off`, `auto_update_off`, `auto_update_tried`, `auto_updated`, `auto_update_told` | The latest version seen, when it was last looked up or installed, what you were told, and the off switches. |
 | Token stats switch | `tokens_off` | Marker that you turned them off. Counts are read from the AI tools' own logs on demand and never stored or uploaded. |
 | Browser tick timer | `browser_last`, `native-host.sh` (Windows: `native-host-chrome.json`, `native-host-firefox.json`) | Time of the last browser tick, and what the browser needs to start `ember`: a one-line launcher, or on Windows a manifest that registry keys under `HKEY_CURRENT_USER` point to. |
 | Hackatime switch and state | `control.json` (`hackatime`, `hackatime_told`), `hackatime.json` | Whether it is on, when you were told it would be, whether the server does the reading, whether it came by itself or you turned it on, and which pauses the server was told about. With an older server also Hackatime's user number, when it was last read, the last error text (never the key), and how far back history has been sent, and a mark if the server still has to delete your totals. The Hackatime key stays in your WakaTime config. |
+| Editor time passed on | `wakatime-relay.json`, `wakatime-relay.lock`, `wakatime-queue/`, `wakatime-backup.json`, one startup entry for your user | Only if you ran `ember wakatime on`. Your WakaTime settings from before, with the key for Hackatime or whichever place you used, a key that only works on this computer, and requests that place or Ember hasn't answered yet, as the plugin wrote them (file paths and branches included). Private file mode. A request is deleted once it is taken. The key is sent to its own place only. |
 | Art apps you chose | `control.json` (`apps`), `activity-watch.lock`, one startup entry for your user | Only if you added one. The app's id and the project you gave it. The entry runs `ember apps start`. Never sent. |
 | Hand edits switch and notes | `control.json` (`hand_edits`, `hand_coding`, `hand_told`), `hand-edits/`, `hand-watch.lock` | The two switches and whether you were told. For each git repository you used lately: its folder, project name, when an AI tool was last used and when you last did something there, and hashed ids of agent sessions still working. Deleted after 30 days (30 minutes with `hand-coding` off) or when you turn hand edits off. Never sent. |
 | Activity switch | `control.json` (`activity`, `activity_told`, `activity_more`), `activity_excluded`, `activity_at_work`, `activity-watch.lock`, one startup entry for your user | Whether reading and hand coding count, whether you were told, and a lock while the process runs. The entry (`ember apps start`) is there while coding with no AI around counts. `activity_at_work` is the time you last used a coding app: a time only, never sent. When you were active goes into the log as seconds. The app in front and the one under the mouse are never stored. `activity_excluded` is the time you last did something in an excluded folder, so that work isn't counted for another project: a time only, not which folder. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`, `ssh_hosts.json`; on the server `remote_reader.json` | Host names (also of servers you were seen using, for 30 days, or said no to), how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
+| WSL distros | on Windows `wsl.json`, `wsl/` and `remote_pauses.json`; in the distro `wsl_link.json`, `wsl_mirror.json` and `remote_reader.json` | The distro's name and user, how far each was read, the last error. `wsl/` holds the events a distro logged that Windows has yet to read: the same lines as in the log. In the distro: where that folder is, your Windows home folder, and the clock difference. Private file mode, never sent. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, whether Claude is working, when it last asked you something or asked for permission, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
 | AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
 | Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
+| Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 
 Read but not kept: the prompt text in hook payloads (counted, dropped), Codex
@@ -65,6 +68,12 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
 
+## Sent by `ember kindle share` only
+
+One timelapse video you were just shown, after you type `share`: no sound, no camera
+pictures, no session name or app list. With it go its SHA-256 and the days to keep it.
+Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.rs`.
+
 ## Server tables
 
 | Table | Holds |
@@ -82,6 +91,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
 | `hackatime_links`, `hackatime_spans`, `hackatime_pauses` | only with one total on: whether project names only Hackatime has may show, when you paused Ember, when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
+| `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
@@ -94,16 +104,17 @@ a username made from the first name are kept; the name is not.
 | Who | Sees |
 |---|---|
 | Anyone on the internet | Profile (and Hackatime hours, labelled, unless the person turned that off; names of projects only Hackatime has show as "Private project" until the person chooses to show them), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone with a timelapse's link | That video, your username, and when it was shared and will be deleted |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
-| The server operator | The database above |
-| Nobody | Prompt text, code, files (never sent) |
+| The server operator | The database above, and shared timelapses while they exist |
+| Nobody | Prompt text, code, files (never sent; a timelapse you share shows what was on your screen) |
 
 ## Retention and deletion
 
 - Local: until you delete `~/.ember`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
-  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
+  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Shared timelapses are deleted after 1 to 30 days (14 unless you say), checked every 10 minutes. Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.

@@ -58,9 +58,12 @@ the receipt with the project's repository and with what was actually made.
 - **Coding with no AI before the first save.** It counts from your first saved change or commit in a repository
   Ember knows. A new repository isn't known until you use an AI tool there, commit with Ember's git hook
   (`ember setup git --write`) or run `ember auto on hand-coding` in it.
-- **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
+- **Where active time doesn't work.** On some Wayland desktops (older KDE and Sway, COSMIC, GNOME
+  without Ember's extension; see [the table](how-time-is-counted.md)), over SSH, and for Codex and other tools without hooks
   unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
   AI is done, so a long read of documentation is missed.
+- **Inside WSL.** Ember in WSL alone can't see the keyboard. With Ember on Windows too, `ember wsl add`
+  fixes that ([wsl.md](wsl.md#what-it-doesnt-do) lists what is left).
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
@@ -80,7 +83,7 @@ the receipt with the project's repository and with what was actually made.
   It also cannot tell if the last frames were cut off the end, unless you compare
   the `head_hash` from `ember kindle receipt` with one you shared earlier.
   A Kindle video helps a reviewer look at the work. It is not proof by itself.
-- **Splitting work over a server to dodge checks.** Events read over SSH (`@ssh`) skip
+- **Splitting work over a server to dodge checks.** Events read over SSH (`@ssh`) or from WSL (`@wsl`) skip
   the "clock went backwards" hold, as Codex's do, and each computer salts its prompt
   hashes differently, so the same prompt sent once here and once on a server is not
   seen as a repeat. Repeats on the same computer still are, and late entries are
@@ -138,7 +141,7 @@ that made it, can be undone, and is logged both times.
 - Nobody has used it on a real program. No program has adopted it.
 - [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
   where the true time is known. The keyboard and mouse use in them is made up too, and
-  tidier than real life. Where Ember can't see it (Wayland, SSH, turned off), your time comes out
+  tidier than real life. Where Ember can't see it (some Wayland desktops, SSH, turned off), your time comes out
   too low, most of all when you read for over 5 minutes, code by hand, or send more
   than 3 prompts in a row without a commit, edit or test (rule 8).
 - The credit rules have never been calibrated against a large group of real people.
@@ -159,6 +162,10 @@ that made it, can be undone, and is logged both times.
   It was tested on a virtual screen with no window manager, not on a real desktop.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
   log whether a session was limited to one app.
+- Timelapses in the desktop app picture the whole screen (on macOS, the main
+  display only). The app has no `--app` or `--camera`. On macOS the app needs the
+  Screen Recording permission, and may ask again after an update because the
+  app is not signed with a developer certificate.
 - Kindle has only been tested on Linux. The macOS and Windows screenshot paths come
   from reading the code, not from a run.
 
@@ -167,13 +174,19 @@ that made it, can be undone, and is logged both times.
 - **Kindle and the desktop app need v0.1.1 or newer.** `ember update` gets the
   latest release. The desktop app's installers are not signed, so your system warns
   you, and the app does not update itself.
-- **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
+- **Kindle pictures stay on your computer unless you share a video.** `ember receipt --kindle NAME` adds a
   summary (counts, times and a hash) to a receipt, never pictures or video. The
   server cannot check that summary, and it changes no hours. If a program wants to
-  see the timelapse, you share the video by hand. A server older than this
+  see the timelapse, you send the video, or a link made with `ember kindle share`
+  if your server has links turned on. Ember checks that an upload is a plain MP4
+  video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
-- A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
+- `ember wakatime on` sends a WakaTime editor plugin's time to Ember and still to
+  Hackatime. It was tested with WakaTime's own command line tool and stand-in servers,
+  not with Hackatime itself. While you have an excluded folder, Ember gets no time for files
+  whose path the plugin hides (`hide_file_names`), because it can't tell where they are. It
+  never gets compressed requests, which WakaTime's tools don't send. Ember
   can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
   no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
   Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the

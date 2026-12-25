@@ -103,6 +103,17 @@ const COMMANDS: &[Command] = &[
         switches: &["--setup", "--install", "--uninstall", "--claim"],
     },
     Command {
+        name: "wsl",
+        positional: &["[list|add|remove|read]", "[DISTRO]"],
+        valued: &[
+            ("--user", "NAME"),
+            ("--to", "FOLDER"),
+            ("--home", "FOLDER"),
+            ("--id", "ID"),
+        ],
+        switches: &["--setup"],
+    },
+    Command {
         name: "link",
         positional: &["[GITHUB_URL]"],
         valued: &[("--project", "NAME")],
@@ -181,7 +192,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "kindle",
-        positional: &["<record|pause|resume|verify|receipt|review|stitch>"],
+        positional: &["<record|pause|resume|verify|receipt|review|stitch|share|links|unshare>"],
         valued: &[
             ("--name", "NAME"),
             ("--every", "SECS"),
@@ -190,8 +201,10 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--camera", "DEVICE"),
             ("--app", "NAMES"),
+            ("--days", "N"),
+            ("--link", "ID"),
         ],
-        switches: &["--low-cpu"],
+        switches: &["--low-cpu", "--all"],
     },
     Command {
         name: "pause",
@@ -266,6 +279,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "wakatime-relay",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "native-host",
         positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
@@ -274,7 +293,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[("--notices", "on|off")],
+        valued: &[("--notices", "on|off"), ("--auto", "on|off")],
         switches: &["--check"],
     },
 ];
@@ -422,6 +441,18 @@ mod tests {
             &["remote", "remove", "me@devbox", "--uninstall"],
             &["remote", "pull"],
             &["remote", "send", "--reader", "ab", "--after", "3"],
+            &["wsl"],
+            &["wsl", "add", "Ubuntu-24.04", "--user", "me", "--setup"],
+            &[
+                "wsl",
+                "join",
+                "--to",
+                "/mnt/c/a b",
+                "--home",
+                "/mnt/c",
+                "--id",
+                "ab",
+            ],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],
@@ -470,6 +501,10 @@ mod tests {
             &["kindle", "review", "--name", "t"],
             &["kindle", "record", "--camera", "default", "--low-cpu"],
             &["kindle", "record", "--app", "blender,kicad"],
+            &["kindle", "share", "--name", "t", "--days", "7"],
+            &["kindle", "links"],
+            &["kindle", "unshare", "--link", "0a1b2c3d"],
+            &["kindle", "unshare", "--all"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],
@@ -486,6 +521,7 @@ mod tests {
             &["auto", "off", "servers"],
             &["hand-watch"],
             &["activity-watch"],
+            &["wakatime-relay"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

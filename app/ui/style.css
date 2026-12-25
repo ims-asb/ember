@@ -88,3 +88,17 @@ input{width:100%;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;bor
 #update{display:block;width:calc(100% - 36px);margin:14px 18px 0}
 /* One question at a time: the offer waits until the notices are answered. */
 #tell:not([hidden]) ~ #server-offer, #tell-ht:not([hidden]) ~ #server-offer { display: none; }
+/* Red bar on every screen for as long as the screen is being recorded. */
+#rec{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;padding:10px 18px;background:var(--red);color:#fff;font-weight:700;font-size:13px}
+#rec-text{margin-right:auto}
+#rec .btn{border-color:#fff;color:#fff}
+#rec .btn.on{background:#fff;border-color:#fff;color:var(--red)}
+#rec.held{background:var(--ink);color:var(--cream)}
+#rec.held .btn{border-color:var(--cream);color:var(--cream)}
+#rec.held .btn.on{background:var(--red);border-color:var(--red);color:#fff}
+#lapse{padding-bottom:20px}
+#lapse-msg:not(:empty){margin-top:10px}
+#lapse-new label{margin:0 0 0 auto}
+select{font:600 13px Figtree,system-ui,sans-serif;padding:5px 8px;border-radius:6px;border:2px solid var(--ink);background:var(--cream);color:var(--ink)}
+.lapse{padding:10px 0;border-top:2px solid var(--track)}
+.lapse .actions{margin-top:8px}

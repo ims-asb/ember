@@ -11,15 +11,38 @@ use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ember_core::{Entry, Event, Filed};
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now = SystemTime::now();
+    FIRST_NOW.get_or_init(|| (now, Instant::now()));
+    now.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// The first time this command told, for [`clock_jump`].
+static FIRST_NOW: OnceLock<(SystemTime, Instant)> = OnceLock::new();
+
+/// How far the clock was moved (seconds) since a short command first looked at
+/// it. A command that runs longer than a hook does can't tell a clock that was
+/// set right from a computer that slept, so it gets 0.
+pub(crate) fn clock_jump() -> i64 {
+    let Some((then, at)) = FIRST_NOW.get() else {
+        return 0;
+    };
+    let ran = at.elapsed();
+    if ran > Duration::from_secs(10) {
+        return 0;
+    }
+    let now = SystemTime::now();
+    match now.duration_since(*then + ran) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
 }
 
 /// The path to write into hooks and to run ourselves again.
@@ -27,11 +50,20 @@ pub fn self_path() -> String {
     std::env::current_exe()
         .map(|exe| {
             let var = |k| std::env::var_os(k).map(PathBuf::from);
-            stable_path(exe, var("APPIMAGE"), var("APPDIR"))
+            stable_path(replaced(exe), var("APPIMAGE"), var("APPDIR"))
                 .to_string_lossy()
                 .into_owned()
         })
         .unwrap_or_else(|_| "ember".into())
+}
+
+/// After an update renames a new binary over a running one, Linux names the
+/// running one `<path> (deleted)`. The path to use is the new binary's.
+fn replaced(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(path) if std::path::Path::new(path).is_file() => path.into(),
+        _ => exe,
+    }
 }
 
 /// Inside an AppImage the running binary sits in a temporary mount that is gone
@@ -174,11 +206,12 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     let dir = ensure_dir()?;
     // `ember pause` and `ember exclude` are honoured here, for every source.
     let events = crate::control::filter(&dir, events, here)?;
-    if events.is_empty() {
-        return Ok(());
+    if !events.is_empty() {
+        let _lock = Lock::take(dir.join("ledger.lock"))?;
+        write_locked(&dir, events)?;
     }
-    let _lock = Lock::take(dir.join("ledger.lock"))?;
-    write_locked(&dir, events)
+    crate::wsl_link::mirror_quietly(&dir);
+    Ok(())
 }
 
 /// Append what `make` builds from the whole log, with nothing able to be

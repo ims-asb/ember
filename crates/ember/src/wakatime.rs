@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! `ember wakatime on|off|status`: point WakaTime/Hackatime editor plugins at
-//! the Ember server you are logged in to, and put the old settings back.
+//! `ember wakatime on|off|status`: let WakaTime/Hackatime editor plugins send to
+//! Ember as well as to where they sent before, and put the old settings back.
 //!
 //! Only `api_url` and `api_key` in `[settings]` of `~/.wakatime.cfg` are
-//! touched. What they were before is saved in the Ember data folder so `off`
-//! can restore them exactly.
+//! touched. They then name a small process of Ember's on this computer (see
+//! [`crate::relay`]), which sends everything on to both places. The file as it
+//! was before is saved in the Ember data folder so `off` can restore it exactly.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::{setup, store, sync};
+use crate::{autostart, control, relay, setup, store, sync};
 
 pub(crate) const BACKUP: &str = "wakatime-backup.json";
 
@@ -64,15 +65,6 @@ fn read_cfg(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Where editor time goes today.
-#[derive(Debug, PartialEq)]
-enum Target {
-    Nobody,
-    ThisServer,
-    Host(String),
-    Unknown,
-}
-
 /// The host part of a URL, with control characters removed.
 pub(crate) fn host_of(url: &str) -> String {
     let t = url.trim();
@@ -81,29 +73,44 @@ pub(crate) fn host_of(url: &str) -> String {
     h.chars().filter(|c| !c.is_control()).collect()
 }
 
-fn current_target(text: &str, server_url: &str, env_key: bool) -> Target {
-    let url = get(text, "api_url").filter(|v| !v.is_empty());
-    if url.as_deref() == Some(server_url) {
-        return Target::ThisServer;
+/// Where editor time went before Ember, or an empty key when only the plugins can
+/// read it: it is in a command or an environment variable. `None`: nowhere.
+fn target_in(text: &str, env_key: bool) -> Option<relay::Target> {
+    let value = |k: &str| get(text, k).filter(|v| !v.is_empty());
+    let hidden = value("api_key_vault_cmd").is_some() || env_key;
+    let key = value("api_key").or_else(|| value("apikey"));
+    if key.is_none() && !hidden {
+        return None;
     }
-    let set_nonempty = |k: &str| get(text, k).is_some_and(|v| !v.is_empty());
-    if set_nonempty("import_cfg") || set_nonempty("api_key_vault_cmd") || env_key {
-        return Target::Unknown;
+    let url = value("api_url").unwrap_or_else(|| "https://api.wakatime.com/api/v1".into());
+    // wakatime-cli takes addresses with these on the end too.
+    let mut url = url.trim_end_matches('/');
+    for end in [
+        ".bulk",
+        "/users/current/heartbeats",
+        "/heartbeats",
+        "/heartbeat",
+    ] {
+        url = url.strip_suffix(end).unwrap_or(url);
     }
-    match url {
-        Some(u) => Target::Host(host_of(&u)),
-        None if set_nonempty("api_key") => Target::Host("api.wakatime.com".into()),
-        None => Target::Nobody,
-    }
+    Some(relay::Target {
+        url: url.trim_end_matches('/').to_string(),
+        key: key.unwrap_or_default(),
+    })
+}
+
+/// Whether a line starts the `[settings]` section.
+fn is_settings(line: &str) -> bool {
+    line.trim_start_matches('\u{feff}').trim() == "[settings]"
 }
 
 /// The value of `key` in the `[settings]` section, if set.
 pub(crate) fn get(text: &str, key: &str) -> Option<String> {
     let mut in_settings = false;
     for line in text.lines() {
-        let t = line.trim();
+        let t = line.trim_start_matches('\u{feff}').trim();
         if t.starts_with('[') {
-            in_settings = t == "[settings]";
+            in_settings = is_settings(t);
         } else if in_settings {
             if let Some((k, v)) = t.split_once('=') {
                 if k.trim() == key {
@@ -115,21 +122,59 @@ pub(crate) fn get(text: &str, key: &str) -> Option<String> {
     None
 }
 
+/// The keys in `[project_api_key]`, which gives some projects a key of their own.
+pub(crate) fn project_keys(text: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            inside = t == "[project_api_key]";
+        } else if let (true, Some((_, key))) = (inside, t.rsplit_once('=')) {
+            let key = key.trim().trim_matches('"');
+            if !key.is_empty() {
+                out.push(key.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The whole line that sets `key` in `[settings]`, without its line break.
+fn line_of(text: &str, key: &str) -> Option<String> {
+    let mut in_settings = false;
+    for line in text.lines() {
+        if line.trim_start_matches('\u{feff}').trim().starts_with('[') {
+            in_settings = is_settings(line);
+        } else if in_settings && line.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
 /// `text` with `key` in `[settings]` set to `value`, or removed when `value`
 /// is `None`. Everything else is kept as it was.
 fn set(text: &str, key: &str, value: Option<&str>) -> String {
+    let line = value.map(|v| format!("{key} = {v}"));
+    set_line(text, key, line.as_deref())
+}
+
+/// The same with the whole new line.
+fn set_line(text: &str, key: &str, value: Option<&str>) -> String {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out: Vec<String> = Vec::new();
     let mut in_settings = false;
     let mut seen_settings = false;
     let mut done = false;
     let mut insert_at: Option<usize> = None;
     for line in text.lines() {
-        let t = line.trim();
+        let t = line.trim_start_matches('\u{feff}').trim();
         if t.starts_with('[') {
             if in_settings && !done {
                 insert_at = Some(out.len());
             }
-            in_settings = t == "[settings]";
+            in_settings = is_settings(t);
             seen_settings |= in_settings;
             out.push(line.to_string());
             continue;
@@ -138,7 +183,7 @@ fn set(text: &str, key: &str, value: Option<&str>) -> String {
             if let Some((k, _)) = t.split_once('=') {
                 if k.trim() == key {
                     if let (Some(v), false) = (value, done) {
-                        out.push(format!("{key} = {v}"));
+                        out.push(v.to_string());
                     }
                     done = true;
                     continue;
@@ -149,7 +194,7 @@ fn set(text: &str, key: &str, value: Option<&str>) -> String {
     }
     if !done {
         if let Some(v) = value {
-            let line = format!("{key} = {v}");
+            let line = v.to_string();
             if !seen_settings {
                 if out.last().is_some_and(|l| !l.is_empty()) {
                     out.push(String::new());
@@ -167,8 +212,8 @@ fn set(text: &str, key: &str, value: Option<&str>) -> String {
             }
         }
     }
-    let mut s = out.join("\n");
-    s.push('\n');
+    let mut s = out.join(end);
+    s.push_str(end);
     s
 }
 
@@ -183,13 +228,22 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     match words.as_slice() {
         ["on"] => {
             let cfg = sync::load_config()?;
-            store::ensure_dir()?;
+            let dir = store::ensure_dir()?;
             let env_key = std::env::var_os("WAKATIME_API_KEY").is_some_and(|v| !v.is_empty());
-            on_at(&cfg_path()?, &store::data_dir()?, &cfg, yes, env_key).map(|m| println!("{m}"))
+            let start = &|s: &relay::State| relay::start_and_wait(&dir, s);
+            println!("{}", on_at(&cfg_path()?, &dir, &cfg, yes, env_key, start)?);
+            let exe = store::self_path();
+            if let Err(e) = setup::home().and_then(|home| autostart::install(&home, &exe)) {
+                println!(
+                    "It couldn't be set to start with your computer: {e}. After a restart, editor time waits until you use an AI tool or run `ember status`."
+                );
+            }
+            Ok(())
         }
-        ["off"] if !yes => off_at(&cfg_path()?, &store::data_dir()?).map(|m| println!("{m}")),
+        ["off"] if !yes => off(sync::load_config().ok().as_ref()).map(|m| println!("{m}")),
         [] | ["status"] if !yes => {
             let cfg = sync::load_config().ok();
+            relay::start_if_wanted();
             println!(
                 "{}",
                 status_at(&cfg_path()?, &store::data_dir()?, cfg.as_ref())
@@ -203,14 +257,77 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     }
 }
 
-fn backup_host(dir: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(dir.join(BACKUP)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    match (v["api_url"].as_str(), v["api_key"].as_str()) {
-        (Some(u), _) if !u.is_empty() => Some(host_of(u)),
-        (_, Some(k)) if !k.is_empty() => Some("api.wakatime.com".into()),
-        _ => None,
+/// Turn it off, and stop starting with the computer unless something else needs that.
+pub(crate) fn off(cfg: Option<&sync::Config>) -> Result<String, String> {
+    let dir = store::data_dir()?;
+    let said = off_at(&cfg_path()?, &dir, cfg)?;
+    drop_startup_entry(&dir);
+    Ok(said)
+}
+
+/// Take the startup entry away when nothing needs it any more.
+pub(crate) fn drop_startup_entry(dir: &Path) {
+    if control::load(dir).is_ok_and(|c| !autostart::is_needed(dir, &c)) {
+        let _ = setup::home().and_then(|home| autostart::remove(&home));
     }
+}
+
+/// `wakatime-backup.json`: the settings from before Ember.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Backup {
+    /// These two are all that Ember up to 0.1.3 wrote, and all that it reads.
+    api_url: Option<String>,
+    api_key: Option<String>,
+    /// The whole file. None when there was none.
+    before: Option<String>,
+    /// SHA-256 of the file as `on` left it. Still the same: `off` puts `before`
+    /// back as it was.
+    after: Option<String>,
+    /// The address `on` gave the plugins.
+    relay: Option<String>,
+}
+
+fn backup(dir: &Path) -> Result<Option<Backup>, String> {
+    let path = dir.join(BACKUP);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => serde_json::from_str(&t)
+            .map(Some)
+            .map_err(|e| format!("{} is damaged: {e}. Nothing was changed.", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "Could not read {}: {e}. Nothing was changed.",
+            path.display()
+        )),
+    }
+}
+
+fn save_backup(dir: &Path, backup: &Backup) -> Result<(), String> {
+    let text = serde_json::to_string(backup).map_err(|e| e.to_string())?;
+    store::write_private(&dir.join(BACKUP), &text)
+}
+
+/// The two settings back as they were, and everything else as it is now.
+fn put_back(text: &str, backup: &Backup) -> String {
+    let mut text = text.to_string();
+    for (key, value) in [("api_url", &backup.api_url), ("api_key", &backup.api_key)] {
+        let was = backup.before.as_deref().and_then(|b| line_of(b, key));
+        text = match was {
+            Some(line) => set_line(&text, key, Some(&line)),
+            None => set(&text, key, value.as_deref()),
+        };
+    }
+    text
+}
+
+/// Whether the plugins' config is as Ember up to 0.1.3 left it: with the server's
+/// address and Ember's own key, which no WakaTime tool since 2020 accepts.
+fn is_old_style(text: &str, backup: Option<&Backup>, cfg: Option<&sync::Config>) -> bool {
+    let url = get(text, "api_url").unwrap_or_default();
+    let key = get(text, "api_key").unwrap_or_default();
+    let token = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    cfg.is_some_and(|c| url.trim_end_matches('/') == api_url(&c.server))
+        || (token && backup.is_some() && url.ends_with(relay::BASE))
 }
 
 fn on_at(
@@ -219,87 +336,198 @@ fn on_at(
     cfg: &sync::Config,
     yes: bool,
     env_key: bool,
+    start: &dyn Fn(&relay::State) -> Result<(), String>,
 ) -> Result<String, String> {
     let text = read_cfg(path)?;
-    let url = api_url(&cfg.server);
     let here = host_of(&cfg.server);
-    let target = current_target(&text, &url, env_key);
-    let old_host = match &target {
-        Target::Host(h) => Some(h.clone()),
-        Target::Unknown => Some(String::new()),
-        _ => None,
+    let set = |k: &str| get(&text, k).is_some_and(|v| !v.is_empty());
+    let stop = |k: &str, why: &str| {
+        Err(format!(
+            "Nothing was changed.\n{} has a line `{k}`. {why}",
+            path.display()
+        ))
     };
-    if let Some(h) = &old_host {
-        if !yes {
-            let from = if h.is_empty() {
-                "not known (import_cfg, api_key_vault_cmd or WAKATIME_API_KEY is set)".to_string()
-            } else {
-                h.clone()
-            };
-            let gets = if h.is_empty() {
-                "your old editor time target".to_string()
-            } else {
-                h.clone()
-            };
-            return Err(format!(
-                "Nothing was changed.\nEditor time goes to: {from}\nAfter this: {here}. {gets} gets no new editor time.\nGo ahead: ember wakatime on --yes"
-            ));
-        }
+    if set("import_cfg") {
+        return stop(
+            "import_cfg",
+            "The settings in the file it names win over what Ember writes. Move them into this one, take the line out and try again.",
+        );
     }
-    if target == Target::ThisServer {
-        if get(&text, "api_key").as_deref() == Some(cfg.token.as_str()) {
+    if set("proxy") {
+        return stop(
+            "proxy",
+            "Editor plugins would look for Ember through that proxy and not find it. Take the line out and try again. A proxy in HTTPS_PROXY is fine.",
+        );
+    }
+    let saved = relay::load(dir);
+    let old = backup(dir)?;
+    let on = |target: Option<&relay::Target>| match target {
+        Some(t) => format!("{here} and {}", t.host()),
+        None => here.clone(),
+    };
+    let relay_url = old.as_ref().and_then(|b| b.relay.as_deref());
+    if relay_url.is_some() && get(&text, "api_url").as_deref() == relay_url {
+        if let (Some(mut state), Some(mut old)) = (saved.clone(), old.clone()) {
+            if state.is_in(&text) {
+                start(&state)?;
+                return Ok(format!(
+                    "Already on. Editor time goes to: {}.",
+                    on(state.target.as_ref())
+                ));
+            }
+            // A new key for the old place, typed into the file or a plugin.
+            let key = get(&text, "api_key").unwrap_or_default();
+            if let (Some(target), false) = (&mut state.target, key.is_empty()) {
+                target.key.clone_from(&key);
+                old.before = old.before.map(|b| self::set(&b, "api_key", Some(&key)));
+                old.api_key = Some(key);
+            }
+            let text = self::set(&text, "api_key", Some(&state.key));
+            old.after = None;
+            relay::save(dir, &state)?;
+            start(&state)?;
+            save_backup(dir, &old)?;
+            store::write_private(path, &text)?;
             return Ok(format!(
-                "Already on: editor plugins send to {}.",
-                cfg.server
+                "Key updated. Editor time goes to: {}.",
+                on(state.target.as_ref())
             ));
         }
-        let text = set(&text, "api_key", Some(&cfg.token));
-        store::write_private(path, &text)?;
-        return Ok("Key updated.".to_string());
     }
-    // Keep the first backup: it holds the settings from before Ember.
-    let backup_path = dir.join(BACKUP);
-    if !backup_path.exists() {
-        let backup = serde_json::json!({
-            "api_url": get(&text, "api_url"),
-            "api_key": get(&text, "api_key"),
-        });
-        store::write_private(&backup_path, &backup.to_string())?;
-    }
-    let text = set(&text, "api_url", Some(&url));
-    let text = set(&text, "api_key", Some(&cfg.token));
-    store::write_private(path, &text)?;
-    let lost = match old_host {
-        Some(h) if !h.is_empty() => format!(" {h} gets no new editor time."),
-        Some(_) => " Your old editor time target gets no new editor time.".into(),
-        None => String::new(),
+    // The file as it was before Ember: as it is now, unless an older Ember wrote it.
+    let exists = path.exists();
+    let before = if is_old_style(&text, old.as_ref(), Some(cfg)) {
+        Some(put_back(&text, &old.unwrap_or_default()))
+    } else {
+        exists.then(|| text.clone())
     };
+    let mut target = target_in(before.as_deref().unwrap_or_default(), env_key);
+    if let Some(t) = target.take_if(|t| t.key.is_empty()) {
+        let host = t.host();
+        if !yes {
+            return Err(format!(
+                "Nothing was changed.\nEditor time goes to: {host}\nAfter this: {here}. {host} gets no new editor time, because its key comes from api_key_vault_cmd or WAKATIME_API_KEY, where Ember doesn't look.\nTo keep both, put the key in {} as api_key first.\nGo ahead without: ember wakatime on --yes",
+                path.display()
+            ));
+        }
+    }
+    let state = match &saved {
+        Some(s) => relay::State {
+            cfg: path.to_path_buf(),
+            target,
+            off_at: None,
+            port: relay::usable_port(s)?,
+            ..s.clone()
+        },
+        None => relay::new_state(path, target)?,
+    };
+    let now = self::set(&text, "api_url", Some(&state.url()));
+    let now = self::set(&now, "api_key", Some(&state.key));
+    // Running first: from the moment the file changes, plugins count on it.
+    relay::save(dir, &state)?;
+    if let Err(e) = start(&state) {
+        match &saved {
+            Some(s) => relay::save(dir, s)?,
+            None => relay::forget(dir),
+        }
+        return Err(e);
+    }
+    let value = |k: &str| before.as_deref().and_then(|b| get(b, k));
+    save_backup(
+        dir,
+        &Backup {
+            api_url: value("api_url"),
+            api_key: value("api_key"),
+            after: Some(relay::sha(&now)),
+            relay: Some(state.url()),
+            before: before.clone(),
+        },
+    )?;
+    store::write_private(path, &now)?;
     Ok(format!(
-        "On. Editor time goes to: {here}.{lost} Undo: ember wakatime off"
+        "On. Editor time goes to: {}. Undo: ember wakatime off",
+        on(state.target.as_ref())
     ))
 }
 
-fn off_at(path: &Path, dir: &Path) -> Result<String, String> {
-    let backup_path = dir.join(BACKUP);
-    let raw = match std::fs::read_to_string(&backup_path) {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok("Nothing to undo: `ember wakatime on` was not run.".into())
-        }
-        Err(e) => {
-            return Err(format!(
-                "Could not read {}: {e}. Nothing was changed.",
-                backup_path.display()
-            ))
-        }
+fn off_at(path: &Path, dir: &Path, cfg: Option<&sync::Config>) -> Result<String, String> {
+    let Some(old) = backup(dir)? else {
+        return Ok("Nothing to undo: `ember wakatime on` was not run.".into());
     };
-    let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let text = read_cfg(path)?;
-    let text = set(&text, "api_url", v["api_url"].as_str());
-    let text = set(&text, "api_key", v["api_key"].as_str());
-    store::write_private(path, &text)?;
-    let _ = std::fs::remove_file(&backup_path);
-    Ok("Off. Your earlier WakaTime settings are back.".into())
+    let url = get(&text, "api_url");
+    let ours = is_old_style(&text, Some(&old), cfg) || (url.is_some() && url == old.relay);
+    let mut said = "Off. Your earlier WakaTime settings are back.".to_string();
+    if !ours {
+        said = "Off. Your WakaTime settings have changed since `ember wakatime on`, so they were left as they are.".into();
+    } else if old.after == Some(relay::sha(&text)) {
+        match &old.before {
+            Some(before) => store::write_private(path, before)?,
+            None => std::fs::remove_file(path)
+                .map_err(|e| format!("cannot remove {}: {e}", path.display()))?,
+        }
+    } else {
+        store::write_private(path, &put_back(&text, &old))?;
+    }
+    if let Some(mut state) = relay::load(dir) {
+        state.off_at = Some(store::now());
+        relay::save(dir, &state)?;
+        if relay::is_wanted(dir) {
+            said.push_str("\nWhat your editors sent before this and is still waiting is sent on in the background.");
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(BACKUP));
+    Ok(said)
+}
+
+/// The relay had to take another port. True to the file: only a config that still
+/// names the old one is changed.
+pub(crate) fn moved(dir: &Path, was: &relay::State, now: &relay::State) -> Result<(), String> {
+    let text = read_cfg(&now.cfg)?;
+    if !was.is_in(&text) {
+        return Ok(());
+    }
+    let new = set(&text, "api_url", Some(&now.url()));
+    if let Some(mut old) = backup(dir)? {
+        old.after = old
+            .after
+            .filter(|a| *a == relay::sha(&text))
+            .map(|_| relay::sha(&new));
+        old.relay = Some(now.url());
+        save_backup(dir, &old)?;
+    }
+    store::write_private(&now.cfg, &new)
+}
+
+/// Said wherever the state of things shows, to people with an Ember up to 0.1.3.
+const BROKEN: &str = "Editor plugins: their time reaches nobody, because WakaTime tools refuse the key an older Ember gave them. Fix: ember wakatime on";
+
+/// One line for `ember status` and `ember auto`. None when it is off.
+pub(crate) fn line(cfg: Option<&sync::Config>) -> Option<String> {
+    let dir = store::data_dir().ok()?;
+    line_at(&cfg_path().ok()?, &dir, cfg)
+}
+
+fn line_at(path: &Path, dir: &Path, cfg: Option<&sync::Config>) -> Option<String> {
+    let text = read_cfg(path).ok()?;
+    let old = backup(dir).ok()?;
+    if is_old_style(&text, old.as_ref(), cfg) {
+        return Some(BROKEN.into());
+    }
+    let state = relay::load(dir).filter(|s| s.is_in(&text))?;
+    let ember = cfg.map(|c| relay::shown_host(&c.server));
+    let places: Vec<String> = ember
+        .into_iter()
+        .chain(state.target.as_ref().map(relay::Target::host))
+        .collect();
+    Some(if places.is_empty() {
+        "Editor plugins: they keep their time until you sign in to Ember again (ember login)".into()
+    } else {
+        format!(
+            "Editor plugins: their time goes to {}",
+            places.join(" and ")
+        )
+    })
 }
 
 fn status_at(path: &Path, dir: &Path, cfg: Option<&sync::Config>) -> String {
@@ -307,17 +535,20 @@ fn status_at(path: &Path, dir: &Path, cfg: Option<&sync::Config>) -> String {
         Ok(t) => t,
         Err(e) => return e,
     };
-    let mut out = match (get(&text, "api_url"), cfg) {
-        (Some(u), Some(c)) if u == api_url(&c.server) => {
-            format!("on: plugins send to {}", c.server)
+    let mut out = match (line_at(path, dir, cfg), get(&text, "api_url")) {
+        (Some(line), _) if line == BROKEN => {
+            format!("{line}\nWhat your editors kept meanwhile is sent then too.")
         }
-        (Some(u), _) => format!("off: plugins send to {}", host_of(&u)),
-        (None, _) => "off: no api_url set in the WakaTime config".into(),
+        (Some(line), _) => format!("on\n{line}\nUndo: ember wakatime off"),
+        (None, Some(u)) => format!("off: plugins send to {}", relay::shown_host(&u)),
+        (None, None) => "off: no api_url set in the WakaTime config".into(),
     };
-    if let Some(h) = backup_host(dir) {
-        out.push_str(&format!(
-            "\nEditor time before Ember: {h}. Undo: ember wakatime off"
-        ));
+    if let Some(state) = relay::load(dir) {
+        let server = cfg.map(|c| c.server.as_str());
+        for l in relay::waiting_lines(dir, &state, server) {
+            out.push('\n');
+            out.push_str(&l);
+        }
     }
     out
 }
@@ -410,92 +641,231 @@ mod tests {
         }
     }
 
-    #[test]
-    fn another_host_needs_yes_and_changes_nothing() {
-        let e = env("nohost", Some(HT));
-        let c = conf("https://ember.example", "tok");
-        let err = on_at(&e.cfg, &e.dir, &c, false, false).unwrap_err();
-        assert!(err.contains("hackatime.hackclub.com"));
-        assert!(err.contains("ember wakatime on --yes"));
-        assert!(!err.contains("ht-secret"));
-        assert_eq!(std::fs::read_to_string(&e.cfg).unwrap(), HT);
-        assert!(!e.dir.join(BACKUP).exists());
-        let msg = on_at(&e.cfg, &e.dir, &c, true, false).unwrap();
-        assert!(msg.contains("hackatime.hackclub.com gets no new editor time"));
-        assert!(e.dir.join(BACKUP).exists());
+    const OK: &dyn Fn(&relay::State) -> Result<(), String> = &|_| Ok(());
+
+    fn on(e: &Env) -> String {
+        on_at(&e.cfg, &e.dir, &ember(), false, false, OK).unwrap()
+    }
+
+    fn ember() -> sync::Config {
+        conf("https://ember.example", &"ab".repeat(32))
+    }
+
+    fn cfg_text(e: &Env) -> String {
+        std::fs::read_to_string(&e.cfg).unwrap()
+    }
+
+    fn target(e: &Env) -> Option<(String, String)> {
+        let t = relay::load(&e.dir).unwrap().target?;
+        Some((t.url, t.key))
     }
 
     #[test]
-    fn nobody_needs_no_yes() {
-        let e = env("nobody", Some("[settings]\ndebug = true\n"));
-        let c = conf("https://ember.example", "tok");
-        on_at(&e.cfg, &e.dir, &c, false, false).unwrap();
-        assert!(std::fs::read_to_string(&e.cfg).unwrap().contains("tok"));
+    fn on_keeps_the_old_place_and_off_puts_every_byte_back() {
+        const WT: &str = "https://api.wakatime.com/api/v1";
+        let ht = "https://hackatime.hackclub.com/api/hackatime/v1";
+        for (name, text, place) in [
+            ("ht", Some(HT), Some((ht, "ht-secret"))),
+            // WakaTime itself needs no address, and one older key name still works.
+            ("wt", Some("[settings]\napi_key = k\n"), Some((WT, "k"))),
+            ("wt-old", Some("[settings]\napikey=k"), Some((WT, "k"))),
+            (
+                "own",
+                Some("[settings]\r\ndebug=true\r\napi_key=k\r\napi_url=http://me@10.0.0.2:3000/api/\r\n\r\n[git]\r\n x = 1"),
+                Some(("http://me@10.0.0.2:3000/api", "k")),
+            ),
+            (
+                "bulk",
+                Some("\u{feff}[settings]\napi_url   = https://w.example/api/users/current/heartbeats.bulk\napi_key = k"),
+                Some(("https://w.example/api", "k")),
+            ),
+            ("nothing-in-it", Some("[settings]\ndebug = true\n\n\n"), None),
+            ("empty", Some(""), None),
+            ("none", None, None),
+        ] {
+            let e = env(&format!("exact-{name}"), text);
+            let said = on(&e);
+            assert!(said.starts_with("On. Editor time goes to: ember.example"), "{said}");
+            let place = place.map(|(u, k)| (u.to_string(), k.to_string()));
+            assert_eq!(target(&e), place, "{name}");
+            let state = relay::load(&e.dir).unwrap();
+            assert!(state.is_in(&cfg_text(&e)), "{name}: {}", cfg_text(&e));
+            assert_eq!(cfg_text(&e).contains("\r\n"), text.is_some_and(|t| t.contains("\r\n")));
+            let said = off_at(&e.cfg, &e.dir, Some(&ember())).unwrap();
+            assert!(said.contains("are back"), "{said}");
+            assert_eq!(std::fs::read_to_string(&e.cfg).ok().as_deref(), text, "{name}");
+            assert!(!e.dir.join(BACKUP).exists());
+        }
     }
 
     #[test]
-    fn key_without_url_warns_about_wakatime_com() {
-        let e = env("wtcom", Some("[settings]\napi_key = k\n"));
-        let c = conf("https://ember.example", "tok");
-        let err = on_at(&e.cfg, &e.dir, &c, false, false).unwrap_err();
-        assert!(err.contains("api.wakatime.com"));
-    }
-
-    #[test]
-    fn import_cfg_or_env_key_warns() {
-        let e = env("imp", Some("[settings]\nimport_cfg = ~/x.cfg\n"));
-        let c = conf("https://ember.example", "tok");
-        assert!(on_at(&e.cfg, &e.dir, &c, false, false)
-            .unwrap_err()
-            .contains("not known"));
-        let e = env("envkey", Some("[settings]\ndebug = true\n"));
-        assert!(on_at(&e.cfg, &e.dir, &c, false, true)
-            .unwrap_err()
-            .contains("not known"));
-    }
-
-    #[test]
-    fn second_on_with_other_server_keeps_first_backup() {
-        let e = env("backup", Some(HT));
-        on_at(
-            &e.cfg,
-            &e.dir,
-            &conf("https://a.example", "t1"),
-            true,
-            false,
-        )
-        .unwrap();
-        on_at(
-            &e.cfg,
-            &e.dir,
-            &conf("https://b.example", "t2"),
-            true,
-            false,
-        )
-        .unwrap();
-        off_at(&e.cfg, &e.dir).unwrap();
-        assert_eq!(std::fs::read_to_string(&e.cfg).unwrap(), HT);
-    }
-
-    #[test]
-    fn already_on_and_rotated_key() {
-        let e = env("rotate", Some(HT));
-        let c = conf("https://ember.example", "t1");
-        on_at(&e.cfg, &e.dir, &c, true, false).unwrap();
-        let backup = std::fs::read_to_string(e.dir.join(BACKUP)).unwrap();
-        assert!(on_at(&e.cfg, &e.dir, &c, false, false)
-            .unwrap()
-            .starts_with("Already on"));
-        let c2 = conf("https://ember.example", "t2");
-        assert_eq!(
-            on_at(&e.cfg, &e.dir, &c2, false, false).unwrap(),
-            "Key updated."
+    fn off_keeps_what_was_edited_meanwhile() {
+        let e = env(
+            "edited",
+            Some("[settings]\napi_url=https://h.example/v1\napi_key  =  k\n"),
         );
+        on(&e);
+        // As wakatime-cli rewrites it when a plugin saves a setting.
+        let text = cfg_text(&e).replace("api_key =", "api_key  =") + "status_bar_enabled = true\n";
+        std::fs::write(&e.cfg, text).unwrap();
+        off_at(&e.cfg, &e.dir, None).unwrap();
         assert_eq!(
-            get(&std::fs::read_to_string(&e.cfg).unwrap(), "api_key").as_deref(),
-            Some("t2")
+            cfg_text(&e),
+            "[settings]\napi_url=https://h.example/v1\napi_key  =  k\nstatus_bar_enabled = true\n"
         );
-        assert_eq!(std::fs::read_to_string(e.dir.join(BACKUP)).unwrap(), backup);
+    }
+
+    #[test]
+    fn off_leaves_a_newer_address_alone() {
+        let e = env("newer", Some(HT));
+        on(&e);
+        let newer = "[settings]\napi_url = https://new.example/v1\napi_key = n\n";
+        std::fs::write(&e.cfg, newer).unwrap();
+        let said = off_at(&e.cfg, &e.dir, Some(&ember())).unwrap();
+        assert!(said.contains("left as they are"), "{said}");
+        assert_eq!(cfg_text(&e), newer);
+        // On again takes the newer one as the place to keep.
+        on(&e);
+        assert_eq!(target(&e).unwrap().0, "https://new.example/v1");
+    }
+
+    #[test]
+    fn on_again_changes_nothing_and_keeps_the_first_backup() {
+        let e = env("again", Some(HT));
+        on(&e);
+        let (text, saved) = (cfg_text(&e), backup(&e.dir).unwrap());
+        assert!(on(&e).starts_with("Already on. Editor time goes to: ember.example and hackatime"));
+        // Signed in elsewhere since: the plugins' settings stay the same.
+        let other = conf("https://b.example", "t2");
+        on_at(&e.cfg, &e.dir, &other, false, false, OK).unwrap();
+        assert_eq!((cfg_text(&e), backup(&e.dir).unwrap()), (text, saved));
+        off_at(&e.cfg, &e.dir, None).unwrap();
+        assert_eq!(cfg_text(&e), HT);
+    }
+
+    #[test]
+    fn an_older_embers_settings_are_upgraded_and_restored() {
+        for (name, before, want) in [
+            (
+                "ht",
+                serde_json::json!({"api_url": "https://hackatime.hackclub.com/api/hackatime/v1", "api_key": "ht-secret"}),
+                HT,
+            ),
+            (
+                "none",
+                serde_json::json!({"api_url": null, "api_key": null}),
+                "[settings]\n",
+            ),
+        ] {
+            let c = ember();
+            let old = format!(
+                "[settings]\napi_url = {}\napi_key = {}\n",
+                api_url(&c.server),
+                c.token
+            );
+            let e = env(&format!("upgrade-{name}"), Some(&old));
+            std::fs::write(e.dir.join(BACKUP), before.to_string()).unwrap();
+            let s = status_at(&e.cfg, &e.dir, Some(&c));
+            assert!(
+                s.contains("reaches nobody") && s.contains("Fix: ember wakatime on"),
+                "{s}"
+            );
+            on(&e);
+            assert_eq!(target(&e).is_some(), name == "ht");
+            assert!(!cfg_text(&e).contains(&c.token));
+            off_at(&e.cfg, &e.dir, Some(&c)).unwrap();
+            assert_eq!(cfg_text(&e), want);
+            // Off without the upgrade works as it always did, signed in or not.
+            std::fs::write(&e.cfg, &old).unwrap();
+            std::fs::write(e.dir.join(BACKUP), before.to_string()).unwrap();
+            off_at(&e.cfg, &e.dir, None).unwrap();
+            assert_eq!(cfg_text(&e), want);
+        }
+    }
+
+    #[test]
+    fn an_older_ember_can_still_turn_it_off() {
+        let e = env("downgrade", Some(HT));
+        on(&e);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(e.dir.join(BACKUP)).unwrap()).unwrap();
+        assert_eq!(
+            v["api_url"],
+            "https://hackatime.hackclub.com/api/hackatime/v1"
+        );
+        assert_eq!(v["api_key"], "ht-secret");
+    }
+
+    #[test]
+    fn a_new_key_typed_into_the_file_goes_to_the_old_place() {
+        let e = env("newkey", Some(HT));
+        on(&e);
+        let state = relay::load(&e.dir).unwrap();
+        std::fs::write(&e.cfg, cfg_text(&e).replace(&state.key, "ht-new")).unwrap();
+        assert!(on(&e).starts_with("Key updated."));
+        assert_eq!(target(&e).unwrap().1, "ht-new");
+        assert!(relay::load(&e.dir).unwrap().is_in(&cfg_text(&e)));
+        off_at(&e.cfg, &e.dir, None).unwrap();
+        assert_eq!(cfg_text(&e), HT.replace("ht-secret", "ht-new"));
+    }
+
+    #[test]
+    fn a_key_ember_cannot_read_needs_a_yes() {
+        let vault = "[settings]\napi_url = https://h.example/v1\napi_key_vault_cmd = pass x\n";
+        for (name, text, env_key) in [("vault", vault, false), ("env", "[settings]\n", true)] {
+            let e = env(name, Some(text));
+            let err = on_at(&e.cfg, &e.dir, &ember(), false, env_key, OK).unwrap_err();
+            assert!(err.contains("gets no new editor time"), "{err}");
+            assert!(!err.contains("pass x"));
+            assert_eq!(cfg_text(&e), text);
+            assert!(!e.dir.join(BACKUP).exists() && relay::load(&e.dir).is_none());
+            on_at(&e.cfg, &e.dir, &ember(), true, env_key, OK).unwrap();
+            assert_eq!(target(&e), None);
+        }
+        // With the key in the file too, that one counts for the plugins as well.
+        let e = env("env-and-file", Some(HT));
+        on_at(&e.cfg, &e.dir, &ember(), false, true, OK).unwrap();
+        assert!(target(&e).is_some());
+    }
+
+    #[test]
+    fn nothing_changes_when_it_cannot_work() {
+        for line in ["import_cfg = ~/x.cfg", "proxy = http://u:p@10.0.0.1:80"] {
+            let text = format!("{HT}{line}\n");
+            let e = env("cannot", Some(&text));
+            let err = on_at(&e.cfg, &e.dir, &ember(), true, false, OK).unwrap_err();
+            assert!(
+                err.starts_with("Nothing was changed") && !err.contains("u:p"),
+                "{err}"
+            );
+            assert_eq!(cfg_text(&e), text);
+            assert!(relay::load(&e.dir).is_none());
+        }
+        let e = env("nostart", Some(HT));
+        let fails = &|_: &relay::State| Err("did not start".to_string());
+        assert!(on_at(&e.cfg, &e.dir, &ember(), false, false, fails).is_err());
+        assert_eq!(cfg_text(&e), HT);
+        assert!(!e.dir.join(BACKUP).exists() && relay::load(&e.dir).is_none());
+    }
+
+    #[test]
+    fn another_port_is_told_to_the_plugins() {
+        let e = env("moved", Some(HT));
+        on(&e);
+        let was = relay::load(&e.dir).unwrap();
+        let now = relay::State {
+            port: was.port + 1,
+            ..was.clone()
+        };
+        relay::save(&e.dir, &now).unwrap();
+        moved(&e.dir, &was, &now).unwrap();
+        assert!(now.is_in(&cfg_text(&e)));
+        assert!(on(&e).starts_with("Already on"));
+        off_at(&e.cfg, &e.dir, None).unwrap();
+        assert_eq!(cfg_text(&e), HT);
+        // Turned off meanwhile: not touched.
+        moved(&e.dir, &was, &now).unwrap();
+        assert_eq!(cfg_text(&e), HT);
     }
 
     #[cfg(unix)]
@@ -503,24 +873,35 @@ mod tests {
     fn unreadable_cfg_is_never_overwritten() {
         let e = env("nonutf", None);
         std::fs::write(&e.cfg, [0xff, 0xfe, 0x00]).unwrap();
-        let c = conf("https://ember.example", "tok");
-        assert!(on_at(&e.cfg, &e.dir, &c, true, false)
-            .unwrap_err()
-            .contains("Nothing was changed"));
+        let err = on_at(&e.cfg, &e.dir, &ember(), true, false, OK).unwrap_err();
+        assert!(err.contains("Nothing was changed"));
         std::fs::write(e.dir.join(BACKUP), "{}").unwrap();
-        assert!(off_at(&e.cfg, &e.dir).is_err());
+        assert!(off_at(&e.cfg, &e.dir, None).is_err());
         assert_eq!(std::fs::read(&e.cfg).unwrap(), vec![0xff, 0xfe, 0x00]);
         assert!(status_at(&e.cfg, &e.dir, None).contains("Could not read"));
     }
 
     #[test]
-    fn status_shows_old_host_never_key() {
+    fn status_shows_both_places_and_never_a_key() {
         let e = env("status", Some(HT));
-        let c = conf("https://ember.example", "tok");
-        on_at(&e.cfg, &e.dir, &c, true, false).unwrap();
-        let s = status_at(&e.cfg, &e.dir, Some(&c));
-        assert!(s.contains("Editor time before Ember: hackatime.hackclub.com"));
-        assert!(!s.contains("ht-secret") && !s.contains("tok\n"));
+        on(&e);
+        let s = status_at(&e.cfg, &e.dir, Some(&ember()));
+        assert!(
+            s.contains("ember.example and hackatime.hackclub.com"),
+            "{s}"
+        );
+        let state = relay::load(&e.dir).unwrap();
+        assert!(!s.contains("ht-secret") && !s.contains(&state.key));
+        let shown = format!("{:?}", state.target);
+        assert!(!shown.contains("ht-secret"), "{shown}");
+        off_at(&e.cfg, &e.dir, None).unwrap();
+        assert!(status_at(&e.cfg, &e.dir, None).starts_with("off: plugins send to hackatime"));
+    }
+
+    #[test]
+    fn keys_of_single_projects_are_found() {
+        let text = "[settings]\nx = 1\n[project_api_key]\n^/work/a=b = k1\nC:\\\\w = \"k2\"\n[git]\ny = 2\n";
+        assert_eq!(project_keys(text), ["k1", "k2"]);
     }
 
     #[test]

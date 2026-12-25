@@ -23,6 +23,8 @@
 //!                      proxies. From these, `X-Forwarded-For` gives the visitor's
 //!                      address for rate limits. Unset: no header is trusted.
 //!   EMBER_MIN_FREE_MB  below this much free disk, uploads are refused (default 500)
+//!   EMBER_TIMELAPSE_MB how much disk shared timelapses may take together, in MB.
+//!                      Unset or 0: `ember kindle share` is off (see `timelapse.rs`).
 
 mod api;
 mod approved;
@@ -44,6 +46,7 @@ mod keys;
 mod leaderboard;
 mod limit;
 mod live;
+mod mp4;
 mod program;
 mod program_board;
 mod program_ui;
@@ -56,6 +59,7 @@ mod review_queue;
 mod seal;
 mod share;
 mod storage;
+mod timelapse;
 mod trackertracker;
 mod users;
 
@@ -94,6 +98,7 @@ const USAGE: &str = "usage:
   ember-server keys <create|list|revoke> ...   manage program keys (run `ember-server keys` for details)
   ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
+  ember-server timelapses <list|remove> ...   shared timelapse videos (run `ember-server timelapses`)
   ember-server backup <file>        write a consistent copy of the database (safe while the server runs)
   ember-server backup --into <dir>  the same, named by time, then tidy old backups in <dir>
   ember-server restore <file>       put a backup in place of the database (stop the server first;
@@ -102,7 +107,7 @@ const USAGE: &str = "usage:
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users" | "programs" | "backup" | "restore") => Ok(()),
+        None | Some("keys" | "users" | "programs" | "timelapses" | "backup" | "restore") => Ok(()),
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -121,6 +126,7 @@ async fn main() {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
         Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
+        Some("timelapses") => run_admin_command(&path, timelapse::run, &args[1..]),
         Some("backup") => finish(backup::run(&path, &args[1..])),
         Some("restore") => finish(backup::restore(&path, &args[1..])),
         _ => {}
@@ -149,12 +155,20 @@ async fn main() {
     let min_free = env("EMBER_MIN_FREE_MB")
         .and_then(|v| v.parse::<u64>().ok())
         .map_or(storage::MIN_FREE, |mb| mb.saturating_mul(1 << 20));
+    let timelapse_room = match env("EMBER_TIMELAPSE_MB") {
+        None => 0,
+        Some(v) => v
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("EMBER_TIMELAPSE_MB must be a whole number of MB"))
+            .saturating_mul(1 << 20),
+    };
     let hackatime = hackatime::configure(&conn, env("EMBER_HACKATIME").as_deref())
         .unwrap_or_else(|e| panic!("{e}"));
     let mut state = api::AppState::new(conn, open_signup)
         .with_client_addr(client_addr)
         .with_max_devices(max_devices)
         .with_min_free(min_free)
+        .with_timelapse_room(timelapse_room)
         .with_seal_key(seal_key);
     match (
         env("EMBER_PUBLIC_URL"),
@@ -178,6 +192,13 @@ async fn main() {
     if let Some(source) = hackatime {
         hackatime::start(state.clone(), source);
     }
+    if timelapse_room > 0 {
+        println!(
+            "Timelapse links on, {} MB for all of them",
+            timelapse_room >> 20
+        );
+    }
+    timelapse::start(state.clone());
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

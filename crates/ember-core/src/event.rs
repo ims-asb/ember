@@ -129,7 +129,7 @@ pub fn is_art_tool(tool: &str) -> bool {
 /// AI chat sites the browser extension can count time on.
 pub const CHAT_TOOLS: &[&str] = &["chatgpt-web", "claude-web"];
 
-/// Whether `tool` is one of [`CHAT_TOOLS`], here or on a server over SSH.
+/// Whether `tool` is one of [`CHAT_TOOLS`], here, in WSL or on a server over SSH.
 pub fn is_chat_tool(tool: &str) -> bool {
     CHAT_TOOLS.contains(&base_tool(tool))
 }
@@ -137,7 +137,7 @@ pub fn is_chat_tool(tool: &str) -> bool {
 /// Tools whose events are read from the tool's own logs after the fact, not
 /// logged live by a hook. Their entries can land in the ledger out of time
 /// order, so the "clock went backwards" hold skips them. The cost: a forger can
-/// label events with one of these names (or [`SSH_SUFFIX`]) to skip that check. Late entries are
+/// label events with one of these names (or a suffix below) to skip that check. Late entries are
 /// still left out of verified time by the server's witness rule.
 pub const IMPORTED_TOOLS: &[&str] = &[
     "codex",
@@ -153,20 +153,26 @@ pub const IMPORTED_TOOLS: &[&str] = &[
 /// (`ember remote`), like `claude-code@ssh`. No host name is kept.
 pub const SSH_SUFFIX: &str = "@ssh";
 
-/// A tool's name without [`SSH_SUFFIX`].
+/// Added to a tool's name when its event was logged inside WSL and read by
+/// Ember on Windows (`ember wsl`), like `codex@wsl`. No distro name is kept.
+pub const WSL_SUFFIX: &str = "@wsl";
+
+/// A tool's name without [`SSH_SUFFIX`] or [`WSL_SUFFIX`].
 pub fn base_tool(tool: &str) -> &str {
-    tool.strip_suffix(SSH_SUFFIX).unwrap_or(tool)
+    tool.strip_suffix(SSH_SUFFIX)
+        .or_else(|| tool.strip_suffix(WSL_SUFFIX))
+        .unwrap_or(tool)
 }
 
 /// Whether `tool`'s events are read after the fact: one of [`IMPORTED_TOOLS`],
-/// or any tool on a server read over SSH.
+/// or any tool in WSL or on a server read over SSH.
 pub fn is_imported_tool(tool: &str) -> bool {
-    tool.ends_with(SSH_SUFFIX) || IMPORTED_TOOLS.contains(&tool)
+    base_tool(tool) != tool || IMPORTED_TOOLS.contains(&tool)
 }
 
-/// Whether `tool` is one of [`KNOWN_TOOLS`], here or on a server over SSH.
+/// Whether `tool` is one of [`KNOWN_TOOLS`], here, in WSL or on a server over SSH.
 pub fn is_known_tool(tool: &str) -> bool {
-    // Art apps are watched on this computer only, never over SSH.
+    // Art apps are watched on this computer only, never read from another place.
     KNOWN_TOOLS.contains(&base_tool(tool)) || is_art_tool(tool)
 }
 
@@ -881,6 +887,9 @@ mod tests {
         assert!(is_known_tool("claude-code@ssh"));
         assert!(!is_known_tool("@ssh") && !is_known_tool("evil@ssh"));
         assert!(!is_known_tool("codex@ssh@ssh"), "one suffix only");
+        assert!(is_known_tool("codex@wsl") && !is_known_tool("codex@wsl@ssh"));
+        assert!(!is_known_tool("blender@wsl") && !is_known_tool("evil@wsl"));
+        assert!(is_imported_tool("claude-code@wsl") && !is_imported_tool("claude-code"));
     }
 
     #[test]

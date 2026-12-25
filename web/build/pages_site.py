@@ -130,7 +130,7 @@ def home():
    <div><h3>Once you sign in</h3>
     <ul class="yes"><li>Time per project, per day</li><li>When each stretch of work started and ended</li><li>How many prompts you sent</li><li>Your time zone and a random device ID</li><li>Commit titles, but only in a receipt</li></ul></div>
    <div><h3>Never</h3>
-    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots</li><li>Which keys you press</li></ul></div>
+    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots, unless you share a timelapse yourself</li><li>Which keys you press</li></ul></div>
   </div>
   <p class="h-note">If you don't sign in, your log just stays on your computer. Profiles and receipts are public. Run <code>ember export</code> to see exactly what a sync would send, or read the <a href="docs/privacy.html">privacy page</a> for all of it.</p>
  </div>
@@ -344,7 +344,7 @@ V011 = [
         ("Update notices and cost estimates", "Ember tells you, at most once a day, when a newer release is out, and you can turn that off. <code>ember tokens</code> also estimates cost per model at API list prices.", [155]),
     ]),
     ("Kindle timelapse", [
-        ("A screen timelapse that stays on your computer", "<code>ember kindle record</code> takes a screenshot every few seconds, with pause and resume, a low-CPU mode, optional camera pictures, a review page and a video. Nothing is uploaded.", [132, 134, 137, 138, 141]),
+        ("A timelapse of your screen", "<code>ember kindle record</code> takes a screenshot every few seconds, with pause and resume, a low-CPU mode, optional camera pictures, a review page and a video. It all stays on your computer unless you choose to share the video.", [132, 134, 137, 138, 141]),
         ("Only the apps you choose", "<code>--app</code> pictures only the windows of the apps you name. Linux with X11 only for now.", [147]),
         ("A summary on your receipt", "<code>ember receipt --kindle NAME</code> adds the timelapse's times and counts to a receipt, with no pictures. It changes no hours.", [159]),
     ]),

@@ -109,14 +109,16 @@ pub fn source_from(
     let mut url = wakatime::get(text, "api_url").filter(|v| !v.is_empty())?;
     let mut key = wakatime::get(text, "api_key").unwrap_or_default();
     let mut from_backup = false;
-    if let Some(c) = cfg {
-        if url.trim_end_matches('/') == wakatime::api_url(&c.server) {
-            // `ember wakatime on` is active: the real settings are in the backup.
-            let v: serde_json::Value = serde_json::from_str(backup_text?).ok()?;
-            url = v["api_url"].as_str().filter(|u| !u.is_empty())?.to_string();
-            key = v["api_key"].as_str().unwrap_or_default().to_string();
-            from_backup = true;
-        }
+    let backup: serde_json::Value = backup_text
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
+    let server = cfg.map(|c| wakatime::api_url(&c.server));
+    if backup["relay"] == url.as_str() || server.as_deref() == Some(url.trim_end_matches('/')) {
+        // `ember wakatime on` is active: the real settings are in the backup.
+        let old = |k: &str| backup[k].as_str().map(str::to_string);
+        url = old("api_url").filter(|u| !u.is_empty())?;
+        key = old("api_key").unwrap_or_default();
+        from_backup = true;
     }
     let url = url.trim_end_matches('/').to_string();
     let host = wakatime::host_of(&url);
@@ -976,7 +978,9 @@ fn auto_list(
     };
     out.push_str(&format!("hackatime   {line}\n"));
     if src.as_ref().is_some_and(|s| s.from_backup) {
-        out.push_str("Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off\n");
+        if let Some(line) = wakatime::line(cfg) {
+            out.push_str(&format!("{line}\n"));
+        }
     }
     out.push_str(&crate::activity::auto_line(dir));
     out.push_str(&crate::handedits::auto_line(dir));
@@ -1149,10 +1153,9 @@ fn auto_on(
     );
     let _ = writeln!(out, "On. Ember reads your Hackatime totals at each sync.");
     if src.from_backup {
-        let _ = writeln!(
-            out,
-            "Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off"
-        );
+        if let Some(line) = wakatime::line(Some(cfg)) {
+            let _ = writeln!(out, "{line}");
+        }
     }
     Ok(())
 }

@@ -10,10 +10,14 @@ repository.workspace = true
 ember-core = { path = "../ember-core" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 getrandom = "0.4.3"
 sha2.workspace = true
 ureq = { version = "3.5.2", features = ["json"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14.0", features = ["screensaver"] }
+zbus = "5"

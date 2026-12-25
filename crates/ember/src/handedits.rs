@@ -40,12 +40,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{control, hooks, store, sync};
+use crate::{control, hooks, store, sync, wsl, wsl_link};
 
 /// The tool name on the events logged here.
 pub const TOOL: &str = "hand-edits";
 /// The background process's lock, in the data folder.
 const LOCK: &str = "hand-watch";
+pub(crate) const NOT_IN_WSL: &str = "code you change by hand can't be watched in WSL: a program that keeps running there keeps WSL awake. With `ember wsl add` in Windows, your time at the keyboard still counts while you use AI tools here.";
 
 /// Hand edits count this long after an AI tool was last used in the repository,
 /// whatever you are looking at. A session that never reported its stop also stops
@@ -196,6 +197,9 @@ fn repo_file(dir: &Path, root: &Path) -> PathBuf {
 /// You did something in the repository `folder` is in, so its changes are looked for
 /// with no AI around as well. Returns its project. Does nothing unless that is on.
 pub(crate) fn remember(dir: &Path, folder: &Path) -> Option<String> {
+    if !wsl::may_read(folder) {
+        return None;
+    }
     let c = control::load(dir).ok()?;
     let root = repo_root(folder)?;
     let project = hooks::project_name(&root);
@@ -207,8 +211,12 @@ pub(crate) fn remember(dir: &Path, folder: &Path) -> Option<String> {
     Some(project)
 }
 
-/// Change what is noted about a repository.
+/// Change what is noted about a repository. Not one the watcher must leave alone:
+/// looking inside WSL would start the distro or keep it awake.
 fn write_note(dir: &Path, root: PathBuf, change: impl FnOnce(&mut Repo)) -> Option<()> {
+    if wsl_link::inside() || !wsl::may_read(&root) {
+        return None;
+    }
     let file = repo_file(dir, &root);
     store::locked("hand-edits", || {
         store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
@@ -235,6 +243,9 @@ fn probe(project: &str, ts: i64, diff: DiffStat) -> Event {
 /// Called by every AI tool hook. Does nothing unless hand edits are on.
 /// Problems are ignored: a hook must never fail over this.
 pub fn after_hook(input: &str, event: &Event) {
+    if wsl_link::inside() {
+        return; // see NOT_IN_WSL
+    }
     let Ok(dir) = store::data_dir() else { return };
     if !control::load(&dir).is_ok_and(|c| c.hand_edits_on() && !c.paused) {
         return;
@@ -309,13 +320,17 @@ fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {
 /// Runs until no AI tool or coding app was used for a while or hand edits are
 /// turned off. A second one gives up.
 pub fn watch() -> Result<(), String> {
+    if wsl_link::inside() {
+        return Err(NOT_IN_WSL.into());
+    }
     let dir = store::ensure_dir()?;
+    let program = crate::update::Program::running();
     store::locked(LOCK, || {
         let mut trees: HashMap<PathBuf, Tree> = HashMap::new();
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir)
             .ok()
-            .filter(|c| c.hand_edits_on() && !c.paused)
+            .filter(|c| c.hand_edits_on() && !c.paused && !program.replaced())
         {
             // Agents without hooks are only known from their logs. Only this
             // computer's: looking must never open an SSH connection.
@@ -642,6 +657,9 @@ impl Tree {
 
 /// `ember auto on|off hand-edits`.
 pub fn set(on: bool) -> Result<(), String> {
+    if on && wsl_link::inside() {
+        return Err(NOT_IN_WSL.into());
+    }
     let dir = store::ensure_dir()?;
     control::set_hand_edits(&dir, on)?;
     crate::activity::switched(&dir);
@@ -667,7 +685,9 @@ pub fn set(on: bool) -> Result<(), String> {
 /// The line `ember auto` shows.
 pub fn auto_line(dir: &Path) -> String {
     let c = control::load(dir).unwrap_or_default();
-    if c.hand_edits.is_none() && !c.hand_told {
+    if wsl_link::inside() {
+        "hand-edits  can't work in WSL\n".into()
+    } else if c.hand_edits.is_none() && !c.hand_told {
         "hand-edits  not started yet: `ember report` tells you about it first\n".into()
     } else if c.hand_edits_on() {
         "hand-edits  on    logging code you change yourself between prompts\n".into()
@@ -678,6 +698,9 @@ pub fn auto_line(dir: &Path) -> String {
 
 /// The line `ember status` shows.
 pub fn status_line(dir: &Path, on: bool) -> String {
+    if wsl_link::inside() {
+        return "Hand edits: can't work in WSL".into();
+    }
     if !on {
         return "Hand edits: off (turn on: ember auto on hand-edits)".into();
     }
@@ -697,6 +720,23 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_700_000_000;
+
+    /// The background process would go on looking there and keep the distro awake.
+    #[cfg(windows)]
+    #[test]
+    fn a_repository_inside_wsl_is_never_noted_on_windows() {
+        let t = Temp::repo("in-wsl");
+        for root in [
+            r"\\wsl$\Ubuntu\home\ann\game",
+            r"\\wsl.localhost\Ubuntu\home\ann\game",
+            r"\\?\UNC\wsl$\Ubuntu\home\ann\game",
+        ] {
+            assert_eq!(remember(&t.0, Path::new(root)), None);
+            assert_eq!(write_note(&t.0, root.into(), |r| r.last_you = NOW), None);
+        }
+        assert!(!repos_dir(&t.0).exists());
+        assert!(write_note(&t.0, t.0.clone(), |r| r.last_you = NOW).is_some());
+    }
 
     struct Temp(PathBuf);
 

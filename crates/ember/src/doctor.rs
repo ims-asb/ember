@@ -113,11 +113,13 @@ pub fn run(env: &Env) -> Vec<Check> {
     ));
     let hooks = hook_checks(env);
     let codex = codex_check(env);
-    checks.push(tracking_summary(&hooks, &codex));
+    let in_wsl = crate::wsl::counted(&env.data_dir);
+    checks.push(tracking_summary(&hooks, &codex, in_wsl));
     checks.extend(fold_unused_tools(hooks));
     checks.push(codex);
     checks.push(ledger_check(&env.data_dir));
     checks.extend(remote_checks(&env.data_dir));
+    checks.extend(wsl_checks(&env.data_dir));
     checks.extend(sync_checks(env));
     checks.extend(folder_checks(&env.data_dir));
     checks
@@ -393,11 +395,11 @@ fn codex_check(env: &Env) -> Check {
 }
 
 /// At least one way of tracking must be in place, or nothing gets logged.
-fn tracking_summary(hooks: &[Check], codex: &Check) -> Check {
+fn tracking_summary(hooks: &[Check], codex: &Check, in_wsl: bool) -> Check {
     let label = "Tracking";
     let any_hook = hooks.iter().any(|c| c.mark == Mark::Ok);
     let codex_found = codex.mark == Mark::Ok;
-    if any_hook || codex_found {
+    if any_hook || codex_found || in_wsl {
         Check::ok(label, "at least one tool is being tracked")
     } else {
         Check::bad(
@@ -454,6 +456,44 @@ fn remote_checks(dir: &Path) -> Vec<Check> {
             }
         })
         .collect()
+}
+
+/// WSL seen from Windows, and Windows seen from inside a distro.
+fn wsl_checks(dir: &Path) -> Vec<Check> {
+    let label = "WSL";
+    let (linked, unlinked) = crate::wsl::health(dir);
+    let mut out: Vec<Check> = linked
+        .into_iter()
+        .map(|(distro, problem)| match problem {
+            None => Check::ok(label, format!("{distro} is being read")),
+            Some(e) => Check::bad(
+                label,
+                format!("{distro}: {e}"),
+                format!(
+                    "fix that, then run `ember wsl read` (or remove {distro} and add it again)"
+                ),
+            ),
+        })
+        .collect();
+    if let Some(first) = unlinked.first() {
+        let text = format!("AI tools you run in {} aren't counted", unlinked.join(", "));
+        out.push(Check::skip(label, text).with_fix(&format!(
+            "if you use any there, run `ember wsl add {first}`"
+        )));
+    }
+    for name in crate::wsl::folders_not_read() {
+        out.push(Check::skip(
+            label,
+            format!("{name} is a folder inside WSL. Ember in Windows doesn't look in it, because that would keep WSL awake"),
+        ));
+    }
+    out.extend(
+        crate::wsl_link::state(dir).map(|(text, problem)| match problem {
+            None => Check::new(Mark::Ok, label, text),
+            Some(e) => Check::new(Mark::Bad, label, e),
+        }),
+    );
+    out
 }
 
 // ---- sync and locks ----

@@ -25,6 +25,7 @@ pub fn roots() -> Vec<PathBuf> {
         .map(|a| a.join("sessions"))
         .into_iter()
         .chain(env_dir("PI_CODING_AGENT_SESSION_DIR"))
+        .filter(|p| crate::wsl::may_read(p))
         .collect()
 }
 

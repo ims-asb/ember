@@ -91,7 +91,20 @@ starts. Afterwards, hooks that already have an Ember command are refreshed with
 `ember setup <tool> --write`. The git hook is per repository, so re-run
 `ember setup git --write` there if you moved the binary.
 
-Ember never updates by itself. It does tell you when a newer version is out:
+### Updating on its own (on by default)
+
+About once a day, the command-line `ember` runs this update in the background.
+It is started by your AI tool's hooks, the activity watcher or `ember report`.
+It starts only after `report`, `status` or `setup` has told you about it, at
+least a day later. It installs only full releases (never drafts or pre-releases)
+that were published over 24 hours ago, only when the checksum matches, and only after the new program has started here and reported
+its version. If anything fails you keep the version you have. The next `ember
+report` or `ember status` tells you what was updated. Turn it off with `ember
+update --auto off`. Turning notices off (below) turns it off too. The desktop
+app does not update itself, and neither does a copy you built (in `.cargo/bin`
+or a `target` folder). `ember update` by hand does not wait.
+
+Ember also tells you when a newer version is out:
 after `ember report` in a terminal, and at the top of the desktop app. At most
 once a day it asks GitHub for the latest release's version number. The request
 contains nothing about you or your work (GitHub sees your IP address, as with any

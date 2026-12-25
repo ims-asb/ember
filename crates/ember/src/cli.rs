@@ -36,6 +36,8 @@
 //!   ember remote [list | add HOST [--install | --setup] | skip HOST | remove HOST [--uninstall]
 //!                 | pull [HOST] | watch | release]
 //!                                 count the AI agents you run on a server over SSH
+//!   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO | read]
+//!                                 on Windows: count the AI tools you run in WSL
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
@@ -48,7 +50,8 @@
 //!   ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
-//!                                 point editor WakaTime plugins at your Ember server (off restores)
+//!                                 send editor WakaTime plugins' time to Ember as well as to where
+//!                                 it went before (off restores)
 //!   ember leaderboard [join|leave|status] [PROGRAM]
 //!                                 show up on the public daily and weekly boards, or with
 //!                                 PROGRAM on that program's weekly board (both off by default)
@@ -74,7 +77,7 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
     logread, moves, native_host, preview, remote, session_notes, setup, ssh_seen, store, sync,
-    taskui, tokens, turns, tz, update, wakatime,
+    taskui, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -98,6 +101,7 @@ const USAGE: &str = "usage:
   ember devices [remove ID_PREFIX]
   ember remote [list | add HOST [--install | --setup] | skip HOST | remove HOST [--uninstall]
                 | pull [HOST] | watch | release]
+  ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -114,6 +118,7 @@ const USAGE: &str = "usage:
   ember live
   ember doctor
   ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
+  ember kindle <share|links|unshare> [--name N] [--days N] [--link ID] [--all]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
@@ -213,6 +218,7 @@ pub fn run() -> ExitCode {
             if let Err(err) = run_hook(tool) {
                 eprintln!("ember: {err}");
             }
+            update::auto_tick();
             ExitCode::SUCCESS
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
@@ -222,6 +228,7 @@ pub fn run() -> ExitCode {
                 tell_news();
                 ssh_seen::tell();
                 update::report_notice();
+                update::auto_tick();
             }
             result(done)
         }
@@ -238,6 +245,7 @@ pub fn run() -> ExitCode {
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["devices", rest @ ..] => result(device::run(rest)),
         ["remote", rest @ ..] => result(remote::run(rest)),
+        ["wsl", rest @ ..] => result(wsl::run(rest)),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
@@ -245,6 +253,10 @@ pub fn run() -> ExitCode {
         ["update", rest @ ..] => result(update::run(rest)),
         [update::REFRESH_COMMAND] => {
             update::refresh();
+            ExitCode::SUCCESS
+        }
+        [update::AUTO_COMMAND] => {
+            update::auto_run();
             ExitCode::SUCCESS
         }
         ["apps", rest @ ..] => result(crate::apps::run(rest)),
@@ -278,6 +290,7 @@ pub fn run() -> ExitCode {
         ["auto", "on", "servers"] => result(ssh_seen::set(true)),
         ["auto", "off", "servers"] => result(ssh_seen::set(false)),
         ["activity-watch"] => result(activity::watch()),
+        ["wakatime-relay"] => result(crate::relay::run()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
@@ -403,6 +416,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
         let _ = activity::start();
+        crate::relay::start_if_wanted();
     }
     Ok(())
 }
@@ -411,6 +425,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
 fn tell_news() {
     activity::tell();
     hackatime::tell();
+    update::tell();
 }
 
 /// Tools whose hooks were seen to name the same session from prompt to stop.
@@ -535,6 +550,28 @@ fn remove_all(write: bool) -> Result<(), String> {
             }
         }
     }
+    if crate::desk::has_gnome_extension() {
+        any = true;
+        println!("== GNOME extension ==\ntake Ember's extension out of GNOME");
+        if write {
+            crate::desk::remove_gnome_extension();
+        }
+    }
+    // Editor plugins must not be left sending to a program that is gone.
+    let config = sync::load_config().ok();
+    if wakatime::line(config.as_ref()).is_some() {
+        any = true;
+        println!("== editor plugins ==\nput back your earlier WakaTime settings");
+        if write {
+            match wakatime::off(config.as_ref()) {
+                Ok(said) => println!("{said}"),
+                Err(e) => {
+                    eprintln!("editor plugins: {e}");
+                    failed.push("editor plugins");
+                }
+            }
+        }
+    }
     // What starts with the computer to count coding with no AI around.
     if let Ok(dir) = store::data_dir() {
         if activity::counts_alone(&crate::control::load(&dir)?) {
@@ -563,6 +600,12 @@ fn remove_all(write: bool) -> Result<(), String> {
         println!("Ember isn't set up in any AI tool in your home folder.");
     } else if !write {
         println!("\nNext step: run `ember setup all --remove --write` to remove these.");
+    }
+    if store::data_dir().is_ok_and(|d| wsl::any(&d)) {
+        println!(
+            "WSL is still counted, and Ember starts with your computer for it: `ember wsl` lists the\n\
+             distros, and `ember wsl remove DISTRO` ends it for one."
+        );
     }
     println!("For git, run `ember setup git --remove --write` inside each project.");
     Ok(())
@@ -1280,6 +1323,7 @@ fn import_taskui() -> Result<usize, String> {
 /// Import before reading the log, without letting a reader problem stop the command.
 fn import_quietly() {
     import_local();
+    wsl::read_quietly();
     remote::pull_quietly();
 }
 
@@ -2091,7 +2135,7 @@ fn account_delete(rest: &[&str]) -> Result<(), String> {
     } else {
         eprintln!(
             "This deletes the account `{username}` on {} for good: your daily totals, syncs, \
-             receipts and public profile. Your local log (~/.ember/ledger.jsonl) is kept.\n\
+             receipts, timelapse links and public profile. Your local log (~/.ember/ledger.jsonl) is kept.\n\
              Run `ember account export` first if you want a copy.",
             cfg.server
         );
@@ -2241,6 +2285,10 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     println!("{}", activity::status_line(&c));
+    crate::relay::start_if_wanted();
+    if let Some(line) = wakatime::line(sync::load_config().ok().as_ref()) {
+        println!("{line}");
+    }
     if let Some(line) = crate::apps::status_line(&c) {
         println!("{line}");
     }
@@ -2248,6 +2296,15 @@ fn status() -> Result<(), String> {
     import_quietly();
     for line in remote::status_lines() {
         println!("Server over SSH: {line}");
+    }
+    for line in wsl::status_lines() {
+        println!("WSL: {line}");
+    }
+    if let Some((text, problem)) = crate::wsl_link::state(&dir) {
+        println!("WSL: {text}");
+        if let Some(p) = problem {
+            println!("    problem: {p}");
+        }
     }
     let events = store::load_filed()?;
     match events.last() {
