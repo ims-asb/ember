@@ -6,7 +6,8 @@ your computer, and Ember's own rules ([how time is
 counted](../../docs/how-time-is-counted.md)) decide what that earns. The plugin
 has no rules of its own.
 
-Needs Godot 4.3 or newer and [Ember](../../README.md) installed.
+Needs Godot 4.3 or newer and [Ember](../../README.md) installed. It has been
+tested in Godot 4.3, 4.4.1 and 4.5.1 on Linux and 4.5.1 on Windows, not on a Mac.
 
 ## Install
 
@@ -80,6 +81,7 @@ cargo build -p ember
 python3 editors/godot/tests/run.py --godot /path/to/godot --ember target/debug/ember
 ```
 
-This opens the real editor without a window, in a temporary project with its own
-home folder, presses keys and mouse buttons in it, and reads what the real
-`ember` wrote to its ledger.
+This opens the real editor in a temporary project with its own home folder,
+presses keys and mouse buttons in it, and reads what the real `ember` wrote to
+its ledger. Add `--window` to run it on a screen (or under `xvfb-run`): without
+one the game can't start, so the check that a play is counted fails.
