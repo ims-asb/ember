@@ -196,13 +196,18 @@ fn installed_claude_version(home: &Path, path: Option<OsString>) -> Option<(u64,
 
 /// The version `program --version` prints, giving up after `wait`.
 fn version_of(program: &Path, wait: Duration) -> Option<(u64, u64, u64)> {
-    let mut child = Command::new(program)
-        .arg("--version")
+    let mut cmd = Command::new(program);
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // The desktop app runs this too: no console window may flash up.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
     let start = Instant::now();
     loop {
         match child.try_wait().ok()? {
@@ -725,16 +730,15 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
     }
 }
 
-/// Whether every Ember command for `tool` in this hooks file runs a program
-/// that is there: a second copy, such as the desktop app beside the command.
-pub fn hook_programs_exist(text: &str, tool: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return false;
-    };
+/// The programs the Ember commands for `tool` in this hooks file run, when
+/// every one of them is there: a second copy, such as the desktop app beside the
+/// command.
+pub fn hook_programs(text: &str, tool: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(text).ok()?;
     let mut commands = Vec::new();
     collect_commands(&v, &mut commands);
     let suffix = format!("\" hook {tool}");
-    let mut ours = commands
+    let mut programs: Vec<String> = commands
         .iter()
         .filter(|c| is_ember_command(c, tool))
         .filter_map(|c| {
@@ -742,9 +746,12 @@ pub fn hook_programs_exist(text: &str, tool: &str) -> bool {
                 .unwrap_or(c)
                 .strip_prefix('"')?
                 .strip_suffix(suffix.as_str())
+                .map(String::from)
         })
-        .peekable();
-    ours.peek().is_some() && ours.all(|program| Path::new(program).is_file())
+        .collect();
+    programs.sort();
+    programs.dedup();
+    (!programs.is_empty() && programs.iter().all(|p| Path::new(p).is_file())).then_some(programs)
 }
 
 /// Look at the text of a git `post-commit` hook.
@@ -1166,6 +1173,18 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
+    /// Linux refuses to start a file just written while another test's new
+    /// process still holds it open ("text file busy").
+    #[cfg(unix)]
+    fn wait_until_runnable(script: &Path) {
+        while Command::new(script)
+            .output()
+            .is_err_and(|e| e.raw_os_error() == Some(26))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Before Claude Code's first start it has noted nothing, so the program
     /// itself is asked.
     #[cfg(unix)]
@@ -1183,9 +1202,11 @@ mod tests {
         ] {
             fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
             make_executable(&claude).unwrap();
+            wait_until_runnable(&claude);
             assert_eq!(turn_hooks_with(&home, path()), want, "{script}");
         }
-        fs::write(&claude, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::write(&claude, "#!/bin/sh\n[ $# = 0 ] || exec sleep 30\n").unwrap();
+        wait_until_runnable(&claude);
         assert_eq!(version_of(&claude, Duration::from_millis(100)), None);
         fs::remove_dir_all(&home).unwrap();
     }

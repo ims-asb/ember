@@ -271,20 +271,33 @@ fn hook_checks(env: &Env) -> Vec<Check> {
     let mut out = Vec::new();
     for (tool, name) in tools {
         let path = hook_file(env, tool);
-        out.push(hook_check(
+        // The app and the command are separate programs: hooks that run the
+        // other one work just as well, but say which, as it may be an old copy
+        // that gets no updates.
+        let mut other = None;
+        let mut check = hook_check(
             name,
             &format!("ember setup {tool} --write"),
             &path,
             |text| match tool {
                 "opencode" | "kilo" | "amp" => setup::opencode_state(text, &env.exe),
-                // The app and the command are separate programs: hooks that run
-                // the other one work just as well.
-                _ => match setup::json_hook_state(text, tool, &env.exe) {
-                    Install::Stale if setup::hook_programs_exist(text, tool) => Install::Current,
-                    state => state,
-                },
+                _ => {
+                    let state = setup::json_hook_state(text, tool, &env.exe);
+                    if state == Install::Stale {
+                        other = setup::hook_programs(text, tool);
+                    }
+                    if other.is_some() {
+                        Install::Current
+                    } else {
+                        state
+                    }
+                }
             },
-        ));
+        );
+        if let Some(programs) = other {
+            check.detail = format!("installed, runs {}", programs.join(" and "));
+        }
+        out.push(check);
     }
     out.extend(claude_turn_check(env));
     out.extend(question_checks(env));
@@ -333,7 +346,12 @@ fn hook_file(env: &Env, tool: &str) -> PathBuf {
     setup::hook_file_under(&env.home, tool)
 }
 
-fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> Install) -> Check {
+fn hook_check(
+    name: &str,
+    fix_cmd: &str,
+    path: &Path,
+    state: impl FnOnce(&str) -> Install,
+) -> Check {
     let label = format!("{name} hook");
     let text = std::fs::read_to_string(path).unwrap_or_default();
     match state(&text) {
@@ -997,7 +1015,11 @@ mod tests {
             setup::merge_claude_settings(None, &exe, false).unwrap(),
         )
         .unwrap();
-        assert_eq!(find(&hook_checks(&env), "Claude Code hook").mark, Mark::Ok);
+        let checks = hook_checks(&env);
+        let check = find(&checks, "Claude Code hook");
+        assert_eq!(check.mark, Mark::Ok);
+        let program = exe.replace('\\', "/");
+        assert_eq!(check.detail, format!("installed, runs {program}"));
         // Once that copy is gone, the hook runs nothing.
         std::fs::remove_file(&app).unwrap();
         assert_eq!(find(&hook_checks(&env), "Claude Code hook").mark, Mark::Bad);
