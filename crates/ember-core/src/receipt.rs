@@ -1108,8 +1108,9 @@ type Spans = Vec<(i64, i64)>;
 /// Hand work this close to active time (rule 13) backs it up.
 const BACKED_WITHIN: i64 = 30 * 60;
 
-/// Ember only looks at the keyboard and mouse this long after an AI tool was
-/// last used (`WORK_WINDOW` in the client's activity.rs), plus some slack.
+/// Around AI use, Ember looks at the keyboard and mouse this long after an AI tool was
+/// last used (`WORK_WINDOW` in the client's activity.rs), plus some slack. Later than
+/// that it logs time only near hand edits and commits (`HAND_WINDOW` there).
 const WATCHED_AFTER_AI: i64 = 30 * 60 + 5 * 60;
 
 /// Unbacked active time is noted past this, if it is also over a quarter of the
@@ -1162,12 +1163,14 @@ fn without(spans: &[(i64, i64)], mut times: Vec<i64>, before: i64, after: i64) -
 /// The time of `r` that needs a person to look at it when there is a lot, for
 /// another receipt's [`Nearby`]: all active time when the receipt shows no hand
 /// work, and any active time and test runs with no AI tool used shortly before.
-/// Ember only looks at the keyboard and mouse around AI use, so an honest log has
-/// little of the second kind: some when the AI was used in another project. `ai`
-/// is when that is known to have happened ([`ai_times`] of the other receipts).
+/// An honest log has the second kind when the AI was used in another project, or when
+/// someone codes by hand and saves rarely. `ai` is when that is known to have happened ([`ai_times`] of the other receipts).
 ///
 /// A test run straight after a measured edit is left out. The time before the
-/// edit was never doubted, so a script gains nothing by adding the run.
+/// edit was never doubted, so a script gains nothing by adding the run. For the same
+/// reason active time between two measured edits [`EDITS_TOGETHER`] apart is left
+/// out: a script that logs an edit every 5 minutes could as well log one every 2,
+/// which rule 2 pays in full. An edit now and then doesn't excuse a mouse mover.
 pub fn doubted(r: &Receipt, ai: &[i64]) -> Vec<(i64, i64)> {
     let rules = Rules::default();
     let (credited, _) = credit_input(r, false);
@@ -1177,12 +1180,36 @@ pub fn doubted(r: &Receipt, ai: &[i64]) -> Vec<(i64, i64)> {
     let work = crate::credit::hand_work_times(&events, &rules);
     if !work.is_empty() || !r.commits.is_empty() {
         all = without(&all, ai.clone(), WATCHED_AFTER_AI, 60);
+        all = intervals::subtract(&all, &between_edits(&events));
     }
     let checked_edits = tests_after_edits(&events);
     let mut tests = crate::credit::test_time(&credited, &r.project, rules);
     tests.retain(|(_, ran)| !checked_edits.contains(ran));
     all.extend(without(&tests, ai, WATCHED_AFTER_AI, 60));
     intervals::merge(all)
+}
+
+/// Coding by hand saves at least this often. Longer than that, and the time between
+/// two edits rests on the keyboard and mouse alone.
+const EDITS_TOGETHER: i64 = 5 * 60;
+
+/// The time between hand edits that follow each other within [`EDITS_TOGETHER`], where
+/// both changed lines and not the same amount.
+fn between_edits(events: &[Event]) -> Spans {
+    let mut edits: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::HumanEdit))
+        .collect();
+    edits.sort_by_key(|e| e.ts);
+    let changed = |e: &Event| e.diff.is_some_and(|d| d.lines() > 0);
+    intervals::merge(
+        edits
+            .windows(2)
+            .filter(|w| w[1].ts - w[0].ts <= EDITS_TOGETHER)
+            .filter(|w| changed(w[0]) && changed(w[1]) && w[0].diff != w[1].diff)
+            .map(|w| (w[0].ts, w[1].ts))
+            .collect(),
+    )
 }
 
 /// The times of test runs whose last action before them was a hand edit that
@@ -1287,7 +1314,7 @@ fn doubted_note(r: &Receipt, ai: &[i64]) -> Option<String> {
         .filter(|ts| inside(*ts))
         .count();
     Some(format!(
-        "In the held keyboard, mouse and test time: {} hand edits (about {lines} lines), {} test runs, {commits} commits, and {elsewhere} actions in the person's other projects. Coding by hand here while the AI works elsewhere looks like this. Compare it with the commits, and ask which AI was used where.",
+        "In the held keyboard, mouse and test time: {} hand edits (about {lines} lines), {} test runs, {commits} commits, and {elsewhere} actions in the person's other projects. Coding by hand with no AI, or while it works elsewhere, looks like this. Compare it with the commits, and ask which AI was used where.",
         count(|k| matches!(k, EventKind::HumanEdit)),
         count(|k| matches!(k, EventKind::TestRun)),
     ))
@@ -2269,6 +2296,43 @@ mod tests {
         assert_eq!(tests_after_edits(&events), [100].into());
         events[0].diff = Some(Default::default());
         assert!(tests_after_edits(&events).is_empty(), "it changed nothing");
+    }
+
+    /// Six hours of the mouse in use, and an edit every `every` seconds or a bit more.
+    fn by_hand(every: i64, lines: impl Fn(i64) -> u32) -> Receipt {
+        let day = 86_400 * 100;
+        let mut events = jiggled("game", day, 360);
+        events.retain(|e| matches!(e.kind, EventKind::Active { .. }));
+        for i in 0..21_000 / every {
+            let mut edit = ev(day + i * every + i * i % 23, "game", EventKind::HumanEdit);
+            edit.diff = Some(crate::event::DiffStat {
+                added: lines(i),
+                ..Default::default()
+            });
+            events.push(edit);
+        }
+        events.sort_by_key(|e| e.ts);
+        build(&ledger(events), "game", day, day + 86_399, vec![])
+    }
+
+    #[test]
+    fn coding_by_hand_without_ai_is_held_only_when_edits_are_rare() {
+        let held = |r: &Receipt| {
+            review(r)
+                .flags
+                .iter()
+                .any(|f| f.contains("no AI tool used"))
+        };
+        let varied = |i: i64| 1 + (i * 7 % 23) as u32;
+        assert!(!held(&by_hand(200, varied)));
+        // A mouse mover with an edit now and then, or the same edit each time.
+        assert!(held(&by_hand(400, varied)));
+        assert!(held(&by_hand(1_500, varied)));
+        // The same edit each time is no hand work, so the time itself runs out.
+        for r in [by_hand(200, |_| 4), by_hand(200, |_| 0)] {
+            assert!(recompute(&r).credited <= ACTIVE_ONLY_SECS + 300);
+            assert!(between_edits(&project_events(&r)).is_empty());
+        }
     }
 
     #[test]
