@@ -30,7 +30,8 @@ ember kindle receipt [--name N] [--every SECS]
 ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]
 ember kindle share [--name N] [--days N] [--low-cpu]
 ember kindle links
-ember kindle unshare [--name N | --link ID | --all]";
+ember kindle unshare [--name N | --link ID | --all]
+ember kindle auto [on|off]";
 
 pub(crate) fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
     match args.iter().position(|a| *a == name) {
@@ -78,6 +79,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         Some((&"unshare", rest)) => kindle_share::unshare(rest),
         Some((&"pause", rest)) => pause_cmd(rest, true),
         Some((&"resume", rest)) => pause_cmd(rest, false),
+        Some((&"auto", rest)) => auto::auto_cmd(rest),
         _ => Err(format!("usage:\n{HELP}")),
     }
 }
@@ -877,6 +879,8 @@ fn review_cmd(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+mod auto;
+pub use auto::*;
 mod desktop;
 pub use desktop::*;
 

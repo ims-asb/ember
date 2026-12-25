@@ -145,6 +145,7 @@ async function call(cmd, args) {
   if (cmd === "server_offer") return (await fetch("offer.json")).json();
   if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();
   if (cmd === "kindle_sessions") return (await fetch("kindle_sessions.json")).json();
+  if (cmd === "kindle_auto") return (await fetch("kindle_auto.json")).json();
 }
 
 // ---- setup screen ----
@@ -169,7 +170,7 @@ function show(next) {
   $("setup").hidden = view !== "setup";
   $("lapse").hidden = view !== "lapse";
   if (view === "setup") loadSettings();
-  if (view === "lapse") loadLapses();
+  if (view === "lapse") { loadLapses(); checkAuto(); }
 }
 let lastOk = false;
 
@@ -375,8 +376,10 @@ async function refreshRec() {
   if (rec) {
     const held = rec.paused || rec.ember_paused;
     $("rec").classList.toggle("held", held);
+    const own = rec.name.startsWith("auto-");
     $("rec-text").textContent =
-      (rec.ember_paused ? "timelapse paused with ember" : rec.paused ? "timelapse paused" : "recording your screen") +
+      (rec.ember_paused ? "timelapse paused with ember" : rec.paused ? "timelapse paused"
+        : own ? "recording your screen while a creative app is in front" : "recording your screen") +
       ` · ${count(rec.frames, "picture")}` + (rec.ours ? "" : " · started in a terminal, stop it there");
     $("rec-pause").textContent = rec.paused ? "resume" : "pause";
     $("rec-pause").hidden = rec.ember_paused && !rec.paused;
@@ -400,7 +403,9 @@ async function loadLapses() {
   $("lapses").replaceChildren(...all.map((s) => {
     const wrap = el("div", "lapse"), line = el("div", "row"), buttons = el("div", "actions");
     const when = new Date(s.started * 1000).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    line.append(el("span", "cut", s.name.startsWith("app-") ? when : `${when} · ${s.name}`),
+    const label = s.name.startsWith("app-") ? when
+      : s.name.startsWith("auto-") ? `${when} · on its own` : `${when} · ${s.name}`;
+    line.append(el("span", "cut", label),
       el("em", "", s.recording ? "recording" : `${count(s.frames, "picture")} · ${size(s.bytes)}`));
     const act = (label, working, cmd) => {
       const b = el("button", "btn small", label);
@@ -449,6 +454,24 @@ $("rec-stop").onclick = async () => {
   await refreshRec();
   if (view === "lapse") loadLapses();
 };
+// Timelapses that start on their own: asked once, switched on the timelapse screen.
+async function checkAuto() {
+  let auto;
+  try { auto = await call("kindle_auto"); } catch (e) { return; }
+  $("tell-lapse").hidden = !auto.supported || auto.on != null;
+  $("lapse-auto").hidden = !auto.supported && !auto.on;
+  $("auto-lapse").checked = !!auto.on;
+}
+async function setAuto(on, msg) {
+  msg.textContent = ""; msg.classList.remove("bad");
+  try { await call("set_kindle_auto", { on }); }
+  catch (e) { msg.classList.add("bad"); msg.textContent = String(e); }
+  await checkAuto();
+}
+$("tl-ok").onclick = () => setAuto(true, $("tl-msg"));
+$("tl-off").onclick = () => setAuto(false, $("tl-msg"));
+$("auto-lapse").onchange = () => setAuto($("auto-lapse").checked, $("auto-msg"));
+
 $("open-lapse").onclick = () => show("lapse");
 $("lapse-back").onclick = () => { show("main"); refresh(); };
 
@@ -460,3 +483,5 @@ checkUpdate();
 setInterval(checkUpdate, 3600 * 1000);
 checkServer();
 setInterval(checkServer, 60 * 1000);
+checkAuto();
+setInterval(checkAuto, 10 * 1000);

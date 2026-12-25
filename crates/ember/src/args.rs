@@ -192,7 +192,10 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "kindle",
-        positional: &["<record|pause|resume|verify|receipt|review|stitch|share|links|unshare>"],
+        positional: &[
+            "<record|pause|resume|verify|receipt|review|stitch|share|links|unshare|auto>",
+            "[on|off]",
+        ],
         valued: &[
             ("--name", "NAME"),
             ("--every", "SECS"),
@@ -505,6 +508,8 @@ mod tests {
             &["kindle", "links"],
             &["kindle", "unshare", "--link", "0a1b2c3d"],
             &["kindle", "unshare", "--all"],
+            &["kindle", "auto"],
+            &["kindle", "auto", "off"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],

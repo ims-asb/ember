@@ -16,6 +16,8 @@ use super::*;
 /// The recording this process is making, or the last one if it failed.
 struct Recorder {
     name: String,
+    /// Started on its own (`auto.rs`), not with the button.
+    auto: bool,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<i64, String>>>,
     error: Option<String>,
@@ -139,12 +141,50 @@ pub fn live() -> Result<Live, String> {
 /// Returns its name once the first picture is safely saved, so a computer that
 /// can't take one says so now and not after an hour.
 pub fn start(every: i64) -> Result<String, String> {
-    start_with(store::data_dir()?, every, Box::new(grab_screen))
+    start_named(store::data_dir()?, "app", every, Box::new(grab_screen))
 }
 
-type BoxedGrab = Box<dyn FnMut(&Path) -> Result<(), String> + Send>;
+pub(super) type BoxedGrab = Box<dyn FnMut(&Path) -> Result<(), String> + Send>;
 
-fn start_with(data: PathBuf, every: i64, mut grab: BoxedGrab) -> Result<String, String> {
+/// What this computer is recording, as far as `auto.rs` cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recording {
+    None,
+    /// One this app started on its own.
+    Auto {
+        paused: bool,
+    },
+    /// One you started, here or in a terminal.
+    Other,
+}
+
+pub(super) fn recording(data: &Path) -> Recording {
+    let mut slot = recorder();
+    reap(&mut slot);
+    if let Some(r) = slot.as_ref().filter(|r| r.thread.is_some()) {
+        return if r.auto {
+            Recording::Auto {
+                paused: data.join("kindle").join(&r.name).join("paused").exists(),
+            }
+        } else {
+            Recording::Other
+        };
+    }
+    let root = data.join("kindle");
+    if names(&root).iter().any(|n| locked(&root.join(n))) {
+        Recording::Other
+    } else {
+        Recording::None
+    }
+}
+
+/// `prefix` starts the timelapse's name: `auto` for one that started on its own.
+pub(super) fn start_named(
+    data: PathBuf,
+    prefix: &str,
+    every: i64,
+    mut grab: BoxedGrab,
+) -> Result<String, String> {
     if !(1..=3600).contains(&every) {
         return Err("the time between pictures must be from 1 second to 1 hour".into());
     }
@@ -156,8 +196,8 @@ fn start_with(data: PathBuf, every: i64, mut grab: BoxedGrab) -> Result<String, 
     let now = store::now();
     let (name, dir) = (0..100)
         .map(|i| match i {
-            0 => format!("app-{now}"),
-            _ => format!("app-{now}-{i}"),
+            0 => format!("{prefix}-{now}"),
+            _ => format!("{prefix}-{now}-{i}"),
         })
         .map(|n| {
             let dir = data.join("kindle").join(&n);
@@ -197,6 +237,7 @@ fn start_with(data: PathBuf, every: i64, mut grab: BoxedGrab) -> Result<String, 
     });
     *slot = Some(Recorder {
         name: name.clone(),
+        auto: prefix == "auto",
         stop,
         thread: Some(thread),
         error: None,
@@ -241,7 +282,7 @@ fn folder_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-fn sessions_in(root: &Path) -> Vec<Session> {
+pub(super) fn sessions_in(root: &Path) -> Vec<Session> {
     let mut all: Vec<Session> = names(root)
         .into_iter()
         .filter_map(|name| {
@@ -312,7 +353,7 @@ mod tests {
         let data = std::env::temp_dir().join(format!("ember-kindle-app-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
         let root = data.join("kindle");
-        let start = |grab| start_with(data.clone(), 1, grab);
+        let start = |grab| start_named(data.clone(), "app", 1, grab);
 
         // A computer that can't take a picture says so and leaves nothing.
         let broken: BoxedGrab = Box::new(|_| Err("no screen".into()));
@@ -334,11 +375,21 @@ mod tests {
         assert_eq!(count_frames(&dir), held);
         assert!(status_of(&data, &name, true).paused);
 
+        assert_eq!(recording(&data), Recording::Other);
         stop();
         let list = sessions_in(&root);
         assert_eq!(list.len(), 1);
         assert!(!list[0].recording && list[0].bytes > 0);
         assert!(!dir.join("record.lock").exists());
+        assert_eq!(recording(&data), Recording::None);
+
+        // One that started on its own is told apart.
+        let name = start_named(data.clone(), "auto", 1, fake()).unwrap();
+        assert!(name.starts_with("auto-"));
+        assert_eq!(recording(&data), Recording::Auto { paused: false });
+        fs::write(root.join(&name).join("paused"), b"").unwrap();
+        assert_eq!(recording(&data), Recording::Auto { paused: true });
+        stop();
         let _ = fs::remove_dir_all(&data);
     }
 }

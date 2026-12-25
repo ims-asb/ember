@@ -119,6 +119,7 @@ const USAGE: &str = "usage:
   ember doctor
   ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
   ember kindle <share|links|unshare> [--name N] [--days N] [--link ID] [--all]
+  ember kindle auto [on|off]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
@@ -2290,6 +2291,9 @@ fn status() -> Result<(), String> {
         println!("{line}");
     }
     if let Some(line) = crate::apps::status_line(&c) {
+        println!("{line}");
+    }
+    if let Some(line) = kindle::auto_status(&c) {
         println!("{line}");
     }
     println!("{}", handedits::status_line(&dir, c.hand_edits_on()));

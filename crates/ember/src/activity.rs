@@ -302,7 +302,7 @@ pub(crate) fn excluded_at(dir: &Path) -> Option<i64> {
 }
 
 /// Whether the last thing you did was in an excluded folder.
-fn in_excluded(dir: &Path, log: &[Event], now: i64) -> bool {
+pub(crate) fn in_excluded(dir: &Path, log: &[Event], now: i64) -> bool {
     let logged = log.iter().rev().find(|e| e.kind.is_human()).map(|e| e.ts);
     excluded_at(dir).is_some_and(|at| now - at <= WORK_WINDOW && Some(at) >= logged)
 }
