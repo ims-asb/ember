@@ -46,10 +46,14 @@ the receipt with the project's repository and with what was actually made.
   unless a receipt for the other project was sent first and shows it (`ember receipt` says so). A test
   run straight after a measured edit isn't in it, so a day of editing and testing with no AI isn't held for that.
   Edits with no size, like the JetBrains plugin's, don't count for this.
+- **Shorts on the same screen.** Swiping through videos beside your terminal mostly doesn't count, but
+  a few quick swipes in a row do, and so does the usual reading time before your next prompt (rule 3): Ember
+  doesn't log that you were in another app.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
-  unless the desktop app is open. Reading a page in a browser never counts.
+  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
+  AI is done, so a long read of documentation is missed.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer
