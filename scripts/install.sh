@@ -145,7 +145,7 @@ Then check that tracking works:
   $run doctor
 
 Later, inside each project:  $run setup git --write
-To sign in (optional):       $run login --server URL --browser
+To sign in (optional):       $run login --browser
 
 Ember updates itself about once a day. To stop that: $run update --auto off
 NEXT

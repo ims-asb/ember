@@ -271,15 +271,33 @@ fn hook_checks(env: &Env) -> Vec<Check> {
     let mut out = Vec::new();
     for (tool, name) in tools {
         let path = hook_file(env, tool);
-        out.push(hook_check(
+        // The app and the command are separate programs: hooks that run the
+        // other one work just as well, but say which, as it may be an old copy
+        // that gets no updates.
+        let mut other = None;
+        let mut check = hook_check(
             name,
             &format!("ember setup {tool} --write"),
             &path,
             |text| match tool {
                 "opencode" | "kilo" | "amp" => setup::opencode_state(text, &env.exe),
-                _ => setup::json_hook_state(text, tool, &env.exe),
+                _ => {
+                    let state = setup::json_hook_state(text, tool, &env.exe);
+                    if state == Install::Stale {
+                        other = setup::hook_programs(text, tool);
+                    }
+                    if other.is_some() {
+                        Install::Current
+                    } else {
+                        state
+                    }
+                }
             },
-        ));
+        );
+        if let Some(programs) = other {
+            check.detail = format!("installed, runs {}", programs.join(" and "));
+        }
+        out.push(check);
     }
     out.extend(claude_turn_check(env));
     out.extend(question_checks(env));
@@ -328,7 +346,12 @@ fn hook_file(env: &Env, tool: &str) -> PathBuf {
     setup::hook_file_under(&env.home, tool)
 }
 
-fn hook_check(name: &str, fix_cmd: &str, path: &Path, state: impl Fn(&str) -> Install) -> Check {
+fn hook_check(
+    name: &str,
+    fix_cmd: &str,
+    path: &Path,
+    state: impl FnOnce(&str) -> Install,
+) -> Check {
     let label = format!("{name} hook");
     let text = std::fs::read_to_string(path).unwrap_or_default();
     match state(&text) {
@@ -514,17 +537,20 @@ fn read_stamp(path: &Path) -> Option<i64> {
 fn sync_checks(env: &Env) -> Vec<Check> {
     let dir = &env.data_dir;
     let mut out = Vec::new();
-    out.push(match read_stamp(&dir.join("last_sync")) {
-        Some(t) => Check::ok("Last sync", age_text(env.now - t)),
-        None => Check::skip("Last sync", "none yet").with_fix("run `ember sync`"),
-    });
-    out.push(match read_stamp(&dir.join("last_auto_sync")) {
-        Some(t) => Check::ok("Auto-sync", format!("last tried {}", age_text(env.now - t))),
-        None => Check::skip(
-            "Auto-sync",
-            "hasn't run yet; it starts after your next prompt or commit",
-        ),
-    });
+    // Nothing is sent before you sign in, and the Login line already says how.
+    if dir.join("config.json").exists() {
+        out.push(match read_stamp(&dir.join("last_sync")) {
+            Some(t) => Check::ok("Last sync", age_text(env.now - t)),
+            None => Check::skip("Last sync", "none yet").with_fix("run `ember sync`"),
+        });
+        out.push(match read_stamp(&dir.join("last_auto_sync")) {
+            Some(t) => Check::ok("Auto-sync", format!("last tried {}", age_text(env.now - t))),
+            None => Check::skip(
+                "Auto-sync",
+                "hasn't run yet; it starts after your next prompt or commit",
+            ),
+        });
+    }
     if dir.join("token_revoked").exists() {
         out.push(
             Check::bad(
@@ -588,16 +614,19 @@ fn folder_checks(dir: &Path) -> Vec<Check> {
             format!("{} doesn't exist yet", dir.display()),
         )];
     }
-    out.push(match free_space_kb(dir) {
-        Some(kb) if kb < 50 * 1024 => Check::bad(
-            "Disk space",
-            format!("only {} MB free", kb / 1024),
-            "free up some space so Ember can keep logging",
-        )
-        .essential(),
-        Some(kb) => Check::ok("Disk space", format!("{} MB free", kb / 1024)),
-        None => Check::skip("Disk space", "can't be checked on this system"),
-    });
+    // Windows has no `df`; a line that only says so is noise.
+    out.extend(free_space_kb(dir).map(|kb| {
+        if kb < 50 * 1024 {
+            Check::bad(
+                "Disk space",
+                format!("only {} MB free", kb / 1024),
+                "free up some space so Ember can keep logging",
+            )
+            .essential()
+        } else {
+            Check::ok("Disk space", format!("{} MB free", kb / 1024))
+        }
+    }));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -973,12 +1002,40 @@ mod tests {
     }
 
     #[test]
+    fn hooks_that_run_another_copy_of_ember_are_fine() {
+        let root = temp("two-copies");
+        let env = env_in(&root);
+        let app = root.join("ember-app");
+        std::fs::write(&app, "").unwrap();
+        let path = hook_file(&env, "claude-code");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let exe = app.to_string_lossy();
+        std::fs::write(
+            &path,
+            setup::merge_claude_settings(None, &exe, false).unwrap(),
+        )
+        .unwrap();
+        let checks = hook_checks(&env);
+        let check = find(&checks, "Claude Code hook");
+        assert_eq!(check.mark, Mark::Ok);
+        let program = exe.replace('\\', "/");
+        assert_eq!(check.detail, format!("installed, runs {program}"));
+        // Once that copy is gone, the hook runs nothing.
+        std::fs::remove_file(&app).unwrap();
+        assert_eq!(find(&hook_checks(&env), "Claude Code hook").mark, Mark::Bad);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn sync_stamps_marker_and_locks() {
         let root = temp("sync");
         let env = env_in(&root);
         let checks = sync_checks(&env);
-        assert_eq!(find(&checks, "Last sync").mark, Mark::Skip);
+        // Before signing in there is nothing to sync, so it isn't suggested.
+        assert!(!render(&checks).contains("sync"));
         assert_eq!(find(&checks, "Locks").mark, Mark::Ok);
+        std::fs::write(env.data_dir.join("config.json"), "{}").unwrap();
+        assert_eq!(find(&sync_checks(&env), "Last sync").mark, Mark::Skip);
 
         std::fs::write(env.data_dir.join("last_sync"), "9000").unwrap();
         std::fs::write(env.data_dir.join("last_auto_sync"), "9940").unwrap();
