@@ -11,9 +11,9 @@ import subprocess
 
 EVERY = 10  # seconds between two uses of the keyboard or mouse
 POLL = 5
-# What Ember is told is in front, for each window of mess.py.
+# What Ember is told is in front, for each window of mess.py and messier.py.
 APPS = {"agent": "xterm", "editor": "code", "browser_test": "firefox", "game": "my-game", "docs": "firefox",
-        "video": "firefox", "chat": "discord"}
+        "video": "firefox", "chat": "discord", "notes": "obsidian", "play": "minecraft"}
 
 FILE = "crates/ember/src/desk.rs"
 PATCHES = {

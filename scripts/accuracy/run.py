@@ -6,6 +6,7 @@
     python3 scripts/accuracy/run.py --versions v0.1.1 main .
     python3 scripts/accuracy/run.py --check              # fail if results.md is out of date
     python3 scripts/accuracy/run.py --messy              # the same sessions on messy days, only printed
+    python3 scripts/accuracy/run.py --messier            # and on messier ones: split screens, shorts, phones
 """
 import argparse
 import concurrent.futures
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import desk
 import mess
+import messier
 import sessions
 
 HERE = Path(__file__).resolve().parent
@@ -109,7 +111,7 @@ SETTINGS = {
 }
 
 
-def play(ember, session, tool, seed, messy=None, seconds=False):
+def play(ember, session, tool, seed, messy=None, seconds=False, mess=mess):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
     programs, watch, plugin = {}, None, None
@@ -290,13 +292,13 @@ def write_up(versions, results):
     return "\n".join(out)
 
 
-def measure_messy(versions, seed):
-    """The mixed sessions again, with a messy person (mess.py) in front of the screen."""
+def measure_messy(versions, seed, mess=mess):
+    """The mixed sessions again, with a messy person (mess.py or messier.py) in front of the screen."""
     embers = {v: build(v) for v in versions}
     jobs = {}
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         for v, ember in embers.items():
-            jobs[v] = [pool.submit(play, ember, sessions.mixed, MESSY_TOOLS[n % len(MESSY_TOOLS)], seed + n, seed + n)
+            jobs[v] = [pool.submit(play, ember, sessions.mixed, MESSY_TOOLS[n % len(MESSY_TOOLS)], seed + n, seed + n, mess=mess)
                        for n in range(MESSY)]
     rows = []
     for v in versions:
@@ -317,7 +319,12 @@ def main():
     ap.add_argument("--check", action="store_true", help="compare with results.md instead of writing it")
     ap.add_argument("--messy", nargs="?", type=int, const=1000, metavar="SEED",
                     help="print the result for messy days instead; another number gives other days")
+    ap.add_argument("--messier", nargs="?", type=int, const=1000, metavar="SEED",
+                    help="the same with split screens, shorts, phones and more")
     args = ap.parse_args()
+    if args.messier is not None:
+        print(measure_messy(args.versions, args.messier, messier))
+        return
     if args.messy is not None:
         print(measure_messy(args.versions, args.messy))
         return
