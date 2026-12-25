@@ -244,6 +244,14 @@ new synced rows (sending the same days again costs nothing). When less than
 `EMBER_MIN_FREE_MB` (500) is free, all uploads get a 507 until there is room; pages, sign-in
 and account deletion keep working.
 
+Timelapse links (`ember kindle share`) are off until you set `EMBER_TIMELAPSE_MB`, the
+space all shared videos may use together; `2000` is plenty on Nest's 16 GB disk. Each is at
+most 50 MB, 5 per account, and deleted after at most 30 days. They live in `timelapses/`
+next to the database and are left out of backups. People can show anything in a video, so
+have someone who can answer a report before you turn it on
+([how to remove one](api.md#moderation-for-whoever-runs-the-server)).
+If a proxy in front limits request sizes, allow 50 MB for `/api/timelapses`.
+
 ## Look after accounts
 
 The `users` commands need the database path and the right user:

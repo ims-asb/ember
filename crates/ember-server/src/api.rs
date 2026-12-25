@@ -64,6 +64,8 @@ pub struct AppState {
     pub(crate) min_free: u64,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
     pub(crate) reviewer_token: Option<String>,
+    /// Videos behind `ember kindle share` links. Off unless given room.
+    pub(crate) timelapses: Arc<crate::timelapse::Store>,
 }
 
 /// The default cap on active computers per account (`EMBER_MAX_DEVICES`).
@@ -76,6 +78,7 @@ impl AppState {
         let data_dir = conn.path().and_then(crate::storage::dir_of);
         AppState {
             stored: Arc::default(),
+            timelapses: Arc::new(crate::timelapse::Store::new(data_dir.as_deref(), 0)),
             data_dir,
             min_free: crate::storage::MIN_FREE,
             conn: Arc::new(Mutex::new(conn)),
@@ -105,6 +108,13 @@ impl AppState {
     /// Change the per-account cap on active computers.
     pub fn with_max_devices(mut self, max: i64) -> Self {
         self.max_devices = max.max(1);
+        self
+    }
+
+    /// Turn timelapse links on, with this much disk for all videos (0: off).
+    pub fn with_timelapse_room(mut self, bytes: u64) -> Self {
+        let store = crate::timelapse::Store::new(self.data_dir.as_deref(), bytes);
+        self.timelapses = Arc::new(store);
         self
     }
 
@@ -244,6 +254,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
         .merge(crate::hackatime::routes())
+        .merge(crate::timelapse::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -277,7 +288,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
 const CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; \
     script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
-    base-uri 'none'; frame-ancestors 'none'";
+    base-uri 'none'; frame-ancestors 'none'; media-src 'self'";
 
 /// The hand-written OpenAPI description of the read API and heartbeats.
 async fn openapi_yaml() -> Response {
@@ -362,6 +373,13 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             Rate::per_minute(240),
             Some(Rate::per_minute(120)),
         ),
+        p if p.starts_with("/api/timelapses") => (
+            "timelapse",
+            Rate::per_minute(60),
+            Some(Rate::per_minute(20)),
+        ),
+        // A player asks for a video in pieces, again each time someone skips.
+        p if p.starts_with("/t/") => ("timelapse-view", Rate::per_minute(120), None),
         p if p.starts_with("/api/projects/") => {
             ("link", Rate::per_minute(30), Some(Rate::per_minute(10)))
         }
@@ -932,7 +950,9 @@ async fn delete_me(
             "confirm must be your exact username",
         ));
     }
+    let videos = crate::timelapse::files_of(&conn, user).map_err(internal)?;
     db::delete_account(&mut conn, user).map_err(internal)?;
+    crate::timelapse::remove_files(&s, &videos);
     Ok(Json(json!({ "deleted": true })).into_response())
 }
 
@@ -2975,7 +2995,7 @@ fn timelapse_html(receipt: &Receipt) -> String {
     };
     format!(
         "<h2>Kindle timelapse (reported by the submitter, not checked)</h2>\
-         <p class=muted>Only this summary was sent. The pictures stay on the submitter's computer, so ask for the video if you want to see it.</p>\
+         <p class=muted>Only this summary was sent with the receipt, no pictures. Ask the submitter for the video, or a link to it, if you want to see it.</p>\
          <dl><dt>From</dt><dd>{from}</dd><dt>To</dt><dd>{to}</dd><dt>Pictures</dt><dd>{frames} ({cams} with camera)</dd>\
          <dt>Active time</dt><dd>{active}</dd><dt>Pauses</dt><dd>{pauses}</dd><dt>Repeated pictures</dt><dd>{repeated}</dd>\
          <dt>Head hash</dt><dd><code>{head}</code></dd></dl>{frozen}",
@@ -3169,7 +3189,7 @@ async fn submission_html(State(s): State<AppState>, Path(id): Path<String>) -> A
     Ok(Html(page).into_response())
 }
 
-fn random_hex(bytes: usize) -> Result<String, (StatusCode, String)> {
+pub(crate) fn random_hex(bytes: usize) -> Result<String, (StatusCode, String)> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(internal)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())

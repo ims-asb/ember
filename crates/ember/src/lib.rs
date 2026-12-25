@@ -33,6 +33,7 @@ pub mod journal;
 pub mod kindle;
 pub mod kindle_app;
 pub mod kindle_review;
+pub mod kindle_share;
 pub mod live;
 pub mod logread;
 pub mod moves;

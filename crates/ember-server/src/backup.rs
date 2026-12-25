@@ -233,6 +233,8 @@ const AS_REPLACED: &[&str] = &[
     "hackatime_pauses",
     "external_accounts",
     "external_days",
+    // Only a list: the videos are files, and are never in a backup.
+    "timelapses",
 ];
 
 /// Records that are only ever added to or amended. Everything in either; where

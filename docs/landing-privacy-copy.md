@@ -23,7 +23,8 @@ Ember sends hours per project per day. That's it.
 - Prompts or AI replies
 - Your code
 - File names or paths
-- Screenshots or keystrokes
+- Keystrokes
+- Screenshots, unless you share a timelapse yourself
 
 ## Controls
 
