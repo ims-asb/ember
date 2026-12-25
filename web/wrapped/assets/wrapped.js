@@ -39,8 +39,8 @@
     "chatgpt-web": "ChatGPT on the web", "claude-web": "Claude on the web",
   };
 
-  // A tool's name without "@ssh" (ember-core base_tool).
-  const baseTool = (t) => (t.endsWith("@ssh") ? t.slice(0, -4) : t);
+  // A tool's name without "@ssh" or "@wsl" (ember-core base_tool).
+  const baseTool = (t) => t.replace(/@(ssh|wsl)$/, "");
   const isAiTool = (t) => !NOT_AI.has(baseTool(t));
   const toolName = (t) => {
     const b = baseTool(t);

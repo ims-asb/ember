@@ -445,7 +445,7 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex and the other tools read after the fact, and `@ssh` events, excepted), before 2020 or in the future. Receipts older than
+up (Codex and the other tools read after the fact, and `@ssh` and `@wsl` events, excepted), before 2020 or in the future. Receipts older than
 version 2, or newer than the server knows, are refused.
 
 ### The same time is counted once

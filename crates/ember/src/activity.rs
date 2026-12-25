@@ -27,7 +27,7 @@ use std::time::Duration;
 use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
-use crate::{apps, control, desk, store, sync};
+use crate::{apps, control, desk, store, sync, wsl};
 
 /// The background process's lock, in the data folder.
 const LOCK: &str = "activity-watch";
@@ -212,12 +212,18 @@ const EXCLUDED_FILE: &str = "activity_excluded";
 /// `store` dropped these because of `ember exclude`.
 pub(crate) fn note_excluded<'a>(dir: &Path, dropped: impl Iterator<Item = &'a Event>) {
     let last = dropped.filter(|e| e.kind.is_human()).map(|e| e.ts).max();
-    if let Some(ts) = last.filter(|ts| Some(*ts) > excluded_at(dir)) {
+    if let Some(ts) = last {
+        note_excluded_at(dir, ts);
+    }
+}
+
+pub(crate) fn note_excluded_at(dir: &Path, ts: i64) {
+    if Some(ts) > excluded_at(dir) {
         let _ = std::fs::write(dir.join(EXCLUDED_FILE), ts.to_string());
     }
 }
 
-fn excluded_at(dir: &Path) -> Option<i64> {
+pub(crate) fn excluded_at(dir: &Path) -> Option<i64> {
     let text = std::fs::read_to_string(dir.join(EXCLUDED_FILE)).ok()?;
     text.trim().parse().ok()
 }
@@ -265,6 +271,13 @@ fn ai_lately(log: &[Event], now: i64) -> bool {
 /// Whether anything may be watched at all.
 fn allowed(c: &Control) -> bool {
     !c.paused && (is_on(c) || !c.apps.is_empty())
+}
+
+/// Whether the background process has something to do. With a WSL distro linked
+/// (`ember wsl`) it also reads what the distro logs, so it stays, but looks at
+/// the keyboard no sooner than it would without.
+fn may_run(dir: &Path, c: &Control) -> bool {
+    (desk::supported() && allowed(c)) || (!c.paused && wsl::any(dir))
 }
 
 /// Whether the AI is working in `project` and nothing finished there since you
@@ -354,21 +367,20 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 /// hook must never fail over this.
 pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
-    let on = desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c));
+    let on = control::load(&dir).is_ok_and(|c| may_run(&dir, &c));
     on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
-/// in use or an art app is chosen. This is how it starts for tools that have no
+/// in use, an art app is chosen or a WSL distro is linked. This is how it starts for tools that have no
 /// hooks.
 pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now: i64) {
     let used = |e: &Event| is_ai(e) && now - e.ts <= WORK_WINDOW;
-    let art = || {
+    let always = || {
         store::data_dir()
-            .and_then(|d| control::load(&d))
-            .is_ok_and(|c| !c.apps.is_empty())
+            .is_ok_and(|d| wsl::any(&d) || control::load(&d).is_ok_and(|c| !c.apps.is_empty()))
     };
-    if log.rev().take(2_000).any(used) || art() {
+    if log.rev().take(2_000).any(used) || always() {
         // The app stays open, so it has to collect it when it ends.
         start().map(sync::reap);
     }
@@ -405,29 +417,45 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.
 pub fn watch() -> Result<(), String> {
     let dir = store::ensure_dir()?;
-    if !desk::supported() {
-        return Ok(());
-    }
     store::locked(LOCK, || {
+        let mut distros = wsl::Watch::default();
         let mut stretch = Stretch::default();
         let mut log = Vec::new();
-        let (mut read_at, mut imported_at) = (0, 0);
+        let (mut read_at, mut read_size, mut imported_at) = (0, 0, 0);
+        let mut waiting = false;
         // Nobody looked which app was in front for a key pressed before now.
         let mut last_input = store::now();
         // A damaged control file stops it too: when in doubt, don't record.
-        while let Some(c) = control::load(&dir).ok().filter(allowed) {
+        while let Some(c) = control::load(&dir).ok().filter(|c| may_run(&dir, c)) {
+            let linked = wsl::any(&dir);
+            if linked && distros.tick(&dir) {
+                read_at = 0;
+                sync::maybe_auto_sync_and_reap();
+            }
             let now = store::now();
-            if (now - imported_at).abs() >= IMPORT_EVERY {
+            if !waiting && (now - imported_at).abs() >= IMPORT_EVERY {
                 imported_at = now;
                 // Only this computer's: looking must never open an SSH connection.
                 crate::cli::import_local();
             }
             if (now - read_at).abs() >= READ_EVERY {
                 read_at = now;
-                log = store::recent(LOG_TAIL_BYTES)?;
+                let size = std::fs::metadata(dir.join("ledger.jsonl")).map_or(0, |m| m.len());
+                if size != read_size {
+                    log = store::recent(LOG_TAIL_BYTES)?;
+                    read_size = size;
+                }
             }
-            if !wanted(&c, &log, now) {
-                break;
+            waiting = !desk::supported() || !allowed(&c) || !wanted(&c, &log, now);
+            if waiting {
+                if !linked {
+                    break;
+                }
+                // Only waiting for the distro: nothing else is looked at.
+                save(stretch.close());
+                last_input = store::now();
+                std::thread::sleep(Duration::from_secs(POLL as u64));
+                continue;
             }
             if let Some(idle) = desk::idle_secs() {
                 let at = now - idle;
@@ -519,11 +547,11 @@ pub fn set(on: bool) -> Result<(), String> {
 }
 
 const UNSUPPORTED: &str =
-    "it can't work here: Ember can't see the app in front on Wayland, over SSH or with no screen";
+    "it can't work here: Ember can't see the app in front on Wayland, in WSL, over SSH or with no screen";
 
 fn state(c: &Control) -> &'static str {
     match (is_on(c), desk::supported()) {
-        (true, false) => "on    can't work here (Wayland, SSH or no screen)",
+        (true, false) => "on    can't work here (Wayland, WSL, SSH or no screen)",
         (true, true) => "on    counting reading and hand coding while you use the keyboard or mouse",
         (false, _) if c.activity.is_none() => "not started yet: `ember report` tells you about it first",
         (false, _) => "off   reading and hand coding between prompts count for less. Turn on: ember auto on activity",

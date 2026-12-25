@@ -53,6 +53,7 @@ pub(crate) fn hermes_homes() -> Vec<PathBuf> {
         roots.extend(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("hermes")));
     }
     roots.extend(home().map(|h| h.join(".hermes")));
+    roots.retain(|p| crate::wsl::may_read(p));
     roots
 }
 

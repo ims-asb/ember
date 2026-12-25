@@ -35,6 +35,8 @@
 //!                                 retire one (its counted time stays)
 //!   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
 //!                                 count the AI agents you run on a server over SSH
+//!   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO | read]
+//!                                 on Windows: count the AI tools you run in WSL
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
@@ -73,7 +75,7 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
     logread, moves, native_host, preview, remote, session_notes, setup, store, sync, taskui,
-    tokens, turns, tz, update, wakatime,
+    tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -96,6 +98,7 @@ const USAGE: &str = "usage:
   ember sync [--days N]
   ember devices [remove ID_PREFIX]
   ember remote [list | add HOST [--setup] | remove HOST | pull [HOST] | watch | release]
+  ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
@@ -235,6 +238,7 @@ pub fn run() -> ExitCode {
         ["sync", rest @ ..] => result(run_sync(rest)),
         ["devices", rest @ ..] => result(device::run(rest)),
         ["remote", rest @ ..] => result(remote::run(rest)),
+        ["wsl", rest @ ..] => result(wsl::run(rest)),
         ["link", rest @ ..] => result(link(rest)),
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
@@ -1247,6 +1251,7 @@ fn import_taskui() -> Result<usize, String> {
 /// Import before reading the log, without letting a reader problem stop the command.
 fn import_quietly() {
     import_local();
+    wsl::read_quietly();
     remote::pull_quietly();
 }
 
@@ -2183,6 +2188,15 @@ fn status() -> Result<(), String> {
     import_quietly();
     for line in remote::status_lines() {
         println!("Server over SSH: {line}");
+    }
+    for line in wsl::status_lines() {
+        println!("WSL: {line}");
+    }
+    if let Some((text, problem)) = crate::wsl_link::state(&dir) {
+        println!("WSL: {text}");
+        if let Some(p) = problem {
+            println!("    problem: {p}");
+        }
     }
     let events = store::load_filed()?;
     match events.last() {

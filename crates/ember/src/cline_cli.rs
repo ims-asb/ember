@@ -29,6 +29,7 @@ pub(crate) fn sessions_dir() -> Option<PathBuf> {
         .or_else(|| env_dir("CLINE_DIR").map(|d| d.join("data")))
         .or_else(|| home().map(|h| h.join(".cline").join("data")))
         .map(|d| d.join("sessions"))
+        .filter(|d| crate::wsl::may_read(d))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]

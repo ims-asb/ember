@@ -45,6 +45,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   far each was read), and `remote_pauses.json`: when you paused Ember, so a server's
   events from then are left out. Never uploaded. On such a server,
   `remote_reader.json` holds a hash standing for the computer that reads it.
+- `wsl.json` and `wsl/`: WSL distros you added with `ember wsl add` ([wsl.md](wsl.md)). Never uploaded.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
