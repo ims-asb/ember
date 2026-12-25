@@ -69,6 +69,7 @@ function render(s) {
   $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
 
   $("tell").hidden = !s.tell_activity;
+  $("tell-ht").hidden = !s.tell_hackatime;
   if (s.first_run && !welcomed) { welcomed = first = true; show("setup"); }
 
   const running = s.agents.filter((a) => a.running).length;
@@ -260,6 +261,9 @@ async function setActivity(on) {
 // On the welcome screen the box is saved by "start counting", not on its own.
 $("activity").onchange = () => { if (!first) setActivity($("activity").checked); };
 $("tell-ok").onclick = async () => { await setActivity(true); refresh(); };
+const setHackatime = async (on) => { try { await call("set_hackatime", { on }); } catch (e) { fail(e); } refresh(); };
+$("ht-ok").onclick = () => setHackatime(true);
+$("ht-off").onclick = () => setHackatime(false);
 $("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
 $("back").onclick = () => { first = false; show("main"); refresh(); };

@@ -16,6 +16,10 @@
 //! at the last key or mouse use. What it is worth is for the credit rules to say
 //! (rule 13).
 //!
+//! Coding with no AI around counts too ([`counts_alone`]), but only while your own
+//! saved changes or commits show which project it is: from the first one until
+//! [`HAND_WINDOW`] after the last. `handedits` finds those.
+//!
 //! An art app you chose (`ember apps`) is watched whether or not an AI tool is in
 //! use, and its stretches do carry the app's name (rule 14). Choosing one is its
 //! own yes, so it doesn't depend on the switch above.
@@ -36,6 +40,9 @@ const POLL: i64 = 5;
 /// It ends this long after an AI tool was last used, and so does any claim that
 /// you are working on that project.
 const WORK_WINDOW: i64 = 30 * 60;
+/// With no AI around, time counts this long after your last saved change or commit.
+/// Nothing else says that you are working, or on what.
+const HAND_WINDOW: i64 = 10 * 60;
 /// No key and no mouse for longer than this, and you were away. With two minutes,
 /// waiting for the AI counted as reading; with half a minute, slow reading was
 /// lost (scripts/accuracy).
@@ -246,15 +253,21 @@ fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
 
 /// The project you last did something in, unless this is off.
 fn project_target(c: &Control, log: &[Event], now: i64) -> Option<Target> {
-    // A chosen art app keeps the watcher running with no AI around, so the AI
-    // rule has to be asked here too.
-    if !is_on(c) || !ai_lately(log, now) {
+    if !is_on(c) {
         return None;
     }
-    let recent = || log.iter().rev().filter(|e| now - e.ts <= WORK_WINDOW);
-    let last = recent()
-        .find(|e| e.kind.is_human())
-        .or_else(|| recent().find(|e| is_ai(e)))?;
+    let recent = |secs| log.iter().rev().filter(move |e| now - e.ts <= secs);
+    // A chosen art app or hand coding keeps the watcher running with no AI around,
+    // so the AI rule has to be asked here too.
+    let last = if ai_lately(log, now) {
+        recent(WORK_WINDOW)
+            .find(|e| e.kind.is_human())
+            .or_else(|| recent(WORK_WINDOW).find(|e| is_ai(e)))
+    } else if counts_alone(c) {
+        recent(HAND_WINDOW).find(|e| matches!(e.kind, EventKind::HumanEdit | EventKind::Commit))
+    } else {
+        None
+    }?;
     Some(Target {
         project: last.project.clone(),
         tool: ACTIVITY_TOOL.into(),
@@ -357,10 +370,32 @@ fn is_ai(e: &Event) -> bool {
     )
 }
 
-/// Whether there is anything to watch for: an art app is chosen, or an AI tool
-/// was used lately.
+/// Whether there is anything to watch for: an art app is chosen, coding without AI
+/// counts, or an AI tool was used lately.
 fn wanted(c: &Control, log: &[Event], now: i64) -> bool {
-    !c.apps.is_empty() || (is_on(c) && ai_lately(log, now))
+    needs_no_ai(c) || (is_on(c) && ai_lately(log, now))
+}
+
+/// Whether the watcher runs whether or not an AI tool is in use, so it has to start
+/// with the computer.
+pub fn needs_no_ai(c: &Control) -> bool {
+    !c.apps.is_empty() || counts_alone(c)
+}
+
+/// Whether coding by hand counts with no AI tool in use. It rests on the two others.
+pub fn counts_alone(c: &Control) -> bool {
+    is_on(c) && c.hand_edits_on() && c.hand_coding.unwrap_or(c.hand_told)
+}
+
+/// When a work app was last used, for `handedits`: with no AI around, a change saved
+/// while nobody was at the keyboard is some program's, not yours.
+const AT_WORK_FILE: &str = "activity_at_work";
+/// The file is written at most this often.
+const AT_WORK_EVERY: i64 = 10;
+
+pub(crate) fn at_work(dir: &Path) -> Option<i64> {
+    let text = std::fs::read_to_string(dir.join(AT_WORK_FILE)).ok()?;
+    text.trim().parse().ok()
 }
 
 fn ai_lately(log: &[Event], now: i64) -> bool {
@@ -464,16 +499,16 @@ pub fn start() -> Option<Child> {
 }
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
-/// in use or an art app is chosen. This is how it starts for tools that have no
+/// in use or none is needed. This is how it starts for tools that have no
 /// hooks.
 pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now: i64) {
     let used = |e: &Event| is_ai(e) && now - e.ts <= WORK_WINDOW;
-    let art = || {
+    let always = || {
         store::data_dir()
             .and_then(|d| control::load(&d))
-            .is_ok_and(|c| !c.apps.is_empty())
+            .is_ok_and(|c| needs_no_ai(&c))
     };
-    if log.rev().take(2_000).any(used) || art() {
+    if log.rev().take(2_000).any(used) || always() {
         // The app stays open, so it has to collect it when it ends.
         start().map(sync::reap);
     }
@@ -520,15 +555,18 @@ pub fn watch() -> Result<(), String> {
         let (mut read_at, mut imported_at) = (0, 0);
         // Nobody looked which app was in front for a key pressed before now.
         let mut last_input = store::now();
+        let mut noted_at = 0;
         // A damaged control file stops it too: when in doubt, don't record.
         while let Some(c) = control::load(&dir).ok().filter(allowed) {
             let now = store::now();
-            if (now - imported_at).abs() >= IMPORT_EVERY {
+            // Nobody there for long: nothing to look up until someone is.
+            let resting = needs_no_ai(&c) && now - last_input > WORK_WINDOW;
+            if !resting && (now - imported_at).abs() >= IMPORT_EVERY {
                 imported_at = now;
                 // Only this computer's: looking must never open an SSH connection.
                 crate::cli::import_local();
             }
-            if (now - read_at).abs() >= READ_EVERY {
+            if !resting && (now - read_at).abs() >= READ_EVERY {
                 read_at = now;
                 log = store::recent(LOG_TAIL_BYTES)?;
             }
@@ -547,6 +585,12 @@ pub fn watch() -> Result<(), String> {
                         front: front.as_deref(),
                         over: &desk::app_under_mouse,
                     };
+                    let working = counts_alone(&c) && front.as_deref().is_some_and(counts);
+                    if working && (at - noted_at).abs() >= AT_WORK_EVERY {
+                        noted_at = at;
+                        let _ = std::fs::write(dir.join(AT_WORK_FILE), at.to_string());
+                        crate::handedits::start(&dir).map(sync::reap);
+                    }
                     let excluded = in_excluded(&dir, &log, now);
                     let (target, away) = trip.target(&c, &seen, &log);
                     let target = target.filter(|t| counts_after(t, excluded));
@@ -576,21 +620,63 @@ fn save(event: Option<Event>) {
 // ---- telling you, `ember auto` and `ember status` ----
 
 const WHAT: &str = "\
-Ember counts time you spend reading and coding by hand, not only prompts.
-While you use an AI tool, and for 30 minutes after, it checks every 5 seconds:
+Ember counts time you spend reading and coding by hand, not only prompts, whether or not
+you use an AI tool. While your computer is on, it checks every 5 seconds:
   - how long ago you last used the keyboard or mouse
   - which app is in front, and which one the mouse is over
-Terminals, code editors and AI apps count, and a web browser for up to 2 minutes when the AI
-is done. A video beside your terminal doesn't. It logs stretches of time. Never what you type, what's on your screen, or which app it was.";
+While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
+repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
+Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video
+beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
+what you type, your code, file names, what's on your screen, or which app it was.
+Ember starts with your computer for this.";
+
+const HOW_TO_STOP: &str = "\
+To turn off coding without AI (Ember then runs only around AI use): ember auto off hand-coding
+To turn off all of it: ember auto off activity, and ember auto off hand-edits";
 
 /// Whether the notice still has to be shown: before anything is watched, and again
-/// before browsers and the app under the mouse are, to people who saw the first one.
+/// before the newer parts are (browsers, the app under the mouse, hand edits, coding
+/// with no AI around), to people who saw an older one. Someone who turned activity
+/// off isn't asked again, and gets none of it.
 pub fn must_tell(c: &Control) -> bool {
-    desk::supported() && to_tell(c)
+    c.activity != Some(false) && !(c.activity_told && c.activity_more && c.hand_told)
 }
 
-fn to_tell(c: &Control) -> bool {
-    c.activity != Some(false) && !(c.activity_told && c.activity_more)
+/// Start or stop starting with the computer, whichever the switches now need.
+fn update_autostart(c: &Control) -> Result<(), String> {
+    // The entry can't name another data folder.
+    if std::env::var_os("EMBER_DIR").is_some() {
+        return Ok(());
+    }
+    let home = crate::setup::home()?;
+    let exe = store::self_path();
+    if !needs_no_ai(c) {
+        crate::autostart::remove(&home)?;
+    } else if desk::supported()
+        // Nor a program that goes away.
+        && !crate::appctl::temporary_mac_location(&exe)
+    {
+        crate::autostart::install(&home, &exe)?;
+    }
+    Ok(())
+}
+
+/// After any switch changed. A failure is said, not fatal: hooks start it as well.
+pub(crate) fn switched(dir: &Path) {
+    let done = control::load(dir).and_then(|c| update_autostart(&c));
+    if let Err(e) = done {
+        eprintln!("ember: couldn't change starting with your computer: {e}");
+    }
+    start().map(sync::reap);
+}
+
+/// The desktop app's switch for all of it, which its own text explains.
+pub fn set_all(on: bool) -> Result<(), String> {
+    let dir = store::ensure_dir()?;
+    control::set_counting(&dir, on)?;
+    switched(&dir);
+    Ok(())
 }
 
 /// Say once what this does, before it starts. Only at a terminal, where a person
@@ -604,12 +690,15 @@ pub fn tell() {
     if !control::load(&dir).is_ok_and(|c| must_tell(&c)) {
         return;
     }
-    println!(
-        "\nNew: {WHAT}\nIt starts with your next prompt. To turn it off: ember auto off activity"
-    );
+    println!("\nNew: {WHAT}\n{HOW_TO_STOP}");
+    if !desk::supported() {
+        println!("Here only the changed code can be seen: {UNSUPPORTED}.");
+    }
     if let Err(e) = control::set_activity_told(&dir) {
         eprintln!("ember: {e}");
+        return;
     }
+    switched(&dir);
 }
 
 /// `ember auto on|off activity`.
@@ -618,18 +707,50 @@ pub fn set(on: bool) -> Result<(), String> {
     control::set_activity(&dir, on)?;
     if !on {
         // A running watcher sees the switch within seconds and ends.
-        if control::load(&dir)?.apps.is_empty() {
+        let c = control::load(&dir)?;
+        if c.apps.is_empty() {
             println!(
                 "Activity: off. Ember no longer looks at the keyboard, mouse or app in front."
             );
         } else {
             println!("Activity: off. Art apps you chose are still counted: see `ember apps`.");
         }
+        if c.hand_edits_on() {
+            println!("Code you change around AI use is still seen: ember auto off hand-edits");
+        }
     } else if desk::supported() {
-        println!("Activity: on.\n{WHAT}\nIt starts with your next prompt. Turn off: ember auto off activity");
+        println!("Activity: on.\n{WHAT}\n{HOW_TO_STOP}");
+        if !counts_alone(&control::load(&dir)?) {
+            println!("You turned part of it off, and that stays off: see `ember auto`.");
+        }
     } else {
         println!("Activity: on, but {UNSUPPORTED}.");
     }
+    switched(&dir);
+    Ok(())
+}
+
+/// `ember auto on|off hand-coding`. On also takes in the repository you are in.
+pub fn set_alone(on: bool) -> Result<(), String> {
+    let dir = store::ensure_dir()?;
+    control::set_hand_coding(&dir, on)?;
+    if on {
+        println!("Hand coding without AI: on.\n{WHAT}\n{HOW_TO_STOP}");
+        if !desk::supported() {
+            println!("But {UNSUPPORTED}.");
+        }
+        let here = std::env::current_dir().ok();
+        match here.and_then(|d| crate::handedits::remember(&dir, &d)) {
+            Some(project) => println!("Code you change in `{project}` counts from now on."),
+            None => println!("To count a git repository now, run this inside it."),
+        }
+    } else {
+        println!("Hand coding without AI: off. Ember looks only while you use an AI tool, and for 30 minutes after.");
+        if !control::load(&dir)?.apps.is_empty() {
+            println!("Art apps you chose are still counted: see `ember apps`.");
+        }
+    }
+    switched(&dir);
     Ok(())
 }
 
@@ -648,7 +769,18 @@ fn state(c: &Control) -> &'static str {
 /// The line `ember auto` shows.
 pub fn auto_line(dir: &Path) -> String {
     let c = control::load(dir).unwrap_or_default();
-    format!("activity    {}\n", state(&c))
+    let alone = if counts_alone(&c) {
+        if desk::supported() {
+            "on    counting code you write with no AI around, for 10 minutes after each change"
+        } else {
+            "on    can't work here (Wayland, SSH or no screen)"
+        }
+    } else if !c.hand_told && c.hand_coding.is_none() {
+        "not started yet: `ember report` tells you about it first"
+    } else {
+        "off   coding with no AI around isn't counted. Turn on: ember auto on hand-coding"
+    };
+    format!("activity    {}\nhand-coding {alone}\n", state(&c))
 }
 
 /// The line `ember status` shows.
@@ -681,7 +813,17 @@ mod tests {
         Control {
             activity_told: true,
             activity_more: true,
+            hand_coding: Some(false),
             ..Default::default()
+        }
+    }
+
+    /// Told about coding with no AI around as well.
+    fn told_all() -> Control {
+        Control {
+            hand_coding: None,
+            hand_told: true,
+            ..told()
         }
     }
 
@@ -1006,25 +1148,93 @@ mod tests {
     }
 
     #[test]
+    fn coding_without_ai_counts_from_a_saved_change_until_ten_minutes_after() {
+        let c = told_all();
+        let at = |c: &Control, app, log: &[Event], now| target(c, app, log, now).map(|t| t.project);
+        assert!(wanted(&c, &[], 0) && needs_no_ai(&c));
+        // Nothing says yet what you are working on.
+        assert_eq!(at(&c, "code", &[], 0), None);
+        let old = [prompt(0, "site")];
+        assert_eq!(at(&c, "code", &old, WORK_WINDOW + 1), None);
+        for kind in [EventKind::HumanEdit, EventKind::Commit] {
+            let log = [ev(100, "game", kind)];
+            assert_eq!(at(&c, "code", &log, 700).as_deref(), Some("game"));
+            assert_eq!(at(&c, "code", &log, 701), None);
+            assert_eq!(at(&c, "steam", &log, 200), None);
+            // Not when that part is off, nor before you were told.
+            assert_eq!(at(&told(), "code", &log, 200), None);
+            let first = Control {
+                hand_coding: None,
+                ..told()
+            };
+            assert_eq!(at(&first, "code", &log, 200), None);
+        }
+        // Time counted before doesn't keep itself going, and nor does a test run.
+        for kind in [EventKind::Active { secs: 60 }, EventKind::TestRun] {
+            assert_eq!(at(&c, "code", &[ev(100, "game", kind)], 200), None);
+        }
+    }
+
+    #[test]
+    fn each_switch_turns_hand_coding_off() {
+        let off = Some(false);
+        assert!(!counts_alone(&Control {
+            activity: off,
+            ..told_all()
+        }));
+        assert!(!counts_alone(&Control {
+            hand_edits: off,
+            ..told_all()
+        }));
+        assert!(!counts_alone(&Control {
+            hand_coding: off,
+            ..told_all()
+        }));
+        assert!(!counts_alone(&Control::default()));
+        let dir = std::env::temp_dir().join(format!("ember-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = || control::load(&dir).unwrap();
+        control::set_counting(&dir, true).unwrap();
+        assert!(counts_alone(&c()));
+        // The app's switch turns off all of it, and back on what wasn't named.
+        control::set_counting(&dir, false).unwrap();
+        assert!(!is_on(&c()) && !c().hand_edits_on() && !must_tell(&c()));
+        control::set_counting(&dir, true).unwrap();
+        assert!(counts_alone(&c()));
+        control::set_hand_coding(&dir, false).unwrap();
+        control::set_counting(&dir, false).unwrap();
+        control::set_counting(&dir, true).unwrap();
+        assert!(is_on(&c()) && c().hand_edits_on() && !counts_alone(&c()));
+        control::set_hand_coding(&dir, true).unwrap();
+        assert!(counts_alone(&c()));
+        // Ember taken out of every tool: told again before it ever restarts.
+        control::forget_hand_told(&dir).unwrap();
+        assert!(!counts_alone(&c()) && must_tell(&c()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn who_saw_the_first_notice_is_told_once_more() {
         let first = Control {
             activity_told: true,
             ..Default::default()
         };
         // What they know about goes on meanwhile.
-        assert!(is_on(&first) && to_tell(&first));
-        assert!(!to_tell(&told()));
+        assert!(is_on(&first) && must_tell(&first));
+        // And so is who knows all but hand coding with no AI around.
+        assert!(must_tell(&told()) && !counts_alone(&told()));
+        assert!(!must_tell(&told_all()) && counts_alone(&told_all()));
         let off = Control {
             activity: Some(false),
             ..first
         };
-        assert!(!to_tell(&off));
+        assert!(!must_tell(&off));
         // Turning it on by hand is being told.
         let dir = std::env::temp_dir().join(format!("ember-told-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         control::set_activity(&dir, true).unwrap();
         let c = control::load(&dir).unwrap();
-        assert!(is_on(&c) && !to_tell(&c));
+        assert!(is_on(&c) && !must_tell(&c));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

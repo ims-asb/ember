@@ -100,7 +100,7 @@ Neither is a verdict.
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
-| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are logged by newer clients unless turned off, by `ember auto on hand-edits` in older ones, or by `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
 | N min count only because the keyboard or mouse was in use | Over 30 minutes, and over a quarter of the credit, with no edit, test or commit within 30 minutes. It can be reading or planning. Something that moves the mouse looks the same. The card shows the whole of it as "Counted only because the keyboard or mouse was in use". |
 | In the held keyboard, mouse and test time: edits, test runs, commits, actions in other projects | Comes with the hold above, to help you judge it. Many edits and commits, and actions in other projects, fit someone coding by hand here while an AI works elsewhere. The count of other projects' actions is the sender's word. |
 | N min have no AI tool used in this project in the half hour before. They are not held | Another receipt from this account shows an AI in use then. Look at that one too. |

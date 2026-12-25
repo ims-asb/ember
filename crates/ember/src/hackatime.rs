@@ -465,6 +465,63 @@ fn forget(cfg: &Config) -> Result<(), String> {
     sync::hackatime_total_off(cfg)
 }
 
+/// You have this long to say no after you were told.
+const DEFAULT_AFTER: i64 = 86_400;
+const DEFAULT_RETRY: i64 = 6 * 3_600;
+
+fn due_by_default(c: &control::Control, now: i64) -> bool {
+    !c.paused && c.hackatime.is_none() && c.hackatime_told.is_some_and(|t| now - t >= DEFAULT_AFTER)
+}
+
+/// Turn the one total on for someone who was told and didn't say no.
+fn total_by_default(cfg: &Config, dir: &Path) -> Result<(), String> {
+    let said = sync::hackatime_total(cfg)?.ok_or("this server can't read Hackatime")?;
+    // They may have said no while the server was asked.
+    if control::load(dir)?.hackatime.is_some() {
+        return Err("you chose meanwhile".into());
+    }
+    if said["on"] == false {
+        sync::hackatime_total_on(cfg)?;
+    }
+    control::set_hackatime(dir, true)
+}
+
+/// Whether someone still has to be told that the one total comes by itself.
+pub fn must_tell(c: &control::Control, signed_in: bool) -> bool {
+    signed_in && c.hackatime.is_none() && c.hackatime_told.is_none()
+}
+
+/// Say it once, at a terminal. It starts a day later.
+pub fn tell() {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    let (Ok(cfg), Ok(dir)) = (sync::load_config(), store::ensure_dir()) else {
+        return;
+    };
+    if !control::load(&dir).is_ok_and(|c| must_tell(&c, true)) {
+        return;
+    }
+    println!(
+        "\nNew: one total with Hackatime. From tomorrow, {}",
+        total_facts(&wakatime::host_of(&cfg.server))
+    );
+    if let Err(e) = control::set_hackatime_told(&dir, store::now()) {
+        eprintln!("ember: {e}");
+    }
+}
+
+/// The desktop app's answer to the same notice.
+pub fn told(ok: bool) -> Result<(), String> {
+    let dir = store::ensure_dir()?;
+    if ok {
+        control::set_hackatime_told(&dir, store::now())
+    } else {
+        auto_off(sync::load_config().ok().as_ref(), &dir).map(|_| ())
+    }
+}
+
 /// At each sync, after the sync itself worked. Never fails and never slows
 /// anything: a Hackatime problem is written down for `ember auto` to show.
 pub fn sync_step(
@@ -482,7 +539,30 @@ pub fn sync_step(
         }
         return;
     }
-    let Ok(c) = control::load(dir) else { return };
+    let Ok(mut c) = control::load(dir) else {
+        return;
+    };
+    if due_by_default(&c, now) && !st.total && st.retry_until.is_none_or(|t| now >= t) {
+        match total_by_default(cfg, dir) {
+            Ok(()) => {
+                save_state(
+                    dir,
+                    &State {
+                        total: true,
+                        ..State::default()
+                    },
+                );
+                return;
+            }
+            // Asked again later: the server may be old, or not answer now.
+            Err(e) => {
+                st.last_error = Some(e);
+                st.retry_until = Some(now + DEFAULT_RETRY);
+                save_state(dir, &st);
+            }
+        }
+        c = control::load(dir).unwrap_or(c);
+    }
     if c.hackatime != Some(true) || c.paused || st.total {
         return;
     }
@@ -661,6 +741,7 @@ pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> St
             (None, None) => "Hackatime: on, not read yet".into(),
         },
         _ => match source(cfg) {
+            _ if starts(c).is_some() => starts(c).unwrap_or_default(),
             Some(_) if c.hackatime.is_none() => {
                 "Hackatime: key found, off. Turn on: ember auto on hackatime".into()
             }
@@ -668,6 +749,14 @@ pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> St
             None => "Hackatime: not found".into(),
         },
     }
+}
+
+/// Told about it, and not on yet.
+fn starts(c: &control::Control) -> Option<String> {
+    (c.hackatime.is_none() && c.hackatime_told.is_some()).then(|| {
+        "Hackatime: joins your total within a day or so. To stop that: ember auto off hackatime"
+            .into()
+    })
 }
 
 /// `ember auto`, `ember auto on hackatime`, `ember auto off hackatime`.
@@ -713,7 +802,9 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
             println!("{}", auto_off(cfg.as_ref(), &dir)?);
             Ok(())
         }
-        _ => Err("usage: ember auto [on|off activity|hackatime|hand-edits] [--yes]".into()),
+        _ => Err(
+            "usage: ember auto [on|off activity|hackatime|hand-coding|hand-edits] [--yes]".into(),
+        ),
     }
 }
 
@@ -781,6 +872,10 @@ fn auto_list(
                 None => format!("on    reading daily totals from {host}, not read yet{history}"),
             }
         }
+        _ if starts(&c).is_some() => {
+            "off   joins your total within a day or so. To stop that: ember auto off hackatime"
+                .to_string()
+        }
         (_, Some(_)) => format!("off   key found for {host}. Turn on: ember auto on hackatime"),
         (_, None) => "not found  no Hackatime key on this computer".to_string(),
     };
@@ -799,7 +894,14 @@ fn total_consent(server_host: &str) -> String {
         "Ember can add your Hackatime time to your Ember total, so code you type by\n\
          hand counts too.\n\
          \n\
-         If you turn this on, {server_host} will:\n\
+         If you turn this on, {}",
+        total_facts(server_host)
+    )
+}
+
+fn total_facts(server_host: &str) -> String {
+    format!(
+        "{server_host} will:\n\
          \x20 ask Hackatime for your public time, by your Slack id, now and then\n\
          \x20   (the last year, then what is new)\n\
          \x20 add only the time Ember didn't see. No minute is counted twice\n\
@@ -1524,6 +1626,42 @@ mod tests {
         assert!(sent[0].starts_with("DELETE /api/external/hackatime "));
         assert!(sent[1].starts_with("DELETE /api/hackatime "));
         assert!(!load_state(&r.dir).total);
+    }
+
+    #[test]
+    fn the_total_comes_a_day_after_you_were_told_unless_you_said_no() {
+        let dir = rig("default").dir;
+        let step = |answers: Vec<(&'static str, &'static str)>, now| {
+            let (url, h) = fake_server_seq(answers);
+            let cfg = Config {
+                server: url,
+                token: "t".into(),
+            };
+            sync_step(&cfg, &dir, now, quick(), |_| None);
+            h.join().unwrap()
+        };
+        let choice = || control::load(&dir).unwrap().hackatime;
+        let day = DEFAULT_AFTER;
+        assert!(must_tell(&control::load(&dir).unwrap(), true));
+        assert!(!must_tell(&control::load(&dir).unwrap(), false));
+        // Not told, then told less than a day ago: nothing is asked.
+        assert!(step(vec![], NOW).is_empty());
+        control::set_hackatime_told(&dir, NOW).unwrap();
+        assert!(!must_tell(&control::load(&dir).unwrap(), true));
+        assert!(step(vec![], NOW + day - 1).is_empty());
+        // An old server is asked again hours later, not at every sync.
+        assert_eq!(step(vec![("404 Not Found", "")], NOW + day).len(), 1);
+        assert!(step(vec![], NOW + day + 300).is_empty());
+        assert_eq!(choice(), None);
+        let later = NOW + day + DEFAULT_RETRY;
+        let sent = step(vec![("200 OK", r#"{"on":false}"#), ("200 OK", "{}")], later);
+        assert!(sent[1].starts_with("PUT /api/hackatime "), "{sent:?}");
+        assert!(choice() == Some(true) && load_state(&dir).total);
+        // Off before it began means it never does.
+        let _ = std::fs::remove_file(dir.join(STATE_FILE));
+        control::set_hackatime(&dir, false).unwrap();
+        assert!(step(vec![], later + day).is_empty());
+        assert_eq!(choice(), Some(false));
     }
 
     #[test]

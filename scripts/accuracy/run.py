@@ -165,6 +165,10 @@ def play(ember, session, tool, seed, messy=None, seconds=False, mess=mess):
         # Versions that look at the keyboard and mouse do so once you were told.
         if "activity" in run(sessions.START, "auto"):
             run(sessions.START, "auto", "on", "activity")
+            # They look at files on the real clock, and nobody changes any here.
+            for part in ("hand-coding", "hand-edits"):
+                if part in run(sessions.START, "auto"):
+                    run(sessions.START, "auto", "off", part)
             watch = desk.Desk(ember, day, root, env)
         for t, step in steps:
             if watch:

@@ -27,7 +27,8 @@ runs `--check` on every pull request.
    tool's name ([agent.py](agent.py)), which is really killed in "It crashes or is killed".
 4. [desk.py](desk.py) stands in for the keyboard, the mouse and the screen, for versions of
    Ember that look at them. The real background process runs with its real rules. While the person
-   is there, a key or the mouse is used every 10 seconds in a coding app.
+   is there, a key or the mouse is used every 10 seconds in a coding app. Hand edits and coding with no
+   AI around are turned off: they need files that change on the real clock.
 5. [run.py](run.py) builds each version of Ember from its own source, runs its own
    `ember setup`, and gives it only the hooks that setup asked for. Then it reads
    `ember report`.

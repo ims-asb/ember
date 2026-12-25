@@ -131,7 +131,7 @@ pub fn settings() -> Result<Settings, String> {
         auto: read_without_setup(),
         server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
         username,
-        activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
+        activity: Some(crate::activity::is_on(&control)),
         excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
         move_first: temporary_mac_location(&store::self_path()),

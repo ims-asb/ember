@@ -90,7 +90,13 @@ fn set_update_notices(on: bool) -> Result<(), String> {
 /// Whether Ember may look at how long ago the keyboard or mouse was used.
 #[tauri::command]
 fn set_activity(on: bool) -> Result<(), String> {
-    ember::control::set_activity(&ember::store::ensure_dir()?, on)
+    ember::activity::set_all(on)
+}
+
+/// The answer to "Hackatime joins your total".
+#[tauri::command]
+async fn set_hackatime(on: bool) -> Result<(), String> {
+    blocking(move || ember::hackatime::told(on)).await
 }
 
 #[tauri::command]
@@ -203,6 +209,7 @@ fn main() -> std::process::ExitCode {
             update_notice,
             set_update_notices,
             set_activity,
+            set_hackatime,
             open_releases
         ])
         .setup(|app| {
