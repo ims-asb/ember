@@ -482,6 +482,8 @@ mod tests {
             &["auto", "off", "hackatime"],
             &["auto", "on", "hand-edits"],
             &["auto", "off", "hand-edits"],
+            &["auto", "on", "hand-coding"],
+            &["auto", "off", "hand-coding"],
             &["auto", "on", "activity"],
             &["auto", "off", "activity"],
             &["hand-watch"],

@@ -12,7 +12,7 @@ in a coding app carries it on. The actions:
 | Event | Source |
 | --- | --- |
 | prompt | Claude Code, Cursor, Codex. Answering a question the AI asks you, or approving its plan, counts as a prompt too (see below for which tools) |
-| hand edit | `ember auto on hand-edits` (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
+| hand edit | code you change yourself (see [below](#coding-by-hand-between-prompts)) or `ember event human_edit` (sized by how the working tree changed; zero-change edits earn nothing) |
 | test or app run | `ember event test_run` (a run with no duration and no changed files doesn't restart the prompt streak) |
 | commit | git post-commit hook |
 | web chat (ChatGPT or Claude, opt-in) | [browser extension](../extension/README.md), one tick every 30 s while you're active |
@@ -61,7 +61,7 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     it was logged in, then counted for the new one. The total never changes.
 
 13. While you use the keyboard or mouse with a terminal, code editor or AI app in
-    front, that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
+    front (or a web browser, for a moment), that time counts even where rules 2 to 8 give less (see [below](#reading-and-coding-by-hand)).
     It only adds seconds no other rule counted. It stops 30 minutes after your last
     action or the agent's last stop, and after **2 hours** with no edit of yours, test or
     commit. A break of 4 hours starts those 2 hours again.
@@ -71,16 +71,30 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 ## Reading and coding by hand
 
 AI tools don't tell Ember that you are reading a long change or fixing a bug by hand.
-So while you use an AI tool, and for 30 minutes after, Ember checks every 5 seconds:
+So Ember checks every 5 seconds:
 
 - how long ago you last used the keyboard or mouse, and
-- whether a terminal, code editor or AI coding app is in front.
+- which app is in front, and which one the mouse is over.
+
+Terminals, code editors and AI coding apps count. A web browser counts only for a short trip (see below).
 
 Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
-nothing has finished since your last action, they have to be at most 30 seconds apart: a touch
+nothing has finished since your last action, they have to be at most 20 seconds apart: a touch
 now and then is only watching it. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
-neither does a browser, a game or any app Ember doesn't know as a coding app.
+neither does a game, a chat or any app Ember doesn't know as a coding app.
 
+- **Shorts beside your terminal don't count.** Scrolling goes to the window under the mouse, even
+  when another one is in front. So while the mouse is over an app that doesn't count, uses have to be at
+  most 10 seconds apart. Typing is quicker than that, swiping through videos is slower. If you read
+  slowly in one window with the mouse parked over another app, some of that is missed.
+- **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
+  minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
+  page it is. A video you only watch is quieter than that; a chat in a tab can look the same.
+
+- **With no AI tool in use** (none in the last 30 minutes) time counts from your first saved change or
+  commit until **10 minutes** after the last one, in a repository Ember knows. Nothing else says that you are
+  working, or on what, so reading before the first save isn't counted. `ember auto off hand-coding`
+  turns this part off.
 - **It is on by default, but not before you were told.** `ember setup`, `ember report`,
   `ember status` and the desktop app say what it does, once. Until then it doesn't run. `ember
   auto off activity` turns it off within seconds.
@@ -93,7 +107,9 @@ neither does a browser, a game or any app Ember doesn't know as a coding app.
 - **A mouse mover looks like a person to it.** That is what the 30 minutes and the 2
   hours are for. A receipt also shows reviewers how much time has nothing but this
   behind it, and is held when that passes 2 hours in a day. Time like this with no AI tool
-  used in the half hour before is held after 2 hours too: Ember isn't looking then.
+  used in the half hour before is held after 2 hours too, except between two edits of yours at most
+  5 minutes apart. So when you code by hand all day, save often or turn on autosave. If you
+  used the AI in another project meanwhile, send that project's receipt first.
 - **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
   screen, where the other rules count as before. Tools without a hook, like Codex, start it only
   while the desktop app is open or after another tool's hook did.
@@ -155,16 +171,18 @@ totals and each receipt, because a receipt shows nothing else to learn it from.
 
 ## Coding by hand between prompts
 
-Rule 13 counts the time you code by hand. `ember auto on hand-edits` also logs
+Rule 13 counts the time you code by hand. Ember also logs
 the edits themselves, so a reviewer sees them and they count as hand work for rules 6, 8
-and 13. It works where rule 13 can't (Wayland, SSH). It is off until you turn it on.
+and 13. Around AI use it works where rule 13 can't (Wayland, SSH). It is on once you were
+told, and `ember auto off hand-edits` turns it off.
 
 The rules above don't change. This only logs the hand edits they already count.
 After you use an AI tool in a git repository, a small background process looks at
 the repository every 20 to 50 seconds. When code changed, it logs a hand edit with
-the time the file was saved. It ends 30 minutes after an AI tool was last used
-there: coding with no AI around is Hackatime's job
-(see [One total with Hackatime](#one-total-with-hackatime)).
+the time the file was saved. Later than 30 minutes after an AI
+tool was last used there, it looks only while you are using a coding app, at up to 5 repositories
+where in the last 30 days you used an AI tool, committed with Ember's git hook or ran `ember auto on
+hand-coding`. A change saved more than a minute after you last used one is some program's, not yours.
 
 Not counted as yours:
 
@@ -187,12 +205,14 @@ never added to this. The two overlap: do not add them together.
 
 ## One total with Hackatime
 
-`ember auto on hackatime` adds the time Hackatime has and Ember doesn't, so code
-you type by hand with no AI around counts too. It is off until you say yes. The
-Ember server asks Hackatime itself, by the Slack id you signed in with. Nothing
-your computer says is used.
+Ember adds the time Hackatime has and Ember doesn't, such as code you typed on a computer
+without Ember. It starts a day after Ember told you about it, and `ember auto off hackatime` stops it and
+deletes it. `ember auto on hackatime` starts it at once and shows your Hackatime project names. The
+Ember server asks Hackatime itself, by the Slack id you signed in with. The only thing
+your computer tells it is when Ember was paused, which can only take time away.
 
-Your profile then shows Ember's hours, Hackatime's part and the sum. Programs that read
+Your profile then shows Ember's hours, Hackatime's part and the sum. Projects that only
+Hackatime has show as "Private project" until you run `ember auto on hackatime`. Programs that read
 your hours get Ember's own, and the sum only if they ask for it (`hackatime=true`).
 What is left out of Hackatime's part:
 
@@ -203,6 +223,9 @@ What is left out of Hackatime's part:
   stretch mixes AI and hand coding, Ember asks Hackatime about smaller and smaller parts
   of it and never adds more than Hackatime's own count without AI. What it can't check
   in one go is left out, and the total says it is partial.
+- **Time while Ember was paused**, on any of your computers. And while a folder is excluded,
+  the total doesn't start by itself, and one that did stops: the server is never told which
+  folders those are, so it can't leave one out.
 - **A second project at the same moment.** The one that started first has it.
 - **As much time as Ember can't place on the clock.** If a computer's totals for a day,
   credited or AI alone, are more than the times it sent can hold, the rest comes off, in
