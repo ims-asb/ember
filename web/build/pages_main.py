@@ -1,7 +1,7 @@
 """Start here, Privacy, Organizers and FAQ pages."""
 from layout import cmd, os_tabs, page
 
-# The public server. Main has it built in (crates/ember, DEFAULT_SERVER); v0.1.2 needs it typed.
+# The public server. Ember has it built in from v0.1.3 (crates/ember, DEFAULT_SERVER).
 SERVER = "https://ember.luke1i.hackclub.app"
 LOGIN = f"ember login --server {SERVER} --browser"
 
@@ -33,7 +33,7 @@ def start():
 {install}
 <p>Check that it worked:</p>
 {cmd("ember --version")}
-<p class="out">You should see <code>ember 0.1.2</code> or newer.</p>
+<p class="out">You should see <code>ember 0.1.3</code> or newer.</p>
 <p>Release builds exist for Mac (Apple chips and Intel), Windows (x64) and Linux (x64 and ARM64). On anything else, build it yourself with Rust:</p>
 {cmd("cargo install --git https://github.com/ims-asb/ember ember")}
 <div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>

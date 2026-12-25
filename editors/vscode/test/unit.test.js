@@ -107,12 +107,15 @@ test('a size is used only when it is no more than what was typed', async (t) => 
   const git = (...args) =>
     execFileSync('git', ['-C', repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args]);
   const lines = (n) => fs.writeFileSync(path.join(repo, 'a.txt'), 'x\n'.repeat(n));
+  git('init', '-q');
+  // Ember files its last look under the path git gives, which on Windows isn't
+  // spelled as Node spells it.
+  const top = git('rev-parse', '--show-toplevel').toString().trim();
   const measuredAt = (added) =>
     fs.writeFileSync(
       path.join(data, 'worktree.json'),
-      JSON.stringify({ [repo]: { added, removed: 0, bytes: 0, fingerprint: '' } }),
+      JSON.stringify({ [top]: { added, removed: 0, bytes: 0, fingerprint: '' } }),
     );
-  git('init', '-q');
   lines(0);
   git('add', '.');
   git('commit', '-qm', 'first');
