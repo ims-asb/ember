@@ -91,6 +91,8 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "hermes",
     "freebuff",
     "vscode",
+    "godot",
+    "jetbrains",
     "cli",
 ];
 
@@ -851,6 +853,8 @@ mod tests {
             "hermes",
             "freebuff",
             "vscode",
+            "godot",
+            "jetbrains",
             "cli",
             "hand-edits",
             "activity",
