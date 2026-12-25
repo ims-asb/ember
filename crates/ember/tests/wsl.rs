@@ -351,11 +351,18 @@ fn a_running_distro_is_asked_only_when_that_cannot_keep_it_awake() {
     assert!(tools.iter().all(|t| t == "codex@wsl"), "{tools:?}");
     w.ok("windows", &["report"]);
     assert_eq!(w.runs(), 2, "not again so soon");
+    // Asking by hand counts as a use too, also when it brought nothing.
+    w.edit_link(0, earlier);
+    w.ok("windows", &["wsl", "read"]);
+    assert_eq!(w.runs(), 3);
+    w.edit_link(0, |l| l["checked"] = Value::Null);
+    w.ok("windows", &["report"]);
+    assert_eq!(w.runs(), 3, "not again so soon");
     // Stopped: it isn't asked, however long ago it was.
     w.stop_all();
     w.edit_link(0, earlier);
     w.ok("windows", &["report"]);
-    assert_eq!(w.runs(), 2);
+    assert_eq!(w.runs(), 3);
 }
 
 #[test]

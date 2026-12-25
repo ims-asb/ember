@@ -176,12 +176,17 @@ def main():
         check("Windows has the right time", len(got) == 1 and abs(got[0] - raw[0] - behind) <= 3, got)
 
     print("== Codex's log: inside the distro, and in the Windows home")
-    name, text = codex_log("newt", time.time() - 60)
+    name, text = codex_log("eft", time.time() - 90)
     inside(A, f"mkdir -p ~/.codex/sessions; cat >~/.codex/sessions/{name} <<'X'\n{text}X\n")
+    ember("wsl", "read")
+    asked = time.time()
+    name, text = codex_log("newt", time.time() - 60)
+    inside(A, f"cat >~/.codex/sessions/{name} <<'X'\n{text}X\n")
     # Something of the user's keeps the distro up, as a terminal would.
     user = subprocess.Popen(["wsl.exe", "-d", A, "--exec", "sleep", "170"])
     took = wait("Ember to ask the distro", 165, lambda: len(events("newt")) >= 2)
     check("a distro that is in use is asked", took is not None, f"after {took} s")
+    check("not within 2 minutes of the last question", time.time() - asked >= 119, f"{round(time.time() - asked)} s")
     check("the session came once", len(events("newt")) == 2, [e["tool"] for e in events("newt")])
     user.wait()
     took = stops(A)

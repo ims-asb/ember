@@ -940,6 +940,7 @@ fn read_now() -> Result<(), String> {
                 };
                 if asked {
                     l.asked = Some(store::now());
+                    save_one(&dir, &l)?;
                 }
                 read(&dir, &mut l, true).map(|r| (r.events, l.left))
             })
