@@ -7,7 +7,8 @@
 <title>Reviewer demo · Ember</title>
 <meta name="description" content="A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.">
 <meta name="claude:search" content="A hands-on demo for people who run programs that pay for logged hours: review a sample queue of Ember receipts, approve, ask or reject, and see what Ember held or noted and why.">
-<meta name="theme-color" content="#ff8c37">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="Reviewer demo · Ember">
@@ -29,7 +30,7 @@
 <a class="site-skip" href="#content">Skip to content</a>
 <header class="site-head">
  <div class="site-bar">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html" aria-current=page>Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
@@ -46,10 +47,9 @@
 <main id="content" tabindex="-1">
 <section id="top" class="open">
   <div class="wrap">
-    <h1>Ember re-counts every claimed hour on the server and tells you which submissions need a closer look.</h1>
-    <p class="lede">Each submission comes with a receipt: the log, the server's own recount, and the holds and notes you should read. Try reviewing a sample week.</p>
-    <p><button type="button" class="btn ink" id="start">Open the review queue</button></p>
-    <p class="small">Sample data: the people, projects and numbers are made up. This page runs only in your browser, with no server, sign-in or tracking.</p>
+    <h1>Try reviewing a week of Ember receipts</h1>
+    <p class="lede">This is for people who check hours for a program. Each submission below comes with a receipt: the log, the server's own count of the hours, and anything it thinks you should look at. The people, projects and numbers are made up.</p>
+    <p><button type="button" class="btn ink" id="start">Open the first one</button></p>
   </div>
 </section>
 
@@ -98,20 +98,20 @@
     <ol class="steps">
       <li>
         <h3>Pick the Ember server your program uses</h3>
-        <p>People sign in to one server, and their receipts live there. <strong>The repo doesn't name a public server yet</strong>: its docs write <code>https://YOUR-SERVER</code>. Ask Ember's maintainer which server to use, or host one yourself with the guide in <code>docs/hosting.md</code>, which covers Hack Club Nest and Fly.io.</p>
+        <p>People sign in to one server, and their receipts live there. The public one is <code>https://ember.luke1i.hackclub.app</code>, run by Ember's author on Hack Club's Nest. Use that, or host one yourself with the guide in <code>docs/hosting.md</code>, which covers Hack Club Nest and Fly.io.</p>
       </li>
       <li>
         <h3>Tell participants how to set up</h3>
         <p>They install Ember and run four commands. The message at the end of this page has all of it.</p>
         <pre id="setup-cmds" tabindex="0" aria-label="Setup commands"><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh
 ember setup all --write
-ember login --server https://YOUR-SERVER --browser
+ember login --server https://ember.luke1i.hackclub.app --browser
 cd my-project &amp;&amp; ember setup git --write &amp;&amp; ember link https://github.com/you/my-project</code></pre>
         <p class="small">Windows uses <code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code>. The install scripts fetch the latest release.</p>
       </li>
       <li>
         <h3>Ask for a receipt link with each submission</h3>
-        <p>When they ship, they run <code>ember receipt --submit</code> inside the project. It shows what will be public, asks first, then prints a link like <code>https://YOUR-SERVER/s/…</code>. Add a field for that link to your submission form.</p>
+        <p>When they ship, they run <code>ember receipt --submit</code> inside the project. It shows what will be public, asks first, then prints a link like <code>https://ember.luke1i.hackclub.app/s/…</code>. Add a field for that link to your submission form.</p>
       </li>
       <li>
         <h3>Review from the link</h3>
@@ -149,7 +149,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
         <ul>
           <li>No program has used it yet, and the counting rules haven't been checked against a large group of real people.</li>
           <li>The first release, v0.1.0, came out on Dec 13, 2026. Kindle timelapses, the reviewer-only analysis and backups need v0.1.1 or newer.</li>
-          <li>Hack Club sign-in hasn't been shown working against the real Hack Club Auth, and no running server is confirmed.</li>
+          <li>The public server is new: Hack Club sign-in was switched on there on Dec 24, 2026, and only Ember's author had tried it by then.</li>
           <li>Most editor and agent hooks are tested against sample files, not seen working in each real tool. It hasn't been run on a real Windows laptop.</li>
           <li>An honest long day can trip a hold. You can approve hours with a written reason, and a program reviewer can also release some holds, with a reason. Holds about broken logs or wrong clocks can never be released. <a href="../docs/organizers.html#release">How releasing works</a>.</li>
         </ul>
@@ -164,7 +164,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
     <p class="intro">Fill in your program and server, then copy the message.</p>
     <div class="msgfields">
       <label for="m-prog">Program name<input id="m-prog" type="text" value="" placeholder="My YSWS" maxlength="80" autocomplete="off"></label>
-      <label for="m-server">Ember server address<input id="m-server" type="url" value="" placeholder="https://YOUR-SERVER" maxlength="200" autocomplete="off"></label>
+      <label for="m-server">Ember server URL<input id="m-server" type="url" value="https://ember.luke1i.hackclub.app" placeholder="https://YOUR-SERVER" maxlength="200" autocomplete="off"></label>
     </div>
     <div class="msgbox">
       <textarea id="m-text" rows="16" readonly aria-label="Message to post"></textarea>
@@ -174,7 +174,7 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
 </section>
 <div class="foot">
   <div class="wrap">
-    <p>Built from Ember's public repo, <a href="https://github.com/ims-asb/ember">github.com/ims-asb/ember</a>, checked against <code>main</code> at commit 0a63811 (Dec 23, 2026). Hold and note texts are copied from its code; the receipt layout here is shortened. Ember is an independent open-source project, and this demo isn't from Hack Club.</p>
+    <p>This page runs only in your browser. Built from Ember's public repo, <a href="https://github.com/ims-asb/ember">github.com/ims-asb/ember</a>, checked against <code>main</code> at commit 0a63811 (Dec 23, 2026). Hold and note texts are copied from its code; the receipt layout here is shortened. Ember is an independent open-source project, and this demo isn't from Hack Club.</p>
     <p class="muted">All submissions on this page are sample data.</p>
   </div>
 </div>
@@ -183,9 +183,9 @@ ember-server programs cap myysws 10     # optional: at most 10 h approved per pe
 <!--site:foot-->
 <footer class="site-foot">
  <div class="site-in">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>
 <script src="../assets/site.js"></script>

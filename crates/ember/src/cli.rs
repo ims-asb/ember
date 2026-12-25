@@ -44,7 +44,7 @@
 //!   ember account delete          delete your server account (asks you to type your
 //!                                 username); your local log stays
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
-//!   ember auto [on|off activity|hackatime|hand-edits] [--yes]
+//!   ember auto [on|off activity|hackatime|hand-coding|hand-edits] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 point editor WakaTime plugins at your Ember server (off restores)
@@ -118,7 +118,7 @@ const USAGE: &str = "usage:
   ember update --notices <on|off>   the new-version note after `ember report`
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
-  ember auto [on|off activity|hackatime|hand-edits] [--yes]
+  ember auto [on|off activity|hackatime|hand-coding|hand-edits] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -217,7 +217,7 @@ pub fn run() -> ExitCode {
         ["report", rest @ ..] => {
             let done = report(rest);
             if done.is_ok() {
-                activity::tell();
+                tell_news();
                 update::report_notice();
             }
             result(done)
@@ -251,7 +251,7 @@ pub fn run() -> ExitCode {
         ["include", rest @ ..] => result(include_cmd(rest)),
         ["status"] => {
             let done = status();
-            activity::tell();
+            tell_news();
             result(done)
         }
         ["live"] => result(live_cmd()),
@@ -269,6 +269,8 @@ pub fn run() -> ExitCode {
         ["auto", "off", "hand-edits"] => result(handedits::set(false)),
         ["auto", "on", "activity"] => result(activity::set(true)),
         ["auto", "off", "activity"] => result(activity::set(false)),
+        ["auto", "on", "hand-coding"] => result(activity::set_alone(true)),
+        ["auto", "off", "hand-coding"] => result(activity::set_alone(false)),
         ["activity-watch"] => result(activity::watch()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
@@ -399,6 +401,12 @@ fn run_hook(tool: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Say what counts by default before it starts, each thing once.
+fn tell_news() {
+    activity::tell();
+    hackatime::tell();
+}
+
 /// Tools whose hooks were seen to name the same session from prompt to stop.
 const SESSION_TOOLS: &[&str] = &[
     "claude-code",
@@ -461,7 +469,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
-        activity::tell();
+        tell_news();
         println!("{}", after_setup_hint());
     } else {
         println!("\nNext step: run `ember setup all --write` to install these.");
@@ -518,6 +526,17 @@ fn remove_all(write: bool) -> Result<(), String> {
                         break;
                     }
                 }
+            }
+        }
+    }
+    // What starts with the computer to count coding with no AI around.
+    if let Ok(dir) = store::data_dir() {
+        if activity::counts_alone(&crate::control::load(&dir)?) {
+            any = true;
+            println!("== hand coding ==\nstop counting coding without AI and starting with your computer");
+            if write {
+                crate::control::forget_hand_told(&dir)?;
+                activity::switched(&dir);
             }
         }
     }
@@ -842,7 +861,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         println!("Installed Ember into {}. {after}", path.display());
         if hint && target != "git" {
-            activity::tell();
+            tell_news();
             println!("{}", after_setup_hint());
         }
     } else {
@@ -904,10 +923,18 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
         ts: store::now(),
         project,
         tool,
-        kind,
+        kind: kind.clone(),
         diff,
         session: None,
     })?;
+    // Your own commit or edit: from now on this repository counts without AI too.
+    if matches!(kind, EventKind::Commit | EventKind::HumanEdit) {
+        if let Ok(dir) = store::data_dir() {
+            if handedits::remember(&dir, &cwd).is_some() {
+                let _ = activity::start();
+            }
+        }
+    }
     sync::maybe_auto_sync();
     Ok(())
 }
@@ -1333,6 +1360,10 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     }
     let mut review = ember_core::receipt::review(&receipt);
     let json = serde_json::to_string_pretty(&receipt).expect("json");
+    let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
+    if let Some(hint) = vouch_hint(&vouching) {
+        eprintln!("{hint}\n");
+    }
     if submit {
         confirm_submit(&receipt, yes)?;
         let cfg = sync::load_config()?;
@@ -1390,6 +1421,22 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         println!("{f}");
     }
     Ok(())
+}
+
+/// What to do when this receipt will be held only because the AI ran in another
+/// project, which the server can't see.
+fn vouch_hint(projects: &[String]) -> Option<String> {
+    let names: Vec<String> = projects.iter().map(|p| format!("`{p}`")).collect();
+    let names = match names.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    };
+    Some(format!(
+        "ember: note: over 2 hours of this have no AI tool used in this project near them, so the server \
+         will hold them for a reviewer.\nYou used one in {names} then. Submit a receipt for it first (it gets \
+         a public page too), with the same `--hours`, and this one isn't held for it."
+    ))
 }
 
 /// Which other projects do have time since `from`: the usual reason a receipt
@@ -1676,6 +1723,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
             "Next step: `ember sync` (it also runs on its own every few minutes while you work)."
         );
         offer_public_board();
+        hackatime::tell();
         return Ok(());
     }
     let env_token = std::env::var("EMBER_TOKEN").ok();
@@ -1692,6 +1740,7 @@ fn login(rest: &[&str]) -> Result<(), String> {
             println!("Signed in as {name} on {}.", cfg.server);
             println!("Next step: `ember sync` (it also runs on its own every few minutes while you work).");
             offer_public_board();
+            hackatime::tell();
         }
         sync::Who::Rejected => {
             println!(
@@ -1741,6 +1790,19 @@ fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// What the question at sign-in says. A "no" keeps you off the boards only: the
+/// profile page is public either way (docs/privacy.md, "Who can see what").
+const BOARD_QUESTION: &str = "
+Show up on Ember's leaderboard? You may land on the front page :D
+Your profile page is public either way: your username, project names, hours per
+project and day (time the AI worked alone too) and roughly when you worked.
+Yes also puts your username and hours on the leaderboards, and counts your hours
+in Ember's public totals.
+To hide a project's name on your profile: `ember private on --project NAME`
+(a receipt you submit still shows it).
+Your prompts and code are never sent.
+Change it any time: `ember leaderboard join|leave`.";
+
 /// Sign-in ends with one question: join the public board? Asked only at a
 /// terminal, only if you are not on it already, and the default is no.
 fn offer_public_board() {
@@ -1752,23 +1814,17 @@ fn offer_public_board() {
     if sync::leaderboard_joined(&cfg).unwrap_or(true) {
         return;
     }
-    eprintln!(
-        "\nMake your data public? You may land on the Ember front page :D\n\
-         Public: your username and daily and weekly hours, and your hours\n\
-         count in Ember's public totals (a sum for all public accounts).\n\
-         Never public: project names, prompts, AI time.\n\
-         Change it any time: `ember leaderboard join|leave`."
-    );
-    eprint!("Go public? [y/N] ");
+    eprintln!("{BOARD_QUESTION}");
+    eprint!("Join the leaderboard? [y/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line).is_err() || !is_yes(&line) {
-        println!("Staying private.");
+        println!("Not joining. Your profile page is still public.");
         return;
     }
     match sync::set_leaderboard(&cfg, true) {
-        Ok(()) => println!("You are public: {}/leaderboard.", cfg.server),
-        Err(e) => println!("Still private ({e}). Try `ember leaderboard join`."),
+        Ok(()) => println!("You are on the leaderboard: {}/leaderboard.", cfg.server),
+        Err(e) => println!("Not on the leaderboard yet ({e}). Try `ember leaderboard join`."),
     }
 }
 
@@ -2090,6 +2146,12 @@ fn pause(on: bool) -> Result<(), String> {
         (false, true) => println!("Resumed. Ember is recording again."),
         (false, false) => println!("Not paused."),
     }
+    if changed {
+        let cfg = sync::load_config().ok();
+        if let Some(line) = hackatime::pause_changed(cfg.as_ref(), &store::data_dir()?) {
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 
@@ -2118,6 +2180,10 @@ fn exclude_cmd(rest: &[&str]) -> Result<(), String> {
             "Excluded {}. Work in it (and any project named `{}`) is no longer recorded.\nUndo with `ember include`.",
             x.path, x.project
         );
+        let cfg = sync::load_config().ok();
+        if let Some(line) = hackatime::folder_excluded(cfg.as_ref(), &dir) {
+            println!("{line}");
+        }
     } else {
         println!("{} is already excluded.", x.path);
     }
@@ -2172,7 +2238,7 @@ fn status() -> Result<(), String> {
     if let Some(line) = crate::apps::status_line(&c) {
         println!("{line}");
     }
-    println!("{}", handedits::status_line(&dir, c.hand_edits));
+    println!("{}", handedits::status_line(&dir, c.hand_edits_on()));
     import_quietly();
     for line in remote::status_lines() {
         println!("Server over SSH: {line}");
@@ -2251,6 +2317,24 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_question_does_not_promise_privacy() {
+        let q = BOARD_QUESTION;
+        assert!(q.contains("public either way") && q.contains("ember private on"));
+        for wrong in ["Never public", "Staying private", "Make your data public"] {
+            assert!(!q.contains(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_hint_names_every_project_to_send_first() {
+        assert_eq!(vouch_hint(&[]), None);
+        let hint = |p: &[&str]| vouch_hint(&p.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert!(hint(&["site"]).unwrap().contains("in `site` then"));
+        let three = hint(&["a", "b", "c"]).unwrap();
+        assert!(three.contains("in `a`, `b` and `c` then"), "{three}");
+    }
 
     #[test]
     fn login_takes_a_bare_host_and_remembers_the_server() {

@@ -10,8 +10,11 @@
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">ember</span></header>
   <button id="update" class="btn on" hidden></button>
   <section id="tell" hidden><h2>new: reading and hand coding count</h2>
-    <p>While you use an AI tool, and for 30 minutes after, Ember checks how long ago you used the keyboard or mouse, and whether a terminal, code editor or AI app is in front. It never sees what you type or what's on your screen.</p>
+    <p>Ember checks every 5 seconds how long ago you used the keyboard or mouse, which app is in front, and which one the mouse is over, with or without an AI tool. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It starts with your computer for this.</p>
     <div class="actions"><button id="tell-ok" class="btn on">got it</button><button id="tell-off" class="btn">turn it off</button></div></section>
+  <section id="tell-ht" hidden><h2>new: one total with Hackatime</h2>
+    <p>From tomorrow, the Ember server asks Hackatime for your public time and adds what Ember didn't see, AI coding left out. Time while Ember is paused is left out. Your profile shows both and the sum to anyone. Projects only Hackatime has show there as &quot;Private project&quot;, until you run <code>ember auto on hackatime</code>. It is never verified time or on leaderboards. Your Hackatime key isn't used.</p>
+    <div class="actions"><button id="ht-ok" class="btn on">got it</button><button id="ht-off" class="btn">turn it off</button></div></section>
   <section><h2>today<button id="why" class="x">why did this count?</button></h2>
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>
@@ -42,8 +45,8 @@
       <details id="server-d" class="quiet"><summary id="server-n">server</summary><label for="server">your program's server, if it has its own</label><input id="server" type="url" autocomplete="off" spellcheck="false"></details></div>
     <p id="account-msg" class="msg" role="status"></p></section>
   <section id="activity-sec"><h2>reading and hand coding</h2>
-    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app</label>
-    <p class="msg">While you use an AI tool, and for 30 minutes after, Ember checks how long ago you used the keyboard or mouse, and whether a terminal, code editor or AI app is in front. It never sees what you type or what's on your screen.</p></section>
+    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app, or a browser for a moment</label>
+    <p class="msg">Ember checks every 5 seconds how long ago you used the keyboard or mouse, which app is in front, and which one the mouse is over, with or without an AI tool. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It starts with your computer for this.</p></section>
   <section class="later"><h2>notices</h2>
     <label class="check"><input id="remind" type="checkbox">remind me in the evening before a streak ends</label>
     <label class="check"><input id="notices" type="checkbox">say when a new version is out (checks GitHub once a day)</label></section>

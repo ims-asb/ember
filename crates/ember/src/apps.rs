@@ -219,8 +219,11 @@ pub fn turn_on(
 /// Stop counting an app; with the last one gone, stop starting with the computer.
 pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
     let had = remove(dir, id)?;
-    if had && control::load(dir)?.apps.is_empty() {
-        autostart::remove(&setup::home()?)?;
+    if had {
+        let c = control::load(dir)?;
+        if !activity::needs_no_ai(&c) {
+            autostart::remove(&setup::home()?)?;
+        }
     }
     Ok(had)
 }

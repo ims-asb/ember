@@ -32,14 +32,15 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+// Off the window's thread: it reads the whole log and is asked every 3 seconds.
 #[tauri::command]
-fn snapshot() -> Result<serde_json::Value, String> {
-    json(ember::live::snapshot()?)
+async fn snapshot() -> Result<serde_json::Value, String> {
+    blocking(|| json(ember::live::snapshot()?)).await
 }
 
 #[tauri::command]
 fn set_paused(paused: bool) -> Result<bool, String> {
-    ember::control::set_paused(&ember::store::data_dir()?, paused)
+    ember::appctl::set_paused(paused)
 }
 
 #[tauri::command]
@@ -89,7 +90,13 @@ fn set_update_notices(on: bool) -> Result<(), String> {
 /// Whether Ember may look at how long ago the keyboard or mouse was used.
 #[tauri::command]
 fn set_activity(on: bool) -> Result<(), String> {
-    ember::control::set_activity(&ember::store::ensure_dir()?, on)
+    ember::activity::set_all(on)
+}
+
+/// The answer to "Hackatime joins your total".
+#[tauri::command]
+async fn set_hackatime(on: bool) -> Result<(), String> {
+    blocking(move || ember::hackatime::told(on)).await
 }
 
 #[tauri::command]
@@ -343,6 +350,7 @@ fn main() -> std::process::ExitCode {
             update_notice,
             set_update_notices,
             set_activity,
+            set_hackatime,
             open_releases,
             kindle_live,
             kindle_start,
