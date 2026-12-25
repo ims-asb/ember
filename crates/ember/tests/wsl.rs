@@ -158,6 +158,17 @@ exec sh -s
         days.map(|d| d["credited_secs"].as_i64().unwrap()).sum()
     }
 
+    /// Whether the "Windows" side has its startup entry, which is in another
+    /// place when these tests run on a Mac.
+    fn starts_with_the_computer(&self) -> bool {
+        let entry = if cfg!(target_os = "macos") {
+            "Library/LaunchAgents/com.hackclub.ember.apps.plist"
+        } else {
+            ".config/autostart/ember-apps.desktop"
+        };
+        self.0.join("windows").join(entry).exists()
+    }
+
     /// How often something ran inside a distro. Any of that starts it or keeps
     /// it awake.
     fn runs(&self) -> usize {
@@ -533,10 +544,7 @@ fn a_linked_distro_does_not_sync_until_it_is_let_go() {
         .unwrap()
         .next()
         .is_none());
-    assert!(!w
-        .0
-        .join("windows/.config/autostart/ember-apps.desktop")
-        .exists());
+    assert!(!w.starts_with_the_computer());
 
     // Signed in, it sends its own time and can't be added.
     let config = w.dir("Ubuntu").join("config.json");
@@ -551,10 +559,7 @@ fn a_linked_distro_does_not_sync_until_it_is_let_go() {
 #[test]
 fn ember_starts_with_the_computer_while_a_distro_or_hand_coding_needs_it() {
     let w = World::new("starts");
-    let starts = || {
-        w.0.join("windows/.config/autostart/ember-apps.desktop")
-            .exists()
-    };
+    let starts = || w.starts_with_the_computer();
     w.ok("windows", &["wsl", "add", "Ubuntu"]);
     assert!(starts());
     // Nothing else needs it, the distro still does.
