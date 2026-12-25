@@ -42,6 +42,8 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | date (UTC), project | `2026-12-04`, `my-game` |
 | credited, inferred and AI-alone seconds | numbers |
 | prompt count, generic prompt count | numbers |
+| work blocks: start, end, project, tool, and you / inferred / AI alone | `1798159408`, `1798159479`, `my-game`, `claude-code`, `human` |
+| time zone offset from UTC | minutes |
 | log entry count, latest log hash | number, hash |
 | device id | random 32 hex characters, the same every time from this computer |
 
@@ -69,6 +71,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 |---|---|
 | `users` | username, token hash, created time, last sync time, Hack Club id |
 | `days` | per project per day totals from sync |
+| `blocks` | start, end, project, tool and kind of each work block, per computer |
 | `syncs` | time, device, entry count, head hash of each sync |
 | `devices` | per computer: its random id, first and last sync time, whether it was retired (owner only) |
 | `device_days` | each computer's own day rows (`days` is their sum) |
@@ -90,7 +93,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |

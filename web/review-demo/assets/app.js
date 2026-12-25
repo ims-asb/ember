@@ -177,12 +177,12 @@
           <p><label for="paste-${s.id}">Optional - Override Hours Spent Justification</label></p>
           <textarea id="paste-${s.id}" readonly rows="8">${esc(paste)}</textarea>
           <p><button type="button" class="btn" data-copy="paste-${s.id}">Copy text</button> <span class="muted" aria-live="polite" data-copied="paste-${s.id}"></span></p>
-          <p class="small">The receipt link uses a sample server address.</p></details>`
+          <p class="small">The receipt link uses a sample server URL.</p></details>`
         : `<p class="small">No text to paste: a held receipt has none.</p>`}
         <details><summary>Credited time by tool, and commits</summary>
           <table><thead><tr><th>Tool</th><th>Credited</th></tr></thead><tbody>${tools}</tbody></table>
           <p class="lbl">Commits (reported by the submitter, not checked)</p>
-          <p class="small">The server can't see the repository, so it can't tell whether these commits exist.</p>
+          <p class="small">The server can't see the repo, so it can't tell whether these commits exist.</p>
           ${commits}
         </details>
       </div>
@@ -444,7 +444,7 @@
         <div class="brow"><span class="lab">Today</span><span class="t"><span class="f" style="display:block;width:${w(now)}"></span></span><span class="v">${fmtH(now)}</span></div>
         <div class="brow"><span class="lab">With your ${g}% guess</span><span class="t"><span class="f g" style="display:block;width:${w(after)}"></span></span><span class="v">${fmtH(after)}</span></div>
       </div>
-      <p>${g === 0 ? "Set your own guess to see the difference. Ember hasn't been measured on a real program, so this page doesn't pick one for you." : `Your guess gives back <strong>${fmtH(back)} a week</strong>, or ${fmtH(back * 10)} over a 10-week program. That is your estimate, not a measured result.`}</p>`;
+      <p>${g === 0 ? "Set your own guess to see the difference. Ember hasn't been measured on a real program, so this page doesn't pick one for you." : `Your guess gives back <strong>${fmtH(back)} a week</strong>, or ${fmtH(back * 10)} over a 10-week program. That's your estimate, not a measured result.`}</p>`;
   }
   ["c-subs", "c-mins", "c-save"].forEach((id) => $(id).addEventListener("input", () => calc(false)));
   $("c-range").addEventListener("input", () => calc(true));
