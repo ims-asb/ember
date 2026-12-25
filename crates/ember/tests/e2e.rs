@@ -492,10 +492,10 @@ fn moved_time_follows_to_the_profile_and_the_receipt() {
         codex: temp.0.join("codex-home"),
         project: &project,
     };
-    // The profile credits each day on its own, a receipt its whole range. They only
-    // match to the second when the work doesn't cross midnight.
+    // All in one UTC day: across midnight the profile's per-day totals and the
+    // receipt split differently, and this failed for part of every night.
     let mut start = now() - 3 * 3_600;
-    if start / 86_400 != (start + 51 * 60) / 86_400 {
+    if start.rem_euclid(86_400) > 86_400 - 3_600 {
         start -= 3_600;
     }
     write_log(&client, start, &[("wrong", 0, 20), ("right", 40, 50)]);
