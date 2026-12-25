@@ -894,3 +894,46 @@ fn only_witnessed_ai_use_elsewhere_lifts_a_hold() {
     assert_eq!(s.submit(&t, &greedy).1["held"], true);
     assert!(says(&submit_window(&s, &t, &log, from, now())));
 }
+
+/// Projects worked on side by side share one stretch of the log. Each receipt
+/// lists the others' entries without saying what they are, and they are still
+/// judged together.
+#[test]
+fn projects_side_by_side_in_one_log_are_judged_together() {
+    let s = start();
+    let t = s.signup("sam");
+    let from = now() - 3 * 3_600;
+    let names = ["p0", "p1", "p2", "p3", "p4", "p5"];
+    let same = |i: i64| {
+        let stats = ember_core::PromptStats {
+            chars: 60,
+            words: 12,
+            sim: Some(0x1234_5678_9abc_def0),
+            bag: Some([7; 16]),
+            ..Default::default()
+        };
+        Event {
+            ts: from + i * 300 + i * i * 13 % 97,
+            project: names[i as usize % names.len()].into(),
+            tool: "claude-code".into(),
+            kind: EventKind::Prompt(stats),
+            diff: None,
+            session: None,
+        }
+    };
+    let log = chain((0..30).map(same).collect());
+    assert_eq!(s.sync_log(&t, &log).0, 200);
+    let held: Vec<bool> = names
+        .iter()
+        .map(|p| {
+            let r = receipt::build(&log, p, from, now(), vec![]);
+            let (code, body) = s.submit(&t, &r);
+            assert_eq!(code, 201, "{body}");
+            body["review"]["flags"]
+                .to_string()
+                .contains("near-duplicates")
+        })
+        .collect();
+    // Five prompts each: too few to judge until there are enough together.
+    assert_eq!(held, [false, false, false, true, true, true]);
+}
