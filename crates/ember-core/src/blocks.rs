@@ -190,6 +190,7 @@ mod tests {
             sim: None,
             bag: None,
             headless: false,
+            phone: false,
         };
         ev(ts, project, "claude-code", EventKind::Prompt(stats))
     }

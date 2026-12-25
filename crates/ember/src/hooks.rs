@@ -645,6 +645,7 @@ mod tests {
                 sim: stats.sim,
                 bag: stats.bag,
                 headless: stats.headless,
+                phone: false,
             })
         );
         assert!(stats.sim.is_some(), "prompts get a salted SimHash");

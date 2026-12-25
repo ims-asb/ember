@@ -88,6 +88,11 @@ or no is kept, never the command line. If more than half of a receipt's prompts
 (at least 10) are headless, the receipt is held. `codex exec` runs
 read from Codex's own session logs are still skipped entirely, as before.
 
+**From a phone.** A Claude Code prompt carries `"phone": true` when Remote Control was connected
+(`CLAUDE_CODE_BRIDGE_SESSION_ID` is set for the hook) and the computer's keyboard and mouse had not
+been used for over 10 seconds. Only the yes is kept, never the id. Rule 15 uses it. Update the server
+before a client release with this: an older one doesn't know the field and calls the log broken.
+
 The log is trusted by the machine's owner: `ember event ...` is a plain command,
 so these checks make cheating harder, not impossible. The server-side checks on
 receipts are what reviewers should rely on.

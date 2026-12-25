@@ -262,6 +262,10 @@ pub struct PromptStats {
     /// stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub headless: bool,
+    /// The prompt was sent from a phone or another device, through Claude Code's
+    /// Remote Control. The submitter's computer says so. False is not stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
 }
 
 impl PromptStats {
@@ -283,6 +287,7 @@ impl PromptStats {
             sim: None,
             bag: None,
             headless: false,
+            phone: false,
         }
     }
 
@@ -884,6 +889,7 @@ mod tests {
                 sim: Some(u64::MAX),
                 bag: None,
                 headless: false,
+                phone: false,
             }),
             diff: None,
             session: None,

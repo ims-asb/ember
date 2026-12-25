@@ -67,6 +67,10 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
     commit. A break of 4 hours starts those 2 hours again.
 14. In an [art app you chose](#art-apps) the same use counts with no action near it, up to
     **3 hours** without a break of 10 minutes.
+15. A prompt [from your phone](#from-your-phone) after the agent stops counts 30 s plus 3 s per
+    word, up to **2 minutes**, however long ago it stopped and even where rule 8 gives less.
+    After **1 hour** of time this adds to a project, it stops until an edit, test, commit or a
+    break of 4 hours.
 
 ## Reading and coding by hand
 
@@ -99,6 +103,28 @@ neither does a browser, a game or any app Ember doesn't know as a coding app.
   while the desktop app is open or after another tool's hook did.
 
 What it keeps is in [privacy.md](privacy.md#keyboard-and-mouse-use-on-by-default).
+
+## From your phone
+
+With Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) Claude keeps
+working on your computer while you prompt it from your phone, a tablet or another browser. Ember's
+hooks run on the computer as always. Nobody can see you reading on the phone, so rule 15 counts the
+prompt you send and a little reading before it. The AI working by itself never counts.
+
+- **How Ember knows.** Claude Code tells hooks that Remote Control is connected, not where a
+  prompt was typed. So Ember looks at when the computer's keyboard or mouse was last used. If that was over 10
+  seconds before the prompt, the prompt came from another device. That device may be a second computer
+  and not a phone.
+- **The label.** These prompts say `phone` in `ember explain`. A receipt tells the reviewer how many
+  there were and how much time they earned. Over 2 hours a day of what rule 15 adds is held for a
+  reviewer, with or without commits.
+- **Not extra:** generic prompts ("continue"), prompts sent while the agent works (rule 6 counts the
+  typing) and allowing a command.
+- **Reading without sending anything** isn't counted. Neither is what you read before a prompt past
+  the 2 minutes.
+- **Where it can't tell:** Wayland, SSH, no screen, with `ember auto off activity`, and when somebody uses the computer at
+  the same moment. Those prompts have no label and follow the other rules.
+- It needs Claude Code 2.1.199 or newer. Only Claude Code has this so far.
 
 ## Typing while the agent runs
 
@@ -152,6 +178,7 @@ totals and each receipt, because a receipt shows nothing else to learn it from.
 | Agent stops, you edit a file 4 min later | 4 min (inferred) |
 | Agent stops, you scroll through its change in your editor for 8 min, then prompt | 8 min |
 | Agent stops, you watch a video for 8 min, then prompt | 0 |
+| Agent stops, you send a 10-word prompt from your phone 20 min later | 1 min |
 
 ## Coding by hand between prompts
 

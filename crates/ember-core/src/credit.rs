@@ -74,6 +74,14 @@
 //!     prompts or commits, so the same keyboard and mouse use counts with no
 //!     action near it. After [`Rules::art_allowance`] of it with no break of
 //!     [`Rules::art_break`] it stops until you take one.
+//! 15. A prompt sent from your phone ([`PromptStats::phone`]) after the agent
+//!     finished counts at least [`Rules::phone_read`] plus
+//!     [`Rules::prompt_secs_per_word`] a word, at most [`Rules::phone_cap`], also
+//!     when you came back later than the reply window or rule 8 gives less:
+//!     nobody can see you read on a phone, and there is no hand work to do there.
+//!     What this adds is limited to [`Rules::phone_allowance`] a project until
+//!     some hand work or a break of [`Rules::typing_break`]. A generic prompt gets
+//!     nothing from it.
 
 use std::collections::BTreeMap;
 
@@ -157,6 +165,14 @@ pub struct Rules {
     pub art_allowance: i64,
     /// Rule 14: how long a pause has to be to count as that break.
     pub art_break: i64,
+    /// Rule 15: reading time a prompt from a phone gets, before its words. Half of
+    /// `prompt_read_base`: after a long gap nothing says you read for longer.
+    pub phone_read: i64,
+    /// Rule 15: the most a prompt from a phone can claim by it.
+    pub phone_cap: i64,
+    /// Rule 15: what phone prompts can add to a project beyond the other rules
+    /// before some hand work, or a break of `typing_break`, is needed.
+    pub phone_allowance: i64,
 }
 
 impl Run {
@@ -486,6 +502,9 @@ impl Default for Rules {
             active_allowance: 2 * 3_600,
             art_allowance: 3 * 3_600,
             art_break: 10 * 60,
+            phone_read: 30,
+            phone_cap: 120,
+            phone_allowance: 3_600,
         }
     }
 }
@@ -563,6 +582,8 @@ struct ProjectState<'a> {
     typing_since: Option<i64>,
     /// Whether there was hand work since then.
     worked: bool,
+    /// Seconds used of [`Rules::phone_allowance`].
+    phone_used: i64,
 }
 
 /// Characters a word that count as typed. Longer "words" are links, paths and
@@ -598,6 +619,7 @@ impl ProjectState<'_> {
     fn learn_typing(&mut self, p: &PromptStats, gap: i64, rules: &Rules) {
         let chars = typed_chars(p);
         if p.generic
+            || p.phone // another keyboard
             || chars < MIN_CHARS_FOR_PACE
             || !(0..=rules.heartbeat_gap).contains(&gap)
             || !was_typed(p, gap, rules)
@@ -684,6 +706,19 @@ pub(crate) fn art_time<E: Filing>(events: &[E], project: &str, rules: Rules) -> 
     crate::intervals::merge(pieces)
 }
 
+/// The time prompts from a phone earned for `project`, as merged intervals. With
+/// `late`, only those that rule 15 gave more than the other rules do.
+pub(crate) fn phone_time<E: Filing>(
+    events: &[E],
+    project: &str,
+    rules: Rules,
+    late: bool,
+) -> Vec<(i64, i64)> {
+    earned_by(events, project, rules, |w| {
+        w.action == PHONE && (!late || w.reason == Reason::Phone)
+    })
+}
+
 /// When there was hand work in `events` (rule 8 says what counts).
 pub(crate) fn hand_work_times(events: &[Event], rules: &Rules) -> Vec<i64> {
     events
@@ -743,6 +778,8 @@ pub enum Reason {
     Art,
     /// Rule 14: the same, but too long without a break.
     ArtSpent,
+    /// Rule 15: a prompt from your phone, read and typed after the AI finished.
+    Phone,
 }
 
 /// What one human action earned and why, for `explain`.
@@ -751,7 +788,8 @@ pub struct Why {
     pub ts: i64,
     pub project: String,
     pub tool: String,
-    /// "prompt", "edit", "test", "commit", "chat" (a web chat tick) or "active"
+    /// "prompt", "phone" (a prompt sent from one), "edit", "test", "commit",
+    /// "chat" (a web chat tick) or "active"
     /// (rule 13, which is not an action).
     pub action: &'static str,
     /// Seconds it earned.
@@ -774,8 +812,12 @@ pub fn explain<E: Filing>(events: &[E], rules: Rules) -> Vec<Why> {
     whys
 }
 
+/// [`Why::action`] of a prompt sent from a phone.
+pub const PHONE: &str = "phone";
+
 fn action_name(kind: &EventKind) -> &'static str {
     match kind {
+        EventKind::Prompt(p) if p.phone => PHONE,
         EventKind::Prompt(_) => "prompt",
         EventKind::HumanEdit => "edit",
         EventKind::TestRun => "test",
@@ -1058,7 +1100,7 @@ pub(crate) fn credit_spans<E: Filing>(
         }
 
         // What the gap alone would earn, before any cap below.
-        let uncapped = if reason == Reason::ReadCap {
+        let mut uncapped = if reason == Reason::ReadCap {
             e.ts.saturating_sub(clamp_from(
                 state.last_stop.unwrap_or(e.ts),
                 last_human_anywhere,
@@ -1074,6 +1116,7 @@ pub(crate) fn credit_spans<E: Filing>(
             }
         };
 
+        let mut phoned = false;
         if let EventKind::Prompt(stats) = &e.kind {
             total.prompts += 1;
             let mut streak_cap = rules.prompt_streak_cap;
@@ -1105,6 +1148,30 @@ pub(crate) fn credit_spans<E: Filing>(
             } else {
                 spent = false;
             }
+            // Rule 15: from your phone, however long after the agent finished.
+            if state
+                .last_human
+                .is_some_and(|t| e.ts.saturating_sub(t) >= rules.typing_break)
+            {
+                state.phone_used = 0;
+            }
+            if let (true, Some(stop), Some(_)) = (
+                stats.phone && !stats.generic && !stats.headless && !busy,
+                state.last_stop.filter(|_| stopped_since_last_action),
+                state.last_human,
+            ) {
+                let gap = e.ts.saturating_sub(clamp_from(stop, last_human_anywhere));
+                let cap = rules.phone_read + rules.prompt_secs_per_word * i64::from(stats.words);
+                let left = (rules.phone_allowance - state.phone_used).max(0);
+                let extra = (gap.min(cap).min(rules.phone_cap) - earned).min(left);
+                if extra > 0 {
+                    earned += extra;
+                    state.phone_used += extra;
+                    uncapped = uncapped.max(earned);
+                    inferred = true;
+                    phoned = true;
+                }
+            }
             // A new prompt while the agent still "runs" means its stop was never seen
             // (for example you interrupted it). We don't know how long it really ran,
             // so that run adds no agent-alone time rather than a guess.
@@ -1118,6 +1185,7 @@ pub(crate) fn credit_spans<E: Filing>(
             state.prompt_streak = 0;
             state.worked = true;
             state.rested = true;
+            state.phone_used = 0;
         }
         if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some() {
             state.last_edit_diff = e.diff;
@@ -1145,6 +1213,9 @@ pub(crate) fn credit_spans<E: Filing>(
             }
         }
 
+        if phoned {
+            reason = Reason::Phone;
+        }
         if spent && reason == Reason::Busy {
             reason = Reason::TypingSpent;
         }
@@ -1303,6 +1374,7 @@ mod tests {
                 sim: None,
                 bag: None,
                 headless: false,
+                phone: false,
             }),
         )
     }
@@ -1317,6 +1389,7 @@ mod tests {
                 sim: None,
                 bag: None,
                 headless: false,
+                phone: false,
             }),
         )
     }
@@ -1365,6 +1438,83 @@ mod tests {
         }
     }
 
+    fn from_phone(ts: i64, words: u32) -> Event {
+        ev(
+            ts,
+            "a",
+            EventKind::Prompt(PromptStats {
+                chars: words * 5,
+                words,
+                phone: true,
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// `n` turns, each answered by `next` ten minutes after the agent finished.
+    fn late_answers(n: i64, next: impl Fn(i64) -> Event) -> Vec<Event> {
+        let mut events = vec![prompt(0, "a")];
+        for i in 1..=n {
+            events.push(stop(i * 700 - 600, "a"));
+            events.push(next(i * 700));
+        }
+        events
+    }
+
+    #[test]
+    fn a_late_prompt_from_a_phone_counts_reading_and_typing() {
+        // At the computer, ten minutes later was a break.
+        assert_eq!(run(late_answers(1, |t| prompt(t, "a")))["a"].credited, 0);
+        let whys = explain(&late_answers(1, |t| from_phone(t, 10)), Rules::default());
+        assert_eq!(
+            (whys[1].earned, whys[1].reason, whys[1].action),
+            (30 + 30, Reason::Phone, PHONE)
+        );
+        assert!(whys[1].inferred);
+        // Never more than two minutes, or than there was since the agent stopped.
+        let t = run(late_answers(1, |t| from_phone(t, 200)));
+        assert_eq!((t["a"].credited, t["a"].agent_alone), (120, 100));
+        let quick = vec![prompt(0, "a"), stop(100, "a"), from_phone(140, 10)];
+        assert_eq!(run(quick)["a"].credited, 40);
+        // Prompts from a phone in a row are not held back like others.
+        let t = run(late_answers(10, |t| from_phone(t, 10)));
+        assert_eq!(t["a"].credited, 10 * 60);
+    }
+
+    #[test]
+    fn a_phone_prompt_counts_nothing_with_no_answer_to_read() {
+        // The agent is still working: only the time to type it (rule 6).
+        let busy = |p: Event| run(vec![prompt(0, "a"), p])["a"].credited;
+        assert_eq!(busy(from_phone(600, 8)), busy(prompt(600, "a")));
+        // Your first action, "continue", and a script earn nothing extra.
+        assert!(!run(vec![stop(0, "a"), from_phone(600, 10)])
+            .get("a")
+            .is_some_and(|t| t.credited > 0));
+        for (generic, headless) in [(true, false), (false, true)] {
+            let events = late_answers(1, |t| {
+                let mut e = from_phone(t, 3);
+                if let EventKind::Prompt(p) = &mut e.kind {
+                    (p.generic, p.headless) = (generic, headless);
+                }
+                e
+            });
+            assert_eq!(run(events)["a"].credited, 0);
+        }
+    }
+
+    #[test]
+    fn phone_time_runs_out_until_there_is_hand_work() {
+        let limit = Rules::default().phone_allowance;
+        let mut events = late_answers(60, |t| from_phone(t, 200));
+        assert_eq!(run(events.clone())["a"].credited, limit);
+        events.push(commit(60 * 700 + 10, "a"));
+        let before = run(events.clone())["a"].credited;
+        events.push(prompt(60 * 700 + 20, "a"));
+        events.push(stop(60 * 700 + 100, "a"));
+        events.push(from_phone(60 * 700 + 1_000, 200));
+        assert_eq!(run(events)["a"].credited, before + 10 + 120);
+    }
+
     /// A script that sends a fresh long prompt every `every` seconds, with the
     /// agent finishing a few seconds after each one.
     fn prompt_script(every: i64, n: i64) -> Vec<Event> {
@@ -1379,6 +1529,7 @@ mod tests {
                     sim: None,
                     bag: None,
                     headless: false,
+                    phone: false,
                 }),
             )
         };
@@ -1972,6 +2123,7 @@ mod tests {
                     sim: None,
                     bag: None,
                     headless: false,
+                    phone: false,
                 }),
             )
         };
@@ -2135,6 +2287,7 @@ mod tests {
         assert_eq!(after(60, long), 60);
         let run_by_script = PromptStats {
             headless: true,
+            phone: false,
             ..long
         };
         assert_eq!(
@@ -2280,6 +2433,7 @@ mod tests {
                             words: 1 + rnd(80) as u32,
                             generic: rnd(6) == 0,
                             headless: rnd(9) == 0,
+                            phone: false,
                             ..Default::default()
                         }),
                     };

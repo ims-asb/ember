@@ -76,7 +76,11 @@ impl Stretch {
                 Outcome::Counted
             },
             project: w.project.clone(),
-            tools: vec![w.tool.clone()],
+            tools: vec![if w.action == ember_core::credit::PHONE {
+                format!("{} from phone", w.tool)
+            } else {
+                w.tool.clone()
+            }],
             actions: 1,
             reason: Some(w.reason),
         }

@@ -3804,6 +3804,7 @@ mod tests {
                 sim: None,
                 bag: None,
                 headless: false,
+                phone: false,
             })
         };
         let events = vec![
@@ -5107,6 +5108,7 @@ mod tests {
                     sim: None,
                     bag: None,
                     headless: false,
+                    phone: false,
                 }),
                 diff: None,
                 session: None,

@@ -57,6 +57,7 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
 - For events of an AI tool, a session number: a 32-bit hash of the tool's session id, salted with a random value that never leaves the computer. It shows which events came from the same AI session, not which session that was. It is public with the rest of the receipt, unless the project is private.
 - When you used the keyboard or mouse in a coding app, as stretches of seconds in the chosen project, unless you turned that off. Not which app.
+- For Claude Code prompts, whether each was sent from your phone (or another device) through Remote Control. Not which device.
 - The same for art apps you chose yourself, each with the app's name.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.

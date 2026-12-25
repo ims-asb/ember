@@ -66,6 +66,7 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | It crashes or is killed | qwen | 3.3 | 1.8 (-45%) | 3.0 (-10%) |
 | You read for 8 minutes at a time | claude-code | 25.0 | 0.0 (-100%) | 24.2 (-3%) |
 | You code by hand for 20 minutes | claude-code | 23.5 | 2.0 (-91%) | 23.0 (-2%) |
+| You go on from your phone | claude-code | 9.0 | 3.3 (-64%, 0.3 of it while you were away) | 8.3 (-8%, 0.3 of it while you were away) |
 
 ## AI alone, one situation at a time
 
@@ -130,6 +131,7 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | It crashes or is killed | qwen | 7.7 | 6.0 (-22%) | 7.7 (+0%) |
 | You read for 8 minutes at a time | claude-code | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
 | You code by hand for 20 minutes | claude-code | 9.0 | 9.0 (+0%) | 9.0 (+0%) |
+| You go on from your phone | claude-code | 24.0 | 24.0 (+0%) | 24.0 (+0%) |
 
 ## 60 mixed sessions
 

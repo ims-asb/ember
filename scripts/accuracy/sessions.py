@@ -64,6 +64,7 @@ class Day:
         self.root, self.home = root, home
         self.now = START
         self.agents, self.events, self.you_spans, self.agent_spans = [], [], [], []
+        self.phone_spans = []  # the part of you_spans away from the computer
         self.random = random.Random(seed)
 
     def text(self, words):
@@ -72,6 +73,11 @@ class Day:
     def you(self, secs):
         self.you_spans.append((self.now, self.now + secs))
         self.now += secs
+
+    def phone(self, secs):
+        """The person reads or types on their phone, with nobody at the computer."""
+        self.phone_spans.append((self.now, self.now + secs))
+        self.you(secs)
 
     def away(self, secs):
         self.now += secs
@@ -288,6 +294,21 @@ def typing_ahead(day, tool):
         day.you(60)
 
 
+def from_phone(day, tool):
+    """You leave the computer and go on from your phone, through Remote Control.
+    Sometimes you see at once that it finished, sometimes ten minutes later."""
+    a = Agent(day, tool)
+    turns(day, a, 1)
+    day.did("commit")
+    day.you(20)
+    day.until(a.prompt(14, 180))
+    for late in (30, 600, 20, 900, 400, 60):
+        day.away(late)
+        day.phone(40)
+        day.phone(35)
+        day.until(a.prompt(12, 180))
+
+
 CASES = [
     ("Ordinary turns", plain, ["claude-code", "codex", "copilot", "opencode", "cursor", "antigravity"]),
     ("The AI asks you something", question,
@@ -308,6 +329,7 @@ CASES = [
     ("It crashes or is killed", killed, ["claude-code", "copilot", "gemini", "qwen"]),
     ("You read for 8 minutes at a time", long_read, ["claude-code"]),
     ("You code by hand for 20 minutes", by_hand, ["claude-code"]),
+    ("You go on from your phone", from_phone, ["claude-code"]),
 ]
 
 
