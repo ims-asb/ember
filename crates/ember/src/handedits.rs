@@ -747,6 +747,44 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_or_excluded_repository_is_not_looked_at() {
+        let t = Temp::repo("blocked");
+        let data = t.0.with_extension("data");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        control::set_hand_coding(&data, true).unwrap();
+        control::set_hand_edits(&data, true).unwrap();
+        let repo = Repo {
+            project: hooks::project_name(&t.0),
+            root: t.0.clone(),
+            ..Repo::default()
+        };
+        let mut trees = HashMap::new();
+        let mut looked = |what: &str| {
+            // Read before: what was held of it has to go as well.
+            trees.insert(t.0.clone(), Tree::read(&t.0, NOW).unwrap());
+            let now = store::now();
+            t.write("main.rs", "fn main() {\n    typed();\n}\n", now);
+            // Not noted yet, so the change isn't logged: this is about the reading.
+            look(&data, &repo, None, &mut trees).unwrap();
+            let noted = remember(&data, &t.0).is_some();
+            assert_eq!(trees.contains_key(&t.0), noted, "{what}");
+            let _ = std::fs::remove_dir_all(repos_dir(&data));
+            noted
+        };
+        assert!(looked("on"));
+        control::set_paused(&data, true).unwrap();
+        assert!(!looked("paused"));
+        control::set_paused(&data, false).unwrap();
+        assert!(looked("resumed"));
+        control::exclude(&data, &t.0).unwrap();
+        assert!(!looked("excluded"));
+        control::include(&data, &t.0).unwrap();
+        assert!(looked("included"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn a_saved_change_is_an_edit_at_the_time_it_was_saved() {
         let t = Temp::repo("typed");
         let mut tree = Tree::read(&t.0, NOW).unwrap();

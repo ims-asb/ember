@@ -313,11 +313,16 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
-        p if p.starts_with("/api/external/") || p == "/api/hackatime" => (
-            "external",
-            Rate::per_minute(300),
-            Some(Rate::per_minute(10)),
-        ),
+        p if p.starts_with("/api/external/")
+            || p == "/api/hackatime"
+            || p == "/api/hackatime/pauses" =>
+        {
+            (
+                "external",
+                Rate::per_minute(300),
+                Some(Rate::per_minute(10)),
+            )
+        }
         "/api/submitted" => (
             "submitted",
             Rate::per_minute(60),

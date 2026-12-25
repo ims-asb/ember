@@ -207,11 +207,12 @@ never added to this. The two overlap: do not add them together.
 
 Ember adds the time Hackatime has and Ember doesn't, such as code you typed on a computer
 without Ember. It starts a day after Ember told you about it, and `ember auto off hackatime` stops it and
-deletes it. `ember auto on hackatime` starts it at once. The
-Ember server asks Hackatime itself, by the Slack id you signed in with. Nothing
-your computer says is used.
+deletes it. `ember auto on hackatime` starts it at once and shows your Hackatime project names. The
+Ember server asks Hackatime itself, by the Slack id you signed in with. The only thing
+your computer tells it is when Ember was paused, which can only take time away.
 
-Your profile then shows Ember's hours, Hackatime's part and the sum. Programs that read
+Your profile then shows Ember's hours, Hackatime's part and the sum. Projects that only
+Hackatime has show as "Private project" until you run `ember auto on hackatime`. Programs that read
 your hours get Ember's own, and the sum only if they ask for it (`hackatime=true`).
 What is left out of Hackatime's part:
 
@@ -222,6 +223,9 @@ What is left out of Hackatime's part:
   stretch mixes AI and hand coding, Ember asks Hackatime about smaller and smaller parts
   of it and never adds more than Hackatime's own count without AI. What it can't check
   in one go is left out, and the total says it is partial.
+- **Time while Ember was paused**, on any of your computers. And while a folder is excluded,
+  the total doesn't start by itself, and one that did stops: the server is never told which
+  folders those are, so it can't leave one out.
 - **A second project at the same moment.** The one that started first has it.
 - **As much time as Ember can't place on the clock.** If a computer's totals for a day,
   credited or AI alone, are more than the times it sent can hold, the rest comes off, in

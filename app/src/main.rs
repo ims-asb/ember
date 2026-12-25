@@ -40,7 +40,7 @@ async fn snapshot() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 fn set_paused(paused: bool) -> Result<bool, String> {
-    ember::control::set_paused(&ember::store::data_dir()?, paused)
+    ember::appctl::set_paused(paused)
 }
 
 #[tauri::command]

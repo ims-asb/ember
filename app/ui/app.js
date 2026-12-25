@@ -294,8 +294,9 @@ $("sign-out").onclick = () => busy($("sign-out"), $("account-msg"), "", async ()
 });
 $("profile").onclick = () => busy($("profile"), $("account-msg"), "", async () => { await call("open_profile"); });
 $("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () => {
-  await call("exclude_folder");
+  const x = await call("exclude_folder");
   await loadSettings();
+  return x && x.note;
 });
 $("why").onclick = async () => { try { await call("open_explain"); } catch (e) { fail(e); } };
 

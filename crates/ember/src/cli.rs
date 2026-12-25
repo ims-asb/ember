@@ -2146,6 +2146,12 @@ fn pause(on: bool) -> Result<(), String> {
         (false, true) => println!("Resumed. Ember is recording again."),
         (false, false) => println!("Not paused."),
     }
+    if changed {
+        let cfg = sync::load_config().ok();
+        if let Some(line) = hackatime::pause_changed(cfg.as_ref(), &store::data_dir()?) {
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 
@@ -2174,6 +2180,10 @@ fn exclude_cmd(rest: &[&str]) -> Result<(), String> {
             "Excluded {}. Work in it (and any project named `{}`) is no longer recorded.\nUndo with `ember include`.",
             x.path, x.project
         );
+        let cfg = sync::load_config().ok();
+        if let Some(line) = hackatime::folder_excluded(cfg.as_ref(), &dir) {
+            println!("{line}");
+        }
     } else {
         println!("{} is already excluded.", x.path);
     }
