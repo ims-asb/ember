@@ -42,9 +42,21 @@ pub struct Control {
     /// asked, and acts as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hackatime: Option<bool>,
-    /// Watch for code you change yourself between prompts (`handedits`).
+    /// When you were told that Ember will add your Hackatime time to one total.
+    /// It does so a day later, unless you said no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hackatime_told: Option<i64>,
+    /// Watch for code you change yourself (`handedits`). `None` means you never
+    /// chose, and acts as on once `hand_told` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_edits: Option<bool>,
+    /// Count coding by hand with no AI tool in use (`activity`). `None` is like
+    /// that of `hand_edits`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_coding: Option<bool>,
+    /// You were shown what those two see and how to turn them off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hand_edits: bool,
+    pub hand_told: bool,
     /// Count the time you use the keyboard or mouse in a work app (`activity`).
     /// `None` means you never chose, and acts as on once `activity_told` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +64,10 @@ pub struct Control {
     /// You were shown what `activity` sees and how to turn it off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity_told: bool,
+    /// The same for what came later: browsers, and the app under the mouse. Until
+    /// then only what you were told about at first is looked at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_more: bool,
     /// Art apps whose active time is counted (`ember apps`): id to project,
     /// empty for the app's own name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -103,7 +119,53 @@ pub fn set_hackatime(dir: &Path, on: bool) -> Result<(), String> {
 /// Turn watching for hand edits on or off.
 pub fn set_hand_edits(dir: &Path, on: bool) -> Result<(), String> {
     let mut c = load(dir)?;
-    c.hand_edits = on;
+    c.hand_edits = Some(on);
+    save(dir, &c)
+}
+
+/// Turn counting hand coding with no AI around on or off. It can't work without
+/// the other two, so on turns those on as well.
+pub fn set_hand_coding(dir: &Path, on: bool) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.hand_coding = Some(on);
+    if on {
+        c.hand_edits = Some(true);
+        c.activity = Some(true);
+        c.activity_told = true;
+        c.activity_more = true;
+        c.hand_told = true;
+    }
+    save(dir, &c)
+}
+
+/// The desktop app's one switch: reading, hand edits and hand coding together.
+/// Off forgets that you were told, so nothing here is on by default any more. What
+/// you turned off by name stays off.
+pub fn set_counting(dir: &Path, on: bool) -> Result<(), String> {
+    set_activity(dir, on)?;
+    if !on {
+        let mut c = load(dir)?;
+        c.hand_told = false;
+        c.hand_edits = c.hand_edits.filter(|on| !on);
+        c.hand_coding = c.hand_coding.filter(|on| !on);
+        save(dir, &c)?;
+    }
+    Ok(())
+}
+
+/// Ember was removed from every tool: stop looking at code with no AI around, and
+/// say so again before it ever starts anew.
+pub fn forget_hand_told(dir: &Path) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.hand_told = false;
+    c.hand_coding = c.hand_coding.filter(|on| !on);
+    save(dir, &c)
+}
+
+/// Remember when the person was told about the Hackatime total.
+pub fn set_hackatime_told(dir: &Path, now: i64) -> Result<(), String> {
+    let mut c = load(dir)?;
+    c.hackatime_told = Some(now);
     save(dir, &c)
 }
 
@@ -112,6 +174,9 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
     let mut c = load(dir)?;
     c.activity = Some(on);
     c.activity_told = true;
+    c.activity_more = true;
+    // On says what all of it does. Off says nothing about hand edits.
+    c.hand_told |= on;
     save(dir, &c)
 }
 
@@ -126,6 +191,8 @@ pub fn set_servers(dir: &Path, on: bool) -> Result<(), String> {
 pub fn set_activity_told(dir: &Path) -> Result<(), String> {
     let mut c = load(dir)?;
     c.activity_told = true;
+    c.activity_more = true;
+    c.hand_told = true;
     save(dir, &c)
 }
 
@@ -170,6 +237,11 @@ pub fn include(dir: &Path, folder: &Path) -> Result<Option<Excluded>, String> {
 }
 
 impl Control {
+    /// Whether code you change yourself is looked for.
+    pub fn hand_edits_on(&self) -> bool {
+        self.hand_edits.unwrap_or(self.hand_told)
+    }
+
     /// Whether this event must not be recorded. `cwd` is where the program runs.
     pub fn blocks(&self, event: &Event, cwd: Option<&Path>) -> bool {
         if self.paused {

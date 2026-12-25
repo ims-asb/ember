@@ -86,3 +86,5 @@ input{width:100%;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;bor
 .check{display:flex;align-items:center;gap:10px;margin-bottom:8px;cursor:pointer}
 .check input{flex:none;width:16px;height:16px;padding:0;accent-color:var(--red)}
 #update{display:block;width:calc(100% - 36px);margin:14px 18px 0}
+/* One question at a time: the offer waits until the notices are answered. */
+#tell:not([hidden]) ~ #server-offer, #tell-ht:not([hidden]) ~ #server-offer { display: none; }

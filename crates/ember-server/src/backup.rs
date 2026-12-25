@@ -230,6 +230,7 @@ const AS_REPLACED: &[&str] = &[
     "crew_members",
     "hackatime_links",
     "hackatime_spans",
+    "hackatime_pauses",
     "external_accounts",
     "external_days",
 ];

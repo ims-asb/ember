@@ -27,13 +27,13 @@ the receipt with the project's repository and with what was actually made.
   an edit now and then gets it filled once an hour, so such a script gains up to about
   10 minutes an hour over a plain loop. One that hops between folders shows more time
   on its own computer, and its receipts are held after 30 minutes of it in a day.
-- **An AI tool Ember doesn't know, with hand edits on.** `ember auto on hand-edits`
-  leaves out changes made while a known agent works. Small edits by a tool with no
+- **An AI tool Ember doesn't know or isn't set up for.** Hand edits
+  leave out changes made while a known agent works. Small edits by a tool with no
   Ember hook or log reader look like typing. A script that writes new lines of code
   every minute does too, the same as in the point above.
   So does a program that keeps rewriting a text file in the repository (a JSON
   database, test snapshots) while you are away, for up to 30 minutes after the last
-  AI event. Put such files in `.gitignore`.
+  AI event. With no AI around, such changes count only if you used a coding app in the minute before. Put such files in `.gitignore`.
   The watcher never connects to servers you added over SSH, so an agent on a server
   that edits a folder shared with this computer can look like you too.
 - **Something that moves the mouse.** Active time (rule 13) can't tell a mouse mover from
@@ -42,11 +42,25 @@ the receipt with the project's repository and with what was actually made.
   script that prompts, moves the mouse and fakes edits gets more. The receipt says how many minutes have
   nothing else behind them, and holds over 2 hours of it in a day. It also holds over 2 hours of active
   time or test runs with no AI tool used in the half hour before, and tells the reviewer when most of
-  a long receipt is active time. A person who only used the AI in another project can trip that hold.
+  a long receipt is active time. A person who only used the AI in another project trips that hold too,
+  unless a receipt for the other project was sent first and shows it (`ember receipt` says so). A test
+  run straight after a measured edit isn't in it, so a day of editing and testing with no AI isn't held for that.
+  Edits with no size, like the JetBrains plugin's, don't count for this.
+  Active time between two different measured edits at most 5 minutes apart isn't in it either. Someone who
+  codes by hand for hours and saves less often than that is still held for a reviewer (in a simulation, about a
+  third of 6 hour days with a save every 2 to 6 minutes, none with one every 1 to 4). A script that writes an edit
+  every few minutes isn't, the same as one that writes them every minute.
+- **Shorts on the same screen.** Swiping through videos beside your terminal mostly doesn't count, but
+  a few quick swipes in a row do, and so does the usual reading time before your next prompt (rule 3): Ember
+  doesn't log that you were in another app.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
+- **Coding with no AI before the first save.** It counts from your first saved change or commit in a repository
+  Ember knows. A new repository isn't known until you use an AI tool there, commit with Ember's git hook
+  (`ember setup git --write`) or run `ember auto on hand-coding` in it.
 - **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
-  unless the desktop app is open. Reading a page in a browser never counts.
+  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
+  AI is done, so a long read of documentation is missed.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
 - **Paraphrased prompts.** The generic-prompt cap covers prompts of 4 words or fewer

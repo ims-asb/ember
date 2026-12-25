@@ -237,6 +237,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
     conn.execute_batch(crate::program_board::SCHEMA)?;
     conn.execute_batch(crate::hackatime::SCHEMA)?;
+    let has_names: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('hackatime_links') WHERE name = 'names'")?
+        .exists([])?;
+    if !has_names {
+        // Everyone from before this was told the names would show.
+        conn.execute_batch(
+            "ALTER TABLE hackatime_links ADD COLUMN names INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
     // Every sync reads this user's highest entry count; without the index that
     // is a full scan, and a month of syncs at scale slows the server ~100x.
     conn.execute(
@@ -1778,9 +1787,19 @@ pub fn set_private(
     Ok(())
 }
 
-/// All of a user's private project names, for pages that list many projects.
+/// All of a user's project names to hide, for pages that list many projects:
+/// the private ones, and, until the person chooses to show them, those that
+/// only Hackatime has.
 pub fn private_projects(conn: &Connection, user: i64) -> rusqlite::Result<HashSet<String>> {
-    let mut stmt = conn.prepare("SELECT project FROM private_projects WHERE user_id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT project FROM private_projects WHERE user_id = ?1
+         UNION
+         SELECT project FROM hackatime_spans WHERE user_id = ?1
+           AND EXISTS (SELECT 1 FROM hackatime_links WHERE user_id = ?1 AND names = 0)
+           AND project NOT IN (SELECT project FROM days WHERE user_id = ?1)
+           AND project NOT IN (SELECT project FROM editor_days WHERE user_id = ?1)
+           AND project NOT IN (SELECT project FROM submissions WHERE user_id = ?1)",
+    )?;
     let rows = stmt.query_map(params![user], |r| r.get(0))?;
     rows.collect()
 }
@@ -2466,6 +2485,7 @@ mod prune_tests {
                  INSERT INTO external_accounts VALUES ({id}, 'hackatime', '77{id}');
                  INSERT INTO hackatime_links (user_id, since) VALUES ({id}, 1);
                  INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
+                 INSERT INTO hackatime_pauses VALUES ({id}, 12, 14);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
@@ -2502,6 +2522,7 @@ mod prune_tests {
         assert_eq!(v["external_accounts"][0]["account"], "771");
         assert_eq!(v["hackatime_spans"][0]["end_ts"], 20);
         assert_eq!(v["hackatime_links"][0]["since"], 1);
+        assert_eq!(v["hackatime_pauses"][0]["end_ts"], 14);
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
         // Tables without their own section still come out, minus user_id.
@@ -2520,7 +2541,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 20);
+        assert_eq!(gone, 21);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -2844,8 +2865,8 @@ pub fn paid_entries(
 }
 
 /// This account's stored receipts with activity between `from` and `to`,
-/// newest first, up to `max` of them and `max_bytes` in all. The flag says
-/// whether some were left out.
+/// newest first, up to `max` of them and `max_bytes` in all, each with whether
+/// its time is held. The flag says whether some were left out.
 pub fn receipts_between(
     conn: &Connection,
     user: i64,
@@ -2853,9 +2874,9 @@ pub fn receipts_between(
     to: i64,
     max: usize,
     max_bytes: usize,
-) -> rusqlite::Result<(Vec<String>, bool)> {
+) -> rusqlite::Result<(Vec<(String, bool)>, bool)> {
     let mut stmt = conn.prepare(
-        "SELECT receipt FROM submissions
+        "SELECT receipt, review FROM submissions
          WHERE user_id = ?1 AND last_ts > 0 AND first_ts <= ?3 AND ?2 <= last_ts
          ORDER BY created_at DESC, id",
     )?;
@@ -2867,7 +2888,10 @@ pub fn receipts_between(
         if out.len() == max || bytes > max_bytes {
             return Ok((out, true));
         }
-        out.push(text);
+        let review: serde_json::Value =
+            serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        // A review that can't be read vouches for nothing.
+        out.push((text, review.is_null() || review_held(&review)));
     }
     Ok((out, false))
 }

@@ -435,6 +435,9 @@ pub(crate) fn delete_external(cfg: &Config) -> Result<(), String> {
 
 const TOTAL: &str = "/api/hackatime";
 
+/// When Ember was paused, with no end while it still is.
+pub(crate) type Pause = (i64, Option<i64>);
+
 /// How the server's own reading of Hackatime stands: `{on, status, ...}`.
 /// `None` when this server can't do that.
 pub(crate) fn hackatime_total(cfg: &Config) -> Result<Option<serde_json::Value>, String> {
@@ -447,10 +450,17 @@ pub(crate) fn hackatime_total(cfg: &Config) -> Result<Option<serde_json::Value>,
     }
 }
 
-/// Ask the server to add this account's Hackatime time to its total. Nothing
-/// from this computer is sent.
-pub(crate) fn hackatime_total_on(cfg: &Config) -> Result<(), String> {
-    put(cfg, TOTAL, &serde_json::json!({})).map(|_| ())
+/// Ask the server to add this account's Hackatime time to its total. `names`:
+/// whether the profile may name projects that only Hackatime has.
+pub(crate) fn hackatime_total_on(cfg: &Config, names: bool) -> Result<(), String> {
+    put(cfg, TOTAL, &serde_json::json!({ "names": names })).map(|_| ())
+}
+
+/// Tell the server when Ember was paused, so it leaves out what Hackatime has
+/// from then.
+pub(crate) fn hackatime_pauses(cfg: &Config, pauses: &[Pause]) -> Result<(), String> {
+    let body = serde_json::json!({ "pauses": pauses });
+    put(cfg, &format!("{TOTAL}/pauses"), &body).map(|_| ())
 }
 
 /// Ask the server to stop, and forget everything it read.

@@ -87,6 +87,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "droid",
     "windsurf",
     "junie",
+    "jetbrains",
     "pi",
     "hermes",
     "freebuff",
@@ -218,6 +219,14 @@ impl EventKind {
         matches!(
             self,
             EventKind::Prompt(_) | EventKind::HumanEdit | EventKind::TestRun | EventKind::Commit
+        )
+    }
+
+    /// Whether this event shows an AI tool in use.
+    pub fn is_ai(&self) -> bool {
+        matches!(
+            self,
+            EventKind::Prompt(_) | EventKind::AgentTool | EventKind::AgentStop
         )
     }
 
@@ -847,6 +856,7 @@ mod tests {
             "droid",
             "windsurf",
             "junie",
+            "jetbrains",
             "pi",
             "hermes",
             "freebuff",
