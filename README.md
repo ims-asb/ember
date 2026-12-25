@@ -51,8 +51,8 @@ irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | i
 
 Or build it: `cargo install --git https://github.com/ims-asb/ember ember`.
 Details and status: [docs/install.md](docs/install.md). Update later with `ember update`
-(`ember update --check` just looks). `ember report` says when there is a new
-version; `ember update --notices off` hides that.
+(`ember update --check` just looks). The command-line `ember` also updates itself
+about once a day; `ember update --auto off` stops that.
 
 On macOS and Linux, if the next command says `ember: command not found`, open a
 new terminal.

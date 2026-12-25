@@ -214,6 +214,7 @@ pub fn run() -> ExitCode {
             if let Err(err) = run_hook(tool) {
                 eprintln!("ember: {err}");
             }
+            update::auto_tick();
             ExitCode::SUCCESS
         }
         ["event", kind, rest @ ..] => result(log_event(kind, rest)),
@@ -223,6 +224,7 @@ pub fn run() -> ExitCode {
                 tell_news();
                 ssh_seen::tell();
                 update::report_notice();
+                update::auto_tick();
             }
             result(done)
         }
@@ -246,6 +248,10 @@ pub fn run() -> ExitCode {
         ["update", rest @ ..] => result(update::run(rest)),
         [update::REFRESH_COMMAND] => {
             update::refresh();
+            ExitCode::SUCCESS
+        }
+        [update::AUTO_COMMAND] => {
+            update::auto_run();
             ExitCode::SUCCESS
         }
         ["apps", rest @ ..] => result(crate::apps::run(rest)),
@@ -412,6 +418,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
 fn tell_news() {
     activity::tell();
     hackatime::tell();
+    update::tell();
 }
 
 /// Tools whose hooks were seen to name the same session from prompt to stop.

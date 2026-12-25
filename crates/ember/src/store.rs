@@ -27,11 +27,20 @@ pub fn self_path() -> String {
     std::env::current_exe()
         .map(|exe| {
             let var = |k| std::env::var_os(k).map(PathBuf::from);
-            stable_path(exe, var("APPIMAGE"), var("APPDIR"))
+            stable_path(replaced(exe), var("APPIMAGE"), var("APPDIR"))
                 .to_string_lossy()
                 .into_owned()
         })
         .unwrap_or_else(|_| "ember".into())
+}
+
+/// After an update renames a new binary over a running one, Linux names the
+/// running one `<path> (deleted)`. The path to use is the new binary's.
+fn replaced(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(path) if std::path::Path::new(path).is_file() => path.into(),
+        _ => exe,
+    }
 }
 
 /// Inside an AppImage the running binary sits in a temporary mount that is gone
