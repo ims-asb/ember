@@ -36,7 +36,7 @@ pub fn sessions_dir() -> Option<PathBuf> {
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|h| PathBuf::from(h).join(".codex"))
         })?;
-    Some(home.join("sessions"))
+    Some(home.join("sessions")).filter(|d| crate::wsl::may_read(d))
 }
 
 /// How far each session file has been read, so every import picks up where the

@@ -31,6 +31,7 @@ Built for Hack Club's AI time tracking bounty. 100% goes to helping treat my dad
 | JetBrains Junie CLI (not the IDE plugin) | hooks (`ember setup junie`) |
 | git | post-commit hook (`ember setup git`) |
 | Any of these on a server over SSH | `ember remote add HOST` ([docs/remote-servers.md](docs/remote-servers.md)) |
+| Any of these inside WSL, with Ember on Windows | `ember wsl add` ([docs/wsl.md](docs/wsl.md)) |
 | WakaTime / Hackatime editor plugins | point `api_url` at an Ember server ([docs/events.md](docs/events.md#editor-time-wakatime-plugins)) |
 
 More tools are next. Adding one is small: see [docs/contributing.md](docs/contributing.md).
@@ -67,6 +68,17 @@ cd my-project && ember setup git --write
 ember report --days 7
 ```
 
+Signing in is optional. It gives you a public profile and receipts:
+
+```sh
+ember login --server https://ember.luke1i.hackclub.app --browser
+ember receipt --submit    # inside a project
+```
+
+That is the public server. A program with its own server gives you its address. If
+"Continue with Hack Club" does nothing on the page that opens, sign in at
+<https://ember.luke1i.hackclub.app/auth/login> and run the command it shows you.
+
 ```
 Ember report (last 7 days)
 
@@ -91,12 +103,13 @@ Other commands:
 | `ember wakatime on\|off\|status` | points editor WakaTime/Hackatime plugins at your Ember server (edits your WakaTime config; `on` replaces Hackatime, it does not run next to it, so it asks for `--yes` first; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
 | `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |
+| `ember wsl add`, `ember wsl` | on Windows: counts the AI tools you run inside WSL, on one timeline with Windows, without starting WSL or keeping it awake ([docs/wsl.md](docs/wsl.md)) |
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
 | `ember pause`, `ember resume` | stop recording your time, then start again |
 | `ember status` | shows whether Ember is recording and what it has seen today |
-| `ember apps [add\|remove APP] [--project NAME]` | count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
+| `ember apps [add\|remove APP] [--project NAME]` | (newer than v0.1.2) count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
 | `ember tokens on\|off`, `ember tokens [--days N]` | opt in to local token counts per model (never uploaded), then show them with an estimated cost |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |

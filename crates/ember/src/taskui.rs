@@ -79,6 +79,7 @@ fn editor_bases() -> Vec<PathBuf> {
     if let Some(b) = base {
         out.extend(EDITORS.iter().map(|e| b.join(e)));
     }
+    out.retain(|p| crate::wsl::may_read(p));
     out
 }
 

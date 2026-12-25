@@ -174,11 +174,12 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     let dir = ensure_dir()?;
     // `ember pause` and `ember exclude` are honoured here, for every source.
     let events = crate::control::filter(&dir, events, here)?;
-    if events.is_empty() {
-        return Ok(());
+    if !events.is_empty() {
+        let _lock = Lock::take(dir.join("ledger.lock"))?;
+        write_locked(&dir, events)?;
     }
-    let _lock = Lock::take(dir.join("ledger.lock"))?;
-    write_locked(&dir, events)
+    crate::wsl_link::mirror_quietly(&dir);
+    Ok(())
 }
 
 /// Append what `make` builds from the whole log, with nothing able to be

@@ -37,12 +37,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{control, hooks, store, sync};
+use crate::{control, hooks, store, sync, wsl, wsl_link};
 
 /// The tool name on the events logged here.
 pub const TOOL: &str = "hand-edits";
 /// The background process's lock, in the data folder.
 const LOCK: &str = "hand-watch";
+const NOT_IN_WSL: &str = "hand edits can't be watched in WSL: a program that keeps running there keeps WSL awake. With `ember wsl add` in Windows, time you spend coding by hand counts from the keyboard instead.";
 
 /// Hand edits count only this long after an AI tool was last used in the
 /// repository. Coding with no AI around is what Hackatime is for. A session
@@ -167,6 +168,9 @@ fn repo_root(folder: &Path) -> Option<PathBuf> {
 /// Called by every AI tool hook. Does nothing unless hand edits are on.
 /// Problems are ignored: a hook must never fail over this.
 pub fn after_hook(input: &str, event: &Event) {
+    if wsl_link::inside() {
+        return; // see NOT_IN_WSL
+    }
     let Ok(dir) = store::data_dir() else { return };
     if !control::load(&dir).is_ok_and(|c| c.hand_edits && !c.paused) {
         return;
@@ -189,7 +193,8 @@ fn note(dir: &Path, input: &str, event: &Event) -> Option<()> {
                 .into_iter()
                 .find(|r| r.project == event.project)
                 .map(|r| r.root)
-        })?;
+        })
+        .filter(|r| wsl::may_read(r))?;
     let file = repos_dir(dir).join(format!("{}.json", short_hash(&[&root.to_string_lossy()])));
     store::locked("hand-edits", || {
         store::create_private_dir(&repos_dir(dir)).map_err(|e| e.to_string())?;
@@ -233,6 +238,9 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
 /// `ember hand-watch`: started by hooks, not by people. Runs until no AI tool
 /// was used for a while or hand edits are turned off. A second one gives up.
 pub fn watch() -> Result<(), String> {
+    if wsl_link::inside() {
+        return Err(NOT_IN_WSL.into());
+    }
     let dir = store::ensure_dir()?;
     store::locked(LOCK, || {
         let mut trees: HashMap<PathBuf, Tree> = HashMap::new();
@@ -550,6 +558,9 @@ impl Tree {
 
 /// `ember auto on|off hand-edits`.
 pub fn set(on: bool) -> Result<(), String> {
+    if on && wsl_link::inside() {
+        return Err(NOT_IN_WSL.into());
+    }
     let dir = store::ensure_dir()?;
     control::set_hand_edits(&dir, on)?;
     if on {
@@ -582,6 +593,9 @@ pub fn auto_line(dir: &Path) -> String {
 
 /// The line `ember status` shows.
 pub fn status_line(dir: &Path, on: bool) -> String {
+    if wsl_link::inside() {
+        return "Hand edits: can't work in WSL".into();
+    }
     if !on {
         return "Hand edits: off (turn on: ember auto on hand-edits)".into();
     }

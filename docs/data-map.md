@@ -23,6 +23,7 @@ Not legal advice.
 | Hand edits switch and notes | `control.json` (`hand_edits`), `hand-edits/`, `hand-watch.lock` | Only if you ran `ember auto on hand-edits`. For each git repository an AI tool was used in lately: its folder, project name, the time of the last AI event, and hashed ids of agent sessions still working. Deleted when 30 minutes old or when you turn it off. Never sent. |
 | Activity switch | `control.json` (`activity`, `activity_told`), `activity_excluded`, `activity-watch.lock` | Whether reading and hand coding count, whether you were told, and a lock while the process runs. When you were active goes into the log as seconds. The app in front is never stored. `activity_excluded` is the time you last did something in an excluded folder, so that work isn't counted for another project: a time only, not which folder. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`; on the server `remote_reader.json` | Host names, how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
+| WSL distros | on Windows `wsl.json`, `wsl/` and `remote_pauses.json`; in the distro `wsl_link.json`, `wsl_mirror.json` and `remote_reader.json` | The distro's name and user, how far each was read, the last error. `wsl/` holds the events a distro logged that Windows has yet to read: the same lines as in the log. In the distro: where that folder is, your Windows home folder, and the clock difference. Private file mode, never sent. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
 | Claude Code session notes | `claude-sessions/` | One small file a session, so Ember can tell your prompts from ones Claude Code sends itself: the project name, whether Claude is working, when it last asked you something or asked for permission, and salted hashes of scheduled prompts. Never the text. Deleted after 7 days without use. Never sent. |
 | AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
@@ -42,6 +43,8 @@ name only), commit message trailers (checked for an AI co-author, not stored).
 | date (UTC), project | `2026-12-04`, `my-game` |
 | credited, inferred and AI-alone seconds | numbers |
 | prompt count, generic prompt count | numbers |
+| work blocks: start, end, project, tool, and you / inferred / AI alone | `1798159408`, `1798159479`, `my-game`, `claude-code`, `human` |
+| time zone offset from UTC | minutes |
 | log entry count, latest log hash | number, hash |
 | device id | random 32 hex characters, the same every time from this computer |
 
@@ -69,6 +72,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 |---|---|
 | `users` | username, token hash, created time, last sync time, Hack Club id |
 | `days` | per project per day totals from sync |
+| `blocks` | start, end, project, tool and kind of each work block, per computer |
 | `syncs` | time, device, entry count, head hash of each sync |
 | `devices` | per computer: its random id, first and last sync time, whether it was retired (owner only) |
 | `device_days` | each computer's own day rows (`days` is their sum) |
@@ -90,7 +94,7 @@ a username made from the first name are kept; the name is not.
 
 | Who | Sees |
 |---|---|
-| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
 | The server operator | The database above |

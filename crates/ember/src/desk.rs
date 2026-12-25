@@ -9,10 +9,11 @@
 //! needs a permission from the system.
 
 /// Whether this computer can answer. Not on Wayland, which tells programs
-/// neither, and not in a shell on another computer.
+/// neither, and not in a shell on another computer. Not in WSL either: the
+/// keyboard and nearly every window belong to Windows, where Ember can look.
 pub fn supported() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if set("SSH_CONNECTION") {
+    if set("SSH_CONNECTION") || crate::wsl_link::inside() {
         return false;
     }
     if cfg!(any(windows, target_os = "macos")) {
