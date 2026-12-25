@@ -145,6 +145,10 @@ that made it, can be undone, and is logged both times.
   It was tested on a virtual screen with no window manager, not on a real desktop.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
   log whether a session was limited to one app.
+- Timelapses in the desktop app picture the whole screen (on macOS, the main
+  display only). The app has no `--app` or `--camera`. On macOS the app needs the
+  Screen Recording permission, and may ask again after an update because the
+  app is not signed with a developer certificate.
 - Kindle has only been tested on Linux. The macOS and Windows screenshot paths come
   from reading the code, not from a run.
 

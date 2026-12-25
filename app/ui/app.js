@@ -130,7 +130,7 @@ function render(s) {
   p.classList.toggle("on", s.paused);
   p.onclick = async () => { await call("set_paused", { paused: !s.paused }); refresh(); };
   lastOk = true;
-  $("app").hidden = inSetup;
+  $("app").hidden = view !== "main";
   if (Date.now() > errUntil) $("err").hidden = true;
 }
 
@@ -141,11 +141,13 @@ async function call(cmd, args) {
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
   if (cmd === "reminders_on") return true;
+  if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();
+  if (cmd === "kindle_sessions") return (await fetch("kindle_sessions.json")).json();
 }
 
 // ---- setup screen ----
 const TOOL_STATE = { on: "on", stale: "update needed", off: "off" };
-let inSetup = false;
+let view = "main";
 // The welcome screen opens once; `first` stays on until you leave it or start.
 let welcomed = false, first = false;
 
@@ -158,12 +160,14 @@ function welcome() {
   if (first) $("activity").checked = true;
 }
 
-function show(view) {
-  inSetup = view === "setup";
-  if (inSetup) welcome();
-  $("app").hidden = inSetup || !lastOk;
-  $("setup").hidden = !inSetup;
-  if (inSetup) loadSettings();
+function show(next) {
+  view = next;
+  if (view === "setup") welcome();
+  $("app").hidden = view !== "main" || !lastOk;
+  $("setup").hidden = view !== "setup";
+  $("lapse").hidden = view !== "lapse";
+  if (view === "setup") loadSettings();
+  if (view === "lapse") loadLapses();
 }
 let lastOk = false;
 
@@ -296,7 +300,7 @@ $("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () =
 $("why").onclick = async () => { try { await call("open_explain"); } catch (e) { fail(e); } };
 
 async function refresh() {
-  if (inSetup) return;
+  if (view !== "main") return;
   try { render(await call("snapshot")); }
   catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
 }
@@ -310,7 +314,99 @@ async function checkUpdate() {
 $("update").onclick = () => call("open_releases");
 $("notices").onchange = async () => { await call("set_update_notices", { on: $("notices").checked }); checkUpdate(); };
 
+// ---- timelapses ----
+const size = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1e6)) + " MB";
+let rec = null;
+
+// The bar is on every screen for as long as the screen is being recorded.
+async function refreshRec() {
+  let live;
+  try { live = await call("kindle_live"); } catch (e) { return; }
+  const was = rec && rec.name;
+  rec = live.recording;
+  $("rec").hidden = !rec;
+  $("lapse-start").disabled = !!rec || starting;
+  if (rec) {
+    const held = rec.paused || rec.ember_paused;
+    $("rec").classList.toggle("held", held);
+    $("rec-text").textContent =
+      (rec.ember_paused ? "timelapse paused with ember" : rec.paused ? "timelapse paused" : "recording your screen") +
+      ` · ${count(rec.frames, "picture")}` + (rec.ours ? "" : " · started in a terminal, stop it there");
+    $("rec-pause").textContent = rec.paused ? "resume" : "pause";
+    $("rec-pause").hidden = rec.ember_paused && !rec.paused;
+    $("rec-stop").hidden = !rec.ours;
+  }
+  if (live.error) say("the recording stopped: " + live.error, true);
+  if (was !== (rec && rec.name) && view === "lapse") loadLapses();
+}
+
+function say(text, bad) {
+  $("lapse-msg").classList.toggle("bad", !!bad);
+  $("lapse-msg").textContent = text;
+}
+
+async function loadLapses() {
+  let all;
+  try { all = await call("kindle_sessions"); } catch (e) { say(String(e), true); return; }
+  $("lapse-list-sec").hidden = all.length === 0;
+  $("lapses").replaceChildren(...all.map((s) => {
+    const wrap = el("div", "lapse"), line = el("div", "row"), buttons = el("div", "actions");
+    const when = new Date(s.started * 1000).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    line.append(el("span", "cut", s.name.startsWith("app-") ? when : `${when} · ${s.name}`),
+      el("em", "", s.recording ? "recording" : `${count(s.frames, "picture")} · ${size(s.bytes)}`));
+    const act = (label, working, cmd) => {
+      const b = el("button", "btn small", label);
+      b.onclick = async () => {
+        b.disabled = true; say(working);
+        try { await call(cmd, { name: s.name }); say(""); } catch (e) { say(String(e), true); }
+        b.disabled = false;
+      };
+      return b;
+    };
+    buttons.append(act("watch", "", "kindle_watch"));
+    if (!s.recording) {
+      const del = el("button", "x r", "delete");
+      // Two clicks: the pictures can't be brought back.
+      del.onclick = async () => {
+        if (del.textContent === "delete") {
+          del.textContent = "delete for good?";
+          setTimeout(() => (del.textContent = "delete"), 4000);
+          return;
+        }
+        try { await call("kindle_delete", { name: s.name }); say(""); } catch (e) { say(String(e), true); }
+        loadLapses();
+      };
+      buttons.append(act("make video", "making the video", "kindle_video"), act("folder", "", "kindle_folder"), del);
+    }
+    wrap.append(line, buttons);
+    return wrap;
+  }));
+}
+
+let starting = false;
+$("lapse-start").onclick = async () => {
+  starting = true; $("lapse-start").disabled = true; say("taking the first picture");
+  try { await call("kindle_start", { every: Number($("every").value) }); say(""); }
+  catch (e) { say(String(e), true); }
+  starting = false;
+  await refreshRec();
+  loadLapses();
+};
+$("rec-pause").onclick = async () => {
+  try { await call("kindle_pause", { name: rec.name, on: !rec.paused }); } catch (e) { fail(e); }
+  refreshRec();
+};
+$("rec-stop").onclick = async () => {
+  try { await call("kindle_stop"); } catch (e) { fail(e); }
+  await refreshRec();
+  if (view === "lapse") loadLapses();
+};
+$("open-lapse").onclick = () => show("lapse");
+$("lapse-back").onclick = () => { show("main"); refresh(); };
+
 refresh();
 setInterval(refresh, 3000);
+refreshRec();
+setInterval(refreshRec, 1000);
 checkUpdate();
 setInterval(checkUpdate, 3600 * 1000);

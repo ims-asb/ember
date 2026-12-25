@@ -300,7 +300,9 @@ receipt you submit shows you used that chat site).
 ## Kindle (opt-in, local only)
 
 `ember kindle` is a screen timelapse. It does nothing until you run
-`ember kindle record`. Then it takes a screenshot every few seconds with a tool
+`ember kindle record` or press "start recording" under "timelapse" in the
+desktop app. In the app, a red bar, the window's title and the tray icon say
+that it is recording, and quitting the app ends it. Then it takes a screenshot every few seconds with a tool
 your system already has (`screencapture`, PowerShell, `grim`, `scrot` and
 similar) and chains each frame to the one before with a hash. `ember kindle
 stitch` builds a video from the frames with `ffmpeg` on your computer.
