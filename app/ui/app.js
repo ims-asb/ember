@@ -316,7 +316,7 @@ $("notices").onchange = async () => { await call("set_update_notices", { on: $("
 
 // ---- timelapses ----
 const size = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1e6)) + " MB";
-let rec = null;
+let rec = null, recError = null;
 
 // The bar is on every screen for as long as the screen is being recorded.
 async function refreshRec() {
@@ -336,7 +336,9 @@ async function refreshRec() {
     $("rec-pause").hidden = rec.ember_paused && !rec.paused;
     $("rec-stop").hidden = !rec.ours;
   }
-  if (live.error) say("the recording stopped: " + live.error, true);
+  // Once: repeating it would wipe what the buttons below say.
+  if (live.error && live.error !== recError) say("the recording stopped: " + live.error, true);
+  recError = live.error;
   if (was !== (rec && rec.name) && view === "lapse") loadLapses();
 }
 

@@ -365,7 +365,10 @@ fn main() -> std::process::ExitCode {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
-                    "stop" => ember::kindle::stop(),
+                    // Stopping can wait on a slow screenshot: not on this thread.
+                    "stop" => {
+                        std::thread::spawn(ember::kindle::stop);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -380,16 +383,19 @@ fn main() -> std::process::ExitCode {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
-                let live = ember::kindle::live().ok().and_then(|l| l.recording);
-                if live.is_some_and(|r| r.ours) {
-                    let _ = window
-                        .app_handle()
-                        .notification()
-                        .builder()
-                        .title("Still recording your screen")
-                        .body("Ember is in the tray. Stop the timelapse from its menu.")
-                        .show();
-                }
+                // Asking waits while a first picture is taken: not on this thread.
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    let live = ember::kindle::live().ok().and_then(|l| l.recording);
+                    if live.is_some_and(|r| r.ours) {
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("Still recording your screen")
+                            .body("Ember is in the tray. Stop the timelapse from its menu.")
+                            .show();
+                    }
+                });
             }
         })
         .build(tauri::generate_context!())
