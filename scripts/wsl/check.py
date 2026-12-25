@@ -214,6 +214,7 @@ args = parser.parse_args()
 EMBER, VERSION = str(Path(args.ember).resolve()), args.version
 if os.name != "nt" or not os.environ.get("CI"):
     sys.exit("This changes the real home folder. It is for a throwaway Windows machine in CI.")
+sys.stdout.reconfigure(encoding="utf-8")
 os.environ.update(WSL_UTF8="1", EMBER_AUTO_SYNC="0")
 main()
 print(f"\n{len(failed)} failed" + "".join(f"\n- {f}" for f in failed))
