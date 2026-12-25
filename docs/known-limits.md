@@ -46,7 +46,8 @@ the receipt with the project's repository and with what was actually made.
   hand with no AI at all, editing only every few minutes, after about 2 hours.
 - **Another project's window.** Active time goes to the project you last did something in. Work in an
   editor on something else within those 30 minutes goes there too. `ember move` puts it right.
-- **Where active time doesn't work.** On Wayland, over SSH, and for Codex and other tools without hooks
+- **Where active time doesn't work.** On some Wayland desktops (older KDE and Sway, COSMIC, GNOME
+  without Ember's extension; see [the table](how-time-is-counted.md)), over SSH, and for Codex and other tools without hooks
   unless the desktop app is open. Reading a page in a browser never counts.
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
   so their prompts count. A reviewer gets a note when a receipt has 10 or more prompts from them.
@@ -125,7 +126,7 @@ that made it, can be undone, and is logged both times.
 - Nobody has used it on a real program. No program has adopted it.
 - [scripts/accuracy](../scripts/accuracy/README.md) compares Ember with made-up sessions
   where the true time is known. The keyboard and mouse use in them is made up too, and
-  tidier than real life. Where Ember can't see it (Wayland, SSH, turned off), your time comes out
+  tidier than real life. Where Ember can't see it (some Wayland desktops, SSH, turned off), your time comes out
   too low, most of all when you read for over 5 minutes, code by hand, or send more
   than 3 prompts in a row without a commit, edit or test (rule 8).
 - The credit rules have never been calibrated against a large group of real people.

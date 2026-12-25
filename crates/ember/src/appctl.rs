@@ -293,9 +293,11 @@ pub fn set_art_app(id: &str, on: bool, project: Option<&str>) -> Result<(), Stri
         return apps::turn_off(&dir, id).map(|_| ());
     }
     match apps::turn_on(&dir, id, project)?.2 {
-        None if !crate::desk::supported() => {
-            Err("added, but it can't work here: Ember can't see the app in front on Wayland".into())
-        }
+        None if !crate::desk::supported() => Err(
+            "added, but it can't work yet: Ember can't see the app in front here. On GNOME, \
+                 run `ember auto on activity`"
+                .into(),
+        ),
         None => Ok(()),
         Some(e) => Err(format!(
             "counted, but it won't start with your computer: {e}"

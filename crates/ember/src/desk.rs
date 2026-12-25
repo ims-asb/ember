@@ -8,31 +8,92 @@
 //! the mouse is, a window's title or what is on the screen, and nothing here
 //! needs a permission from the system.
 
-/// Whether this computer can answer. Not on Wayland, which tells programs
-/// neither, and not in a shell on another computer.
-pub fn supported() -> bool {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+#[cfg(target_os = "linux")]
+#[path = "desk_wayland.rs"]
+mod wayland;
+
+/// Whether this computer can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    Yes,
+    /// GNOME on Wayland, until Ember's extension is in (`ember auto on activity`).
+    NeedsGnomeExtension,
+    No,
+}
+
+/// Not in a shell on another computer, and on Wayland only where the desktop
+/// has a way to say (`desk_wayland.rs`).
+pub fn support() -> Support {
     if set("SSH_CONNECTION") {
-        return false;
+        return Support::No;
     }
     if cfg!(any(windows, target_os = "macos")) {
-        return true;
+        return Support::Yes;
     }
-    cfg!(target_os = "linux") && set("DISPLAY") && !set("WAYLAND_DISPLAY")
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return wayland::support();
+    }
+    if cfg!(target_os = "linux") && set("DISPLAY") {
+        Support::Yes
+    } else {
+        Support::No
+    }
+}
+
+pub fn supported() -> bool {
+    support() == Support::Yes
+}
+
+fn set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
 /// Seconds since the keyboard or mouse was last used.
 pub fn idle_secs() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return wayland::idle_secs().filter(|s| *s >= 0);
+    }
     system::idle_secs().filter(|s| *s >= 0)
 }
 
 /// The app in front, in lower case: its bundle id on a Mac
 /// (`com.apple.terminal`), its program on Windows (`code.exe`), its window
-/// class on Linux (`gnome-terminal-server`).
+/// class or app id on Linux (`gnome-terminal-server`).
 pub fn front_app() -> Option<String> {
-    system::front_app()
+    let app = || {
+        #[cfg(target_os = "linux")]
+        if set("WAYLAND_DISPLAY") {
+            return wayland::front_app();
+        }
+        system::front_app()
+    };
+    app()
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
+}
+
+/// Call when done asking, so nothing is left behind in the desktop.
+pub fn close() {
+    #[cfg(target_os = "linux")]
+    wayland::close();
+}
+
+/// Put Ember's extension into GNOME. It starts after the next login.
+pub fn install_gnome_extension() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return wayland::install_extension();
+    #[cfg(not(target_os = "linux"))]
+    Err("there is no GNOME here".into())
+}
+
+/// Take it out again. Returns whether it was there.
+pub fn remove_gnome_extension() -> bool {
+    #[cfg(target_os = "linux")]
+    return wayland::remove_extension();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// The bundle id in what `lsappinfo info -only bundleid` prints:

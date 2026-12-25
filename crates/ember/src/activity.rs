@@ -27,6 +27,7 @@ use std::time::Duration;
 use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
 
 use crate::control::Control;
+use crate::desk::Support;
 use crate::{apps, control, desk, store, sync};
 
 /// The background process's lock, in the data folder.
@@ -131,6 +132,8 @@ const APPS: &[&str] = &[
     "org.gnome.ptyxis*",
     "org.gnome.console",
     "kgx",
+    "foot",
+    "footclient",
     "konsole",
     "org.kde.konsole",
     "yakuake",
@@ -152,6 +155,7 @@ const APPS: &[&str] = &[
     "code",
     "code-insiders",
     "code-oss",
+    "code-url-handler", // VS Code on some Wayland desktops
     "vscodium",
     "codium",
     "cursor",
@@ -354,7 +358,7 @@ fn stretch(target: &Target, from: i64, to: i64) -> Option<Event> {
 /// hook must never fail over this.
 pub fn start() -> Option<Child> {
     let dir = store::data_dir().ok()?;
-    let on = desk::supported() && control::load(&dir).is_ok_and(|c| allowed(&c));
+    let on = control::load(&dir).is_ok_and(|c| allowed(&c)) && desk::supported();
     on.then(|| start_in_background(&dir, LOCK)).flatten()
 }
 
@@ -451,6 +455,7 @@ pub fn watch() -> Result<(), String> {
         if control::load(&dir).is_ok_and(|c| is_on(&c) || !c.apps.is_empty()) {
             save(stretch.close());
         }
+        desk::close();
         Ok(())
     })
 }
@@ -502,6 +507,9 @@ pub fn set(on: bool) -> Result<(), String> {
     let dir = store::ensure_dir()?;
     control::set_activity(&dir, on)?;
     if !on {
+        if control::load(&dir)?.apps.is_empty() && desk::remove_gnome_extension() {
+            println!("Took Ember's extension out of GNOME.");
+        }
         // A running watcher sees the switch within seconds and ends.
         if control::load(&dir)?.apps.is_empty() {
             println!(
@@ -510,20 +518,33 @@ pub fn set(on: bool) -> Result<(), String> {
         } else {
             println!("Activity: off. Art apps you chose are still counted: see `ember apps`.");
         }
-    } else if desk::supported() {
-        println!("Activity: on.\n{WHAT}\nIt starts with your next prompt. Turn off: ember auto off activity");
     } else {
-        println!("Activity: on, but {UNSUPPORTED}.");
+        match desk::support() {
+            Support::Yes => println!("Activity: on.\n{WHAT}\nIt starts with your next prompt. Turn off: ember auto off activity"),
+            Support::NeedsGnomeExtension => {
+                desk::install_gnome_extension()?;
+                // Turning it on here is the notice.
+                control::set_activity_told(&dir)?;
+                println!("Activity: on.\n{WHAT}\n{GNOME_ADDED}");
+            }
+            Support::No => println!("Activity: on, but {UNSUPPORTED}."),
+        }
     }
     Ok(())
 }
 
-const UNSUPPORTED: &str =
-    "it can't work here: Ember can't see the app in front on Wayland, over SSH or with no screen";
+const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front over SSH, \
+                           with no screen or on this Wayland desktop";
+const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front. \
+                           Log out and back in once to start it.";
 
 fn state(c: &Control) -> &'static str {
-    match (is_on(c), desk::supported()) {
-        (true, false) => "on    can't work here (Wayland, SSH or no screen)",
+    let support = desk::support();
+    if support == Support::NeedsGnomeExtension && c.activity != Some(false) {
+        return "not working yet: on GNOME run `ember auto on activity`, then log out and back in";
+    }
+    match (is_on(c), support == Support::Yes) {
+        (true, false) => "on    can't work here (SSH, no screen or this Wayland desktop)",
         (true, true) => "on    counting reading and hand coding while you use the keyboard or mouse",
         (false, _) if c.activity.is_none() => "not started yet: `ember report` tells you about it first",
         (false, _) => "off   reading and hand coding between prompts count for less. Turn on: ember auto on activity",

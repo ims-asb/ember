@@ -263,6 +263,12 @@ after, a process on your computer asks the system two things every 5 seconds:
   mouse is.
 - **Which app is in front.** Its name is compared with a list of terminals, editors and AI
   coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
+- **On Wayland** each desktop says it its own way. Sway, Hyprland and similar send every
+  window's app and title to any program that asks for the list; Ember throws the titles
+  away unread. On KDE it loads a small script into KWin while it watches, and on GNOME
+  `ember auto on activity` adds a small extension (removed by `ember auto off activity`).
+  The script and the extension hand over the app's class only. Like any program in your
+  session, others can ask the GNOME extension too.
 
 Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
 (art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).

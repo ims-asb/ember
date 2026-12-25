@@ -266,8 +266,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             }
             if !desk::supported() {
                 println!(
-                    "It can't work here: Ember can't see the app in front on Wayland, over SSH \
-                     or with no screen."
+                    "It can't work yet: Ember can't see the app in front here. On GNOME run \
+                     `ember auto on activity`; over SSH or with no screen it can't."
                 );
             }
             Ok(())

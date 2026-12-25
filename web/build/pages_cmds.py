@@ -127,7 +127,7 @@ CMDS = [
      "Points your WakaTime editor plugin at your Ember server, or back. <a href=\"tools/wakatime.html\">More</a>.",
      [("--yes", "Go ahead even though the plugin sends somewhere else now.")]),
     ("apps", "Other time sources", ["ember apps", "ember apps add APP [--project NAME]", "ember apps remove APP"],
-     "<span class=\"tag later\">newer than v0.1.2</span> Counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP, while you use the keyboard or mouse in them. <code>ember apps</code> lists what's chosen and what you can add. While any app is chosen, Ember starts with your computer to see it. It doesn't work on Wayland or over SSH.",
+     "<span class=\"tag later\">newer than v0.1.2</span> Counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP, while you use the keyboard or mouse in them. <code>ember apps</code> lists what's chosen and what you can add. While any app is chosen, Ember starts with your computer to see it. On Wayland it works on some desktops only, and it never works over SSH.",
      [("add APP", "Start counting an app."),
       ("remove APP", "Stop counting it."),
       ("--project NAME", "With <code>add</code>: which project the time goes to. Default: the app's name.")]),

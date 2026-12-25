@@ -94,7 +94,19 @@ neither does a browser, a game or any app Ember doesn't know as a coding app.
   hours are for. A receipt also shows reviewers how much time has nothing but this
   behind it, and is held when that passes 2 hours in a day. Time like this with no AI tool
   used in the half hour before is held after 2 hours too: Ember isn't looking then.
-- **Where it works:** macOS, Windows and Linux with X11. Not on Wayland, over SSH or with no
+- **Where it works:** macOS, Windows, Linux with X11, and these Wayland desktops:
+
+  | Wayland desktop | Works? | Tried with |
+  |---|---|---|
+  | KDE Plasma | Yes, on recent versions | KWin 6.5 and 6.8 (6.3 and older: no) |
+  | Sway | Yes, 1.11 and later | 1.11 and 1.12 (1.10 and older: no) |
+  | GNOME 45 and later | Yes, with Ember's extension: `ember auto on activity`, then log out and back in | GNOME 51 |
+  | labwc | Yes | labwc 0.20 |
+  | Hyprland, niri and others | Should, if the compositor has `ext-idle-notify-v1` version 2 and `wlr-foreign-toplevel-management` | not tried |
+  | COSMIC, GNOME 44 and older | No | |
+
+  Older desktops can't say whether you stopped typing while a video or a "stay awake" tool
+  holds the screen on, so Ember doesn't guess there. It also can't work over SSH or with no
   screen, where the other rules count as before. Tools without a hook, like Codex, start it only
   while the desktop app is open or after another tool's hook did.
 
@@ -255,7 +267,7 @@ The list is fixed, so a game can't be added.
   --remove --write` first (the desktop app's program takes the same words), or delete it
   yourself: the `Run` value named Ember, `ember-apps.desktop` or
   `com.hackclub.ember.apps.plist`.
-- It can't see the app in front on Wayland, over SSH, on an iPad (so not Procreate)
+- It can't see the app in front on some Wayland desktops (see above), over SSH, on an iPad (so not Procreate)
   or inside a browser tab (so not Figma on the web).
 - Update the server before a client release with this: an older one doesn't know
   these tool names.
