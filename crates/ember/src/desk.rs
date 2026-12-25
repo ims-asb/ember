@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! The two things Ember asks your computer about you, for `activity`: how long
-//! ago the keyboard or mouse was last used, and which app is in front.
+//! What Ember asks your computer about you, for `activity`: how long ago the
+//! keyboard or mouse was last used, which app is in front, and which one the mouse
+//! is over.
 //!
-//! This is the only file that asks. It can't see which key was pressed, where
-//! the mouse is, a window's title or what is on the screen, and nothing here
+//! This is the only file that asks. It can't see which key was pressed and doesn't
+//! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
 //! needs a permission from the system.
 
 #[cfg(target_os = "linux")]
@@ -108,6 +109,19 @@ pub fn remove_gnome_extension() -> bool {
     false
 }
 
+/// The app whose window is under the mouse, named like [`front_app`] does.
+pub fn app_under_mouse() -> Option<String> {
+    // Wayland tells no program where the mouse is, and XWayland's answer would
+    // only be about its own windows.
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return None;
+    }
+    system::app_under_mouse()
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+}
+
 /// The bundle id in what `lsappinfo info -only bundleid` prints:
 /// `"CFBundleIdentifier"="com.apple.Terminal"`.
 #[cfg(any(target_os = "macos", test))]
@@ -119,12 +133,45 @@ fn bundle_id(text: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 mod system {
+    use std::ffi::c_void;
     use std::process::{Command, Stdio};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        origin: Point,
+        size: Point,
+    }
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> Point;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+        fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut Rect) -> bool;
+        static kCGWindowOwnerPID: *const c_void;
+        static kCGWindowLayer: *const c_void;
+        static kCGWindowBounds: *const c_void;
     }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(object: *const c_void);
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut i64) -> u8;
+    }
+    /// kCGWindowListOptionOnScreenOnly and kCGWindowListExcludeDesktopElements.
+    const ON_SCREEN: u32 = 1 | 16;
+    /// kCFNumberSInt64Type.
+    const INT64: isize = 4;
     /// kCGEventSourceStateHIDSystemState: what the hardware did.
     const HARDWARE: i32 = 1;
     /// kCGAnyInputEventType.
@@ -150,6 +197,50 @@ mod system {
         let front = lsappinfo(&["front"]).filter(|a| !a.is_empty())?;
         super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &front])?)
     }
+
+    /// The process whose window is under the mouse. The list names windows from front to
+    /// back, and asking for its numbers needs no permission (window titles would).
+    fn pid_under_mouse() -> Option<i64> {
+        // SAFETY: both objects made here are checked and released once. What is read from
+        // the list belongs to it and is not used after that.
+        unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return None;
+            }
+            let mouse = CGEventGetLocation(event);
+            CFRelease(event);
+            let windows = CGWindowListCopyWindowInfo(ON_SCREEN, 0);
+            if windows.is_null() {
+                return None;
+            }
+            let number = |of: *const c_void, key: *const c_void| {
+                let (value, mut out) = (CFDictionaryGetValue(of, key), 0);
+                let ok = !value.is_null() && CFNumberGetValue(value, INT64, &mut out) != 0;
+                ok.then_some(out)
+            };
+            let pid = (0..CFArrayGetCount(windows)).find_map(|i| {
+                let window = CFArrayGetValueAtIndex(windows, i);
+                let bounds = CFDictionaryGetValue(window, kCGWindowBounds);
+                let mut at = Rect::default();
+                // Layer 0 is where apps' windows are: not the menu bar or the Dock.
+                let hit = number(window, kCGWindowLayer) == Some(0)
+                    && !bounds.is_null()
+                    && CGRectMakeWithDictionaryRepresentation(bounds, &mut at)
+                    && (at.origin.x..at.origin.x + at.size.x).contains(&mouse.x)
+                    && (at.origin.y..at.origin.y + at.size.y).contains(&mouse.y);
+                hit.then(|| number(window, kCGWindowOwnerPID)).flatten()
+            });
+            CFRelease(windows);
+            pid
+        }
+    }
+
+    pub fn app_under_mouse() -> Option<String> {
+        let app = lsappinfo(&["find", &format!("pid={}", pid_under_mouse()?)])?;
+        let app = Some(app).filter(|a| !a.is_empty())?;
+        super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &app])?)
+    }
 }
 
 #[cfg(windows)]
@@ -162,8 +253,18 @@ mod system {
         time: u32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn WindowFromPoint(point: Point) -> *mut c_void;
+        fn GetAncestor(window: *mut c_void, flags: u32) -> *mut c_void;
         fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
         fn GetForegroundWindow() -> *mut c_void;
         fn GetWindowThreadProcessId(window: *mut c_void, pid: *mut u32) -> u32;
@@ -180,6 +281,8 @@ mod system {
         ) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
+    /// GA_ROOT: the whole window, not the button in it.
+    const ROOT: u32 = 2;
     /// PROCESS_QUERY_LIMITED_INFORMATION.
     const NAME_ONLY: u32 = 0x1000;
 
@@ -195,12 +298,28 @@ mod system {
     }
 
     pub fn front_app() -> Option<String> {
+        // SAFETY: takes nothing.
+        program(unsafe { GetForegroundWindow() })
+    }
+
+    pub fn app_under_mouse() -> Option<String> {
+        let mut at = Point { x: 0, y: 0 };
+        // SAFETY: `at` outlives the call, and a window that is gone gives null.
+        program(unsafe {
+            if GetCursorPos(&mut at) == 0 {
+                return None;
+            }
+            GetAncestor(WindowFromPoint(at), ROOT)
+        })
+    }
+
+    /// The program a window belongs to.
+    fn program(window: *mut c_void) -> Option<String> {
         let mut name = [0u16; 1_024];
         let mut len = name.len() as u32;
         // SAFETY: every pointer is to a local that outlives the call, `len` is the
         // length of `name`, and the process handle is closed once.
         let ok = unsafe {
-            let window = GetForegroundWindow();
             if window.is_null() {
                 return None;
             }
@@ -244,6 +363,26 @@ mod system {
         let name = name.reply().ok()?.atom;
         let front = x.get_property(false, root, name, AtomEnum::WINDOW, 0, 1);
         let front = front.ok()?.reply().ok()?.value32()?.next()?;
+        class_of(&x, front)
+    }
+
+    /// The window manager puts windows inside its own, so this goes down from the
+    /// screen to the first window that says which app it is.
+    pub fn app_under_mouse() -> Option<String> {
+        let (x, mut window) = display()?;
+        for _ in 0..16 {
+            window = x.query_pointer(window).ok()?.reply().ok()?.child;
+            if window == x11rb::NONE {
+                return None;
+            }
+            if let Some(class) = class_of(&x, window) {
+                return Some(class);
+            }
+        }
+        None
+    }
+
+    fn class_of(x: &RustConnection, front: Window) -> Option<String> {
         let class = x.get_property(false, front, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256);
         // Two names, each ending in a zero byte: this window's, then its class.
         let names = class.ok()?.reply().ok()?.value;
@@ -258,6 +397,9 @@ mod system {
         None
     }
     pub fn front_app() -> Option<String> {
+        None
+    }
+    pub fn app_under_mouse() -> Option<String> {
         None
     }
 }
@@ -287,8 +429,14 @@ mod tests {
         }
         let idle = idle_secs();
         let front = front_app();
-        println!("idle {idle:?}, front {front:?}");
+        let over = app_under_mouse();
+        println!("idle {idle:?}, front {front:?}, mouse over {over:?}");
         assert!(idle.is_none_or(|s| (0..=60 * 86_400).contains(&s)));
-        assert!(front.is_none_or(|f| f == f.to_lowercase() && !f.contains(['/', '\\'])));
+        for app in [front, over].into_iter().flatten() {
+            assert!(
+                app == app.to_lowercase() && !app.contains(['/', '\\']),
+                "{app}"
+            );
+        }
     }
 }

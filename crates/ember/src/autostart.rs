@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-//! Starting with the computer, for people who chose art apps: drawing in Krita
-//! fires no AI tool hook, so nothing else would start the watcher.
+//! Starting with the computer: drawing in Krita or coding by hand fires no AI tool
+//! hook, so nothing else would start the watcher.
 //!
-//! Added when the first app is chosen (`ember apps add` says so) and removed
-//! with the last one. It is one per-user entry, no administrator needed:
+//! Added when the first art app is chosen or once you were told that hand coding
+//! counts, and removed when neither needs it (`activity::needs_no_ai`). It is one per-user entry, no administrator needed:
 //! a LaunchAgent on a Mac, a file in `autostart` on Linux, a `Run` value on
 //! Windows.
 
@@ -102,7 +102,7 @@ fn contents(os: Os, exe: &str) -> String {
         }
         Os::Linux => format!(
             "[Desktop Entry]\nType=Application\nName=Ember\n\
-             Comment=Count time in the art apps you chose\n\
+             Comment=Count the time you code by hand or work in art apps you chose\n\
              Exec={} {}\nNoDisplay=true\n",
             desktop_quote(exe),
             ARGS.join(" ")
