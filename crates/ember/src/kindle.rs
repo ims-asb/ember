@@ -3,7 +3,8 @@
 
 //! `ember kindle`: a local timelapse. A screenshot every few seconds, each one
 //! chained to the last, stitched into a video on your own computer. Nothing is
-//! uploaded. Screenshots come from the tools your system already has, so Ember
+//! uploaded, unless you run `ember kindle share`, watch the video and say yes
+//! (`kindle_share.rs`). Screenshots come from the tools your system already has, so Ember
 //! needs no extra libraries.
 
 use std::fs;
@@ -16,8 +17,8 @@ use std::process::Command;
 use ember_core::lapse::{self, Frame};
 use ember_core::receipt::Timelapse;
 
-use crate::kindle_app;
 use crate::store;
+use crate::{kindle_app, kindle_share};
 
 const HELP: &str =
     "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE] [--app NAMES]
@@ -25,9 +26,12 @@ ember kindle review [--name N]
 ember kindle pause|resume [--name N]
 ember kindle verify [--name N] [--every SECS]
 ember kindle receipt [--name N] [--every SECS]
-ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]";
+ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]
+ember kindle share [--name N] [--days N] [--low-cpu]
+ember kindle links
+ember kindle unshare [--name N | --link ID | --all]";
 
-fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
     match args.iter().position(|a| *a == name) {
         Some(i) => args
             .get(i + 1)
@@ -49,7 +53,7 @@ fn number(args: &[&str], name: &str, default: i64) -> Result<i64, String> {
     }
 }
 
-fn session_dir(args: &[&str]) -> Result<PathBuf, String> {
+pub(crate) fn session_dir(args: &[&str]) -> Result<PathBuf, String> {
     let name = flag(args, "--name")?.unwrap_or("default");
     if name.is_empty()
         || !name
@@ -68,6 +72,9 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         Some((&"receipt", rest)) => receipt_cmd(rest),
         Some((&"stitch", rest)) => stitch_cmd(rest),
         Some((&"review", rest)) => review_cmd(rest),
+        Some((&"share", rest)) => kindle_share::share(rest),
+        Some((&"links", rest)) => kindle_share::links(rest),
+        Some((&"unshare", rest)) => kindle_share::unshare(rest),
         Some((&"pause", rest)) => pause_cmd(rest, true),
         Some((&"resume", rest)) => pause_cmd(rest, false),
         _ => Err(format!("usage:\n{HELP}")),
@@ -414,7 +421,7 @@ fn pause_cmd(args: &[&str], on: bool) -> Result<(), String> {
 }
 
 /// The apps a session is limited to, if it was recorded with `--app`.
-fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
+pub(crate) fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
     match fs::read_to_string(dir.join("apps")) {
         Ok(t) => kindle_app::parse_apps(t.trim()).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -678,21 +685,28 @@ pub fn stitch_args(
     v
 }
 
+/// A video is made only from pictures that nobody changed.
+fn passed(report: lapse::Report) -> Result<lapse::Report, String> {
+    if report.problems.is_empty() {
+        return Ok(report);
+    }
+    for p in &report.problems {
+        println!("problem: {p}");
+    }
+    Err("this timelapse did not pass `ember kindle verify`, so no video was made".into())
+}
+
+pub(crate) fn checked_report(dir: &Path) -> Result<lapse::Report, String> {
+    passed(report_for(dir, saved_every(dir).unwrap_or(10))?)
+}
+
 fn stitch_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
     let fps = number(args, "--fps", 24)?;
     let out = flag(args, "--out")?
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("timelapse.mp4"));
-    let report = report_for(&dir, every_for(args, &dir)?)?;
-    if !report.problems.is_empty() {
-        for p in &report.problems {
-            println!("problem: {p}");
-        }
-        return Err(
-            "this timelapse did not pass `ember kindle verify`, so no video was made".into(),
-        );
-    }
+    let report = passed(report_for(&dir, every_for(args, &dir)?)?)?;
     let low = args.contains(&"--low-cpu");
     let fit = saved_apps(&dir)?.is_some();
     let ff_args = stitch_args(&dir, fps, report.frames, low, fit, &out);

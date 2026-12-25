@@ -112,6 +112,7 @@ const USAGE: &str = "usage:
   ember live
   ember doctor
   ember kindle <record|pause|resume|verify|receipt|review|stitch> [--name N] [--every SECS] [--low-cpu] [--camera DEVICE] [--app NAMES]
+  ember kindle <share|links|unshare> [--name N] [--days N] [--link ID] [--all]
   ember account export [--out FILE]
   ember account delete [--yes-delete-USERNAME]
   ember update [--check]
@@ -2029,7 +2030,7 @@ fn account_delete(rest: &[&str]) -> Result<(), String> {
     } else {
         eprintln!(
             "This deletes the account `{username}` on {} for good: your daily totals, syncs, \
-             receipts and public profile. Your local log (~/.ember/ledger.jsonl) is kept.\n\
+             receipts, timelapse links and public profile. Your local log (~/.ember/ledger.jsonl) is kept.\n\
              Run `ember account export` first if you want a copy.",
             cfg.server
         );

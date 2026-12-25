@@ -136,6 +136,7 @@ fn try_start_server(dir: &Path) -> Option<(Server, String)> {
     cmd.env("EMBER_DB", dir.join("server.db"))
         .env("EMBER_ADDR", format!("127.0.0.1:{port}"))
         .env("EMBER_OPEN_SIGNUP", "1")
+        .env("EMBER_TIMELAPSE_MB", "100")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     for v in PROXY_VARS {
@@ -576,4 +577,128 @@ fn moved_time_follows_to_the_profile_and_the_receipt() {
     assert!(fails(&["move"]).contains("ember move"));
     assert!(fails(&["move", "undo", "99"]).contains("no move 99"));
     assert_eq!(log(), settled);
+}
+
+/// Sharing a timelapse, typed at a real terminal (`script` makes one). ffmpeg
+/// is a stand-in that hands over a video real ffmpeg made, so this runs
+/// everywhere; the player is a stand-in that notes what it was asked to open.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_timelapse_is_shared_only_after_the_word_and_can_be_taken_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new();
+    let (_server, base) = start_server(&temp.0);
+    let res = http()
+        .post(format!("{base}/api/signup"))
+        .send_json(json!({"username": "ada"}))
+        .unwrap();
+    let signup: Value = res.into_body().read_json().unwrap();
+    let client = Client {
+        data: temp.0.join("ember-data"),
+        codex: temp.0.join("codex-home"),
+        project: &temp.0,
+    };
+    let session = client.data.join("kindle/demo");
+    std::fs::create_dir_all(session.join("frames")).unwrap();
+    for k in 0..30 {
+        let mut grab =
+            |p: &Path| std::fs::write(p, format!("picture {k}")).map_err(|e| e.to_string());
+        ember::kindle::capture_one(&session, now() - 1_000 + k * 10, &mut grab).unwrap();
+    }
+    let video = include_bytes!("fixtures/share.mp4");
+    let opened = temp.0.join("opened");
+    let bin = temp.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(temp.0.join("ready.mp4"), video).unwrap();
+    for (name, script) in [
+        (
+            "ffmpeg",
+            format!(
+                "for last; do :; done; cp '{}/ready.mp4' \"$last\"",
+                temp.0.display()
+            ),
+        ),
+        ("xdg-open", format!("echo \"$1\" >> '{}'", opened.display())),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = client
+        .command(&["login", "--server", &base], &temp.0)
+        .env("EMBER_TOKEN", signup["token"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    // `ember kindle share` at a terminal, with `typed` as the answer.
+    let share = |typed: &str| {
+        let cmd = client.command(&[], &temp.0);
+        let line = format!("'{EMBER}' kindle share --name demo --days 3");
+        let mut on_terminal = Command::new("script");
+        on_terminal
+            .args(["-qec", &line, "/dev/null"])
+            .current_dir(&temp.0)
+            .env("PATH", &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        for (k, v) in cmd.get_envs() {
+            match v {
+                Some(v) => on_terminal.env(k, v),
+                None => on_terminal.env_remove(k),
+            };
+        }
+        let mut child = on_terminal.spawn().expect("script runs");
+        let mut stdin = child.stdin.take().unwrap();
+        // Answer once the player has opened, as a person would.
+        for _ in 0..200 {
+            if opened.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stdin.write_all(typed.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let list = || client.run(&["kindle", "links"]);
+
+    // Without a terminal nothing is even asked.
+    let out = client
+        .command(&["kindle", "share", "--name", "demo"], &temp.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was shared"));
+
+    let said = share("y\n");
+    assert!(said.contains("WHOLE SCREEN"), "{said}");
+    assert!(said.contains("Nothing was uploaded"), "{said}");
+    assert!(list().contains("no timelapse links"));
+    let copy = session.join("share.mp4");
+    let shown = std::fs::read_to_string(&opened).unwrap();
+    assert_eq!(shown.trim(), copy.to_string_lossy());
+    assert!(!copy.exists(), "the copy is gone after a no");
+    std::fs::remove_file(&opened).unwrap();
+
+    let said = share("share\n");
+    assert!(said.contains("Shared: "), "{said}");
+    assert!(!copy.exists(), "and after a yes");
+    let known = std::fs::read_to_string(client.data.join("kindle/links.json")).unwrap();
+    let known: Value = serde_json::from_str(&known).unwrap();
+    let url = known[0]["url"].as_str().unwrap();
+    assert!(said.contains(url) && list().contains(url), "{said}");
+    let mut res = http().get(format!("{url}/video")).call().unwrap();
+    assert_eq!(res.body_mut().read_to_vec().unwrap(), video);
+    let page = url.strip_prefix(&base).unwrap();
+    assert_eq!(get(&base, page).0, 200);
+
+    client.run(&["kindle", "unshare", "--name", "demo"]);
+    assert_eq!(get(&base, page).0, 404);
+    assert_eq!(get(&base, &format!("{page}/video")).0, 404);
+    let left = std::fs::read_dir(temp.0.join("timelapses")).unwrap();
+    assert_eq!(left.count(), 0, "the file is gone from the server's disk");
+    assert!(list().contains("no timelapse links"));
 }

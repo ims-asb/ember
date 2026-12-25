@@ -21,8 +21,9 @@ characters and words, then drop it. A test in the repo checks that text from a
 hook does not end up in the log.
 
 The one exception is `ember kindle`, which you start yourself. It takes
-screenshots, but only on your own computer (see [Kindle](#kindle-opt-in-local-only)).
-Ember never uploads a screenshot.
+screenshots and keeps them on your own computer (see [Kindle](#kindle-opt-in)).
+Ember never uploads one by itself. The only way a picture leaves is
+`ember kindle share`, after you have seen the exact video and typed `share`.
 
 ## On your computer
 
@@ -159,7 +160,9 @@ available as JSON.
   events, days with activity and non-interactive prompts, for private projects
   too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
   can read per-user totals and project names (private ones hidden).
-- Nobody can read prompts, code or files, because the server never gets them.
+- Someone with the link to a timelapse you shared sees the video and your username.
+- Nobody can read prompts, code or files, because the server never gets them. (A
+  timelapse you share shows whatever was on your screen.)
 
 ## On the server
 
@@ -189,6 +192,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Hackatime time the server read (`hackatime_links`, `hackatime_spans`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
+| Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |
 | Private-project flags, linked repo URLs | until you delete the account | |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
@@ -224,7 +228,7 @@ ember account delete
 ```
 
 It asks you to type your username (or pass `--yes-delete-<username>`). The server
-then deletes the account and every row tied to it, receipts included, in one
+then deletes the account and every row tied to it, receipts and shared timelapses included, in one
 transaction (program payout records stay, see the table above), and the command removes your saved login. Your local log is kept, so
 you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
@@ -307,7 +311,7 @@ popup asks your local `ember` for your recent project names to suggest them.
 The tool name is part of the event, so it goes wherever your events go (a
 receipt you submit shows you used that chat site).
 
-## Kindle (opt-in, local only)
+## Kindle (opt-in)
 
 `ember kindle` is a screen timelapse. It does nothing until you run
 `ember kindle record`. Then it takes a screenshot every few seconds with a tool
@@ -336,8 +340,31 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
   whole screen. A session started with `--app` stays limited to those apps.
   `--app` limits the screen pictures only: `--camera` still sees the room.
-- If a program asks for a timelapse as proof, you share the video yourself. Ember
-  does not do it for you.
+- If a program asks for a timelapse as proof, you can send it the video yourself,
+  or make a link to it with `ember kindle share` (below). Nothing shares it for you.
 - `ember kindle verify` detects a frame that was changed, removed from the middle
   or reordered.
   It cannot tell real frames from made-up ones (see [known limits](known-limits.md)).
+
+### Sharing a timelapse as a link
+
+`ember kindle share` puts one timelapse on your Ember server behind a link. It is
+off unless whoever runs the server turned it on.
+
+- It makes the video first, opens it for you, and says who could see it. **Nothing
+  is uploaded until you type `share`** in a terminal. There is no flag to skip that.
+- What goes up: that one video (at most 50 MB, no sound), its hash, and the number
+  of days to keep it. Not the pictures themselves, the camera pictures, the log, the
+  session's name or the app list.
+- **Anyone with the link can watch it**, without signing in, and can save a copy or
+  pass it on. The link can't be guessed. The page shows your username. It asks
+  search engines not to list it.
+- The server deletes the video after 14 days, or the 1 to 30 days you chose with
+  `--days`, even if nobody visits. You can have 5 at once.
+- `ember kindle unshare` deletes it sooner, and the link stops working at once.
+  Copies that someone saved are out of reach. `ember kindle links` lists what you
+  have shared.
+- Videos are never in the server's backups. Whoever runs the server can watch and
+  delete them, like everything else on it.
+- The addresses are kept in `~/.ember/kindle/links.json`, on your computer only.
+  The server stores just a hash of each one.

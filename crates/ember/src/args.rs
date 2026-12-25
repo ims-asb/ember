@@ -181,7 +181,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "kindle",
-        positional: &["<record|pause|resume|verify|receipt|review|stitch>"],
+        positional: &["<record|pause|resume|verify|receipt|review|stitch|share|links|unshare>"],
         valued: &[
             ("--name", "NAME"),
             ("--every", "SECS"),
@@ -190,8 +190,10 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--camera", "DEVICE"),
             ("--app", "NAMES"),
+            ("--days", "N"),
+            ("--link", "ID"),
         ],
-        switches: &["--low-cpu"],
+        switches: &["--low-cpu", "--all"],
     },
     Command {
         name: "pause",
@@ -467,6 +469,10 @@ mod tests {
             &["kindle", "review", "--name", "t"],
             &["kindle", "record", "--camera", "default", "--low-cpu"],
             &["kindle", "record", "--app", "blender,kicad"],
+            &["kindle", "share", "--name", "t", "--days", "7"],
+            &["kindle", "links"],
+            &["kindle", "unshare", "--link", "0a1b2c3d"],
+            &["kindle", "unshare", "--all"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],

@@ -153,10 +153,12 @@ that made it, can be undone, and is logged both times.
 - **Kindle and the desktop app need v0.1.1 or newer.** `ember update` gets the
   latest release. The desktop app's installers are not signed, so your system warns
   you, and the app does not update itself.
-- **Kindle pictures stay on your computer.** `ember receipt --kindle NAME` adds a
+- **Kindle pictures stay on your computer unless you share a video.** `ember receipt --kindle NAME` adds a
   summary (counts, times and a hash) to a receipt, never pictures or video. The
   server cannot check that summary, and it changes no hours. If a program wants to
-  see the timelapse, you share the video by hand. A server older than this
+  see the timelapse, you send the video, or a link made with `ember kindle share`
+  if your server has links turned on. Ember checks that an upload is a plain MP4
+  video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
 - A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember

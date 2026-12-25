@@ -23,6 +23,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
+| `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -83,6 +84,21 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/api/submitted` | token | the windows this account has receipts for: `{"submitted": [{project, from, to, created_at, device}]}`. Never public |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
+
+### Timelapse links
+
+Off unless `EMBER_TIMELAPSE_MB` is set. See `ember kindle share`.
+
+| Method | Path | Auth | What |
+| --- | --- | --- | --- |
+| GET | `/api/timelapses` | token | `{enabled, username, max_bytes, max_links, default_days, max_days, links: [{id, bytes, secs, sha256, created_at, expires_at}]}`. Never the links' addresses: the server only has their hashes |
+| POST | `/api/timelapses?days=N&sha256=HEX` | token | the MP4 as the body, with `Content-Type: video/mp4` and a `Content-Length`. 201 `{id, url: "/t/...", expires_at}`, the only time the address is given. 403 off or suspended, 409 too many links, 413 too big, 422 not a plain H.264 MP4 without sound, 429 over 20 a day, 507 no room |
+| DELETE | `/api/timelapses/{id}` | token | delete your own, by id or by the link's last part. Works while links are off or the account is suspended |
+| GET | `/t/{link}` | no | the page with the video |
+| GET | `/t/{link}/video` | no | the video; `Range` works |
+
+A link that expired, was deleted, belongs to a suspended account or never existed
+gets the same 404.
 
 ### GET /.well-known/trackertracker.json
 
@@ -167,9 +183,11 @@ Per minute, per client address (and per token where noted):
 | `/api/sync` | 300 | 30 |
 | `/api/submissions` | 30 | 10 |
 | `/api/external/*` | 300 | 10 |
+| `/api/timelapses` | 60 | 20 |
+| `/t/*` | 120 | |
 | everything else | 240 | |
 
-Bodies are capped at 256 KB, receipts at 16 MB. IPv6 visitors are counted by /64. One
+Bodies are capped at 256 KB, receipts at 16 MB, timelapses at 50 MB. IPv6 visitors are counted by /64. One
 account can store about 100 MB a day in receipts, heartbeats and new synced
 rows (then 429). When the
 server's disk is nearly full, uploads get 507 until there is room. Behind Fly, the client address
@@ -181,7 +199,7 @@ other address the header is ignored.
 ## Moderation (for whoever runs the server)
 
 Run these on the server's machine, like `keys`. They open the database, do one
-thing and exit. Nothing is ever deleted.
+thing and exit. Nothing is ever deleted, except by `timelapses remove`.
 
 ```
 ember-server users list [--recent N]     # name, Hack Club yes/no, created, last sync, credited time
@@ -207,6 +225,7 @@ ember-server users log [--recent N]      # what operators did (newest first, def
   `0`, and `GET /api/v1/programs/users/stats` lists it with zero time, no projects and
   `"suspended": true` (other users get `"suspended": false`). The all-users total
   leaves suspended accounts out.
+- Timelapses they shared stop opening. They can still list and delete them.
 - Their data stays in the database. `unsuspend` brings everything back, token included.
 
 `rename` checks the same rules as sign-up (2-32 characters: a-z, 0-9, `-`, `_`), refuses
@@ -216,6 +235,18 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+**Shared timelapses**
+
+```
+ember-server timelapses list                          # id, account, size, when it is deleted
+ember-server timelapses remove <id or link> [--reason TEXT]
+ember-server timelapses remove --all [--reason TEXT]
+```
+
+`remove` deletes the video from the disk for good and is written to `admin_log`. Someone
+who reports a video has its link, so that is enough to remove it. To switch links
+off, unset `EMBER_TIMELAPSE_MB` and restart.
 
 ## README badge
 

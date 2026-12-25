@@ -29,6 +29,7 @@ Not legal advice.
 | Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
+| Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 
 Read but not kept: the prompt text in hook payloads (counted, dropped), Codex
@@ -65,6 +66,12 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
 
+## Sent by `ember kindle share` only
+
+One timelapse video you were just shown, after you type `share`: no sound, no camera
+pictures, no session name or app list. With it go its SHA-256 and the days to keep it.
+Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.rs`.
+
 ## Server tables
 
 | Table | Holds |
@@ -82,6 +89,7 @@ Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
 | `hackatime_links`, `hackatime_spans` | only if you turned on one total: when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
+| `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |
 
@@ -94,16 +102,17 @@ a username made from the first name are kept; the name is not.
 | Who | Sees |
 |---|---|
 | Anyone on the internet | Profile (and Hackatime hours per project, labelled, if the person turned that on), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
+| Anyone with a timelapse's link | That video, your username, and when it was shared and will be deleted |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
 | A program with a key | Per-user stats, project names (private ones show "Private project") |
-| The server operator | The database above |
-| Nobody | Prompt text, code, files (never sent) |
+| The server operator | The database above, and shared timelapses while they exist |
+| Nobody | Prompt text, code, files (never sent; a timelapse you share shows what was on your screen) |
 
 ## Retention and deletion
 
 - Local: until you delete `~/.ember`.
 - Server: raw `heartbeats` rows are pruned after 45 days (`editor_days` keeps
-  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Nothing else expires: no code deletes `days`, `syncs` or
+  the totals). `external_days` and `hackatime_spans` are not pruned by age: they stay until the person turns Hackatime reading off or deletes the account. Shared timelapses are deleted after 1 to 30 days (14 unless you say), checked every 10 minutes. Nothing else expires: no code deletes `days`, `syncs` or
   `submissions`.
 - Token controls exist (`ember logout --revoke`, `ember token rotate`, which
   call `/api/token` and `/api/token/rotate`). They don't delete data.

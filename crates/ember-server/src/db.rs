@@ -376,6 +376,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     crate::blue::init(&conn)?;
     crate::release::init(&conn)?;
     crate::review_queue::init(&conn)?;
+    crate::timelapse::init(&conn)?;
     Ok(conn)
 }
 
@@ -2464,6 +2465,7 @@ mod prune_tests {
                  INSERT INTO external_accounts VALUES ({id}, 'hackatime', '77{id}');
                  INSERT INTO hackatime_links (user_id, since) VALUES ({id}, 1);
                  INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
+                 INSERT INTO timelapses VALUES ('t{id}', 'h{id}', {id}, 9, 1, 16, 16, 's', 1, 2);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
                  INSERT INTO leaderboard_optin (user_id, since) VALUES ({id}, 1);
@@ -2518,7 +2520,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 20);
+        assert_eq!(gone, 21);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
