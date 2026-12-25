@@ -146,7 +146,7 @@ function Replay(data) {
     return str.trimEnd() + "…";
   }
   function box(x, a, b, w, h, r, color) {
-    x.beginPath(); x.roundRect(a, b, Math.max(0, w), Math.max(0, h), Math.min(r, w / 2, h / 2));
+    x.beginPath(); x.roundRect(a, b, Math.max(0, w), Math.max(0, h), Math.max(0, Math.min(r, w / 2, h / 2)));
     if (color) { x.fillStyle = color; x.fill(); }
   }
   // Time held for review always looks like this: stripes, never a solid colour.
@@ -273,10 +273,12 @@ function Replay(data) {
       const cx = W * 0.62, cw = W - cx - pad;
       if (ended) {
         x.save(); x.globalAlpha = arrive;
-        text(x, "Show you", W - pad, 44, 27, C.orange, 800, "right", -0.05);
-        text(x, "did it.", W - pad, 70, 27, C.orange, 800, "right", -0.05);
+        // A narrow phone has no room beside the sample tag, so it goes lower.
+        const narrow = W < 340, big = narrow ? W * 0.075 : 27, top = narrow ? 86 : 44;
+        text(x, "Show you", W - pad, top, big, C.orange, 800, "right", -0.05);
+        text(x, "did it.", W - pad, top + big * 0.96, big, C.orange, 800, "right", -0.05);
         x.restore();
-      } else if (alone) sandwich(x, cx + cw * 0.5, 74, cw * 0.86, alone, t);
+      } else if (alone) sandwich(x, cx + cw * 0.5, 74, cw * (W < 340 ? 0.68 : 0.86), alone, t);
       else drawChat(x, cx, 12, cw, 92, t, 0.62);
       if (s.lapse && !(t > s.t1 + GAP * 0.6 && s !== last)) {
         const k = back((t - s.t0 + 0.3) / 0.45), w = cw;
@@ -513,7 +515,7 @@ function Replay(data) {
     const bar = size * 1.9, f = Math.floor(t * 9), ts = real(t);
     x.save();
     box(x, X - 2, Y - 2, w + 4, h + 4, 8, C.paper);
-    text(x, "timelapse (made up)", X + 10, Y + size * 1.36, size, C.ink, 700);
+    text(x, "timelapse (made up)", X + 7, Y + size * 1.36, Math.min(size, (w - 12) / 10.4), C.ink, 700);
     x.beginPath(); x.roundRect(X + 2, Y + bar, w - 4, h - bar - 2, 5); x.clip();
     const gx = X + 2, gy = Y + bar, gw = w - 4, gh = h - bar - 2;
     const done = commits.filter((c) => c.t + 0.3 <= t).map((c) => c.title);

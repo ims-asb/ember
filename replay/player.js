@@ -14,6 +14,7 @@
   // ---- drawing -----------------------------------------------------------
   function size() {
     const w = player.clientWidth, phone = w < 620;
+    if (!w) return; // hidden or not laid out yet
     const room = innerHeight - (phone ? 200 : 178);
     const h = Math.round(phone ? Math.max(470, Math.min(590, room)) : Math.max(400, Math.min(640, w * 0.5, room)));
     fitCanvas(stage, w, h);
