@@ -424,12 +424,12 @@ pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
 /// `ember activity-watch`: started by hooks, not by people. A second one gives up.
 pub fn watch() -> Result<(), String> {
     let dir = store::ensure_dir()?;
-    if !desk::possible() {
-        return Ok(());
-    }
     store::locked(LOCK, || {
         if !desk::supported() {
-            let _ = std::fs::write(dir.join(REFUSED_FILE), store::now().to_string());
+            // Over SSH says nothing about the desktop, so that isn't kept.
+            if desk::possible() {
+                let _ = std::fs::write(dir.join(REFUSED_FILE), store::now().to_string());
+            }
             return Ok(());
         }
         let _ = std::fs::remove_file(dir.join(REFUSED_FILE));
