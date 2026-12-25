@@ -6,8 +6,12 @@
 //! Every installer merges into what is already there instead of replacing it,
 //! keeps a backup of the file it changes, and is safe to run twice.
 
+use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -139,19 +143,82 @@ pub fn claude_keep_days_note(existing: Option<&str>) -> Option<String> {
 const CLAUDE_TURN_HOOKS_SINCE: (u64, u64, u64) = (2, 1, 335);
 
 /// Whether the Claude Code used under `home` has every hook in
-/// [`CLAUDE_TURN_HOOKS`], from the version it notes in `~/.claude.json`.
+/// [`CLAUDE_TURN_HOOKS`], from the version it notes in `~/.claude.json`. Before
+/// its first start there is no note, so the installed program is asked.
 pub fn claude_has_turn_hooks(home: &Path) -> bool {
-    let version = || {
-        let v: Value =
-            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).ok()?).ok()?;
-        let mut parts = v
-            .get("lastReleaseNotesSeen")?
-            .as_str()?
-            .split('.')
-            .map(|n| n.parse::<u64>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
+    turn_hooks_with(home, std::env::var_os("PATH"))
+}
+
+fn turn_hooks_with(home: &Path, path: Option<OsString>) -> bool {
+    noted_claude_version(home)
+        .or_else(|| installed_claude_version(home, path))
+        .is_some_and(|v| v >= CLAUDE_TURN_HOOKS_SINCE)
+}
+
+/// `2.1.335`, with anything after a space left out.
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text
+        .split_whitespace()
+        .next()?
+        .split('.')
+        .map(|n| n.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+fn noted_claude_version(home: &Path) -> Option<(u64, u64, u64)> {
+    let text = fs::read_to_string(home.join(".claude.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    parse_version(v.get("lastReleaseNotesSeen")?.as_str()?)
+}
+
+/// What `claude --version` says, for the first `claude` on `PATH` or where its
+/// installers put it (the desktop app is not started with your `PATH`).
+fn installed_claude_version(home: &Path, path: Option<OsString>) -> Option<(u64, u64, u64)> {
+    let dirs = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        // A relative entry would run whatever is in the folder you're in.
+        .filter(|d| d.is_absolute())
+        .chain([
+            home.join(".local").join("bin"),
+            home.join(".claude").join("local"),
+        ]);
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
     };
-    version().is_some_and(|v| v >= CLAUDE_TURN_HOOKS_SINCE)
+    let claude = dirs
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())?;
+    version_of(&claude, Duration::from_secs(5))
+}
+
+/// The version `program --version` prints, giving up after `wait`.
+fn version_of(program: &Path, wait: Duration) -> Option<(u64, u64, u64)> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) if status.success() => break,
+            Some(_) => return None,
+            None if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    parse_version(&text)
 }
 
 /// Hooks that say when Claude stopped without a normal `Stop`: it asked you
@@ -1063,7 +1130,7 @@ mod tests {
     fn the_claude_version_is_read_from_its_own_notes() {
         let home = std::env::temp_dir().join(format!("ember-ccver-{}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
-        assert!(!claude_has_turn_hooks(&home), "unknown means no");
+        assert!(!turn_hooks_with(&home, None), "unknown means no");
         for (text, want) in [
             (r#"{"lastReleaseNotesSeen":"2.1.335"}"#, true),
             (r#"{"lastReleaseNotesSeen":"2.2.0"}"#, true),
@@ -1072,8 +1139,32 @@ mod tests {
             (r#"{"numStartups":3}"#, false),
         ] {
             fs::write(home.join(".claude.json"), text).unwrap();
-            assert_eq!(claude_has_turn_hooks(&home), want, "{text}");
+            assert_eq!(turn_hooks_with(&home, None), want, "{text}");
         }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Before Claude Code's first start it has noted nothing, so the program
+    /// itself is asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_never_started_is_asked_its_version() {
+        let home = std::env::temp_dir().join(format!("ember-ccbin-{}", std::process::id()));
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        let path = || Some(bin.clone().into_os_string());
+        for (script, want) in [
+            ("echo '2.1.340 (Claude Code)'", true),
+            ("echo '2.0.1 (Claude Code)'", false),
+            ("echo '2.1.340'; exit 1", false),
+        ] {
+            fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+            make_executable(&claude).unwrap();
+            assert_eq!(turn_hooks_with(&home, path()), want, "{script}");
+        }
+        fs::write(&claude, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        assert_eq!(version_of(&claude, Duration::from_millis(100)), None);
         fs::remove_dir_all(&home).unwrap();
     }
 

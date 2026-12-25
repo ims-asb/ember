@@ -514,17 +514,20 @@ fn read_stamp(path: &Path) -> Option<i64> {
 fn sync_checks(env: &Env) -> Vec<Check> {
     let dir = &env.data_dir;
     let mut out = Vec::new();
-    out.push(match read_stamp(&dir.join("last_sync")) {
-        Some(t) => Check::ok("Last sync", age_text(env.now - t)),
-        None => Check::skip("Last sync", "none yet").with_fix("run `ember sync`"),
-    });
-    out.push(match read_stamp(&dir.join("last_auto_sync")) {
-        Some(t) => Check::ok("Auto-sync", format!("last tried {}", age_text(env.now - t))),
-        None => Check::skip(
-            "Auto-sync",
-            "hasn't run yet; it starts after your next prompt or commit",
-        ),
-    });
+    // Nothing is sent before you sign in, and the Login line already says how.
+    if dir.join("config.json").exists() {
+        out.push(match read_stamp(&dir.join("last_sync")) {
+            Some(t) => Check::ok("Last sync", age_text(env.now - t)),
+            None => Check::skip("Last sync", "none yet").with_fix("run `ember sync`"),
+        });
+        out.push(match read_stamp(&dir.join("last_auto_sync")) {
+            Some(t) => Check::ok("Auto-sync", format!("last tried {}", age_text(env.now - t))),
+            None => Check::skip(
+                "Auto-sync",
+                "hasn't run yet; it starts after your next prompt or commit",
+            ),
+        });
+    }
     if dir.join("token_revoked").exists() {
         out.push(
             Check::bad(
@@ -977,8 +980,11 @@ mod tests {
         let root = temp("sync");
         let env = env_in(&root);
         let checks = sync_checks(&env);
-        assert_eq!(find(&checks, "Last sync").mark, Mark::Skip);
+        // Before signing in there is nothing to sync, so it isn't suggested.
+        assert!(!render(&checks).contains("sync"));
         assert_eq!(find(&checks, "Locks").mark, Mark::Ok);
+        std::fs::write(env.data_dir.join("config.json"), "{}").unwrap();
+        assert_eq!(find(&sync_checks(&env), "Last sync").mark, Mark::Skip);
 
         std::fs::write(env.data_dir.join("last_sync"), "9000").unwrap();
         std::fs::write(env.data_dir.join("last_auto_sync"), "9940").unwrap();

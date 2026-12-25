@@ -108,6 +108,8 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
     let changed = c.paused != paused;
     c.paused = paused;
     if changed {
+        // Pausing can be the first thing you ever ask of Ember.
+        store::create_private_dir(dir).map_err(|e| e.to_string())?;
         crate::remote::note_pause(dir, paused, store::now())?;
     }
     save(dir, &c)?;
@@ -324,6 +326,13 @@ mod tests {
         let dir = tmp("default");
         assert_eq!(load(&dir).unwrap(), Control::default());
         assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pause_works_before_ember_has_a_folder() {
+        let dir = tmp("pause-first").join("not-yet");
+        assert!(set_paused(&dir, true).unwrap());
+        assert!(load(&dir).unwrap().paused);
     }
 
     #[test]

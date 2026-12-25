@@ -1497,6 +1497,11 @@ fn other_projects_hint(project: &str, from: i64) -> String {
         return String::new();
     };
     let events: Vec<Filed> = events.into_iter().filter(|e| e.ts >= from).collect();
+    // Someone who just started: the folder is right, the time isn't there yet.
+    if events.iter().any(|e| e.project == project) {
+        return "\nTime counts between your actions, so it shows after your next prompt or two."
+            .into();
+    }
     let names: Vec<String> = credit(&events, Rules::default())
         .into_iter()
         .filter(|(name, t)| t.credited > 0 && name != project)
