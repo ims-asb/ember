@@ -288,7 +288,7 @@ The list is fixed, so a game can't be added.
   it. Your own totals still have it.
 - While any app is chosen, Ember starts with your computer (one entry for your user:
   a LaunchAgent, an `autostart` file or a `Run` value). Removing the last app removes
-  it, and so does `ember setup all --remove --write`.
+  it if nothing else needs it, and so does `ember setup all --remove --write`.
 - Deleting Ember or the desktop app doesn't remove that entry. Run `ember setup all
   --remove --write` first (the desktop app's program takes the same words), or delete it
   yourself: the `Run` value named Ember, `ember-apps.desktop` or

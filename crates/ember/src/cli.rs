@@ -48,7 +48,8 @@
 //!   ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
 //!                                 list the automatic things and turn each on or off
 //!   ember wakatime [on [--yes]|off|status]
-//!                                 point editor WakaTime plugins at your Ember server (off restores)
+//!                                 send editor WakaTime plugins' time to Ember as well as to where
+//!                                 it went before (off restores)
 //!   ember leaderboard [join|leave|status] [PROGRAM]
 //!                                 show up on the public daily and weekly boards, or with
 //!                                 PROGRAM on that program's weekly board (both off by default)
@@ -285,6 +286,7 @@ pub fn run() -> ExitCode {
         ["auto", "on", "servers"] => result(ssh_seen::set(true)),
         ["auto", "off", "servers"] => result(ssh_seen::set(false)),
         ["activity-watch"] => result(activity::watch()),
+        ["wakatime-relay"] => result(crate::relay::run()),
         ["hand-watch"] => result(handedits::watch()),
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
@@ -410,6 +412,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);
         let _ = activity::start();
+        crate::relay::start_if_wanted();
     }
     Ok(())
 }
@@ -548,6 +551,21 @@ fn remove_all(write: bool) -> Result<(), String> {
         println!("== GNOME extension ==\ntake Ember's extension out of GNOME");
         if write {
             crate::desk::remove_gnome_extension();
+        }
+    }
+    // Editor plugins must not be left sending to a program that is gone.
+    let config = sync::load_config().ok();
+    if wakatime::line(config.as_ref()).is_some() {
+        any = true;
+        println!("== editor plugins ==\nput back your earlier WakaTime settings");
+        if write {
+            match wakatime::off(config.as_ref()) {
+                Ok(said) => println!("{said}"),
+                Err(e) => {
+                    eprintln!("editor plugins: {e}");
+                    failed.push("editor plugins");
+                }
+            }
         }
     }
     // What starts with the computer to count coding with no AI around.
@@ -2256,6 +2274,10 @@ fn status() -> Result<(), String> {
         hackatime::status_line(&dir, &c, sync::load_config().ok().as_ref())
     );
     println!("{}", activity::status_line(&c));
+    crate::relay::start_if_wanted();
+    if let Some(line) = wakatime::line(sync::load_config().ok().as_ref()) {
+        println!("{line}");
+    }
     if let Some(line) = crate::apps::status_line(&c) {
         println!("{line}");
     }

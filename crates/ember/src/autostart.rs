@@ -2,14 +2,19 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 //! Starting with the computer: drawing in Krita or coding by hand fires no AI tool
-//! hook, so nothing else would start the watcher.
+//! hook, so nothing else would start the watcher. The same goes for the program
+//! behind `ember wakatime on`.
 //!
-//! Added when the first art app is chosen or once you were told that hand coding
-//! counts, and removed when neither needs it (`activity::needs_no_ai`). It is one per-user entry, no administrator needed:
+//! Added when the first art app is chosen, once you were told that hand coding
+//! counts, or by `ember wakatime on`, and removed when none of them needs it
+//! ([`is_needed`]). It is one per-user entry, no administrator needed:
 //! a LaunchAgent on a Mac, a file in `autostart` on Linux, a `Run` value on
 //! Windows.
 
 use std::path::{Path, PathBuf};
+
+use crate::control::Control;
+use crate::{activity, relay};
 
 /// What the entry runs: `ember apps start`, which starts the watcher in the
 /// background and returns at once.
@@ -17,6 +22,12 @@ const ARGS: [&str; 2] = ["apps", "start"];
 const LABEL: &str = "com.hackclub.ember.apps";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Ember";
+
+/// Whether anything still has to start with the computer. Ask this before
+/// [`remove`]: the entry is shared.
+pub(crate) fn is_needed(dir: &Path, c: &Control) -> bool {
+    activity::needs_no_ai(c) || relay::is_wanted(dir)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -179,6 +190,34 @@ pub fn remove(home: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control;
+
+    #[test]
+    fn the_entry_stays_while_anything_needs_it() {
+        let dir = std::env::temp_dir().join(format!("ember-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let needed = || is_needed(&dir, &control::load(&dir).unwrap());
+        assert!(!needed());
+        control::set_hand_coding(&dir, true).unwrap();
+        assert!(needed());
+        // Editor plugins send here, and hand coding goes off again.
+        let state = relay::new_state(&dir.join("cfg"), None).unwrap();
+        relay::save(&dir, &state).unwrap();
+        let cfg = format!(
+            "[settings]\napi_url = {}\napi_key = {}\n",
+            state.url(),
+            state.key
+        );
+        std::fs::write(&state.cfg, cfg).unwrap();
+        control::set_hand_coding(&dir, false).unwrap();
+        assert!(needed());
+        control::set_hand_coding(&dir, true).unwrap();
+        relay::forget(&dir);
+        assert!(needed());
+        control::set_hand_coding(&dir, false).unwrap();
+        assert!(!needed());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn each_system_gets_its_own_entry() {

@@ -171,7 +171,7 @@ def privacy():
 <h3 id="other-sends">Other things you turn on yourself</h3>
 <ul>
 <li><code>ember link</code> sends the GitHub URL you give it.</li>
-<li><code>ember wakatime on</code> points your editor's WakaTime plugin at your Ember server. The plugin sends file paths and line numbers; the server throws those away and keeps only the time, project, category and whether you saved.</li>
+<li><code>ember wakatime on</code> sends your editor's WakaTime plugin data to your Ember server, and still to Hackatime or wherever it went before. It has file paths and line numbers in it; the Ember server throws those away and keeps only the time, project, category and whether you saved. Your Hackatime key stays on your computer and only goes to Hackatime. <code>ember pause</code> and <code>ember exclude</code> keep that time from the Ember server, not from Hackatime.</li>
 <li><code>ember auto on hackatime</code> lets the server ask Hackatime for your public time, by the Slack ID you signed in with. With an older server, your computer reads and sends your daily Hackatime totals instead. Your Hackatime key only ever goes to Hackatime.</li>
 <li>Once a day at most, Ember asks GitHub whether a newer release is out. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops it.</li>
 </ul>
@@ -397,7 +397,7 @@ FAQ = [
         ("My time is under the wrong project",
          "<p><code>ember move --from OLD --to NEW</code> puts it under the right one, and <code>ember move undo</code> takes that back. It works on time that isn't on a submitted receipt yet. <a href=\"time.html#move\">How</a>.</p>"),
         ("Can I add time Ember missed?",
-         "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or point a WakaTime plugin at your server (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
+         "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or send your WakaTime plugin's time there too (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
     ]),
     ("Signing in and receipts", [
         ("What's my server URL?",

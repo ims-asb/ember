@@ -180,7 +180,11 @@ that made it, can be undone, and is logged both times.
   video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
-- A WakaTime editor plugin can send its time to Ember instead of Hackatime. Ember
+- `ember wakatime on` sends a WakaTime editor plugin's time to Ember and still to
+  Hackatime. It was tested with WakaTime's own command line tool and stand-in servers,
+  not with Hackatime itself. While you have an excluded folder, Ember gets no time for files
+  whose path the plugin hides (`hide_file_names`), because it can't tell where they are. It
+  never gets compressed requests, which WakaTime's tools don't send. Ember
   can also add the time Hackatime has and Ember doesn't (`ember auto on hackatime`), with
   no minute counted twice ([how](how-time-is-counted.md#one-total-with-hackatime)).
   Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the

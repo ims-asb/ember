@@ -538,11 +538,16 @@ pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now:
 
 /// Run `ember COMMAND` on its own, unless the lock of that name says it runs.
 pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
+    start_exe_in_background(&store::self_path(), dir, command)
+}
+
+/// The same with the Ember at `exe`, for one that was replaced by an update.
+pub(crate) fn start_exe_in_background(exe: &str, dir: &Path, command: &str) -> Option<Child> {
     let lock = dir.join(format!("{command}.lock"));
     if lock.exists() && !store::lock_is_stale(&lock) {
         return None;
     }
-    let mut cmd = Command::new(store::self_path());
+    let mut cmd = Command::new(exe);
     cmd.arg(command)
         // Not the project folder: Windows won't let a folder in use be deleted.
         .current_dir(dir)
@@ -686,18 +691,19 @@ pub fn must_tell(c: &Control) -> bool {
 }
 
 /// Start or stop starting with the computer, whichever the switches now need.
-fn update_autostart(c: &Control) -> Result<(), String> {
+fn update_autostart(dir: &Path, c: &Control) -> Result<(), String> {
     // The entry can't name another data folder.
     if std::env::var_os("EMBER_DIR").is_some() {
         return Ok(());
     }
     let home = crate::setup::home()?;
     let exe = store::self_path();
-    if !needs_no_ai(c) {
+    if !crate::autostart::is_needed(dir, c) {
         crate::autostart::remove(&home)?;
-    } else if (desk::supported()
-        // GNOME can say once you have logged in again.
-        || desk::has_gnome_extension() && desk::support() == Support::NeedsGnomeExtension)
+    } else if needs_no_ai(c)
+        && (desk::supported()
+            // GNOME can say once you have logged in again.
+            || desk::has_gnome_extension() && desk::support() == Support::NeedsGnomeExtension)
         // Nor a program that goes away.
         && !crate::appctl::temporary_mac_location(&exe)
     {
@@ -708,7 +714,7 @@ fn update_autostart(c: &Control) -> Result<(), String> {
 
 /// After any switch changed. A failure is said, not fatal: hooks start it as well.
 pub(crate) fn switched(dir: &Path) {
-    let done = control::load(dir).and_then(|c| update_autostart(&c));
+    let done = control::load(dir).and_then(|c| update_autostart(dir, &c));
     if let Err(e) = done {
         eprintln!("ember: couldn't change starting with your computer: {e}");
     }

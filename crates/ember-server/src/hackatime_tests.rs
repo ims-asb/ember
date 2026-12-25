@@ -598,6 +598,36 @@ async fn the_profile_shows_the_split_and_embers_numbers_stay() {
     );
 }
 
+/// `ember wakatime on` sends each editor heartbeat to Hackatime and to Ember.
+#[tokio::test]
+async fn editor_time_sent_to_both_counts_once_in_the_total() {
+    let (app, s) = setup();
+    block(&s, ten() + 1_800, ten() + 3_600, "game", "human");
+    day(&s, ten(), "game", 1_800, 0);
+    read_all(&s, &Fake::default().beat(ten(), 60, "game", "coding"));
+    let before = get_json(&app, "/api/users/luke").await["combined"].clone();
+    assert_eq!(before["total_secs"], 3_600);
+    db::lock(&s.conn)
+        .execute("UPDATE users SET created_at = ?1", [ten() - DAY])
+        .unwrap();
+    let beats: Vec<Value> = (0..=60)
+        .map(|m| json!({"time": ten() + m * 60, "project": "game", "entity": "a.gd", "category": "coding"}))
+        .collect();
+    // Twice, as when an answer got lost on the way.
+    for _ in 0..2 {
+        let req = Request::post("/api/hackatime/v1/users/current/heartbeats.bulk")
+            .header("authorization", "Bearer tok")
+            .body(Body::from(Value::from(beats.clone()).to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+    let v = get_json(&app, "/api/users/luke").await;
+    assert_eq!(v["editor_secs"], 3_600, "stored");
+    assert_eq!(v["combined"], before);
+    assert_eq!(v["total_credited_secs"], 1_800);
+}
+
 #[tokio::test]
 async fn the_switch_needs_a_slack_id_and_off_forgets_everything() {
     let (app, s) = setup();

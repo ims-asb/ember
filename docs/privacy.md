@@ -117,10 +117,18 @@ wrote, so read them before you submit.
 
 **Link a repo.** `ember link` sends the GitHub URL you give it.
 
-**Editor time (optional).** If you point a WakaTime-style editor plugin at an
-Ember server, the plugin sends file paths, line numbers and branches. The server
-reads them and throws them away. It keeps only time, project, category and
-whether it was a write.
+**Editor time (optional).** After `ember wakatime on`, your WakaTime-style editor
+plugin sends to a small Ember program on your computer. That sends file paths, line
+numbers and branches to the Ember server, which reads them and throws them away. It
+keeps only time, project, category and whether it was a write.
+
+The program also sends everything the plugin says, unchanged, to the place it went to
+before, such as Hackatime. That place gets what it got without Ember. Your key for it
+stays on your computer: it goes to that place only, never to the Ember server.
+
+`ember pause` and `ember exclude` cover this too: the Ember server gets no editor time
+from while you were paused, or from a folder you excluded. The other place still gets
+it, as it would without Ember.
 
 **Hand edits.** The time, the project and how many lines and bytes you changed, like any other edit. No
 file name or code (see [below](#hand-edits-on-by-default)).
@@ -294,7 +302,7 @@ in one small file (`activity_at_work`), which is never sent.
   app under the mouse, hand edits and coding with no AI around came later: if you saw an older notice, they
   don't start until you saw the new one. If you had turned activity off, they don't start at all.
 - **Off switches:** `ember auto off hand-coding` goes back to looking only while you use an AI tool, and for
-  30 minutes after, and takes the startup entry away. `ember auto off activity` stops all of this. The box under
+  30 minutes after, and takes the startup entry away unless art apps or `ember wakatime on` need it. `ember auto off activity` stops all of this. The box under
   setup in the desktop app turns off this and hand edits together. `ember pause` stops it too.
 - macOS asks for no permission, because this doesn't read keys or the screen.
 
