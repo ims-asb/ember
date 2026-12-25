@@ -92,6 +92,23 @@ fn set_activity(on: bool) -> Result<(), String> {
     ember::control::set_activity(&ember::store::ensure_dir()?, on)
 }
 
+/// A server to offer, if you were seen using one. This connects to nothing.
+#[tauri::command]
+async fn server_offer() -> Result<serde_json::Value, String> {
+    json(blocking(ember::appctl::server_offer).await?)
+}
+
+/// Put Ember on the server that is offered. Only the "set it up" button calls this.
+#[tauri::command]
+async fn set_up_server(host: String) -> Result<String, String> {
+    blocking(move || ember::appctl::set_up_server(&host)).await
+}
+
+#[tauri::command]
+fn skip_server(host: String) -> Result<(), String> {
+    ember::appctl::skip_server(&host)
+}
+
 #[tauri::command]
 fn open_releases() {
     ember::appctl::open_url(&ember::update::releases_url());
@@ -202,6 +219,9 @@ fn main() -> std::process::ExitCode {
             update_notice,
             set_update_notices,
             set_activity,
+            server_offer,
+            set_up_server,
+            skip_server,
             open_releases
         ])
         .setup(|app| {

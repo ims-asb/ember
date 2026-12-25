@@ -10,6 +10,15 @@
   <section id="tell" hidden><h2>new: reading and hand coding count</h2>
     <p>While you use an AI tool, and for 30 minutes after, Ember checks how long ago you used the keyboard or mouse, and whether a terminal, code editor or AI app is in front. It never sees what you type or what's on your screen.</p>
     <div class="actions"><button id="tell-ok" class="btn on">got it</button><button id="tell-off" class="btn">turn it off</button></div></section>
+  <section id="server-offer" hidden><h2 id="offer-n"></h2>
+    <p id="offer-why">You use it over SSH, and AI tools you run there aren't counted yet.</p>
+    <div class="actions" id="offer-first"><button id="offer-see" class="btn on">see what it does</button><button id="offer-no" class="btn">don't ask again</button></div>
+    <div id="offer-plan" hidden><p>If you say yes, Ember connects to it and does this:</p>
+      <ol id="offer-steps"></ol>
+      <p id="offer-more"></p>
+      <div class="actions"><button id="offer-yes" class="btn on">yes, set it up</button><button id="offer-later" class="btn">not now</button></div></div>
+    <p class="msg" id="offer-msg" role="status"></p>
+    <div class="actions" id="offer-done" hidden><button id="offer-ok" class="btn">ok</button></div></section>
   <section><h2>today<button id="why" class="x">why did this count?</button></h2>
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>

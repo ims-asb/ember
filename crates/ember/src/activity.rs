@@ -415,6 +415,7 @@ pub fn watch() -> Result<(), String> {
                 imported_at = now;
                 // Only this computer's: looking must never open an SSH connection.
                 crate::cli::import_local();
+                crate::ssh_seen::look();
             }
             if (now - read_at).abs() >= READ_EVERY {
                 read_at = now;

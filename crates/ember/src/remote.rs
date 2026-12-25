@@ -28,11 +28,12 @@ use ember_core::ledger::GENESIS;
 use ember_core::{Entry, Event, SSH_SUFFIX};
 use serde::{Deserialize, Serialize};
 
-use crate::{control, device, logread, store, sync};
+use crate::{control, device, logread, server_setup, ssh_seen, store, sync};
 
 const USAGE: &str = "usage: ember remote [list]
-       ember remote add HOST [--setup]
-       ember remote remove HOST
+       ember remote add HOST [--install | --setup]
+       ember remote skip HOST
+       ember remote remove HOST [--uninstall]
        ember remote pull [HOST]
        ember remote watch
        ember remote release   (run on the server)";
@@ -74,6 +75,9 @@ struct Remote {
     last_try: Option<i64>,
     #[serde(default)]
     last_error: Option<String>,
+    /// The server's own reader id, to notice one server under two names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    me: String,
     /// Set (to the clock correction in use) while events are being written, so
     /// a crash in between can't log them twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,7 +89,7 @@ struct Remotes {
     remotes: Vec<Remote>,
 }
 
-fn read_json<T: Default + for<'a> Deserialize<'a>>(path: &Path) -> Result<T, String> {
+pub(crate) fn read_json<T: Default + for<'a> Deserialize<'a>>(path: &Path) -> Result<T, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => {
             serde_json::from_str(&t).map_err(|e| format!("{} is damaged: {e}", path.display()))
@@ -96,7 +100,7 @@ fn read_json<T: Default + for<'a> Deserialize<'a>>(path: &Path) -> Result<T, Str
 }
 
 /// Replace a small private file in one step, so a crash can't leave half of it.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     store::write_private(&tmp, &serde_json::to_string_pretty(value).expect("json"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -104,6 +108,15 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 
 fn load_remotes() -> Result<Remotes, String> {
     read_json(&store::data_dir()?.join("remotes.json"))
+}
+
+/// What you type after `ssh` for each server on the list.
+pub fn hosts(dir: &Path) -> Vec<String> {
+    health(dir).into_iter().map(|(host, _)| host).collect()
+}
+
+pub fn is_added(host: &str) -> Result<bool, String> {
+    Ok(load_remotes()?.remotes.iter().any(|r| r.host == host))
 }
 
 fn save_remotes(r: &Remotes) -> Result<(), String> {
@@ -145,7 +158,7 @@ fn check_host(host: &str) -> Result<(), String> {
 }
 
 /// Text from the server, safe to print: no control characters, not too long.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
@@ -158,8 +171,30 @@ fn remote_command(args: &str) -> String {
     )
 }
 
-/// The `ssh` arguments. `quiet` never asks for a password.
-fn ssh_args(host: &str, args: &str, quiet: bool) -> Vec<String> {
+/// What `ssh` may ask or accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum How {
+    /// A person is there: it may ask for a password.
+    Ask,
+    /// It never asks.
+    Quiet,
+    /// It never asks, and stops at a host key it doesn't know or that changed,
+    /// even if your ssh config says to go on. For changing things on a server.
+    Careful,
+}
+
+impl From<bool> for How {
+    fn from(quiet: bool) -> How {
+        if quiet {
+            How::Quiet
+        } else {
+            How::Ask
+        }
+    }
+}
+
+/// The `ssh` arguments.
+fn ssh_args(host: &str, command: &str, how: How) -> Vec<String> {
     let mut out: Vec<String> = ["-T", "-a", "-x"].map(String::from).to_vec();
     let mut options = vec![
         "ConnectTimeout=5",
@@ -170,37 +205,87 @@ fn ssh_args(host: &str, args: &str, quiet: bool) -> Vec<String> {
         "ControlMaster=no",
         "RemoteCommand=none",
     ];
-    if quiet {
+    if how != How::Ask {
         options.push("BatchMode=yes");
+    }
+    if how == How::Careful {
+        options.push("StrictHostKeyChecking=yes");
     }
     for o in options {
         out.extend(["-o".to_string(), o.to_string()]);
     }
-    out.extend(["--".to_string(), host.to_string(), remote_command(args)]);
+    out.extend(["--".to_string(), host.to_string(), command.to_string()]);
     out
 }
 
-/// Run `ember ARGS` on `host` and return what it printed. `EMBER_SSH` names
+/// What a command on a server gave back.
+pub(crate) struct Answer {
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
+/// While this is alive, writing to an `ssh` that went away is an error to handle
+/// and doesn't end Ember (which `cli::default_sigpipe` asks for).
+#[cfg(unix)]
+struct NoSigpipe(usize);
+
+#[cfg(unix)]
+impl NoSigpipe {
+    fn new() -> NoSigpipe {
+        // SAFETY: ignores SIGPIPE (13); `drop` puts back what was there.
+        NoSigpipe(unsafe { signal(13, 1) })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for NoSigpipe {
+    fn drop(&mut self) {
+        // SAFETY: the value `signal` returned for the same signal.
+        unsafe { signal(13, self.0) };
+    }
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+
+/// Run `command` on `host`, with `input` as what it reads. `EMBER_SSH` names
 /// another ssh program.
-fn run_there(host: &str, args: &str, quiet: bool) -> Result<String, String> {
+pub(crate) fn ssh(
+    host: &str,
+    command: &str,
+    how: How,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<Answer, String> {
     check_host(host)?;
     let program = std::env::var_os("EMBER_SSH").unwrap_or_else(|| "ssh".into());
     let mut cmd = Command::new(&program);
-    cmd.args(ssh_args(host, args, quiet))
-        .stdin(Stdio::null())
+    cmd.args(ssh_args(host, command, how))
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
-    if quiet {
+    if how != How::Ask {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", program.to_string_lossy()))?;
+    #[cfg(unix)]
+    let _no_sigpipe = NoSigpipe::new();
+    let writer = input.zip(child.stdin.take()).map(|(input, mut to)| {
+        // If the server stops reading, its answer says why.
+        std::thread::spawn(move || to.write_all(&input))
+    });
     let out = read_capped(child.stdout.take().expect("piped"));
     let err = read_capped(child.stderr.take().expect("piped"));
-    let limit = Duration::from_secs(if quiet { 45 } else { 600 });
     let started = Instant::now();
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -215,13 +300,27 @@ fn run_there(host: &str, args: &str, quiet: bool) -> Result<String, String> {
     };
     let out = out.join().unwrap_or_default();
     let err = err.join().unwrap_or_default();
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     if out.len() as u64 > MAX_REPLY {
         return Err(format!("{host} sent too much"));
     }
-    if status.success() {
-        return Ok(String::from_utf8_lossy(&out).into_owned());
+    Ok(Answer {
+        code: status.code(),
+        out: String::from_utf8_lossy(&out).into_owned(),
+        err: String::from_utf8_lossy(&err).into_owned(),
+    })
+}
+
+/// Run `ember ARGS` on `host` and return what it printed.
+pub(crate) fn run_there(host: &str, args: &str, how: How) -> Result<String, String> {
+    let limit = Duration::from_secs(if how == How::Ask { 600 } else { 45 });
+    let a = ssh(host, &remote_command(args), how, None, limit)?;
+    if a.code == Some(0) {
+        return Ok(a.out);
     }
-    Err(failure(host, status.code(), &String::from_utf8_lossy(&err)))
+    Err(failure(host, a.code, &a.err))
 }
 
 fn read_capped(from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
@@ -233,7 +332,7 @@ fn read_capped(from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<
 }
 
 /// Say what went wrong in words, with the fix.
-fn failure(host: &str, code: Option<i32>, stderr: &str) -> String {
+pub(crate) fn failure(host: &str, code: Option<i32>, stderr: &str) -> String {
     let last = plain(
         stderr
             .lines()
@@ -243,10 +342,16 @@ fn failure(host: &str, code: Option<i32>, stderr: &str) -> String {
     );
     match code {
         Some(127) => format!(
-            "Ember isn't installed on {host}. Install it there (the same way as here, see docs/install.md), then try again."
+            "Ember isn't installed on {host}. `ember remote add {host} --install` puts it there and asks you first."
         ),
         // Strict arguments: an Ember from before this command answers 2.
         Some(2) => format!("Ember on {host} is too old for this. Run `ember update` there."),
+        Some(255) if stderr.contains("IDENTIFICATION HAS CHANGED") => format!(
+            "{host} has a different key than the one ssh knows for it, so Ember didn't connect. It may have been set up again, or another computer is answering in its place. Find out which, and once `ssh {host}` works again, try again."
+        ),
+        Some(255) if stderr.contains("Host key verification failed") => format!(
+            "ssh doesn't know the key of {host} yet, so Ember didn't connect. Connect once with `ssh {host}` and check the key it shows, then try again."
+        ),
         Some(255) => format!(
             "couldn't connect to {host}: {last}. `ssh {host}` has to work without typing a password (use a key or an ssh agent)."
         ),
@@ -382,7 +487,7 @@ fn pull_inner(r: &mut Remote, quiet: bool) -> Result<u64, String> {
     loop {
         let start = store::now();
         let args = format!("remote send --reader {reader} --after {}", r.next);
-        let reply = run_there(&r.host, &args, quiet)?;
+        let reply = run_there(&r.host, &args, quiet.into())?;
         let end = store::now();
         let (head, entries) = parse_reply(&reply).map_err(|e| format!("{}: {e}", r.host))?;
         if head.at != r.head || !check_chain(r.next, &r.head, &entries) {
@@ -391,6 +496,7 @@ fn pull_inner(r: &mut Remote, quiet: bool) -> Result<u64, String> {
                 r.host
             ));
         }
+        r.me = head.me;
         let Some(last) = entries.last() else {
             return Ok(added);
         };
@@ -446,6 +552,7 @@ fn pull_inner(r: &mut Remote, quiet: bool) -> Result<u64, String> {
 /// Read every server before a report, a sync or a receipt. Never asks for a
 /// password and never stops the command; a problem is one line on stderr.
 pub fn pull_quietly() {
+    ssh_seen::look();
     let Ok(all) = load_remotes() else {
         eprintln!("ember: remotes.json can't be read, so your servers were not read");
         return;
@@ -479,39 +586,49 @@ fn quiet_due(r: &Remote, now: i64) -> bool {
     r.last_try.is_none_or(|t| now - t >= wait || t > now)
 }
 
-fn add(host: &str, setup: bool) -> Result<(), String> {
+/// Become the one that reads `host`, and put it on the list.
+pub(crate) fn claim(host: &str, how: How) -> Result<(), String> {
     check_host(host)?;
     if control::load(&store::ensure_dir()?)?.paused {
         return Err("Ember is paused here. Run `ember resume` first.".into());
     }
     let reader = reader_id()?;
     store::locked("remotes", || {
-        if load_remotes()?.remotes.iter().any(|r| r.host == host) {
+        let remotes = load_remotes()?.remotes;
+        if remotes.iter().any(|r| r.host == host) {
             return Err(format!(
                 "{host} is already added. `ember remote pull` reads it now."
             ));
         }
-        let reply = run_there(
-            host,
-            &format!("remote send --reader {reader} --claim"),
-            false,
-        )?;
+        let reply = run_there(host, &format!("remote send --reader {reader} --claim"), how)?;
         let (head, _) = parse_reply(&reply).map_err(|e| format!("{host}: {e}"))?;
         if head.me == reader {
             return Err(format!(
                 "{host} uses this computer's own Ember folder, so its time is already counted."
             ));
         }
+        if let Some(r) = remotes.iter().find(|r| !r.me.is_empty() && r.me == head.me) {
+            return Err(format!(
+                "{host} is the server you already added as {}, so its time is already counted.",
+                r.host
+            ));
+        }
         save_one(&Remote {
             host: host.into(),
             next: head.entries,
             head: head.at,
+            me: head.me,
             ..Default::default()
         })
-    })?;
+    })
+}
+
+fn add(host: &str, setup: bool) -> Result<(), String> {
+    claim(host, How::Ask)?;
+    ssh_seen::settled(host)?;
     println!("Added {host}. Time spent with AI agents there counts from now on.");
     if setup {
-        let out = run_there(host, "setup all --write", false)?;
+        let out = run_there(host, "setup all --write", How::Ask)?;
         for line in out.lines() {
             println!("  {host}: {}", plain(line));
         }
@@ -524,7 +641,7 @@ fn add(host: &str, setup: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn remove(host: &str) -> Result<(), String> {
+pub(crate) fn remove(host: &str) -> Result<(), String> {
     store::locked("remotes", || {
         let mut all = load_remotes()?;
         let Some(i) = all.remotes.iter().position(|r| r.host == host) else {
@@ -536,9 +653,11 @@ fn remove(host: &str) -> Result<(), String> {
         let released = run_there(
             host,
             &format!("remote release --reader {}", reader_id()?),
-            false,
+            How::Ask,
         );
         save_remotes(&all)?;
+        // Taking it off the list is a no: don't offer it again.
+        let _ = ssh_seen::refuse(host);
         println!("Removed {host}. Time already counted stays.");
         if let Err(e) = last {
             println!("Its newest events could not be read: {e}");
@@ -624,6 +743,10 @@ fn list() -> Result<(), String> {
     }
     for l in lines {
         println!("{l}");
+    }
+    ssh_seen::look();
+    for l in ssh_seen::list_lines(&store::data_dir()?) {
+        println!("\n{l}");
     }
     Ok(())
 }
@@ -717,6 +840,11 @@ impl Reader {
     fn claim(&mut self, reader: &str, entries: u64) -> Result<(), String> {
         if self.reader.as_deref().is_some_and(|r| r != reader) {
             return Err("another computer already reads this server's log. Remove it there, or run `ember remote release` on the server.".into());
+        }
+        // The same computer again, maybe under another name for this server: what
+        // comes next still belongs to the run it is reading.
+        if self.reader.is_some() && !self.sent.is_empty() {
+            return Ok(());
         }
         self.reader = Some(reader.into());
         self.sent.push((entries, entries));
@@ -851,7 +979,16 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         [] | ["list"] => list(),
         ["add", host] => add(host, false),
         ["add", host, "--setup"] | ["add", "--setup", host] => add(host, true),
+        ["add", host, "--install"] | ["add", "--install", host] => server_setup::install_cmd(host),
+        ["skip", host] => {
+            ssh_seen::refuse(host)?;
+            println!("Ember won't ask about {host} again.");
+            Ok(())
+        }
         ["remove", host] => remove(host),
+        ["remove", host, "--uninstall"] | ["remove", "--uninstall", host] => {
+            server_setup::uninstall(host)
+        }
         ["pull"] => pull_cmd(None),
         ["pull", host] => pull_cmd(Some(host)),
         ["watch"] => watch(),
@@ -889,11 +1026,13 @@ mod tests {
         for ok in ["devbox", "me@example.com", "ssh://me@example.com:2222"] {
             assert!(check_host(ok).is_ok(), "{ok}");
         }
-        let args = ssh_args("devbox", "remote send", true);
+        let args = ssh_args("devbox", "remote send", How::Quiet);
         let at = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[at + 1], "devbox");
         assert!(args.contains(&"BatchMode=yes".to_string()));
-        assert!(!ssh_args("devbox", "x", false).contains(&"BatchMode=yes".to_string()));
+        assert!(!ssh_args("devbox", "x", How::Ask).contains(&"BatchMode=yes".to_string()));
+        assert!(ssh_args("devbox", "x", How::Careful)
+            .contains(&"StrictHostKeyChecking=yes".to_string()));
     }
 
     #[test]
@@ -991,6 +1130,14 @@ mod tests {
     #[test]
     fn failures_say_what_to_do() {
         assert!(failure("box", Some(127), "").contains("isn't installed"));
+        let e = failure(
+            "box",
+            Some(255),
+            "@ REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.",
+        );
+        assert!(e.contains("different key"), "{e}");
+        let e = failure("box", Some(255), "Host key verification failed.");
+        assert!(e.contains("doesn't know the key"), "{e}");
         assert!(failure("box", Some(2), "ember: x").contains("ember update"));
         let e = failure("box", Some(255), "warn\nPermission denied (publickey).\n");
         assert!(

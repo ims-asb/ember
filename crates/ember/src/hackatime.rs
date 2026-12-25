@@ -713,7 +713,7 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
             println!("{}", auto_off(cfg.as_ref(), &dir)?);
             Ok(())
         }
-        _ => Err("usage: ember auto [on|off activity|hackatime|hand-edits] [--yes]".into()),
+        _ => Err("usage: ember auto [on|off activity|hackatime|hand-edits|servers] [--yes]".into()),
     }
 }
 
@@ -790,6 +790,7 @@ fn auto_list(
     }
     out.push_str(&crate::activity::auto_line(dir));
     out.push_str(&crate::handedits::auto_line(dir));
+    out.push_str(&crate::ssh_seen::auto_line(dir));
     out.push_str("Turn one off:  ember auto off NAME\n");
     out
 }

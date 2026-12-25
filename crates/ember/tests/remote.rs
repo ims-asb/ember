@@ -421,3 +421,177 @@ fn server_time_read_after_a_move_does_not_hold_the_receipt() {
     assert!(review.flags.is_empty(), "{:?}", review.flags);
     assert_eq!(review.recomputed_secs, days["game"]);
 }
+
+/// Answer Ember's questions at a terminal, as a person would. `script` makes one.
+#[cfg(target_os = "linux")]
+fn at_a_terminal(w: &World, args: &str, answer: &str) -> (bool, String) {
+    use std::io::Write;
+    let mut child = Command::new("script")
+        .args(["-qec", &format!("{EMBER} {args}"), "/dev/null"])
+        .current_dir(w.0.join("laptop"))
+        .env("HOME", w.0.join("laptop"))
+        .env_remove("EMBER_DIR")
+        .env_remove("CODEX_HOME")
+        .env("EMBER_AUTO_SYNC", "0")
+        .env("EMBER_SSH", w.0.join("ssh"))
+        .env("EMBER_SERVER_BINARY", EMBER)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("`script` is part of util-linux");
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(answer.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(to);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+    )
+}
+
+/// A server with Claude Code and no Ember.
+fn new_server(name: &str) -> World {
+    let w = World::new(name);
+    std::fs::remove_dir_all(w.0.join("server/.local")).unwrap();
+    std::fs::create_dir_all(w.0.join("server/.claude")).unwrap();
+    std::fs::write(w.0.join("server/.claude/settings.json"), "{\"a\": 1}\n").unwrap();
+    w
+}
+
+#[cfg(target_os = "linux")]
+fn put_on_server(w: &World) -> PathBuf {
+    w.0.join("server/.local/bin/ember")
+}
+
+#[test]
+fn nothing_is_installed_without_a_person_to_ask() {
+    let w = new_server("noask");
+    let e = w.fails("laptop", &["remote", "add", "devbox", "--install"]);
+    assert!(e.contains("no terminal to ask in"), "{e}");
+    for host in ["$(id)", "-oProxyCommand=id", "a;b"] {
+        w.fails("laptop", &["remote", "add", host, "--install"]);
+        w.fails("laptop", &["remote", "skip", host]);
+    }
+    assert!(!w.0.join("server/.local").exists());
+    assert!(!w.0.join("server/.ember").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_yes_installs_and_an_undo_takes_it_off() {
+    let w = new_server("install");
+    // A no first: nothing connects, and it is remembered.
+    std::fs::write(w.0.join("down"), "").unwrap();
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "\n");
+    assert!(ok && said.contains("Nothing was changed"), "{said}");
+    assert!(said.contains("~/.local/bin/ember"), "{said}");
+    let list = w.ok("laptop", &["remote"]);
+    assert!(list.contains("You said no to: devbox"), "{list}");
+    std::fs::remove_file(w.0.join("down")).unwrap();
+    assert!(!put_on_server(&w).exists());
+
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(ok, "{said}");
+    assert!(said.contains("Done."), "{said}");
+    assert!(put_on_server(&w).exists());
+    let settings = w.0.join("server/.claude/settings.json");
+    assert!(std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("ember"));
+    assert!(!w.ok("laptop", &["remote"]).contains("said no"));
+
+    // Time there counts.
+    w.log("server", &ten_minutes(ago(1_000), "game"));
+    w.forget_last_try();
+    assert_eq!(w.credited("laptop"), 600);
+    // Doing it again changes nothing.
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "yes\n");
+    assert!(ok && said.contains("already there"), "{said}");
+    assert_eq!(w.credited("laptop"), 600);
+
+    w.ok("laptop", &["remote", "remove", "devbox", "--uninstall"]);
+    assert!(!put_on_server(&w).exists());
+    assert!(!std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("ember"));
+    assert_eq!(w.credited("laptop"), 600);
+    let e = w.fails("laptop", &["remote", "remove", "devbox", "--uninstall"]);
+    assert!(e.contains("not on the list"), "{e}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_that_cannot_be_added_is_left_as_it_was() {
+    let w = new_server("refused");
+    // Signed in there, so its time is counted already.
+    std::fs::create_dir_all(w.dir("server")).unwrap();
+    let config = "{\"server\":\"http://127.0.0.1:9\",\"token\":\"t\"}";
+    std::fs::write(w.dir("server").join("config.json"), config).unwrap();
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(!ok && said.contains("taken off"), "{said}");
+    assert!(!put_on_server(&w).exists());
+    let settings = std::fs::read_to_string(w.0.join("server/.claude/settings.json")).unwrap();
+    assert_eq!(settings, "{\"a\": 1}\n");
+    assert!(w.ok("laptop", &["remote"]).contains("No servers"));
+}
+
+/// The connection drops while the program is on its way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cut_upload_leaves_nothing_behind() {
+    let w = new_server("cut");
+    let ssh = w.0.join("ssh");
+    let normal = std::fs::read_to_string(&ssh).unwrap();
+    let cut = normal.replace(
+        "exec sh -c \"$last\"",
+        "case \"$last\" in *ember-new*) head -c 100000 | sh -c \"$last\"; exit 255;; esac\nexec sh -c \"$last\"",
+    );
+    assert_ne!(cut, normal);
+    std::fs::write(&ssh, cut).unwrap();
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(!ok && said.contains("taken off devbox again"), "{said}");
+    let bin = w.0.join("server/.local/bin");
+    assert_eq!(std::fs::read_dir(bin).unwrap().count(), 0);
+
+    // The same command goes on from there.
+    std::fs::write(&ssh, normal).unwrap();
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(ok && said.contains("Done."), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn another_program_called_ember_is_not_touched() {
+    let w = new_server("other");
+    let there = put_on_server(&w);
+    std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+    std::fs::write(&there, "#!/bin/sh\necho 'ember-cli: 5.4.0'\n").unwrap();
+    std::fs::set_permissions(&there, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(!ok && said.contains("another program"), "{said}");
+    assert!(std::fs::read_to_string(&there)
+        .unwrap()
+        .contains("ember-cli"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ember_that_was_there_before_stays_after_an_undo() {
+    let w = World::new("before");
+    let (ok, said) = at_a_terminal(&w, "remote add devbox --install", "y\n");
+    assert!(ok && said.contains("already there"), "{said}");
+    let said = w.ok("laptop", &["remote", "remove", "devbox", "--uninstall"]);
+    assert!(said.contains("stays there"), "{said}");
+    assert!(put_on_server(&w).exists());
+}
+
+#[test]
+fn one_server_under_two_names_is_added_once() {
+    let w = World::new("twice");
+    w.ok("laptop", &["remote", "add", "devbox"]);
+    let e = w.fails("laptop", &["remote", "add", "me@devbox"]);
+    assert!(e.contains("already added as devbox"), "{e}");
+    w.log("server", &ten_minutes(ago(1_000), "game"));
+    w.forget_last_try();
+    assert_eq!(w.credited("laptop"), 600);
+}

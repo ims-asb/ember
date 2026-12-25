@@ -141,6 +141,7 @@ async function call(cmd, args) {
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
   if (cmd === "reminders_on") return true;
+  if (cmd === "server_offer") return (await fetch("offer.json")).json();
 }
 
 // ---- setup screen ----
@@ -307,6 +308,46 @@ async function checkUpdate() {
   $("update").hidden = !latest;
   if (latest) $("update").textContent = `ember ${latest} is out. get it`;
 }
+// ---- a server you use over SSH ----
+// `reading` is on from when you open the plan until you're done with it, so the
+// host in it can't change under your finger.
+let offered = null, reading = false;
+function offerStep(id) {
+  for (const x of ["offer-first", "offer-plan", "offer-done"]) $(x).hidden = x !== id;
+  $("offer-why").hidden = id === "offer-done";
+}
+async function checkServer() {
+  if (reading) return;
+  let next = null;
+  try { next = await call("server_offer"); } catch (e) { /* nothing to offer */ }
+  if (reading) return;
+  offered = next;
+  $("server-offer").hidden = !offered;
+  if (!offered) return;
+  offerStep("offer-first");
+  $("offer-msg").textContent = "";
+  $("offer-n").textContent = `count AI tools on ${offered.host}?`;
+  $("offer-steps").replaceChildren(...offered.steps.map((s) => el("li", "", s)));
+  $("offer-more").textContent = `${offered.limits} ${offered.shared}`;
+}
+// What came of it stays on screen until you press ok.
+async function answerServer(btn, working, f) {
+  reading = true;
+  $("offer-later").disabled = true;
+  await busy(btn, $("offer-msg"), working, f);
+  $("offer-later").disabled = false;
+  offerStep("offer-done");
+  $("offer-n").textContent = offered.host;
+}
+$("offer-see").onclick = () => { reading = true; offerStep("offer-plan"); };
+$("offer-later").onclick = () => { reading = false; offerStep("offer-first"); };
+$("offer-yes").onclick = () => answerServer($("offer-yes"), `connecting to ${offered.host}`, async () =>
+  `${await call("set_up_server", { host: offered.host })} To undo it, run: ember remote remove ${offered.host} --uninstall`);
+$("offer-no").onclick = () => answerServer($("offer-no"), "", async () => {
+  await call("skip_server", { host: offered.host });
+  return `Ember won't ask about ${offered.host} again.`;
+});
+$("offer-ok").onclick = () => { reading = false; checkServer(); };
 $("update").onclick = () => call("open_releases");
 $("notices").onchange = async () => { await call("set_update_notices", { on: $("notices").checked }); checkUpdate(); };
 
@@ -314,3 +355,5 @@ refresh();
 setInterval(refresh, 3000);
 checkUpdate();
 setInterval(checkUpdate, 3600 * 1000);
+checkServer();
+setInterval(checkServer, 60 * 1000);
