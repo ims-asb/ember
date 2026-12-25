@@ -76,16 +76,20 @@ Nothing leaves until you run `ember login`. After that:
 
 **Sync.** Hooks start a background sync at most every 5 minutes. Set
 `EMBER_AUTO_SYNC=0` to turn that off and run `ember sync` yourself. A sync sends
-what `ember export` prints, one row per project per UTC day, plus the log's entry
-count and latest hash:
+one row per project per UTC day, plus the log's entry count and latest hash:
 
 ```json
 {"date": "2026-12-04", "project": "my-game", "credited_secs": 1740,
  "inferred_secs": 1080, "agent_alone_secs": 2880, "prompts": 12, "generic_prompts": 2}
 ```
 
-Run `ember export` to see exactly what would go. No events, no times within the
-day, no text.
+It also sends the stretches of each day you were credited for ("blocks": start,
+end, project, tool and kind of work), your time zone (minutes from UTC), and a
+random id for this computer so syncs from different machines don't clash. No
+prompt text, file names, commit messages or individual events. The block times
+are rounded to 15 minutes, the tool is dropped and private project names are
+hidden before anyone but you sees them (see "Who can see what"). Run
+`ember export` to see the daily rows.
 
 **Receipt.** Only when you run `ember receipt --submit`. It contains:
 
@@ -122,7 +126,10 @@ down or sent.
 ## Who can see what
 
 Public, no sign-in needed: your username, hours per project and per day,
-your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
+roughly when in the day you worked (stretches rounded to 15 minutes, shown on
+the profile strip and card), your time zone, your current streak, your last sync
+time, verified hours, Hackatime hours per project if you turned that on, receipt
+pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
 
@@ -199,9 +206,10 @@ reason is dropped).
 ember account export --out my-ember-data.json
 ```
 
-(`GET /api/me/export`, bearer.) One JSON file with your account, days, syncs,
-receipts, heartbeats, editor time, private projects and repo links. Token hashes
-are left out. The file is created readable only by you.
+(`GET /api/me/export`, bearer.) One JSON file with your account (including your
+Hack Club and Slack ids), days, syncs, receipts, heartbeats, editor time,
+private projects and repo links. Token hashes are left out. The file is created
+readable only by you.
 
 ## Deleting
 
