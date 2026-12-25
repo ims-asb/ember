@@ -11,9 +11,9 @@ const OUT = path.join(WEB, 'assets', 'share');
 // Inlined, because a page made with setContent can't load file:// addresses.
 const FONT = 'data:font/woff2;base64,' + fs.readFileSync(path.join(WEB, 'assets', 'fonts', 'figtree-latin.woff2'), 'base64');
 
-// [file, title, line under it]
+// [file, title, line under it, orange like the home page]
 const CARDS = [
-  ['home', 'Ember', 'Keeps track of the time you spend building with AI.'],
+  ['home', 'Ember', 'A time tracker for building with AI.', true],
   ['help', 'Ember help', 'Install it, connect your AI tools, read your time, send a receipt.'],
   ['download', 'Download Ember', 'For Mac, Windows and Linux.'],
   ['whats-new', 'What\u2019s new in Ember', 'What changed in each release.'],
@@ -23,14 +23,15 @@ const CARDS = [
 
 const MARK = '<svg viewBox="0 0 100 100" width="120" height="120"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>';
 
-function page(title, line) {
+function page(title, line, orange) {
   return `<!doctype html><html><head><style>
 @font-face{font-family:F;font-weight:300 900;src:url(${FONT}) format("woff2")}
 html,body{margin:0;width:1200px;height:630px;overflow:hidden}
-body{background:#fff;color:#17171d;font-family:F,sans-serif;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;padding:72px 80px;box-sizing:border-box}
+body{background:${orange ? '#ff8c37' : '#fff'};color:#17171d;font-family:F,sans-serif;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;padding:72px 80px;box-sizing:border-box}
 svg{margin-left:-12px}
 h1{margin:0;font-weight:700;font-size:84px;line-height:1.05;letter-spacing:-.03em}
-p{margin:18px 0 0;font-size:36px;color:#55555c}
+p{margin:18px 0 0;font-size:36px;color:${orange ? '#17171d' : '#55555c'}}
+${orange ? 'svg *{fill:#17171d}' : ''}
 </style></head><body>${MARK}<div><h1>${title}</h1><p>${line}</p></div></body></html>`;
 }
 
@@ -45,8 +46,8 @@ p{margin:18px 0 0;font-size:36px;color:#55555c}
   const browser = await pw.launch({ executablePath, args, headless: true });
   const p = await browser.newPage({ viewport: { width: 1200, height: 630 } });
   fs.mkdirSync(OUT, { recursive: true });
-  for (const [file, title, line] of CARDS) {
-    await p.setContent(page(title, line), { waitUntil: 'load' });
+  for (const [file, title, line, orange] of CARDS) {
+    await p.setContent(page(title, line, orange), { waitUntil: 'load' });
     await p.evaluate(() => document.fonts.ready);
     await p.screenshot({ path: path.join(OUT, `${file}.png`) });
     console.log(`${file}.png`);

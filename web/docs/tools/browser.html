@@ -47,7 +47,7 @@
 <p><a href="index.html">All tools</a></p><h1>Browser: localhost and web chats</h1>
 <p class="lead">The Ember browser extension counts the time you spend in the browser on your project: testing it on <code>localhost</code>, and chatting about it on ChatGPT or Claude. It works in Chrome, Chromium, Edge and Firefox 128 or newer, on Mac and Linux.</p>
 <p>Windows works too, from v0.1.2 on.</p>
-<div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no address, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
+<div class="note"><p>Everything is off until you tick a box. Then, every 30 seconds, if the tab in front is a page you turned on and you were active in the last minute, it sends one tick to Ember on your computer. The tick has no URL, title, port or chat text. No script runs on any page, and the extension never talks to a server.</p></div>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
 <ol class="steps">
 <li><b>Let the extension talk to Ember</b><div class="cmd"><pre><code>ember setup browser --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p>Leave out <code>--write</code> to see what it would write. If Ember was installed before the chat boxes existed, run <code>ember update</code> first, or chat time is logged as localhost time.</p></li>

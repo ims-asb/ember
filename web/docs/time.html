@@ -46,7 +46,7 @@
 <article>
 
 <h1>How time counts</h1>
-<p class="lead">Ember counts the time you are there, steering, reading and fixing. It never counts time the AI runs while you're away.</p>
+<p class="lead">If you're there prompting, reading or fixing, it counts. If the AI is running and you've wandered off, it doesn't.</p>
 
 <h2 id="idea" style="margin-top:28px">The idea</h2>
 <p>Ember watches for <b>your</b> actions: a prompt, a hand edit, a test run, a commit. Each one earns the time since your last action, as long as that gap is short. A long gap means you stepped away, so it earns nothing.</p>
@@ -87,10 +87,10 @@
 <h2 id="hand">Coding by hand between prompts</h2>
 <p>Twenty minutes of fixing a bug by hand after the agent stops looks like a break, because no AI tool tells Ember about it. To count it, turn it on. It's off until you do.</p>
 <div class="cmd"><pre><code>ember auto on hand-edits</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>The rules above don't change. After you use an AI tool in a git repository, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
+<p>The rules above don't change. After you use an AI tool in a git repo, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
 <p>These aren't counted as yours:</p>
 <ul>
-<li>Anything that changed while an agent was working in that repository, or within 10 seconds of one of its events.</li>
+<li>Anything that changed while an agent was working in that repo, or within 10 seconds of one of its events.</li>
 <li>Anything that changed with a commit, pull, checkout or stash.</li>
 <li>More than 200 lines or 10 files at once.</li>
 <li>Whitespace, moved lines, deleted files, lock files, logs, ignored files and files that aren't text.</li>

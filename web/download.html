@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download · Ember</title>
-<meta name="description" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, fingerprints and the steps after installing.">
-<meta name="claude:search" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, fingerprints and the steps after installing.">
+<meta name="description" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, hashes and the steps after installing.">
+<meta name="claude:search" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, hashes and the steps after installing.">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="Download · Ember">
-<meta property="og:description" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, fingerprints and the steps after installing.">
+<meta property="og:description" content="Install Ember on Mac, Windows or Linux. Ember v0.1.2, with the files, hashes and the steps after installing.">
 <meta property="og:url" content="https://ims-asb.github.io/ember/download.html">
 <meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/download.png">
 <meta property="og:image:width" content="1200">
@@ -50,24 +50,24 @@
 <div class="p-in p-body">
 <section aria-labelledby="dl-app">
 <h2 id="dl-app" class="p-h2">All desktop app files</h2>
-<ul class="dl-files"><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-macos-arm64.dmg">Mac with an Apple chip</a> <span class="dl-meta">ember-app-macos-arm64.dmg, 7.4 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-macos-x86_64.dmg">Mac with an Intel chip</a> <span class="dl-meta">ember-app-macos-x86_64.dmg, 8.0 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-windows-x86_64.msi">Windows, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-windows-x86_64.msi, 7.2 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-linux-x86_64.AppImage">Linux, 64-bit Intel or AMD</a> <span class="dl-meta">ember-app-linux-x86_64.AppImage, 87.5 MB</span></li></ul>
+<ul class="dl-files"><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-macos-arm64.dmg">Mac with an Apple chip</a> <span class="dl-meta">ember-app-macos-arm64.dmg, 7.4 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-macos-x86_64.dmg">Mac with an Intel chip</a> <span class="dl-meta">ember-app-macos-x86_64.dmg, 8.0 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-windows-x86_64.msi">Windows x64 (Intel or AMD)</a> <span class="dl-meta">ember-app-windows-x86_64.msi, 7.2 MB</span></li><li><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-app-linux-x86_64.AppImage">Linux x64 (Intel or AMD)</a> <span class="dl-meta">ember-app-linux-x86_64.AppImage, 87.5 MB</span></li></ul>
 <p>The installers aren't signed with a paid certificate, so Mac and Windows warn you the first time. <a href="docs/app.html#install">How to get past that</a>. <a href="docs/app.html">What the app does</a>.</p>
 </section>
 
 <section aria-labelledby="dl-pick">
 <h2 id="dl-pick" class="p-h2">Or use the terminal</h2>
-<p>The command-line program on its own. Installed this way, your system shows no warning.</p>
+<p>Just the CLI. Your system won't warn you about this one.</p>
 <div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="dl-mac" data-os="mac" aria-controls="dl-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="dl-win" data-os="win" aria-controls="dl-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="dl-linux" data-os="linux" aria-controls="dl-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="dl-mac-p" aria-labelledby="dl-mac" tabindex="0"><h3>Install with one command</h3>
 <p>Open Terminal and paste this:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>It downloads the right file for your Mac, checks it against the release's fingerprints, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no admin rights. Read the script first if you like: it's short.</p>
+<p>It downloads the right file for your Mac, checks its hash against the release, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no admin rights. Read the script first if you like: it's short.</p>
 <h3>Or get the file yourself</h3><ul class="dl-files"><li data-arch="arm64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-macos-arm64">Mac with an Apple chip (M1 and newer)</a> <span class="dl-meta">ember-macos-arm64, 3.1 MB</span></li><li data-arch="x86_64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-macos-x86_64">Mac with an Intel chip</a> <span class="dl-meta">ember-macos-x86_64, 3.6 MB</span></li></ul>
 <p>Then make it runnable with <code>chmod +x</code> and move it to a folder on your <code>PATH</code>. The command above does both for you.</p></div><div role="tabpanel" id="dl-win-p" aria-labelledby="dl-win" tabindex="0"><h3>Install with one command</h3>
 <p>Open PowerShell and paste this:</p><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>It downloads <code>ember-windows-x86_64.exe</code>, checks it against the release's fingerprints, puts it in <code>%LOCALAPPDATA%\Ember\bin</code> as <code>ember.exe</code>, and adds that folder to your PATH. Open a new terminal afterwards.</p>
-<h3>Or get the file yourself</h3><ul class="dl-files"><li data-arch="x86_64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-windows-x86_64.exe">Windows, 64-bit Intel or AMD</a> <span class="dl-meta">ember-windows-x86_64.exe, 3.6 MB</span></li><li data-arch="arm64" class="dl-missing"><span>Windows on ARM</span> <span class="dl-meta">No file in v0.1.2. <a href="#source">Build it from source</a>.</span></li></ul></div><div role="tabpanel" id="dl-linux-p" aria-labelledby="dl-linux" tabindex="0"><h3>Install with one command</h3>
+<p>It downloads <code>ember-windows-x86_64.exe</code>, checks its hash against the release, puts it in <code>%LOCALAPPDATA%\Ember\bin</code> as <code>ember.exe</code>, and adds that folder to your PATH. Open a new terminal afterwards.</p>
+<h3>Or get the file yourself</h3><ul class="dl-files"><li data-arch="x86_64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-windows-x86_64.exe">Windows x64 (Intel or AMD)</a> <span class="dl-meta">ember-windows-x86_64.exe, 3.6 MB</span></li><li data-arch="arm64" class="dl-missing"><span>Windows ARM64</span> <span class="dl-meta">No file in v0.1.2. <a href="#source">Build it from source</a>.</span></li></ul></div><div role="tabpanel" id="dl-linux-p" aria-labelledby="dl-linux" tabindex="0"><h3>Install with one command</h3>
 <p>Paste this into a terminal:</p><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>It downloads the right file for your computer, checks it against the release's fingerprints, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no root. Read the script first if you like: it's short.</p>
-<h3>Or get the file yourself</h3><ul class="dl-files"><li data-arch="x86_64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-linux-x86_64">Linux, 64-bit Intel or AMD</a> <span class="dl-meta">ember-linux-x86_64, 4.3 MB</span></li><li data-arch="arm64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-linux-arm64">Linux on ARM (64-bit)</a> <span class="dl-meta">ember-linux-arm64, 3.8 MB</span></li></ul>
+<p>It downloads the right file for your computer, checks its hash against the release, and puts <code>ember</code> in <code>~/.local/bin</code>. It needs no root. Read the script first if you like: it's short.</p>
+<h3>Or get the file yourself</h3><ul class="dl-files"><li data-arch="x86_64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-linux-x86_64">Linux x64 (Intel or AMD)</a> <span class="dl-meta">ember-linux-x86_64, 4.3 MB</span></li><li data-arch="arm64"><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/ember-linux-arm64">Linux ARM64</a> <span class="dl-meta">ember-linux-arm64, 3.8 MB</span></li></ul>
 <p>Then make it runnable with <code>chmod +x</code> and move it to a folder on your <code>PATH</code>.</p></div></div>
 </section>
 
@@ -79,14 +79,14 @@
 <li><p>Inside a project, let your own commits count too.</p><div class="cmd"><pre><code>ember setup git --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div></li>
 <li><p>Build as usual, then look at your time.</p><div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div></li>
 </ol>
-<p>Signing in is only for a public profile and receipts. The help has the command, with the server's address. <a href="docs/index.html#signin">Signing in</a>.</p>
+<p>Signing in is only for a public profile and receipts. The help has the command, with the server's URL. <a href="docs/index.html#signin">Signing in</a>.</p>
 </section>
 
 <section aria-labelledby="dl-check">
 <h2 id="dl-check" class="p-h2">Check a file</h2>
-<p><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/SHA256SUMS">SHA256SUMS</a> lists a fingerprint for every file. Every file also has signed build provenance, so you can check it was built by Ember's own release workflow:</p>
+<p><a href="https://github.com/ims-asb/ember/releases/download/v0.1.2/SHA256SUMS">SHA256SUMS</a> lists a SHA256 hash for every file. Every file also has signed build provenance, so you can check it was built by Ember's own release workflow:</p>
 <div class="cmd"><pre><code>gh attestation verify ember-macos-arm64 --repo ims-asb/ember</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>Use your file's name in place of <code>ember-macos-arm64</code>. You need the GitHub command line, <code>gh</code>.</p>
+<p>Use your file's name in place of <code>ember-macos-arm64</code>. You need the GitHub CLI, <code>gh</code>.</p>
 </section>
 
 <section aria-labelledby="source">
@@ -97,7 +97,7 @@
 
 <section aria-labelledby="dl-update">
 <h2 id="dl-update" class="p-h2">Update or remove</h2>
-<p><code>ember update</code> downloads the newest release, checks its fingerprint and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
+<p><code>ember update</code> downloads the newest release, checks its hash and replaces itself. <code>ember update --check</code> only looks. If you installed with cargo, update with cargo. <a href="docs/index.html#uninstall">Removing Ember</a>.</p>
 </section>
 </div>
 </main>

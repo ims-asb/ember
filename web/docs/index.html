@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ember help</title>
-<meta name="description" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
-<meta name="claude:search" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
+<meta name="description" content="Getting-started guide for Ember, a CLI that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
+<meta name="claude:search" content="Getting-started guide for Ember, a CLI that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="Ember help">
-<meta property="og:description" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
+<meta property="og:description" content="Getting-started guide for Ember, a CLI that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
 <meta property="og:url" content="https://ims-asb.github.io/ember/docs/index.html">
 <meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/help.png">
 <meta property="og:image:width" content="1200">
@@ -41,7 +41,7 @@
 <nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html" aria-current=page>Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/app.html">Desktop app</a><a href="../docs/time.html">How time counts</a><a href="../docs/privacy.html">Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
 <main id="content" tabindex="-1">
 <div class="hero"><h1>Getting started with Ember</h1>
-<p>From installing it to sending your first receipt. You can stop after step 3 if you only want to see your own time. Steps 4 and 5 are for a public profile and for programs that check your hours.</p></div>
+<p>Five steps, from installing it to your first receipt. If you only want to see your own time, you can stop after step 3. The last two are for a public profile and for programs that check your hours.</p></div>
 <div class="docs-grid">
 <nav class="toc" aria-label="On this page"><b>On this page</b><a href="#install">Install</a><a href="#connect">Connect your AI tool</a><a href="#first">Track a project</a><a href="#signin">Sign in</a><a href="#receipt">Send a receipt</a><a href="#next">What next</a></nav>
 <article>
@@ -52,7 +52,7 @@
 <p>Check that it worked:</p>
 <div class="cmd"><pre><code>ember --version</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p class="out">You should see <code>ember 0.1.2</code> or newer.</p>
-<p>Release builds exist for Mac (Apple chips and Intel), Windows (64-bit Intel/AMD) and Linux (64-bit Intel/AMD and ARM). On anything else, build it yourself with Rust:</p>
+<p>Release builds exist for Mac (Apple chips and Intel), Windows (x64) and Linux (x64 and ARM64). On anything else, build it yourself with Rust:</p>
 <div class="cmd"><pre><code>cargo install --git https://github.com/ims-asb/ember ember</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
 
@@ -61,13 +61,13 @@
 <div class="cmd"><pre><code>ember setup all</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p>This does it. It keeps a backup of every file it edits (it ends in <code>.ember-backup</code>):</p>
 <div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid, Windsurf, Kilo Code CLI and Junie. <b>Amp and Antigravity are not found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
+<p><code>setup all</code> looks for Claude Code, Cursor, Copilot, Gemini CLI, opencode, Qwen Code, Droid, Windsurf, Kilo Code CLI and Junie. <b>Amp and Antigravity aren't found by <code>setup all</code></b>, so set them up by name. Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff need no setup at all. See <a href="tools/index.html">every tool</a>.</p>
 <p>Restart your AI tool afterwards so it loads the new hooks. Then check:</p>
 <div class="cmd"><pre><code>ember doctor</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p class="out">Each line starts with ✓ (fine), – (not needed or not done yet) or ✗ (needs a fix). Every ✗ line comes with a "Fix:" line that says what to run.</p>
 
 <h2 id="first">3. Track your first project</h2>
-<p>There is no "start" button. Open your project folder and use your AI tool like you always do. Ember names the project after the folder that holds <code>.git</code>, or the folder you're in if there is no git.</p>
+<p>There's no start button. Open your project folder and use your AI tool like you always do. Ember names the project after the folder that holds <code>.git</code>, or the folder you're in if there's no git.</p>
 <p>Want your commits to count as your own work too? Run this once inside the project:</p>
 <div class="cmd"><pre><code>ember setup git --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
 <p class="out">It says: "Your commits in this repository now count as your own work."</p>
@@ -83,9 +83,9 @@
 
 <h2 id="signin">4. Sign in</h2>
 <p>You only need to sign in to get a public profile, sync your totals and send receipts.</p>
-<div class="note"><p><b>Which server?</b> <code>https://ember.luke1i.hackclub.app</code> is the public one. If your program runs its own Ember server, it gives you that address: use it instead. Tracking works without signing in.</p></div>
+<div class="note"><p><b>Which server?</b> <code>https://ember.luke1i.hackclub.app</code> is the public one. If your program runs its own Ember server, it gives you that URL: use it instead. Tracking works without signing in.</p></div>
 <div class="cmd"><pre><code>ember login --server https://ember.luke1i.hackclub.app --browser</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the address it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes. That question is only about the boards: your profile page, with your project names and hours, is public either way. <a href="privacy.html#who">Who can see what</a>.</p>
+<p>Ember opens your browser to sign in with your Hack Club account, then waits. If the browser doesn't open, copy the URL it prints. When it says "Signed in.", it asks if you want to show up on the public boards. The answer is no unless you type yes. That question is only about the boards: your profile page, with your project names and hours, is public either way. <a href="privacy.html#who">Who can see what</a>.</p>
 <p><b>Does "Continue with Hack Club" do nothing?</b> Some browsers block that button. Open <a href="https://ember.luke1i.hackclub.app/auth/login">https://ember.luke1i.hackclub.app/auth/login</a> instead, sign in there, and run the command it shows you.</p>
 <p>After you sign in, Ember sends your daily totals by itself, at most every 5 minutes, while you work. To send them now:</p>
 <div class="cmd"><pre><code>ember sync</code></pre><button type="button" aria-label="Copy command">Copy</button></div>

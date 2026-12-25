@@ -1,5 +1,5 @@
-/* The site's own pages: home, download, what's new and 404. Shared colours,
-   header and footer are in site.css. */
+/* The site's own pages: download, what's new and 404. Home has
+   its own home.css. Shared colours, header and footer are in site.css. */
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:20px}
 body{margin:0;background:var(--site-bg);color:var(--site-fg);font:17px/1.6 var(--site-sans);overflow-x:clip}
@@ -25,43 +25,6 @@ pre code{background:none;padding:0;font:inherit}
 .os button{font:16px var(--site-sans);border:0;border-bottom:2px solid transparent;background:none;color:var(--site-muted);cursor:pointer;min-height:44px;padding:4px 0}
 .os button[aria-selected=true]{color:var(--site-fg);font-weight:600;border-color:var(--site-orange)}
 [role=tabpanel]:focus-visible{outline-offset:6px}
-
-/* ---------- Home ---------- */
-.h-first{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px 72px;padding-block:56px 64px}
-.h-say{max-width:29em}
-.h-say h1{margin-bottom:22px}
-.h-get{margin-top:26px}
-.h-get span{display:inline-block;margin:8px 0 0 10px}
-
-/* The evening: one row per stretch, 7px tall per minute. */
-.eve{margin:0}
-.eve ol{list-style:none;margin:0;padding:0}
-.eve li{display:grid;grid-template-columns:3em 20px minmax(0,1fr) auto;gap:0 14px;min-height:calc(var(--m)*7px);line-height:20px;font-size:15px}
-.eve time{color:var(--site-muted);font-variant-numeric:tabular-nums;text-align:right}
-.eve i{display:block;justify-self:center}
-.eve p{margin:0;color:var(--site-muted)}
-.eve small{display:block;font-size:14px;line-height:19px;margin-top:2px;max-width:30ch}
-.eve li>b{font-weight:600}
-.e-you i{width:20px;background:var(--site-orange)}
-.e-you p{color:var(--site-fg)}
-.e-ai i{width:4px;background:var(--site-blue)}
-.e-off i{width:0;border-left:2px dotted light-dark(#a8a59f,#6b6b75)}
-.eve figcaption{margin-top:18px;padding-left:calc(3em + 14px);font-size:15px;line-height:1.5}
-
-.h-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.6fr);gap:12px 48px;border-top:1px solid var(--site-line);padding-block:36px 28px}
-.h-row h2{font-size:22px}
-.h-row>div{max-width:660px}
-.shot{margin:24px 0}
-.shot img{display:block;width:100%;max-width:440px;height:auto;border:1px solid var(--site-line)}
-.shot figcaption{font-size:15px;color:var(--site-muted);margin-top:8px}
-.on-dark{display:none!important}
-:root[data-theme=dark] .on-dark{display:block!important}
-:root[data-theme=dark] .on-light{display:none!important}
-@media(prefers-color-scheme:dark){
-  :root:not([data-theme=light]) .on-dark{display:block!important}
-  :root:not([data-theme=light]) .on-light{display:none!important}
-}
-.h-tools a{text-decoration-thickness:1px}
 
 /* ---------- Other pages ---------- */
 .p-top{padding-block:48px 8px;max-width:720px}
@@ -100,16 +63,10 @@ pre code{background:none;padding:0;font:inherit}
 .nf-links li{margin-bottom:8px}
 
 @media(max-width:860px){
-  .h-first{grid-template-columns:minmax(0,1fr);padding-block:32px 48px}
-  .h-say{max-width:none}
-  .h-row,.wn-block{grid-template-columns:minmax(0,1fr)}
+  .wn-block{grid-template-columns:minmax(0,1fr)}
   .wn-body .wn-group{margin-bottom:12px}
 }
 @media(max-width:640px){
   main{padding-inline:20px}
   .p-top{padding-top:32px}
-  .h-get span{margin-left:0;display:block}
-  .eve li{grid-template-columns:2.4em 16px minmax(0,1fr) auto;gap:0 10px}
-  .eve figcaption{padding-left:0}
-  .e-you i{width:16px}
 }

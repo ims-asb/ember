@@ -5,7 +5,7 @@ from layout import cmd, page
 def desktop_app():
     body = '''
 <h1>Desktop app</h1>
-<p class="lead">Ember in a window: the same log and the same rules as the <code>ember</code> command, with no terminal needed.</p>
+<p class="lead">Ember in a window. It has the same log and the same rules as the CLI, so you can use either one.</p>
 
 <h2 id="install" style="margin-top:28px">Install it</h2>
 <p>Get the file for your computer from the <a href="../download.html#dl-app">download page</a>:</p>
@@ -13,7 +13,7 @@ def desktop_app():
 <tr><td>Mac with an Apple chip</td><td><code>ember-app-macos-arm64.dmg</code></td></tr>
 <tr><td>Mac with an Intel chip</td><td><code>ember-app-macos-x86_64.dmg</code></td></tr>
 <tr><td>Windows</td><td><code>ember-app-windows-x86_64.msi</code></td></tr>
-<tr><td>Linux (64-bit Intel or AMD)</td><td><code>ember-app-linux-x86_64.AppImage</code></td></tr>
+<tr><td>Linux x64 (Intel or AMD)</td><td><code>ember-app-linux-x86_64.AppImage</code></td></tr>
 </tbody></table></div>
 <p>The installers aren't signed with a paid certificate, so your system warns you. Only go on if the file came from <a href="https://github.com/ims-asb/ember/releases">Ember's releases</a>.</p>
 <ul>
@@ -22,7 +22,7 @@ def desktop_app():
 <li><b>Linux:</b> make the file runnable, then start it. It needs FUSE 2 (<code>libfuse2</code>, or <code>libfuse2t64</code> on Ubuntu 24.04 and later).</li>
 </ul>
 ''' + cmd("chmod +x ember-app-linux-x86_64.AppImage") + '''
-<p>Keep the app where it is after you connect your tools: their hooks point at it. If you move it, run setup again.</p>
+<p>Once you've connected your tools, leave the app where it is. Their hooks point at it. If you move it, run setup again.</p>
 
 <h2 id="use">What's in it</h2>
 <ul>
@@ -31,7 +31,7 @@ def desktop_app():
 <li>The agents running right now.</li>
 <li>The last 7 days, and time by tool today.</li>
 <li>Pause.</li>
-<li><b>Setup:</b> connect your AI tools with one button, sign in with Hack Club (in v0.1.2 you type the server address, <code>https://ember.luke1i.hackclub.app</code>, or your program's own), and leave folders out with <b>exclude a folder</b>.</li>
+<li><b>Setup:</b> connect your AI tools with one button, sign in with Hack Club (in v0.1.2 you type the server URL, <code>https://ember.luke1i.hackclub.app</code>, or your program's own), and leave folders out with <b>exclude a folder</b>.</li>
 </ul>
 <p>Closing the window keeps Ember in the tray. Quit really quits.</p>
 
