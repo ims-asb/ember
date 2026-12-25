@@ -26,37 +26,38 @@ def pr(n):
 
 # ---------- Home ----------
 
-# A made-up week for the hero: (day, [(start hour, hours, tool)]).
-WEEK = [
-    ("Mon", [(16, 1.25, "claude"), (19.5, 1.5, "claude")]),
-    ("Tue", [(15.5, .75, "cursor"), (20, 2, "claude")]),
-    ("Wed", [(17, 1, "codex"), (18.25, .5, "git"), (21, 1.25, "claude")]),
-    ("Thu", [(7, .5, "git"), (16.5, 2.25, "cursor")]),
-    ("Fri", [(19, 1.5, "claude"), (20.75, 1, "codex"), (22.25, .75, "claude")]),
-    ("Sat", [(10, 2.5, "claude"), (13.5, 1.75, "cursor"), (16, 1, "claude"), (20, 1.5, "codex")]),
-    ("Sun", [(11, 1.5, "cursor"), (14, 2.25, "claude"), (17, .5, "git")]),
+# A made-up evening for the home page: (start, minutes, who, what, note).
+# Run through assets/credit.js (a port of Ember's own rules) it earns 13 min 30 s:
+# prompt 7:02, AI stops 7:09, test 7:12, commit 7:13:30, prompt 7:15, AI stops
+# 7:36, test 7:38, prompt 7:39, AI stops 7:43, prompt 8:12, AI stops 8:16,
+# test 8:19, commit 8:20:30.
+EVENING = [
+    ("7:02", 7, "ai", "The AI writes a level loader", ""),
+    ("7:09", 6, "you", "You read it, run it, commit it and ask for lava", ""),
+    ("7:15", 21, "ai", "The AI adds lava. You're on the couch.", "However long it runs, this never counts."),
+    ("7:36", 3, "you", "You test it, ask for a fix", ""),
+    ("7:39", 4, "ai", "The AI fixes the lava", ""),
+    ("7:43", 29, "off", "Dinner", "More than 5 minutes since the AI stopped, so Ember calls it a break."),
+    ("8:12", 4, "ai", "The AI adds a timer", ""),
+    ("8:16", 4.5, "you", "You test it and commit", ""),
 ]
-TOOL_NAMES = [("claude", "Claude Code"), ("cursor", "Cursor"), ("codex", "Codex"), ("git", "git")]
 
 
-def _hm(hours):
-    m = round(hours * 60)
-    return f"{m // 60} h {m % 60:02d} min"
+def _min(m):
+    return f"{int(m)} min" + (" 30 s" if m % 1 else "")
 
 
-def week_strips():
-    rows = []
-    for day, blocks in WEEK:
-        bars = "".join(f'<i class="w-{k}" style="left:{s / 24 * 100:.2f}%;width:{n / 24 * 100:.2f}%"></i>' for s, n, k in blocks)
-        rows.append(f'<div class="w-row"><span>{day}</span><b>{bars}</b></div>')
-    total = sum(n for _, blocks in WEEK for _, n, _ in blocks)
-    keys = "".join(f'<li><i class="w-{k}"></i>{n}</li>' for k, n in TOOL_NAMES)
-    return f'''<figure class="week">
-    <figcaption><span>A made-up week</span><b>{_hm(total)}</b></figcaption>
-    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday.">{"".join(rows)}
-    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
-    <ul>{keys}</ul>
-   </figure>'''
+def evening():
+    rows = "".join(
+        f'<li class="e-{who}" style="--m:{m}"><time>{t}</time><i></i>'
+        f'<p>{what}{f"<small>{note}</small>" if note else ""}</p>'
+        f'<b>{_min(m) if who == "you" else ""}</b></li>'
+        for t, m, who, what, note in EVENING)
+    total = _min(sum(m for _, m, who, _, _ in EVENING if who == "you"))
+    return f'''<figure class="eve">
+   <ol>{rows}</ol>
+   <figcaption><b>{total} counted</b>, out of about an hour and 20 minutes. The evening is made up, but the total comes from Ember's own rules. <a href="docs/time.html">How time counts</a>.</figcaption>
+  </figure>'''
 
 
 # Every tool with a help page: (page, name).
@@ -69,87 +70,77 @@ TOOLS = [
 ]
 
 
-def _tool_list(items):
-    return "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in items)
+def _tool_links(items):
+    links = [f'<a href="docs/tools/{slug}.html">{name}</a>' for slug, name in items]
+    return ", ".join(links[:-1]) + " and " + links[-1]
 
 
 def home():
     content = f'''<main id="content" class="home" tabindex="-1">
-<section class="h-hero" aria-labelledby="h-title">
- <div class="h-top">
-  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
-  <div class="h-intro">
-   <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
-   <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
-  </div>
-  {week_strips()}
+<div class="h-first">
+ <div class="h-say">
+  <h1>Ember keeps track of the time you spend building with AI.</h1>
+  <p>It counts when you prompt, read what came back, test it and fix it. If the AI runs for 20 minutes while you're on the couch, those 20 minutes aren't yours and Ember leaves them out.</p>
+  <p>The log stays on your computer. If someone needs to check your hours, like a reviewer at a program you're building for, Ember can turn them into a receipt.</p>
+  <p class="h-get"><a class="btn" href="download.html">Download</a> <span>for Mac, Windows or Linux, or <a href="#install">use the terminal</a></span></p>
+ </div>
+ {evening()}
+</div>
+
+<section class="h-row" aria-labelledby="install">
+ <h2 id="install">Setting it up</h2>
+ <div>
+  <p>This installs the <code>ember</code> command:</p>
+  {os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
+  <p>Then let it find the AI tools in your home folder. It shows you each change it makes to their settings.</p>
+  {cmd("ember setup all --write")}
+  <p>After that, go build something. There's no timer to start. When you want to see your time:</p>
+  {cmd("ember report")}
+  <p>If you'd rather not use a terminal, the <a href="docs/app.html">desktop app</a> has buttons for this. If you get stuck, the <a href="docs/index.html">help</a> goes slower.</p>
  </div>
 </section>
 
-<section class="h-sec" id="install" aria-labelledby="install-title">
- <div class="h-in">
-  <h2 id="install-title">Three steps.</h2>
-  <ol class="h-steps">
-   <li><h3>Install it</h3>
-    <div>{os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
-   <li><h3>Connect your AI tools</h3>
-    <div>{cmd("ember setup all --write")}
-    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
-   <li><h3>Build like you always do</h3>
-    <div>{cmd("ember report")}
-    <p>There's no start button. Run this when you want to see your time.</p></div></li>
-  </ol>
+<section class="h-row" aria-labelledby="receipt">
+ <h2 id="receipt">Receipts</h2>
+ <div>
+  <p>A receipt covers one project. <code>ember receipt --submit</code> sends that project's time log to an Ember server, which counts the time again with the same rules and gives you a link to hand in. You have to be <a href="docs/index.html#signin">signed in</a> for this part. Your other projects show up only as fingerprints.</p>
+  <figure class="shot">
+   <img class="on-light" src="assets/receipt-light.png" width="440" height="470" alt="The top of a receipt page: project my-game, 2 minutes verified of 2 minutes claimed, and a strip of the day with one short orange mark in the evening.">
+   <img class="on-dark" src="assets/receipt-dark.png" width="440" height="470" alt="">
+   <figcaption>The top of a real receipt, from a two-minute test.</figcaption>
+  </figure>
+  <p>If you're the one checking: here's <a href="docs/organizers.html#read">how to read a receipt</a>, and a <a href="review-demo/index.html">queue of made-up ones</a> to practice on.</p>
  </div>
 </section>
 
-<section class="h-sec h-alt" id="receipt" aria-labelledby="receipt-title">
- <div class="h-in h-split">
-  <h2 id="receipt-title">Every hour gets a receipt.</h2>
-  <div>
-   <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
-    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
-    <div class="t-t"><span>Counted</span><span>13 min</span></div>
-   </div>
-   <ul class="h-ticks">
-    <li><code>ember receipt --submit</code> sends it and prints a link</li>
-    <li>The server checks the log's chain and the rules</li>
-    <li>Your other projects show only as fingerprints</li>
-   </ul>
-   <p><a href="docs/organizers.html#read">How a reviewer reads one</a>, or try the <a href="review-demo/index.html">reviewer demo</a>.</p>
-  </div>
+<section class="h-row" aria-labelledby="privacy">
+ <h2 id="privacy">What gets sent</h2>
+ <div>
+  <p>Your log stays on your computer until you sign in. From then on, Ember sends your time per project and day, when each stretch of work started and ended, how many prompts you sent, your time zone and a random device id. A receipt also includes the titles of your commits.</p>
+  <p>It never sends your prompts or the AI's replies, your code, file names or paths, screenshots or keystrokes.</p>
+  <p>Profiles and receipts are public. To see exactly what a sync would send, run <code>ember export</code>. The <a href="docs/privacy.html">privacy page</a> has the full list.</p>
  </div>
 </section>
 
-<section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in">
-  <h2 id="privacy-title">Your prompts stay on your computer.</h2>
-  <div class="h-sent">
-   <div><h3>Sent when you sign in and sync</h3>
-    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
-   <div><h3>Never sent</h3>
-    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
-  </div>
-  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+<section class="h-row" aria-labelledby="tools">
+ <h2 id="tools">Which tools</h2>
+ <div>
+  <p class="h-tools">{_tool_links(TOOLS)}.</p>
+  <p>While you're using one of these, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a>, so reading and coding by hand count too. You can turn it off.</p>
  </div>
 </section>
 
-<section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in">
-  <h2 id="tools-title">Works with your tools.</h2>
-  <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. A small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
+<section class="h-row" aria-labelledby="limits">
+ <h2 id="limits">What it can't do</h2>
+ <div>
+  <p>Ember can't tell who was at the keyboard. Someone who fakes activity as they go can still end up with a clean receipt, so a reviewer should look at the project too.</p>
+  <p>It's also new. No program has used it yet, it hasn't been tried on a real Windows laptop, and the counting rules haven't been checked against a large group of people. The <a href="{REPO}/blob/main/docs/known-limits.md">list of known limits</a> is long and kept up to date.</p>
+  <p>If something breaks or your time looks wrong, <a href="{REPO}/issues">open an issue</a>.</p>
  </div>
-</section>
-
-<section class="h-close" aria-labelledby="close-title">
- <h2 id="close-title">Show you did it.</h2>
- <a class="h-btn" href="download.html">Download Ember</a>
 </section>
 </main>'''
-    return frame("index.html", "Ember: show you did it",
-                 "Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.",
+    return frame("index.html", "Ember, a time tracker for building with AI",
+                 "Ember keeps track of the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt a reviewer can check.",
                  content, share="home", css=("assets/pages.css",),
                  body_class="page-home")
 
@@ -213,7 +204,7 @@ def app_button(rel):
     """A button per computer, all hidden until the page knows which one you're
     on. Without that (or without a file for yours) the list below is offered."""
     have = {a["name"]: a for a in rel["assets"]}
-    out = ['<div class="dl-get" id="dl-get-any"><p><a class="h-btn" href="#dl-app">Download Ember</a></p></div>']
+    out = ['<div class="dl-get" id="dl-get-any"><p><a class="btn" href="#dl-app">Download Ember</a></p></div>']
     for key, text, name, after in APP_GET:
         a = have.get(name)
         if not a:
@@ -221,7 +212,7 @@ def app_button(rel):
         intel = have.get("ember-app-macos-x86_64.dmg")
         other = (f' <span class="dl-intel">Older Mac with an Intel chip (Apple menu, About This Mac)? <a href="{esc(intel["url"])}">Get this one</a>.</span>'
                  if key == "mac" and intel else "")
-        out.append(f'<div class="dl-get" id="dl-get-{key}" hidden><p><a class="h-btn" href="{esc(a["url"])}">{esc(text)}</a></p>'
+        out.append(f'<div class="dl-get" id="dl-get-{key}" hidden><p><a class="btn" href="{esc(a["url"])}">{esc(text)}</a></p>'
                    f'<p class="dl-after">{after}{other}</p></div>')
     return "".join(out)
 
@@ -261,7 +252,7 @@ def download():
     sums_line = (f'<a href="{esc(sums["url"])}">SHA256SUMS</a> lists a fingerprint for every file.' if sums
                  else 'This release has no SHA256SUMS file, so the install commands will stop.')
     content = f'''<main id="content" class="dl" tabindex="-1">
-<section class="p-hero p-blue" aria-labelledby="dl-title">
+<section class="p-top" aria-labelledby="dl-title">
  <div class="p-in">
   <h1 id="dl-title">Download Ember</h1>
   <p class="p-lead">{esc(rel["name"])}, released {day}. <a href="{esc(rel["url"])}">Release page on GitHub</a>.</p>
@@ -422,30 +413,30 @@ def whats_new():
     groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V012)
     jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V012) + f'<a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
-<section class="p-hero p-yellow" aria-labelledby="wn-title">
+<section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
   <h1 id="wn-title">What's new</h1>
-  <p class="p-lead">What changed in Ember, in plain words, from its release notes and merged pull requests.</p>
+  <p class="p-lead">What changed in each release, taken from the release notes and the merged pull requests.</p>
  </div>
 </section>
 <div class="p-in p-body wn-body">
 <nav class="wn-jump" aria-label="On this page">{jump}</nav>
 <section class="wn-rel" aria-labelledby="wn-main">
- <h2 id="wn-main"><span class="wn-tag wn-tag-main">On main</span> Not in a release yet</h2>
+ <h2 id="wn-main">Not in a release yet</h2>
  {since}
 </section>
 <section class="wn-rel" aria-labelledby="wn-012">
- <h2 id="wn-012"><span class="wn-tag wn-tag-main">{esc(rel["tag"])}</span> Released {rel["published"][:10]}</h2>
+ <h2 id="wn-012">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
  <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
 </section>
 <section class="wn-rel" aria-labelledby="wn-011">
- <h2 id="wn-011"><span class="wn-tag">{prev["tag"]}</span> Released {prev["date"]}</h2>
+ <h2 id="wn-011">{prev["tag"]} <span class="wn-date">{prev["date"]}</span></h2>
  <p><a href="{prev["url"]}">Release notes</a>.</p>
  {plain(V011)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-010">
- <h2 id="wn-010"><span class="wn-tag">{first["tag"]}</span> The first release, {first["date"]}</h2>
+ <h2 id="wn-010">{first["tag"]} <span class="wn-date">{first["date"]}, the first release</span></h2>
  <p>Its <a href="{first["url"]}">release notes</a> are empty, so this is from the pull requests merged before it.</p>
  <div class="wn-block"><h3 class="wn-group">In this release</h3><ul class="wn-list">{_items(V010)}</ul></div>
 </section>
@@ -453,7 +444,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember, in plain words: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 
@@ -461,9 +452,9 @@ def whats_new():
 
 def not_found():
     content = '''<main id="content" class="nf" tabindex="-1">
-<section class="p-hero p-red" aria-labelledby="nf-title">
+<section class="p-top" aria-labelledby="nf-title">
  <div class="p-in">
-  <h1 id="nf-title">No page here.</h1>
+  <h1 id="nf-title">There's no page here</h1>
   <p class="p-lead">The address may be mistyped, or the page moved. Try the search at the top, or one of these:</p>
   <ul class="nf-links">
    <li><a href="index.html">Home</a></li>

@@ -11,15 +11,8 @@ SERVER_NOTE = (f'<div class="note"><p><b>Which server?</b> <code>{SERVER}</code>
 
 
 def start():
-    hero = '''<section class="hero"><div class="in">
-<div><h1>Ember counts the time you spend building with AI.</h1>
-<p>It counts the time <b>you</b> work, not the time the AI runs alone. Everything stays on your computer until you sign in.</p></div>
-<div class="flow" aria-label="The four steps">
-<div><i>1</i><span>Install<small>One line in a terminal</small></span></div>
-<div><i>2</i><span>Connect your AI tool<small><code>ember setup all --write</code></small></span></div>
-<div><i>3</i><span>Build, then look<small><code>ember report</code></small></span></div>
-<div><i>4</i><span>Send a receipt<small><code>ember receipt --submit</code></small></span></div>
-</div></div></section>'''
+    hero = '''<div class="hero"><h1>Getting started with Ember</h1>
+<p>From installing it to sending your first receipt. You can stop after step 3 if you only want to see your own time. Steps 4 and 5 are for a public profile and for programs that check your hours.</p></div>'''
 
     install = os_tabs(
         "inst",

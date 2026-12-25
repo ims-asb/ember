@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ember: show you did it</title>
-<meta name="description" content="Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.">
-<meta name="claude:search" content="Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.">
-<meta name="theme-color" content="#ff8c37">
+<title>Ember, a time tracker for building with AI</title>
+<meta name="description" content="Ember keeps track of the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt a reviewer can check.">
+<meta name="claude:search" content="Ember keeps track of the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt a reviewer can check.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
-<meta property="og:title" content="Ember: show you did it">
-<meta property="og:description" content="Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.">
+<meta property="og:title" content="Ember, a time tracker for building with AI">
+<meta property="og:description" content="Ember keeps track of the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt a reviewer can check.">
 <meta property="og:url" content="https://ims-asb.github.io/ember/">
 <meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/home.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Ember: show you did it">
+<meta property="og:image:alt" content="Ember, a time tracker for building with AI">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
@@ -26,7 +27,7 @@
 <a class="site-skip" href="#content">Skip to content</a>
 <header class="site-head">
  <div class="site-bar">
-  <a class="site-brand" href="index.html" aria-current=page><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="index.html" aria-current=page><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav class="site-nav" aria-label="Site"><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Wrapped</a><a href="review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
@@ -38,89 +39,76 @@
  </div>
 </header>
 <main id="content" class="home" tabindex="-1">
-<section class="h-hero" aria-labelledby="h-title">
- <div class="h-top">
-  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
-  <div class="h-intro">
-   <p>Ember logs the hours you build with AI tools and git, on your own computer, and gives you a receipt a reviewer can check.</p>
-   <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
-  </div>
-  <figure class="week">
-    <figcaption><span>A made-up week</span><b>25 h 15 min</b></figcaption>
-    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday."><div class="w-row"><span>Mon</span><b><i class="w-claude" style="left:66.67%;width:5.21%"></i><i class="w-claude" style="left:81.25%;width:6.25%"></i></b></div><div class="w-row"><span>Tue</span><b><i class="w-cursor" style="left:64.58%;width:3.12%"></i><i class="w-claude" style="left:83.33%;width:8.33%"></i></b></div><div class="w-row"><span>Wed</span><b><i class="w-codex" style="left:70.83%;width:4.17%"></i><i class="w-git" style="left:76.04%;width:2.08%"></i><i class="w-claude" style="left:87.50%;width:5.21%"></i></b></div><div class="w-row"><span>Thu</span><b><i class="w-git" style="left:29.17%;width:2.08%"></i><i class="w-cursor" style="left:68.75%;width:9.38%"></i></b></div><div class="w-row"><span>Fri</span><b><i class="w-claude" style="left:79.17%;width:6.25%"></i><i class="w-codex" style="left:86.46%;width:4.17%"></i><i class="w-claude" style="left:92.71%;width:3.12%"></i></b></div><div class="w-row"><span>Sat</span><b><i class="w-claude" style="left:41.67%;width:10.42%"></i><i class="w-cursor" style="left:56.25%;width:7.29%"></i><i class="w-claude" style="left:66.67%;width:4.17%"></i><i class="w-codex" style="left:83.33%;width:6.25%"></i></b></div><div class="w-row"><span>Sun</span><b><i class="w-cursor" style="left:45.83%;width:6.25%"></i><i class="w-claude" style="left:58.33%;width:9.38%"></i><i class="w-git" style="left:70.83%;width:2.08%"></i></b></div>
-    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
-    <ul><li><i class="w-claude"></i>Claude Code</li><li><i class="w-cursor"></i>Cursor</li><li><i class="w-codex"></i>Codex</li><li><i class="w-git"></i>git</li></ul>
-   </figure>
+<div class="h-first">
+ <div class="h-say">
+  <h1>Ember keeps track of the time you spend building with AI.</h1>
+  <p>It counts when you prompt, read what came back, test it and fix it. If the AI runs for 20 minutes while you're on the couch, those 20 minutes aren't yours and Ember leaves them out.</p>
+  <p>The log stays on your computer. If someone needs to check your hours, like a reviewer at a program you're building for, Ember can turn them into a receipt.</p>
+  <p class="h-get"><a class="btn" href="download.html">Download</a> <span>for Mac, Windows or Linux, or <a href="#install">use the terminal</a></span></p>
+ </div>
+ <figure class="eve">
+   <ol><li class="e-ai" style="--m:7"><time>7:02</time><i></i><p>The AI writes a level loader</p><b></b></li><li class="e-you" style="--m:6"><time>7:09</time><i></i><p>You read it, run it, commit it and ask for lava</p><b>6 min</b></li><li class="e-ai" style="--m:21"><time>7:15</time><i></i><p>The AI adds lava. You're on the couch.<small>However long it runs, this never counts.</small></p><b></b></li><li class="e-you" style="--m:3"><time>7:36</time><i></i><p>You test it, ask for a fix</p><b>3 min</b></li><li class="e-ai" style="--m:4"><time>7:39</time><i></i><p>The AI fixes the lava</p><b></b></li><li class="e-off" style="--m:29"><time>7:43</time><i></i><p>Dinner<small>More than 5 minutes since the AI stopped, so Ember calls it a break.</small></p><b></b></li><li class="e-ai" style="--m:4"><time>8:12</time><i></i><p>The AI adds a timer</p><b></b></li><li class="e-you" style="--m:4.5"><time>8:16</time><i></i><p>You test it and commit</p><b>4 min 30 s</b></li></ol>
+   <figcaption><b>13 min 30 s counted</b>, out of about an hour and 20 minutes. The evening is made up, but the total comes from Ember's own rules. <a href="docs/time.html">How time counts</a>.</figcaption>
+  </figure>
+</div>
+
+<section class="h-row" aria-labelledby="install">
+ <h2 id="install">Setting it up</h2>
+ <div>
+  <p>This installs the <code>ember</code> command:</p>
+  <div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="home-mac" data-os="mac" aria-controls="home-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="home-win" data-os="win" aria-controls="home-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="home-linux" data-os="linux" aria-controls="home-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="home-mac-p" aria-labelledby="home-mac" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-win-p" aria-labelledby="home-win" tabindex="0"><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-linux-p" aria-labelledby="home-linux" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div></div>
+  <p>Then let it find the AI tools in your home folder. It shows you each change it makes to their settings.</p>
+  <div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+  <p>After that, go build something. There's no timer to start. When you want to see your time:</p>
+  <div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+  <p>If you'd rather not use a terminal, the <a href="docs/app.html">desktop app</a> has buttons for this. If you get stuck, the <a href="docs/index.html">help</a> goes slower.</p>
  </div>
 </section>
 
-<section class="h-sec" id="install" aria-labelledby="install-title">
- <div class="h-in">
-  <h2 id="install-title">Three steps.</h2>
-  <ol class="h-steps">
-   <li><h3>Install it</h3>
-    <div><div data-os-group><div class="os" role="tablist" aria-label="Your computer"><button type="button" role="tab" id="home-mac" data-os="mac" aria-controls="home-mac-p" aria-selected="false">Mac</button><button type="button" role="tab" id="home-win" data-os="win" aria-controls="home-win-p" aria-selected="false">Windows</button><button type="button" role="tab" id="home-linux" data-os="linux" aria-controls="home-linux-p" aria-selected="false">Linux</button></div><div role="tabpanel" id="home-mac-p" aria-labelledby="home-mac" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-win-p" aria-labelledby="home-win" tabindex="0"><div class="cmd"><pre><code>irm https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.ps1 | iex</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div><div role="tabpanel" id="home-linux-p" aria-labelledby="home-linux" tabindex="0"><div class="cmd"><pre><code>curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh</code></pre><button type="button" aria-label="Copy command">Copy</button></div></div></div>
-    <p><a href="download.html">Download page</a>, with the files and how to check them.</p></div></li>
-   <li><h3>Connect your AI tools</h3>
-    <div><div class="cmd"><pre><code>ember setup all --write</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-    <p>It finds the tools in your home folder and shows each change it makes.</p></div></li>
-   <li><h3>Build like you always do</h3>
-    <div><div class="cmd"><pre><code>ember report</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
-    <p>There's no start button. Run this when you want to see your time.</p></div></li>
-  </ol>
+<section class="h-row" aria-labelledby="receipt">
+ <h2 id="receipt">Receipts</h2>
+ <div>
+  <p>A receipt covers one project. <code>ember receipt --submit</code> sends that project's time log to an Ember server, which counts the time again with the same rules and gives you a link to hand in. You have to be <a href="docs/index.html#signin">signed in</a> for this part. Your other projects show up only as fingerprints.</p>
+  <figure class="shot">
+   <img class="on-light" src="assets/receipt-light.png" width="440" height="470" alt="The top of a receipt page: project my-game, 2 minutes verified of 2 minutes claimed, and a strip of the day with one short orange mark in the evening.">
+   <img class="on-dark" src="assets/receipt-dark.png" width="440" height="470" alt="">
+   <figcaption>The top of a real receipt, from a two-minute test.</figcaption>
+  </figure>
+  <p>If you're the one checking: here's <a href="docs/organizers.html#read">how to read a receipt</a>, and a <a href="review-demo/index.html">queue of made-up ones</a> to practice on.</p>
  </div>
 </section>
 
-<section class="h-sec h-alt" id="receipt" aria-labelledby="receipt-title">
- <div class="h-in h-split">
-  <h2 id="receipt-title">Every hour gets a receipt.</h2>
-  <div>
-   <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
-    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
-    <div class="t-t"><span>Counted</span><span>13 min</span></div>
-   </div>
-   <ul class="h-ticks">
-    <li><code>ember receipt --submit</code> sends it and prints a link</li>
-    <li>The server checks the log's chain and the rules</li>
-    <li>Your other projects show only as fingerprints</li>
-   </ul>
-   <p><a href="docs/organizers.html#read">How a reviewer reads one</a>, or try the <a href="review-demo/index.html">reviewer demo</a>.</p>
-  </div>
+<section class="h-row" aria-labelledby="privacy">
+ <h2 id="privacy">What gets sent</h2>
+ <div>
+  <p>Your log stays on your computer until you sign in. From then on, Ember sends your time per project and day, when each stretch of work started and ended, how many prompts you sent, your time zone and a random device id. A receipt also includes the titles of your commits.</p>
+  <p>It never sends your prompts or the AI's replies, your code, file names or paths, screenshots or keystrokes.</p>
+  <p>Profiles and receipts are public. To see exactly what a sync would send, run <code>ember export</code>. The <a href="docs/privacy.html">privacy page</a> has the full list.</p>
  </div>
 </section>
 
-<section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in">
-  <h2 id="privacy-title">Your prompts stay on your computer.</h2>
-  <div class="h-sent">
-   <div><h3>Sent when you sign in and sync</h3>
-    <ul class="yes"><li>Time per project, per day</li><li>Start and end of each work block</li><li>How many prompts</li><li>A random device id and your time zone</li></ul></div>
-   <div><h3>Never sent</h3>
-    <ul class="no"><li>Prompts and AI replies</li><li>Your code</li><li>File names and paths</li><li>Screenshots and keystrokes</li></ul></div>
-  </div>
-  <p class="h-note">Your profile and receipts are public. <code>ember export</code> prints exactly what a sync sends. <a href="docs/privacy.html">The whole privacy page</a>.</p>
+<section class="h-row" aria-labelledby="tools">
+ <h2 id="tools">Which tools</h2>
+ <div>
+  <p class="h-tools"><a href="docs/tools/claude-code.html">Claude Code</a>, <a href="docs/tools/codex.html">Codex</a>, <a href="docs/tools/cursor.html">Cursor</a>, <a href="docs/tools/copilot.html">GitHub Copilot</a>, <a href="docs/tools/gemini.html">Gemini CLI</a>, <a href="docs/tools/opencode.html">opencode</a>, <a href="docs/tools/qwen.html">Qwen Code</a>, <a href="docs/tools/amp.html">Amp</a>, <a href="docs/tools/antigravity.html">Antigravity</a>, <a href="docs/tools/droid.html">Factory Droid</a>, <a href="docs/tools/windsurf.html">Windsurf</a>, <a href="docs/tools/cline.html">Cline, Roo Code, Kilo Code</a>, <a href="docs/tools/pi.html">Pi</a>, <a href="docs/tools/hermes.html">Hermes Agent</a>, <a href="docs/tools/freebuff.html">Freebuff</a>, <a href="docs/tools/junie.html">JetBrains Junie CLI</a>, <a href="docs/tools/kilo.html">Kilo Code CLI</a>, <a href="docs/tools/browser.html">ChatGPT and Claude web chats</a>, <a href="docs/tools/ssh.html">AI tools over SSH</a> and <a href="docs/tools/git.html">git commits</a>.</p>
+  <p>While you're using one of these, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a>, so reading and coding by hand count too. You can turn it off.</p>
  </div>
 </section>
 
-<section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in">
-  <h2 id="tools-title">Works with your tools.</h2>
-  <ul class="h-tools"><li><a href="docs/tools/claude-code.html">Claude Code</a></li><li><a href="docs/tools/codex.html">Codex</a></li><li><a href="docs/tools/cursor.html">Cursor</a></li><li><a href="docs/tools/copilot.html">GitHub Copilot</a></li><li><a href="docs/tools/gemini.html">Gemini CLI</a></li><li><a href="docs/tools/opencode.html">opencode</a></li><li><a href="docs/tools/qwen.html">Qwen Code</a></li><li><a href="docs/tools/amp.html">Amp</a></li><li><a href="docs/tools/antigravity.html">Antigravity</a></li><li><a href="docs/tools/droid.html">Factory Droid</a></li><li><a href="docs/tools/windsurf.html">Windsurf</a></li><li><a href="docs/tools/cline.html">Cline, Roo Code, Kilo Code</a></li><li><a href="docs/tools/pi.html">Pi</a></li><li><a href="docs/tools/hermes.html">Hermes Agent</a></li><li><a href="docs/tools/freebuff.html">Freebuff</a></li><li><a href="docs/tools/junie.html">JetBrains Junie CLI</a></li><li><a href="docs/tools/kilo.html">Kilo Code CLI</a></li><li><a href="docs/tools/browser.html">ChatGPT and Claude web chats</a></li><li><a href="docs/tools/ssh.html">AI tools over SSH</a></li><li><a href="docs/tools/git.html">git commits</a></li></ul>
-  <p class="h-note">Mac, Windows and Linux. One small program, open source under AGPL-3.0. A small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a> around your AI sessions. <a href="whats-new.html">What's new</a>.</p>
+<section class="h-row" aria-labelledby="limits">
+ <h2 id="limits">What it can't do</h2>
+ <div>
+  <p>Ember can't tell who was at the keyboard. Someone who fakes activity as they go can still end up with a clean receipt, so a reviewer should look at the project too.</p>
+  <p>It's also new. No program has used it yet, it hasn't been tried on a real Windows laptop, and the counting rules haven't been checked against a large group of people. The <a href="https://github.com/ims-asb/ember/blob/main/docs/known-limits.md">list of known limits</a> is long and kept up to date.</p>
+  <p>If something breaks or your time looks wrong, <a href="https://github.com/ims-asb/ember/issues">open an issue</a>.</p>
  </div>
-</section>
-
-<section class="h-close" aria-labelledby="close-title">
- <h2 id="close-title">Show you did it.</h2>
- <a class="h-btn" href="download.html">Download Ember</a>
 </section>
 </main>
 <footer class="site-foot">
  <div class="site-in">
-  <a class="site-brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav aria-label="Footer"><a href="index.html">Home</a><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="docs/commands.html">Commands</a><a href="docs/privacy.html">Privacy</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Ember Wrapped</a><a href="review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>
 <script src="assets/site.js"></script>

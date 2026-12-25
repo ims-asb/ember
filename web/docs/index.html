@@ -6,7 +6,8 @@
 <title>Ember help</title>
 <meta name="description" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
 <meta name="claude:search" content="Getting-started guide for Ember, a command-line tool that counts the time a person spends building with AI coding tools. Covers installing on Mac, Windows and Linux, connecting AI tools, signing in and sending a receipt. Orange Hack Club style help site with search.">
-<meta name="theme-color" content="#ff8c37">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ember">
 <meta property="og:title" content="Ember help">
@@ -26,7 +27,7 @@
 <a class="site-skip" href="#content">Skip to content</a>
 <header class="site-head">
  <div class="site-bar">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav class="site-nav" aria-label="Site"><a href="../download.html">Download</a><a href="../docs/index.html" aria-current=page>Help</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Wrapped</a><a href="../review-demo/index.html">Reviewers</a></nav>
   <div class="site-find" role="search">
    <label for="site-q" class="site-hide">Search the Ember website</label>
@@ -39,15 +40,8 @@
 </header>
 <nav class="site-sub" aria-label="Help sections"><div class="site-sub-in"><a href="../docs/index.html" aria-current=page>Start here</a><a href="../docs/tools/index.html">Tools</a><a href="../docs/app.html">Desktop app</a><a href="../docs/time.html">How time counts</a><a href="../docs/privacy.html">Privacy</a><a href="../docs/organizers.html">For organizers</a><a href="../docs/commands.html">Commands</a><a href="../docs/faq.html">FAQ and fixes</a></div></nav>
 <main id="content" tabindex="-1">
-<section class="hero"><div class="in">
-<div><h1>Ember counts the time you spend building with AI.</h1>
-<p>It counts the time <b>you</b> work, not the time the AI runs alone. Everything stays on your computer until you sign in.</p></div>
-<div class="flow" aria-label="The four steps">
-<div><i>1</i><span>Install<small>One line in a terminal</small></span></div>
-<div><i>2</i><span>Connect your AI tool<small><code>ember setup all --write</code></small></span></div>
-<div><i>3</i><span>Build, then look<small><code>ember report</code></small></span></div>
-<div><i>4</i><span>Send a receipt<small><code>ember receipt --submit</code></small></span></div>
-</div></div></section>
+<div class="hero"><h1>Getting started with Ember</h1>
+<p>From installing it to sending your first receipt. You can stop after step 3 if you only want to see your own time. Steps 4 and 5 are for a public profile and for programs that check your hours.</p></div>
 <div class="docs-grid">
 <nav class="toc" aria-label="On this page"><b>On this page</b><a href="#install">Install</a><a href="#connect">Connect your AI tool</a><a href="#first">Track a project</a><a href="#signin">Sign in</a><a href="#receipt">Send a receipt</a><a href="#next">What next</a></nav>
 <article>
@@ -131,9 +125,9 @@
 </main>
 <footer class="site-foot">
  <div class="site-in">
-  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="40" width="62" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g></svg>ember</a>
+  <a class="site-brand" href="../index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>ember</a>
   <nav aria-label="Footer"><a href="../index.html">Home</a><a href="../download.html">Download</a><a href="../docs/index.html">Help</a><a href="../docs/commands.html">Commands</a><a href="../docs/privacy.html">Privacy</a><a href="../whats-new.html">What's new</a><a href="../wrapped/index.html">Ember Wrapped</a><a href="../review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
-  <p>Ember is an independent open-source project under the AGPL-3.0 license. This website is plain files: no sign-in, no cookies and no tracking. It remembers only two things, in your own browser: light or dark, and which computer you picked in the install steps.</p>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
  </div>
 </footer>
 <script src="../assets/site.js"></script>

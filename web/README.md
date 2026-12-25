@@ -29,6 +29,9 @@ the right address (the default is a guess: `https://ims-asb.github.io/ember/`).
 - `build/release.json`: the latest release and its files. The download page
   only links files listed here. `python3 web/build/fetch_release.py` refreshes
   it, then rebuild.
+- `assets/receipt-light.png` and `receipt-dark.png`: the top of a real receipt
+  page from a local test server, 440 px wide at 2x. Retake them if the receipt
+  page changes.
 - `build/share.cjs`: draws the share pictures in `assets/share/`. Run it only
   when a title changes (it needs Node, playwright-core and Chromium).
 
