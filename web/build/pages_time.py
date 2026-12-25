@@ -26,7 +26,7 @@ def time_page():
 <h2 id="counts">What counts</h2>
 <ul>
 <li><b>A prompt</b> you send to an AI tool.</li>
-<li><b>A hand edit</b>, sized by how many lines changed. AI tools don't report code you type yourself, so Ember logs these only <a href="#hand">if you turn it on</a>.</li>
+<li><b>A hand edit</b>, sized by how many lines changed. AI tools don't report code you type yourself, so Ember <a href="#hand">looks for these itself</a>.</li>
 <li><b>A test or app run</b>, from <code>ember event test_run</code> or the browser extension.</li>
 <li><b>A commit</b>, from the git hook.</li>
 </ul>
@@ -55,10 +55,15 @@ def time_page():
 </ol>
 <p>If the AI never reported that it stopped (say you interrupted it), Ember adds no AI-alone time for that run. It doesn't guess.</p>
 
-<h2 id="hand">Coding by hand between prompts</h2>
-<p>Twenty minutes of fixing a bug by hand after the agent stops looks like a break, because no AI tool tells Ember about it. To count it, turn it on. It's off until you do.</p>
-{cmd("ember auto on hand-edits")}
-<p>The rules above don't change. After you use an AI tool in a git repo, a small background process looks at it every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved. It stops 30 minutes after an AI tool was last used there: coding with no AI around is Hackatime's job.</p>
+<h2 id="hand">Coding by hand</h2>
+<p>Code you write yourself counts, between prompts and with no AI tool in use. It's on by default, but only after Ember has told you.</p>
+<ul>
+<li><b>Around AI use</b>, and for 30 minutes after, using the keyboard or mouse in a terminal, editor or AI app counts.</li>
+<li><b>With no AI tool in use</b>, time counts from your first saved change or commit until 10 minutes after the last one. Reading before the first save isn't counted.</li>
+<li>It has to be a git repo Ember knows: one where in the last 30 days you used an AI tool, committed with Ember's git hook, or ran this:</li>
+</ul>
+{cmd("ember auto on hand-coding")}
+<p>A small background process looks at those repos every 20 to 50 seconds. When code changed, it logs a hand edit with the time the file was saved.</p>
 <p>These aren't counted as yours:</p>
 <ul>
 <li>Anything that changed while an agent was working in that repo, or within 10 seconds of one of its events.</li>
@@ -66,7 +71,8 @@ def time_page():
 <li>More than 200 lines or 10 files at once.</li>
 <li>Whitespace, moved lines, deleted files, lock files, logs, ignored files and files that aren't text.</li>
 </ul>
-<p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. Turn it off with <code>ember auto off hand-edits</code>.</p>
+<p>Save often, because only the gap before a save counts, up to the usual 2 minutes. It keeps only hashes of lines, in memory. The log gets the time, the project and how many lines changed. No file name or code is written down or sent. <code>ember auto off hand-coding</code> turns off only the part with no AI. <code>ember auto off hand-edits</code> turns off all of it.</p>
+<p>On Linux with Wayland, keyboard and mouse use works on recent KDE Plasma, Sway and labwc, and on GNOME 45 or newer with a small extension: run <code>ember auto on activity</code>, then log out and back in.</p>
 
 <h2 id="move">Time under the wrong project</h2>
 <p>Ember names a project after its folder, so work can land under the wrong name. Move it:</p>

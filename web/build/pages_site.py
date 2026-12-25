@@ -406,13 +406,36 @@ V013 = [
     ]),
 ]
 
-# Merged after v0.1.3. Move these to a list of their own when the next release is out.
-SINCE_RELEASE = [
-    ("Counting", [
-        ("Coding by hand with no AI", "Saved changes and commits count in repositories Ember knows, even with no AI tool in use. It starts only after Ember has told you, and so does adding Hackatime time to your total.", [224]),
+V014 = [
+    ("Count more of your work", [
+        ("Coding by hand with no AI", "Time counts from your first saved change or commit until 10 minutes after the last one, in git repos Ember knows. It's on by default, but only after Ember has told you. <code>ember auto off hand-coding</code> stops it. <a href=\"docs/time.html#hand\">How</a>.", [224]),
+        ("Windows + WSL", "AI tools you run inside WSL count on the same timeline as Windows, with <code>ember wsl add</code>. <a href=\"docs/commands.html#wsl\">How</a>.", [222]),
+        ("Linux on Wayland", "Reading and coding by hand count on recent versions of KDE Plasma, Sway and labwc. GNOME 45 and newer needs a small extension: <code>ember auto on activity</code>.", [225]),
+        ("Servers over SSH", "Ember notices when you use a server and offers to set it up. It shows what it would do first. <a href=\"docs/tools/ssh.html\">More</a>.", [218]),
+        ("Godot plugin", "Counts script edits, scene edits and plays. <a href=\"https://github.com/ims-asb/ember/tree/main/editors/godot\">The plugin</a>.", [223]),
+    ]),
+    ("Hackatime", [
+        ("Hackatime keeps working next to Ember", "<code>ember wakatime on</code> now sends your editor time to both. If you turned it on in v0.1.3 or older, run it again. <a href=\"docs/tools/wakatime.html\">More</a>.", [220]),
+        ("One total by default", "Adding Hackatime's time starts a day after Ember tells you about it. Projects only Hackatime has show as \"Private project\".", [224]),
+    ]),
+    ("App and updates", [
+        ("Ember updates itself", "About once a day, after it has told you, and only to full releases that have been out for a day. <code>ember update --auto off</code> stops it. The desktop app still updates with its installer.", [228]),
+        ("Timelapses in the desktop app", "Start, pause, watch and make a video. They stay on your computer.", [212]),
+        ("Share a timelapse", "<code>ember kindle share</code> puts the video behind a link, if your Ember server has that switched on.", [217]),
+    ]),
+    ("For reviewers", [
+        ("Projects worked on side by side", "Receipts from projects worked on at the same time are compared with each other.", [227]),
     ]),
 ]
 
+# Merged after v0.1.4. Move these to a list of their own when the next release is out.
+SINCE_RELEASE = [
+    ("Timelapses", [
+        ("Timelapses that start by themselves", "The desktop app can record while you work in a creative app like Blender or Krita. It asks you once, and is off until you say yes.", [232]),
+    ]),
+]
+
+V013_RELEASE = {"tag": "v0.1.3", "date": "2026-12-25", "url": REPO + "/releases/tag/v0.1.3"}
 V012_RELEASE = {"tag": "v0.1.2", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.2"}
 V011_RELEASE = {"tag": "v0.1.1", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.1"}
 FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
@@ -434,9 +457,10 @@ def whats_new():
     plain = lambda groups: "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in groups)
     since = plain(SINCE_RELEASE)
     mid = V012_RELEASE
+    old = V013_RELEASE
     gid = lambda g: "wn-" + "-".join(g.lower().split())
-    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V013)
-    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V013) + f'<a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V014)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V014) + f'<a href="#wn-013">{old["tag"]}</a><a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
@@ -450,10 +474,15 @@ def whats_new():
  <h2 id="wn-main">Not in a release yet</h2>
  {since}
 </section>
-<section class="wn-rel" aria-labelledby="wn-013">
- <h2 id="wn-013">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
+<section class="wn-rel" aria-labelledby="wn-014">
+ <h2 id="wn-014">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
  <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
  {groups}
+</section>
+<section class="wn-rel" aria-labelledby="wn-013">
+ <h2 id="wn-013">{old["tag"]} <span class="wn-date">{old["date"]}</span></h2>
+ <p><a href="{old["url"]}">Release notes</a>.</p>
+ {plain(V013)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-012">
  <h2 id="wn-012">{mid["tag"]} <span class="wn-date">{mid["date"]}</span></h2>
@@ -474,7 +503,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember: what's in {rel['tag']}, and what was in {mid['tag']}, {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {old['tag']}, {mid['tag']}, {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 

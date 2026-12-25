@@ -161,6 +161,10 @@ BROWSER = dict(slug="browser", name="Browser: localhost and web chats", kind="ot
 SSH = dict(slug="ssh", name="AI on a server (SSH)", kind="other", short="<code>ember remote add HOST</code>, Mac and Linux servers", body=f'''
 <p class="lead">If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, in the same log as everything else.</p>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
+<p>From v0.1.4, Ember can do it for you. It lists each step and asks before it connects:</p>
+{cmd("ember remote add me@devbox --install")}
+<p>Say no if other people use the same account on the server, because their AI time would count as yours. Ember also offers this when it notices you using a server. <code>ember auto off servers</code> stops that. To undo the setup, run <code>ember remote remove me@devbox --uninstall</code>.</p>
+<h3 id="by-hand">Or by hand</h3>
 <ol class="steps">
 <li><b>Install Ember on the server</b><p>Use the <a href="../../download.html">Linux or Mac install</a>. Don't sign in on the server.</p></li>
 <li><b>Add the server from your laptop</b><p>Use what you normally type after <code>ssh</code>:</p>{cmd("ember remote add me@devbox --setup")}<p><code>--setup</code> also runs <code>ember setup all --write</code> on the server, which connects the AI tools it finds there. Leave it out to do that yourself.</p></li>
@@ -198,25 +202,27 @@ SSH = dict(slug="ssh", name="AI on a server (SSH)", kind="other", short="<code>e
 ''')
 
 WAKATIME = dict(slug="wakatime", name="WakaTime and Hackatime", kind="other", short="Editor plugins, shown apart", body=f'''
-<p class="lead">If you use a WakaTime editor plugin, Ember can collect your editor time too. It's always shown on its own line and never added to your Ember total.</p>
+<p class="lead">If you use Hackatime or a WakaTime editor plugin, Ember can show that time too. It's never verified time.</p>
 <h2 id="setup" style="margin-top:28px">Send editor time to Ember</h2>
 <p>You need to be signed in first (<code>ember login</code>). Then:</p>
 {cmd("ember wakatime on")}
 <p>Your editor time now goes to Ember and still goes to Hackatime, or wherever it went before. A small program on your computer passes it on, so <code>api_url</code> and <code>api_key</code> in <code>~/.wakatime.cfg</code> change. Your Hackatime key stays on your computer.</p>
 <p>If Hackatime or Ember is down, your time waits on your computer and is sent later, even after a restart. <code>ember wakatime status</code> shows what's waiting.</p>
-<div class="note warn"><p><b>You need a version newer than v0.1.3 for this.</b> Up to v0.1.3, neither Hackatime nor Ember gets your editor time while it's on. The plugin keeps it, so after updating, run <code>ember wakatime on</code> again and it's sent to both.</p></div>
+<div class="note warn"><p><b>Did you turn this on in v0.1.3 or older?</b> Your editor time hasn't reached Hackatime since. The plugin kept it, so update Ember, run <code>ember wakatime on</code> again, and it's sent to both.</p></div>
 <p>Your profile then shows "Editor time from WakaTime plugins". It isn't checked by Ember, so it never counts as verified.</p>
 <h3 id="off">Turn it off</h3>
 {cmd("ember wakatime off")}
 <p class="out">Puts your WakaTime settings back exactly as they were.</p>
-<h2 id="hackatime">Or show your Hackatime totals</h2>
-<p>To keep using Hackatime and just show its numbers next to Ember's:</p>
+<h2 id="hackatime">One total with Hackatime</h2>
+<p>Ember adds the time Hackatime has and Ember didn't see, and shows both parts and the sum. No minute counts twice, and time Hackatime labels as AI coding isn't added. You need to be signed in to Ember with Hack Club.</p>
+<p>It starts a day after Ember tells you about it. Projects only Hackatime has show as "Private project" on your profile. To start now and show their names:</p>
 {cmd("ember auto on hackatime")}
-<p>You need to be signed in to Ember, and have a Hackatime key on this computer. Ember reads your daily Hackatime totals and shows them as "From Hackatime". They're never added to your Ember total. Your Hackatime key only goes to Hackatime. Turn it off with <code>ember auto off hackatime</code>.</p>
+<p>To stop it and delete the Hackatime part from Ember:</p>
+{cmd("ember auto off hackatime")}
 <h2 id="fixes">Common fixes</h2>
 <ul>
 <li><b>It says you need to sign in.</b> Run <code>ember login</code> first. The plugin needs your server.</li>
-<li><b>Editor time isn't in my total.</b> That's on purpose. Editor plugins can't show whether you or an AI did the typing, so Ember keeps their time apart. To count code you type yourself between prompts, use <code>ember auto on hand-edits</code> (<a href="../time.html#hand">how</a>). Don't add its time to your editor plugin's: they overlap.</li>
+<li><b>Editor time isn't in my total.</b> That's on purpose. Editor plugins can't show whether you or an AI did the typing, so Ember keeps their time apart. Code you type yourself counts <a href="../time.html#hand">another way</a>. Don't add its time to your editor plugin's: they overlap.</li>
 </ul>
 ''')
 
@@ -261,7 +267,7 @@ def tool_pages():
         if t["slug"] == "ssh":
             toc = [("setup", "Set up"), ("honest", "Not counted twice"), ("check", "Check it works"), ("fixes", "Common fixes"), ("remove", "Remove")]
         elif t["slug"] == "wakatime":
-            toc = [("setup", "Editor time"), ("hackatime", "Hackatime totals"), ("fixes", "Common fixes")]
+            toc = [("setup", "Editor time"), ("hackatime", "One total"), ("fixes", "Common fixes")]
         elif t["slug"] == "browser":
             toc.insert(1, ("projects", "Which project"))
         else:

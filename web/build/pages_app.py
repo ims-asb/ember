@@ -30,6 +30,7 @@ def desktop_app():
 <li><b>Why did this count?</b> opens your week as a timeline in your browser, like <code>ember explain --web</code>.</li>
 <li>The agents running right now.</li>
 <li>The last 7 days, and time by tool today.</li>
+<li><b>Timelapse:</b> record your screen, pause, watch it and make a video. It stays on your computer.</li>
 <li>Pause.</li>
 <li><b>Setup:</b> connect your AI tools with one button, sign in with Hack Club (if your program runs its own server, put its URL under <b>server</b>), choose art apps to count, and leave folders out with <b>exclude a folder</b>. The first time you open the app, a welcome screen says what Ember records before anything starts.</li>
 </ul>
