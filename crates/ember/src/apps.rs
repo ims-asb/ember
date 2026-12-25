@@ -219,7 +219,7 @@ pub fn turn_on(
 /// Stop counting an app; with the last one gone, stop starting with the computer.
 pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
     let had = remove(dir, id)?;
-    if had && control::load(dir)?.apps.is_empty() {
+    if had && control::load(dir)?.apps.is_empty() && !crate::relay::is_wanted(dir) {
         autostart::remove(&setup::home()?)?;
     }
     Ok(had)
@@ -246,6 +246,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         ["start"] => {
             activity::start();
+            crate::relay::start_if_wanted();
             Ok(())
         }
         ["add", id] => {

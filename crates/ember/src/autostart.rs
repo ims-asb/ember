@@ -2,10 +2,11 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 //! Starting with the computer, for people who chose art apps: drawing in Krita
-//! fires no AI tool hook, so nothing else would start the watcher.
+//! fires no AI tool hook, so nothing else would start the watcher. The same goes
+//! for `ember wakatime on` and coding by hand.
 //!
-//! Added when the first app is chosen (`ember apps add` says so) and removed
-//! with the last one. It is one per-user entry, no administrator needed:
+//! Added when the first app is chosen (`ember apps add` says so) or by `ember
+//! wakatime on`, and removed with the last of them. It is one per-user entry, no administrator needed:
 //! a LaunchAgent on a Mac, a file in `autostart` on Linux, a `Run` value on
 //! Windows.
 
@@ -102,7 +103,7 @@ fn contents(os: Os, exe: &str) -> String {
         }
         Os::Linux => format!(
             "[Desktop Entry]\nType=Application\nName=Ember\n\
-             Comment=Count time in the art apps you chose\n\
+             Comment=Count time in art apps and editors you chose\n\
              Exec={} {}\nNoDisplay=true\n",
             desktop_quote(exe),
             ARGS.join(" ")

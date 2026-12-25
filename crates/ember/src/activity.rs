@@ -370,11 +370,16 @@ pub fn start_if_wanted<'a>(log: impl DoubleEndedIterator<Item = &'a Event>, now:
 
 /// Run `ember COMMAND` on its own, unless the lock of that name says it runs.
 pub(crate) fn start_in_background(dir: &Path, command: &str) -> Option<Child> {
+    start_exe_in_background(&store::self_path(), dir, command)
+}
+
+/// The same with the Ember at `exe`, for one that was replaced by an update.
+pub(crate) fn start_exe_in_background(exe: &str, dir: &Path, command: &str) -> Option<Child> {
     let lock = dir.join(format!("{command}.lock"));
     if lock.exists() && !store::lock_is_stale(&lock) {
         return None;
     }
-    let mut cmd = Command::new(store::self_path());
+    let mut cmd = Command::new(exe);
     cmd.arg(command)
         // Not the project folder: Windows won't let a folder in use be deleted.
         .current_dir(dir)

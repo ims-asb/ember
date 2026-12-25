@@ -202,14 +202,13 @@ WAKATIME = dict(slug="wakatime", name="WakaTime and Hackatime", kind="other", sh
 <h2 id="setup" style="margin-top:28px">Send editor time to Ember</h2>
 <p>You need to be signed in first (<code>ember login</code>). Then:</p>
 {cmd("ember wakatime on")}
-<p>It edits only two lines in <code>~/.wakatime.cfg</code>, <code>api_url</code> and <code>api_key</code>, so the plugin sends to your Ember server. Ember saves the old two lines first.</p>
-<p>If your plugin already sends somewhere (like Hackatime), Ember changes nothing yet. It tells you where your time goes now and where it would go. If that's what you want, run:</p>
-{cmd("ember wakatime on --yes")}
-<div class="note warn"><p><b>This replaces where your editor time went before.</b> While it's on, Hackatime (or WakaTime) gets no new editor time from that computer.</p></div>
+<p>Your editor time now goes to Ember and still goes to Hackatime, or wherever it went before. A small program on your computer passes it on, so <code>api_url</code> and <code>api_key</code> in <code>~/.wakatime.cfg</code> change. Your Hackatime key stays on your computer.</p>
+<p>If Hackatime or Ember is down, your time waits on your computer and is sent later, even after a restart. <code>ember wakatime status</code> shows what's waiting.</p>
+<div class="note warn"><p><b>You need a version newer than v0.1.2 for this.</b> Up to v0.1.2, neither Hackatime nor Ember gets your editor time while it's on. The plugin keeps it, so after updating, run <code>ember wakatime on</code> again and it's sent to both.</p></div>
 <p>Your profile then shows "Editor time from WakaTime plugins". It isn't checked by Ember, so it never counts as verified.</p>
 <h3 id="off">Turn it off</h3>
 {cmd("ember wakatime off")}
-<p class="out">Puts your old <code>api_url</code> and <code>api_key</code> back. <code>ember wakatime status</code> shows where the plugin sends now.</p>
+<p class="out">Puts your WakaTime settings back exactly as they were.</p>
 <h2 id="hackatime">Or show your Hackatime totals</h2>
 <p>To keep using Hackatime and just show its numbers next to Ember's:</p>
 {cmd("ember auto on hackatime")}

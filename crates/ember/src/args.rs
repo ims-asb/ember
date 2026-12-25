@@ -266,6 +266,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "wakatime-relay",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "native-host",
         positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
@@ -480,6 +486,7 @@ mod tests {
             &["auto", "off", "activity"],
             &["hand-watch"],
             &["activity-watch"],
+            &["wakatime-relay"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

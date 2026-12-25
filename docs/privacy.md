@@ -111,10 +111,14 @@ wrote, so read them before you submit.
 
 **Link a repo.** `ember link` sends the GitHub URL you give it.
 
-**Editor time (optional).** If you point a WakaTime-style editor plugin at an
-Ember server, the plugin sends file paths, line numbers and branches. The server
-reads them and throws them away. It keeps only time, project, category and
-whether it was a write.
+**Editor time (optional).** After `ember wakatime on`, your WakaTime-style editor
+plugin sends to a small Ember program on your computer. That sends file paths, line
+numbers and branches to the Ember server, which reads them and throws them away. It
+keeps only time, project, category and whether it was a write.
+
+The program also sends everything the plugin says, unchanged, to the place it went to
+before, such as Hackatime. That place gets what it got without Ember. Your key for it
+stays on your computer: it goes to that place only, never to the Ember server.
 
 **Hand edits (optional, off until you turn it on).** With `ember auto on
 hand-edits`, a process on your computer reads the text files of git repositories

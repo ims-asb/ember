@@ -236,6 +236,7 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let c = control::load(&dir)?;
     let events = store::load_filed()?;
     crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
+    crate::relay::start_if_wanted();
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let mut snap = build(
         &events,

@@ -821,25 +821,48 @@ What this does not cover:
 ## Editor time (WakaTime plugins)
 
 Work you type by hand in an editor leaves no trace in an agent's hooks. If your
-editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
-and that time is counted too. **This replaces Hackatime: that server gets no new editor time while it is on.** `ember wakatime on --yes` does the edit below for you and keeps your old settings so `ember wakatime off` can put them back. The config file can also live at `$WAKATIME_HOME/.wakatime.cfg` or `~/.config/wakatime/wakatime.cfg`. In `~/.wakatime.cfg` (on Windows,
-`%USERPROFILE%\.wakatime.cfg`) set:
+editor has a WakaTime or Hackatime plugin, `ember wakatime on` sends its time to
+your Ember server too. **Hackatime keeps getting it**, or WakaTime, or whichever
+server the plugin sent to before.
 
-```ini
-[settings]
-api_url = https://YOUR-SERVER/api/hackatime/v1
-api_key = YOUR-EMBER-TOKEN
-```
+`on` starts a small program on your computer and points the plugin at it: `api_url`
+and `api_key` in `~/.wakatime.cfg` change (also found at
+`$WAKATIME_HOME/.wakatime.cfg` or `~/.config/wakatime/wakatime.cfg`; on Windows,
+`%USERPROFILE%\.wakatime.cfg`). `off` puts the file back exactly as it was. If you
+changed the file yourself in between, only those two lines go back.
 
-`api_key` is the same token `ember login` uses. The plugin sends it as
-`Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
-are accepted, with `/users/current/heartbeats` for one heartbeat and
-`/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
-catches up after being offline):
+- **Passed on as it came.** The old place gets the plugin's requests unchanged,
+  bulk ones included, with your own key for it. Ember gets the same body with your
+  Ember token. Neither gets the other's key.
+- **When a place doesn't answer,** its requests wait in `~/.ember/wakatime-queue/`,
+  in order, and are tried again after 5 seconds, then less and less often, up to
+  every 10 minutes. They survive a restart. Each place has its own queue.
+- **The cap** is 20,000 requests or 32 MB for each place. When the queue for the old
+  place is full, the plugin is told to try later and keeps new time in its own file
+  until there is room. When the queue for Ember is full, the oldest goes first.
+  `ember wakatime status` says how much waits, why, and what was dropped.
+- **Refused requests** (`400`, `413` or `422`) are dropped and counted there, as the
+  plugin itself would do. After a wrong key (`401`) the time waits until the key works.
+- **After `off`,** what is still waiting is tried for up to 30 days.
+- `on` stops and changes nothing if the config has `import_cfg` or `proxy` in it. If
+  the key comes from `api_key_vault_cmd` or `WAKATIME_API_KEY`, Ember can't pass time
+  on to the old place, says so, and asks for `--yes`.
+
+**If you ran `ember wakatime on` with Ember 0.1.2 or older,** neither place got your
+editor time: WakaTime's own tool refuses keys that look like Ember's. It kept the
+time on your computer. Run `ember wakatime on` again. Your old address and key come
+from Ember's backup, and the kept time goes to both. `ember status` tells you if this
+is you.
+
+### The routes
+
+Something that isn't a WakaTime plugin can send heartbeats to an Ember server itself.
+The key is the token `ember login` uses, as `Authorization: Basic base64(token)` or
+`Bearer <token>`. These paths are accepted, with `/users/current/heartbeats` for one
+heartbeat and `/users/current/heartbeats.bulk` for a batch:
 
 - `/api/hackatime/v1/users/current/heartbeats[.bulk]`
-- `/api/v1/users/current/heartbeats[.bulk]`, so `api_url = https://YOUR-SERVER/api`
-  works as well.
+- `/api/v1/users/current/heartbeats[.bulk]`
 
 The answers follow Hackatime, which follows WakaTime: `202` for one heartbeat,
 `201` with a `[body, status]` pair for each heartbeat in a bulk request, `400`
@@ -878,7 +901,9 @@ It is also not backed by receipts, so it counts as logged, not verified.
 
 ### Status bar
 
-WakaTime plugins ask the server for the text in the editor's status bar. Ember
+WakaTime plugins ask the server for the text in the editor's status bar. With
+`ember wakatime on`, the place you used before answers, and Ember only if you had none
+or it can't be reached. Ember
 answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
 `/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
 

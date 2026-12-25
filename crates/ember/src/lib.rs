@@ -43,6 +43,7 @@ pub mod prices;
 #[cfg(test)]
 pub mod reader_fixtures;
 pub mod recap;
+pub mod relay;
 pub mod reminder;
 pub mod remote;
 mod session_notes;
