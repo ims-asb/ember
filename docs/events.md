@@ -26,7 +26,7 @@ never part of an event.
 | `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | `diff` (from the git hook) | Yes |
-| `active` | You used the keyboard or mouse with a coding app in front, for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
+| `active` | You used the keyboard or mouse with a coding app in front (or a browser, for a moment), for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
 
 `generic` is true for low-effort prompts: 4 words or fewer, with no path,
 `snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
@@ -932,8 +932,12 @@ per-day editor time that was already worked out stays.
 ## One total with Hackatime
 
 `PUT /api/hackatime` with the account's token turns it on, `DELETE` turns it off and
-deletes everything read, `GET` answers `{"on", "status", "partial", "checked_at",
-"read_back_to"}`. It needs a Slack id from Hack Club sign-in (409 without one).
+deletes everything read, `GET` answers `{"on", "names", "status", "partial", "checked_at",
+"read_back_to"}`. A PUT with `{"names": false}` keeps project names that only Hackatime has
+off public pages and routes (they show as "Private project"). A later PUT without it, or with
+`true`, shows them, and `false` never hides them again. `PUT /api/hackatime/pauses` takes
+`{"pauses": [[start, end], ...]}` in unix seconds, with a null end for a pause still going on,
+and leaves that time out. It never turns the total on. It needs a Slack id from Hack Club sign-in (409 without one).
 A 404 to PUT means this server has it off (`EMBER_HACKATIME=off`) or is too old. The rules are in
 [how-time-is-counted.md](how-time-is-counted.md#one-total-with-hackatime).
 

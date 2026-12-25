@@ -690,6 +690,13 @@ pub fn note_pause(dir: &Path, paused: bool, now: i64) -> Result<(), String> {
     write_json(&dir.join("remote_pauses.json"), &p)
 }
 
+/// The pauses noted here. One whose start nobody wrote down is left out: it
+/// would cover all of the past.
+pub(crate) fn pauses(dir: &Path) -> Vec<(i64, Option<i64>)> {
+    let all = Pauses::load(dir).unwrap_or_default();
+    all.0.into_iter().filter(|(from, _)| *from > 0).collect()
+}
+
 // ---------------------------------------------------------------- the server
 
 /// On a server: who reads this log, and which entries they were given.

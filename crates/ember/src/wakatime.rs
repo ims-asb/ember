@@ -257,7 +257,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Turn it off, and stop starting with the computer unless art apps need that.
+/// Turn it off, and stop starting with the computer unless something else needs that.
 pub(crate) fn off(cfg: Option<&sync::Config>) -> Result<String, String> {
     let dir = store::data_dir()?;
     let said = off_at(&cfg_path()?, &dir, cfg)?;
@@ -267,7 +267,7 @@ pub(crate) fn off(cfg: Option<&sync::Config>) -> Result<String, String> {
 
 /// Take the startup entry away when nothing needs it any more.
 pub(crate) fn drop_startup_entry(dir: &Path) {
-    if !relay::is_wanted(dir) && control::load(dir).is_ok_and(|c| c.apps.is_empty()) {
+    if control::load(dir).is_ok_and(|c| !autostart::is_needed(dir, &c)) {
         let _ = setup::home().and_then(|home| autostart::remove(&home));
     }
 }

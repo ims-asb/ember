@@ -209,15 +209,26 @@ fn added_secs(s: &AppState) -> i64 {
 }
 
 async fn call(app: &Router, method: &str, uri: &str, token: Option<&str>) -> (StatusCode, String) {
+    send(app, method, uri, token, Value::Null).await
+}
+
+/// `call` with a JSON body, or none for null.
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, String) {
+    let body = match body {
+        Value::Null => Body::empty(),
+        v => Body::from(v.to_string()),
+    };
     let mut req = Request::builder().method(method).uri(uri);
     if let Some(t) = token {
         req = req.header("authorization", format!("Bearer {t}"));
     }
-    let res = app
-        .clone()
-        .oneshot(req.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
     let code = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     (code, String::from_utf8_lossy(&bytes).into_owned())
@@ -1101,4 +1112,130 @@ async fn the_text_reviewers_copy_has_no_hackatime_time() {
     assert_eq!(copied(&before), copied(&after));
     assert!(text.is_string());
     assert_eq!(get_json(&app, &json).await["justification"], text);
+}
+
+#[tokio::test]
+async fn hackatime_names_stay_hidden_until_you_choose_to_show_them() {
+    let (app, s) = setup();
+    let uri = "/api/hackatime";
+    let on = |names: Value| send(&app, "PUT", uri, Some("tok"), names);
+    // What a client sees before it turns this on by default.
+    call(&app, "DELETE", uri, Some("tok")).await;
+    let (_, body) = call(&app, "GET", uri, Some("tok")).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"on": false, "names": false})
+    );
+    let (code, body) = on(json!({"names": false})).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body.contains(r#""names":false"#), "{body}");
+
+    // One project Ember already shows, and one only Hackatime has.
+    day(&s, ten() - DAY, "game", 600, 0);
+    block(&s, ten() - DAY, ten() - DAY + 600, "game", "active");
+    let beats = Fake::default().beat(ten(), 60, "game", "coding").beat(
+        ten() + 2 * 3_600,
+        30,
+        "my-diary",
+        "coding",
+    );
+    read_all(&s, &beats);
+    assert!(added_secs(&s) > 5_000);
+
+    let since = date(ten() - 3 * DAY);
+    let public = [
+        "/api/users/luke".to_string(),
+        "/u/luke".into(),
+        format!("/api/v1/users/luke/stats?hackatime=true&start_date={since}&features=projects"),
+        format!("/api/v1/users/luke/projects/details?hackatime=true&start_date={since}"),
+        format!("/api/v1/users/luke/heartbeats/spans?hackatime=true&start_date={since}"),
+        "/api/hackatime/v1/users/luke/summaries?hackatime=true".into(),
+    ];
+    let mut named = 0;
+    for uri in &public {
+        let (code, body) = call(&app, "GET", uri, None).await;
+        assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+        assert!(!body.contains("my-diary"), "{uri}: {body}");
+        named += usize::from(body.contains("Private project"));
+    }
+    assert!(named >= 4, "the hours are still there");
+    let rows = &get_json(&app, "/api/users/luke").await["combined"]["projects"];
+    let names: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["project"].as_str())
+        .collect();
+    assert_eq!(names, ["game", "Private project"]);
+    // Asking for the name looks like asking for nothing.
+    let asked = "/api/v1/users/luke/projects/details?hackatime=true&projects=my-diary";
+    assert!(!call(&app, "GET", asked, None).await.1.contains("my-diary"));
+
+    // Choosing to show them, and another computer's default can't undo it.
+    on(json!({"names": true})).await;
+    let (_, body) = call(&app, "GET", "/api/users/luke", None).await;
+    assert!(body.contains("my-diary"));
+    on(json!({"names": false})).await;
+    let (_, body) = call(&app, "GET", "/api/users/luke", None).await;
+    assert!(body.contains("my-diary"));
+}
+
+#[tokio::test]
+async fn time_while_ember_was_paused_is_left_out() {
+    let (app, s) = setup();
+    let uri = "/api/hackatime/pauses";
+    let put = |pauses: Value| send(&app, "PUT", uri, Some("tok"), json!({ "pauses": pauses }));
+    read_all(&s, &Fake::default().beat(ten(), 60, "game", "coding"));
+    let all = added_secs(&s);
+    assert!(all >= 3_500);
+
+    // Still paused: nothing after it. Resumed: only what lies between.
+    assert_eq!(put(json!([[ten() + 600, null]])).await.0, StatusCode::OK);
+    assert_eq!(added_secs(&s), 600);
+    put(json!([[ten() + 600, ten() + 1_800]])).await;
+    assert_eq!(added_secs(&s), all - 1_200);
+
+    for bad in [
+        json!("x"),
+        json!([[0, 5]]),
+        json!([[9, 5]]),
+        json!([["a", null]]),
+        json!(vec![json!([5, 6]); MAX_PAUSES_SENT + 1]),
+    ] {
+        assert_eq!(put(bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        call(&app, "PUT", uri, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Turning it off forgets the pauses, and sending one doesn't turn it on.
+    call(&app, "DELETE", "/api/hackatime", Some("tok")).await;
+    let (_, body) = put(json!([[5, 6]])).await;
+    assert!(body.contains(r#""on":false"#), "{body}");
+    let left: i64 = db::lock(&s.conn)
+        .query_row("SELECT COUNT(*) FROM hackatime_pauses", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_database_from_before_names_could_be_hidden_still_shows_them() {
+    let dir = std::env::temp_dir().join(format!("ember-ht-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("e.db");
+    let path = path.to_str().unwrap();
+    let conn = db::open(path).unwrap();
+    db::create_user(&conn, "luke", "tok", 0).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE hackatime_links DROP COLUMN names;
+         INSERT INTO hackatime_links (user_id, since) VALUES (1, 1);",
+    )
+    .unwrap();
+    drop(conn);
+    let conn = db::open(path).unwrap();
+    assert!(link(&conn, 1).unwrap().unwrap().names);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
 }

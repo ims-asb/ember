@@ -62,6 +62,8 @@ pub struct Snapshot {
     pub paused: bool,
     /// Whether to tell the person about active time before it starts.
     pub tell_activity: bool,
+    /// Whether they still have to be told that Hackatime joins the total.
+    pub tell_hackatime: bool,
     /// Nothing set up or recorded yet: open on the welcome screen.
     pub first_run: bool,
     pub signed_in: bool,
@@ -217,6 +219,7 @@ pub fn build<E: Filing + Clone>(
         now,
         paused: control.paused,
         tell_activity: crate::activity::must_tell(control),
+        tell_hackatime: crate::hackatime::must_tell(control, signed_in),
         first_run: false,
         signed_in,
         you: t.you,
