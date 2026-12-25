@@ -245,6 +245,7 @@ final class Driver implements AppLifecycleListener {
     }
 
     private void check(boolean ok, String what, Object seen) {
+        if (!ok && failed.isEmpty()) picture();
         report.append(ok ? "  ok    " : "  FAIL  ").append(what);
         if (!ok) {
             report.append("  got: ").append(seen);
@@ -256,6 +257,22 @@ final class Driver implements AppLifecycleListener {
             Files.writeString(Path.of(RESULT + ".part"), report);
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** The screen at the first failure, printed by run.py, to see what was in the way. */
+    private void picture() {
+        try {
+            var screen = robot.createScreenCapture(
+                    new java.awt.Rectangle(java.awt.Toolkit.getDefaultToolkit().getScreenSize()));
+            var small = new java.awt.image.BufferedImage(
+                    1000, 1000 * screen.getHeight() / screen.getWidth(), java.awt.image.BufferedImage.TYPE_INT_RGB);
+            var draw = small.createGraphics();
+            draw.drawImage(screen.getScaledInstance(small.getWidth(), small.getHeight(), java.awt.Image.SCALE_SMOOTH), 0, 0, null);
+            draw.dispose();
+            javax.imageio.ImageIO.write(small, "jpg", Path.of(RESULT + ".jpg").toFile());
+        } catch (Exception e) {
+            report.append("  (no picture: ").append(e).append(")\n");
         }
     }
 

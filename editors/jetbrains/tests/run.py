@@ -13,6 +13,7 @@ folder and ledger, so your own Ember and editor settings are not touched.
 """
 
 import argparse
+import base64
 import json
 import os
 import pathlib
@@ -125,6 +126,9 @@ def test(root: pathlib.Path, options: argparse.Namespace) -> int:
     if not result.exists() and part.exists():
         report = part.read_text() + report
     print(report, end="")
+    picture = pathlib.Path(f"{result}.jpg")
+    if picture.exists():
+        print("PICTURE", base64.b64encode(picture.read_bytes()).decode())
     passed = report.endswith("\nok\n")
 
     for file in (root / "ember").rglob("*"):

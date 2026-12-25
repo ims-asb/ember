@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -69,26 +69,6 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -qy openbox xvfb
           cd editors/jetbrains
-          xvfb-run -a -s "-screen 0 1400x900x24" sh -c 'openbox & python3 tests/run.py --ide ../../ide --ember ../../target/debug/ember --keep "$RUNNER_TEMP/kept"'
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c 'openbox & python3 tests/run.py --ide ../../ide --ember ../../target/debug/ember'
       - if: runner.os == 'Windows'
-        run: python editors/jetbrains/tests/run.py --ide ide --ember target/debug/ember.exe --keep "$env:RUNNER_TEMP\kept"
-      - if: failure()
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/kept" || exit 0
-          tail -50 output.txt || true
-          grep -E 'ERROR|SEVERE|Exception|ember' log/idea.log | tail -60 || true
-  godot-windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: stable
-      - run: cargo build -p ember --locked
-      - shell: bash
-        run: |
-          curl -fsSL -o g.zip https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_win64.exe.zip
-          7z x g.zip >/dev/null
-          python editors/godot/tests/run.py --window --godot Godot_v4.5.1-stable_win64_console.exe --ember target/debug/ember.exe
+        run: python editors/jetbrains/tests/run.py --ide ide --ember target/debug/ember.exe
