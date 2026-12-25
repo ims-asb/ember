@@ -238,10 +238,10 @@ fn recording_icon(icon: &tauri::image::Image) -> tauri::image::Image<'static> {
     let mut rgba = icon.rgba().to_vec();
     let r = i64::from(w.min(h)) * 3 / 10;
     let (cx, cy) = (i64::from(w) - r, i64::from(h) - r);
-    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i as i64 % i64::from(w), i as i64 / i64::from(w));
         if (x - cx).pow(2) + (y - cy).pow(2) <= r * r {
-            px.copy_from_slice(&[0xec, 0x37, 0x50, 0xff]);
+            *px = [0xec, 0x37, 0x50, 0xff];
         }
     }
     tauri::image::Image::new_owned(rgba, w, h)
