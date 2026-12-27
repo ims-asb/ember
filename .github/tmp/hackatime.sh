@@ -5,9 +5,9 @@ cd ../hackatime
 say "set up Hackatime"
 bundle config set path "$RUNNER_TEMP/gems"; bundle install -j4 --quiet || exit 1
 bin/rails db:schema:load db:seed > $RUNNER_TEMP/seed.log 2>&1 || { tail -40 $RUNNER_TEMP/seed.log; exit 1; }
-bin/rails runner 'u=User.find_by(slack_uid: "TEST123456"); u.heartbeats.delete_all; u.update!(timezone: "UTC", trust_level: "blue")'
-bin/rails server -b 127.0.0.1 -p 3000 > $RUNNER_TEMP/rails.log 2>&1 &
-ht=http://127.0.0.1:3000
+bin/rails runner 'u=User.find_by(slack_uid: "TEST123456"); Heartbeat.unscoped.where(user_id: u.id).delete_all; u.update!(timezone: "UTC", trust_level: "blue")'
+bin/rails server -b localhost -p 3000 > $RUNNER_TEMP/rails.log 2>&1 &
+ht=http://localhost:3000
 for i in $(seq 60); do curl -sf $ht/api/v1/users/TEST123456/trust_factor && break; sleep 2; done; echo
 curl -s -o /dev/null -w 'trust_factor %{http_code}\n' $ht/api/v1/users/TEST123456/trust_factor || exit 1
 
@@ -16,7 +16,7 @@ cat > $RUNNER_TEMP/beats.py <<'PY'
 import json, sys, time, urllib.request
 def send(rows):
     for i in range(0, len(rows), 25):
-        req = urllib.request.Request("http://127.0.0.1:3000/api/hackatime/v1/users/current/heartbeats.bulk",
+        req = urllib.request.Request("http://localhost:3000/api/hackatime/v1/users/current/heartbeats.bulk",
             data=json.dumps(rows[i:i+25]).encode(),
             headers={"Authorization": "Bearer dev-api-key-12345", "Content-Type": "application/json",
                      "User-Agent": "wakatime/v1.1 (linux) go1.22 vscode/1.99 vscode-wakatime/25.0"})
