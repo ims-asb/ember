@@ -108,6 +108,9 @@ installer puts it.
 
 ## Build and test
 
+`ember setup` adds the extension for you (from the release after v0.1.4). To
+build it yourself:
+
 ```sh
 npm ci
 npm run check         # types
