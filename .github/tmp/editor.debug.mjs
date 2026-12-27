@@ -174,6 +174,13 @@ export class Editor {
       await until('the extension to start', async () => !(await e.status()).includes('loading') && (await e.status()) !== 'Ember');
     } catch (error) {
       console.log('OPEN FAILED', String(error).slice(0, 1500));
+      try {
+        execFileSync('screencapture', ['-x', '/tmp/screen.png']);
+        execFileSync('sips', ['-Z', '1100', '-s', 'format', 'jpeg', '-s', 'formatOptions', '45', '/tmp/screen.png', '--out', '/tmp/screen.jpg']);
+        console.log('PICTURE screen', fs.readFileSync('/tmp/screen.jpg').toString('base64'));
+      } catch (x) {
+        console.log('no screen picture', String(x).slice(0, 200));
+      }
       console.log('PAGE', (await e.page.locator('body').innerText().catch((x) => String(x))).slice(0, 3000));
       const shot = await e.page.screenshot({ type: 'jpeg', quality: 40, scale: 'css' }).catch(() => null);
       if (shot) console.log('PICTURE open-failed', shot.toString('base64'));
@@ -216,7 +223,7 @@ export class Editor {
     this.app = await _electron.launch({
       executablePath,
       env,
-      args: ['--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
+      args: ['--use-mock-keychain', '--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
         `--user-data-dir=${user}`, `--extensions-dir=${extensions}`, `--extensionDevelopmentPath=${extension}`,
         `--extensionDevelopmentPath=${path.join(here, 'fake-ai')}`, this.folder],
     });

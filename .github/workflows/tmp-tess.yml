@@ -12,7 +12,7 @@ jobs:
         with: { toolchain: stable }
       - run: cargo build --bins --locked
       - run: cp .github/tmp/editor.debug.mjs editors/vscode/test/editor.mjs
-      - run: npm ci && npm test && PICTURES=$RUNNER_TEMP/shots perl -e 'alarm 600; exec @ARGV' node --test --test-force-exit test/editor.test.mjs
+      - run: npm ci && npm test && PICTURES=$RUNNER_TEMP/shots perl -e 'alarm 600; exec @ARGV' node --test --test-force-exit --test-name-pattern='the extension in VS Code|^typing$' test/editor.test.mjs
         working-directory: editors/vscode
       - if: always()
         run: |
