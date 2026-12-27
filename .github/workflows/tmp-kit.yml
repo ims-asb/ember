@@ -1,0 +1,19 @@
+name: tmp-kit
+on: { pull_request: { types: [opened, synchronize] } }
+permissions: { contents: read, pull-requests: write }
+jobs:
+  kit:
+    if: github.head_ref == 'claude/project-thread-kefhtw' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: { GH_TOKEN: "${{ github.token }}", PR: "${{ github.event.pull_request.number }}" }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { toolchain: stable }
+      - run: cargo build --bins --locked
+      - run: bash .github/tmp/kit.sh before
+      - id: held
+        uses: ./kit/action
+        with: { server: "http://127.0.0.1:8787" }
+      - run: echo "action said ${{ steps.held.outputs.status }}"; bash .github/tmp/kit.sh after
