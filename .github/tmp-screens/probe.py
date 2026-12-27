@@ -15,7 +15,7 @@ def looks():
     return line[0][line[0].index("idle"):] if line else out.stdout + out.stderr
 
 if mac:
-    WORK, OTHER = "com.apple.terminal", "com.apple.textedit"
+    WORK, OTHER = "org.alacritty", "com.example.other"
     cg = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
     class P(ctypes.Structure): _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
     cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
@@ -24,21 +24,31 @@ if mac:
     def move(x, y):
         for dx in (0, 4):
             cg.CGEventPost(0, cg.CGEventCreateMouseEvent(None, 5, P(x + dx, y), 0)); time.sleep(.05)
-    def script(s):
-        r = subprocess.run(["osascript", "-e", s], capture_output=True, text=True, timeout=60)
-        if r.returncode: print("osascript:", r.stderr.strip())
-        return r.stdout.strip()
-    NAMES = {WORK: "Terminal", OTHER: "TextEdit"}
+    # Our own two apps, so that no permission to script other apps is needed. One
+    # says it is Alacritty (a terminal Ember knows), the other is nothing it knows.
+    NAMES = {WORK: "Work", OTHER: "Other"}
+    def build():
+        for app, name in NAMES.items():
+            os.makedirs(f"/tmp/{name}.app/Contents/MacOS", exist_ok=True)
+            open(f"/tmp/{name}.app/Contents/Info.plist", "w").write(
+                '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+                f'<key>CFBundleIdentifier</key><string>{app}</string><key>CFBundleName</key><string>{name}</string>'
+                f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>')
+            subprocess.run(["clang", "-fobjc-arc", "-framework", "Cocoa", "-o", f"/tmp/{name}.app/Contents/MacOS/{name}", ".github/tmp-screens/win.m"], check=True)
     def place(app, x, y, w, h):
-        script(f'tell application "{NAMES[app]}" to set bounds of front window to {{{x}, {y}, {x + w}, {y + h}}}')
-        time.sleep(1)
-        print("    ", NAMES[app], "is at", script(f'tell application "{NAMES[app]}" to get bounds of front window'))
+        name = NAMES[app]
+        subprocess.run(["pkill", "-x", name]); time.sleep(1)
+        at = f"/tmp/{name}.at"
+        if os.path.exists(at): os.remove(at)
+        subprocess.run(["open", "-n", f"/tmp/{name}.app", "--args", str(x), str(y), str(w), str(h), at], check=True)
+        for _ in range(30):
+            time.sleep(1)
+            if os.path.exists(at): break
+        print("    ", name, "is at", open(at).read() if os.path.exists(at) else "?")
     def front(app):
-        script(f'tell application "{NAMES[app]}" to activate'); time.sleep(2)
+        subprocess.run(["open", f"/tmp/{NAMES[app]}.app"], check=True); time.sleep(2)
     def open_both():
-        subprocess.run(["open", "-a", "Terminal"]); time.sleep(5)
-        open("/tmp/other.txt", "w").write("another window\n")
-        subprocess.run(["open", "-a", "TextEdit", "/tmp/other.txt"]); time.sleep(5)
+        build()
 else:
     from ctypes import wintypes as W
     WORK, OTHER = "cmd.exe", "notepad.exe"
