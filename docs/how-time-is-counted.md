@@ -90,7 +90,9 @@ neither does a game, a chat or any app Ember doesn't know as a coding app.
 - **A second screen.** While the AI works and has given you nothing new to read, a use with the mouse
   over an app that doesn't count isn't counted at all, however quick: that is scrolling a chat or a
   video on the other screen. So code you change by hand meanwhile, with the mouse left over such an
-  app, is missed until the AI is done.
+  app, is missed until the AI is done. Typing your next prompt meanwhile with the mouse left there
+  isn't active time either. It still gets the usual 15 to 60 seconds for typing once you send it
+  ([below](#typing-while-the-agent-runs)), so only a long prompt loses anything.
 - **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
   minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
   page it is. A video you only watch is quieter than that; a chat in a tab can look the same.
