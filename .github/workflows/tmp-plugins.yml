@@ -32,15 +32,25 @@ jobs:
           grep -c ember "$HOME/.vscode/extensions/extensions.json"
           echo "--- again"; "$ember" setup < /dev/null
           cd "$HOME/game"; git init -q; printf 'x = 1\n' > game.py; git add .; git -c user.name=t -c user.email=t@example.invalid commit -qm start
-          mkdir -p "$HOME/ud/User"; echo '{"workbench.startupEditor":"none","files.autoSave":"off","editor.autoClosingBrackets":"never","security.workspace.trust.enabled":false}' > "$HOME/ud/User/settings.json"
-          cat > "$HOME/type.sh" <<'T'
-          openbox & sleep 2
-          "$1/code" --no-sandbox --disable-workspace-trust --user-data-dir "$HOME/ud" "$HOME/game" "$HOME/game/game.py" > "$HOME/code.log" 2>&1 &
-          sleep 40
-          xdotool mousemove 700 300 click 1; sleep 1
-          for i in $(seq 1 30); do xdotool type --delay 300 "y$i = 2"; xdotool key Return; sleep 1; if [ $((i % 5)) = 0 ]; then xdotool key ctrl+s; sleep 20; fi; done
+          mkdir -p "$HOME/ud/User"; echo '{"workbench.startupEditor":"none","files.autoSave":"off","security.workspace.trust.enabled":false,"chat.disableAIFeatures":true}' > "$HOME/ud/User/settings.json"
+          mkdir "$RUNNER_TEMP/driver"; (cd "$RUNNER_TEMP/driver" && npm i --silent playwright-core@1.55.0)
+          cat > "$RUNNER_TEMP/driver/type.mjs" <<'T'
+          import { _electron } from 'playwright-core';
+          const home = process.env.HOME;
+          const app = await _electron.launch({ executablePath: process.argv[2] + '/code', args: ['--no-sandbox', '--disable-gpu', '--disable-workspace-trust', '--user-data-dir', home + '/ud', home + '/game', home + '/game/game.py'] });
+          const w = await app.firstWindow();
+          await w.waitForTimeout(15000);
+          await w.locator('.monaco-editor .view-lines').first().click();
+          await w.keyboard.press('Control+End');
+          for (let i = 0; i < 4; i++) {
+            await w.keyboard.type('y' + i + ' = 2\n', { delay: 300 });
+            await w.keyboard.press('Control+s');
+            await w.waitForTimeout(22000);
+          }
+          console.log('STATUS BAR:', (await w.locator('.statusbar').innerText()).replace(/\s+/g, ' '));
+          await app.close();
           T
-          xvfb-run -a -s "-screen 0 1400x900x24" sh "$HOME/type.sh" "$code_dir" || true
+          xvfb-run -a -s "-screen 0 1400x900x24" node "$RUNNER_TEMP/driver/type.mjs" "$code_dir"
           echo "--- log"; cat "$HOME/.ember/ledger.jsonl" | cut -c1-300
           echo "--- file"; head -5 game.py
           grep -h "ember" "$HOME"/ud/logs/*/window1/exthost/exthost.log | head
@@ -90,14 +100,14 @@ jobs:
         run: |
           ide="$(echo "$RUNNER_TEMP"/idea-IC-*)"
           unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
-          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.config/JetBrains/IdeaIC2024.3"
+          mkdir -p "$HOME/.config/JetBrains/IdeaIC2024.3"
           # What `ember setup jetbrains` finds, and where it would put the jar.
           target/debug/ember setup jetbrains
           plugins="$HOME/.local/share/JetBrains/IdeaIC2024.3"; mkdir -p "$plugins"
           cp editors/jetbrains/jars/*.jar "$plugins/ember-jetbrains.jar"
           target/debug/ember setup
           "$ide/bin/idea.sh" format -h -Djava.awt.headless=true || true
-          log="$(find "$RUNNER_TEMP" -name idea.log | head -1)"; echo "log: $log"
+          log="$HOME/.cache/JetBrains/IdeaIC2024.3/log/idea.log"
           grep -i "custom plugins\|ember" "$log" | cut -c1-300 | head
           grep -qi "custom plugins:.*Ember" "$log"
       - name: The real editor test, with the jar instead of the zip
