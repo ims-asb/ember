@@ -208,7 +208,8 @@ export class Editor {
     this.app = await _electron.launch({
       executablePath,
       env,
-      args: ['--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
+      // On a Mac, VS Code would otherwise stop at a question about the keychain.
+      args: [...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), '--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
         `--user-data-dir=${user}`, `--extensions-dir=${extensions}`, `--extensionDevelopmentPath=${extension}`,
         `--extensionDevelopmentPath=${path.join(here, 'fake-ai')}`, this.folder],
     });
