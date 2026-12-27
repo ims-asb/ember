@@ -39,6 +39,7 @@ pub mod logread;
 pub mod moves;
 pub mod native_host;
 pub mod pi;
+pub mod plugins;
 pub mod preview;
 pub mod prices;
 #[cfg(test)]

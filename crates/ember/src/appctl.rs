@@ -13,8 +13,8 @@ use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
 use crate::{
-    cli, cline_cli, codex, freebuff, hackatime, hermes, pi, remote, server_setup, ssh_seen, store,
-    sync, taskui,
+    cli, cline_cli, codex, freebuff, hackatime, hermes, pi, plugins, remote, server_setup,
+    ssh_seen, store, sync, taskui,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,6 +24,9 @@ pub struct ToolSetup {
     pub found: bool,
     /// `on` (hook installed), `stale` (points at an old ember) or `off`.
     pub state: &'static str,
+    /// What to call it, when the tool's name isn't enough.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,7 +46,8 @@ pub struct Settings {
     pub move_first: bool,
 }
 
-/// Hook state of every tool `ember setup all` knows, under `home`.
+/// Hook state of every tool `ember setup all` knows, under `home`, and whether
+/// the editors you use have Ember's plugin.
 pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
@@ -63,8 +67,19 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
                 tool: (*tool).to_string(),
                 found,
                 state,
+                label: None,
             }
         })
+        .chain(
+            plugins::found(&plugins::Places::here(home))
+                .into_iter()
+                .map(|p| ToolSetup {
+                    tool: p.target.to_string(),
+                    found: true,
+                    state: if p.installed { "on" } else { "off" },
+                    label: Some(format!("plugin for {}", p.editors.join(", "))),
+                }),
+        )
         .collect()
 }
 
@@ -199,7 +214,8 @@ pub fn first_run(
         && tools.iter().all(|t| t.state == "off")
 }
 
-/// Install Ember's hook into every found tool that doesn't have a current one.
+/// Install Ember's hook into every found tool that doesn't have a current one,
+/// and its plugin into editors that lack it.
 /// Returns the tools it installed. Codex needs nothing; git is per repository.
 /// One tool's broken settings file doesn't stop the others.
 pub fn setup_all() -> Result<Vec<String>, String> {
@@ -434,6 +450,7 @@ mod tests {
             tool: "claude-code".into(),
             found: true,
             state,
+            label: None,
         };
         assert!(first_run(0, false, &new, &[tool("off")]));
         assert!(!first_run(1, false, &new, &[tool("off")]));

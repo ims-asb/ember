@@ -74,7 +74,21 @@ final class EmberCli {
         folders.addAll(List.of(home + "/.local/bin", home + "/.cargo/bin"));
         if (!windows) folders.addAll(List.of("/usr/local/bin", "/opt/homebrew/bin"));
         for (String folder : folders) addProgram(found, folder, name);
+        String noted = note(env, home);
+        if (noted != null) addProgram(found, noted, "");
         return found;
+    }
+
+    /** The program {@code ember setup} named in Ember's data folder, or null. */
+    private static String note(Map<String, String> env, String home) {
+        try {
+            String dir = env.getOrDefault("EMBER_DIR", "");
+            Path note = (dir.isEmpty() ? Path.of(home, ".ember") : Path.of(dir)).resolve("program");
+            String program = Files.readString(note).strip();
+            return program.isEmpty() ? null : program;
+        } catch (IOException | InvalidPathException e) {
+            return null;
+        }
     }
 
     private static void addProgram(List<Path> found, String folder, String name) {

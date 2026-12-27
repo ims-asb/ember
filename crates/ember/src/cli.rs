@@ -40,7 +40,8 @@
 //!                                 on Windows: count the AI tools you run in WSL
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+//!   ember setup [--yes]   set up your tools and editors, then offer to sign in
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -76,8 +77,8 @@ use std::io::{IsTerminal, Read};
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
-    logread, moves, native_host, preview, remote, session_notes, setup, ssh_seen, store, sync,
-    taskui, tokens, turns, tz, update, wakatime, wsl,
+    logread, moves, native_host, plugins, preview, remote, session_notes, setup, ssh_seen, store,
+    sync, taskui, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -103,7 +104,8 @@ const USAGE: &str = "usage:
                 | pull [HOST] | watch | release]
   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
-  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|all> [--write] [--remove]
+  ember setup [--yes]   set up your tools and editors, then offer to sign in
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
@@ -136,7 +138,7 @@ fn overview(next: &str) -> String {
          computer until you choose to sign in.\n\
          \n\
          Start here\n\
-         \x20 ember setup all --write   connect the AI tools Ember finds (Codex needs nothing)\n\
+         \x20 ember setup               connect your AI tools and editors, then offer to sign in\n\
          \x20 ember doctor              check that tracking works, with a fix for anything that doesn't\n\
          \x20 ember report              see your time\n\
          \n\
@@ -159,7 +161,7 @@ fn next_step() -> String {
         .unwrap_or(true);
     let tools = appctl::connected().is_ok_and(|on| !on.is_empty());
     if log_empty && !tools {
-        "run `ember setup all --write`".into()
+        "run `ember setup`".into()
     } else if log_empty {
         "use your AI tool as usual, then run `ember report`".into()
     } else if sync::load_config().is_err() {
@@ -299,6 +301,10 @@ pub fn run() -> ExitCode {
             result(remove_all(rest.contains(&"--write")))
         }
         ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
+        // The install scripts ask this to tell whether plain `ember setup` works.
+        ["setup", "--check"] => ExitCode::SUCCESS,
+        ["setup"] => result(setup_guided(false)),
+        ["setup", "--yes"] => result(setup_guided(true)),
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
             result(remove_setup(target, rest.contains(&"--write")))
         }
@@ -463,14 +469,20 @@ pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| home.join(d).is_dir())
 }
 
-/// `ember setup all`: set up every supported tool found in your home folder.
+/// `ember setup all`: set up every supported tool found in your home folder, and
+/// add Ember's plugin to the editors you use.
 fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
-    let found: Vec<&str> = DETECTED_TOOLS
+    let mut found: Vec<&str> = DETECTED_TOOLS
         .iter()
         .filter(|(_, dirs)| detected(&home, dirs))
         .map(|(name, _)| *name)
         .collect();
+    found.extend(
+        plugins::found(&plugins::Places::here(&home))
+            .into_iter()
+            .map(|p| p.target),
+    );
     if found.is_empty() {
         let read = appctl::read_without_setup();
         if read.is_empty() {
@@ -485,16 +497,178 @@ fn setup_all(write: bool) -> Result<(), String> {
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
-    for tool in found {
-        println!("\n== {tool} ==");
-        run_setup(tool, write, false)?;
-    }
+    let failed = set_up_each(&found, write);
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
         tell_news();
-        println!("{}", after_setup_hint());
+        if failed.is_empty() {
+            println!("{}", after_setup_hint());
+        }
     } else {
         println!("\nNext step: run `ember setup all --write` to install these.");
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("could not set up: {}", failed.join(", ")))
+    }
+}
+
+/// [`run_setup`] for each target. One that fails doesn't stop the others;
+/// returns the ones that did.
+fn set_up_each<'a>(targets: &[&'a str], write: bool) -> Vec<&'a str> {
+    let mut failed = Vec::new();
+    for target in targets {
+        println!("\n== {target} ==");
+        if let Err(e) = run_setup(target, write, false) {
+            eprintln!("{target}: {e}");
+            failed.push(*target);
+        }
+    }
+    failed
+}
+
+/// Plain `ember setup`, which the installers run: hook up the tools, add the
+/// editor plugins and offer to sign in, asking before each. `yes` answers the
+/// first question only: signing in makes a public page, so it is always asked.
+fn setup_guided(yes: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let tools: Vec<String> = appctl::tools_at(&home, &store::self_path())
+        .into_iter()
+        .filter(|t| t.found)
+        .map(|t| (t.tool, t.state))
+        .filter(|(tool, state)| *state != "on" && !plugins::is_target(tool))
+        .map(|(tool, _)| tool)
+        .collect();
+    let new_plugins: Vec<plugins::Found> = plugins::found(&plugins::Places::here(&home))
+        .into_iter()
+        .filter(|p| !p.installed)
+        .collect();
+    let targets: Vec<&str> = tools
+        .iter()
+        .map(String::as_str)
+        .chain(new_plugins.iter().map(|p| p.target))
+        .collect();
+    let mut failed = Vec::new();
+    // Nobody to ask: say what there is to do and leave everything as it was.
+    if !yes && !terminal && targets.is_empty() {
+        println!("Nothing new to set up. To sign in (optional): ember login --browser");
+        return Ok(());
+    }
+    if targets.is_empty() {
+        println!("Nothing new to set up.");
+    } else {
+        println!("Ember will:");
+        if !tools.is_empty() {
+            println!(
+                "  add its hooks to {} (each file is backed up first)",
+                tools.join(", ")
+            );
+        }
+        for p in &new_plugins {
+            println!("  {}", plugins::plan(p.target, &p.editors));
+        }
+        if tools.iter().any(|t| t == "claude-code") {
+            let settings = home.join(".claude").join("settings.json");
+            let old = std::fs::read_to_string(settings).ok();
+            if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
+                println!("  {note}");
+            }
+        }
+        println!("`ember setup all` shows each change, and `ember setup all --remove --write` undoes them.");
+        if !yes {
+            if !terminal {
+                println!("\nNothing was changed. To do it: ember setup --yes");
+                return Ok(());
+            }
+            if !ask("\nDo it now? [Y/n] ", true) {
+                println!("Nothing was changed. `ember setup` asks again.");
+                return Ok(());
+            }
+        }
+        failed = set_up_each(&targets, true);
+    }
+    let read = appctl::read_without_setup();
+    if !read.is_empty() {
+        println!(
+            "\n{}: nothing to set up, Ember reads the session files.",
+            read.join(", ")
+        );
+    }
+    println!();
+    tell_news();
+    offer_sign_in(terminal);
+    println!(
+        "\nRestart any AI tool or editor that is open, work as usual, then run `ember report`.\n\
+         To count commits too, run `ember setup git --write` inside a project."
+    );
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("could not set up: {}", failed.join(", ")))
+    }
+}
+
+/// A yes or no question on the terminal. Just Enter gives `default`; closed
+/// input is always no.
+fn ask(question: &str, default: bool) -> bool {
+    use std::io::{BufRead, Write};
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) if line.trim().is_empty() => default,
+        Ok(_) => is_yes(&line),
+    }
+}
+
+/// The last step of `ember setup`. A failed sign-in doesn't undo the rest.
+fn offer_sign_in(terminal: bool) {
+    if sync::load_config().is_ok() || remote::check_may_sync().is_err() {
+        return;
+    }
+    if !terminal {
+        println!("To sign in (optional): ember login --browser");
+        return;
+    }
+    eprintln!(
+        "Signing in is optional. It sends your hours, project names and when you worked\n\
+         (never prompts or code) to {}, where your profile page is public.",
+        sync::DEFAULT_SERVER
+    );
+    if !ask("Sign in with Hack Club now? [y/N] ", false) {
+        println!("Not signing in. Any time later: ember login --browser");
+    } else if let Err(e) = login(&["--browser"]) {
+        eprintln!("ember: sign-in didn't finish: {e}\nTry again with `ember login --browser`.");
+    }
+}
+
+/// `ember setup vscode|jetbrains`.
+fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
+    let places = plugins::Places::here(&setup::home()?);
+    let Some(found) = plugins::found(&places)
+        .into_iter()
+        .find(|p| p.target == target)
+    else {
+        println!("No editor for this was found on this computer.");
+        return Ok(());
+    };
+    if !write {
+        println!(
+            "Ember would {}.\nRun again with --write to do it.",
+            plugins::plan(target, &found.editors)
+        );
+        return Ok(());
+    }
+    let done = plugins::install(target, &places)?;
+    println!(
+        "Added Ember to {}. Restart the editor to start counting.",
+        done.join(", ")
+    );
+    if hint {
+        println!("{}", after_setup_hint());
     }
     Ok(())
 }
@@ -548,6 +722,17 @@ fn remove_all(write: bool) -> Result<(), String> {
                         break;
                     }
                 }
+            }
+        }
+    }
+    let places = plugins::Places::here(&home);
+    for target in [plugins::VSCODE, plugins::JETBRAINS] {
+        if plugins::remove(target, &places, false).is_ok_and(|e| !e.is_empty()) {
+            any = true;
+            println!("== {target} ==");
+            if let Err(e) = remove_setup(target, write) {
+                eprintln!("{target}: {e}");
+                failed.push(target);
             }
         }
     }
@@ -628,6 +813,21 @@ fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, Str
 /// `ember setup <tool> --remove [--write]`: show (or do) taking Ember out of
 /// one tool. The old file is backed up first, and your own hooks stay.
 fn remove_setup(target: &str, write: bool) -> Result<(), String> {
+    if plugins::is_target(target) {
+        let places = plugins::Places::here(&setup::home()?);
+        let editors = plugins::remove(target, &places, write)?;
+        if editors.is_empty() {
+            println!("Ember has no plugin in these editors.");
+        } else if write {
+            println!("Removed Ember's plugin from {}.", editors.join(", "));
+        } else {
+            println!(
+                "Ember would remove its plugin from {}.\nRun again with --write to do it.",
+                editors.join(", ")
+            );
+        }
+        return Ok(());
+    }
     if target == "browser" {
         if !native_host::remove(write)? {
             println!("Ember isn't set up for any browser.");
@@ -686,7 +886,7 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
 
 fn unknown_target(target: &str) -> String {
     format!(
-        "unknown setup target `{target}`. Pick one of: all, {}, git, browser",
+        "unknown setup target `{target}`. Pick one of: all, {}, git, browser, vscode, jetbrains",
         setup::TOOLS.join(", ")
     )
 }
@@ -748,6 +948,9 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
 pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
+    }
+    if plugins::is_target(target) {
+        return set_up_plugin(target, write, hint);
     }
     let exe = store::self_path();
     let (path, new, after) = match target {
@@ -1011,7 +1214,7 @@ fn report(rest: &[&str]) -> Result<(), String> {
             None if appctl::connected().is_ok_and(|on| !on.is_empty()) => println!(
                 "No tracked time yet.\nUse your AI tool as usual, then look again (`ember doctor` if nothing shows)."
             ),
-            None => println!("No tracked time yet.\nNext step: run `ember setup all --write`"),
+            None => println!("No tracked time yet.\nNext step: run `ember setup`"),
         }
         return Ok(());
     }

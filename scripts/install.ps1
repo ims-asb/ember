@@ -5,6 +5,7 @@
 # Settings (all optional):
 #   $env:EMBER_INSTALL_DIR   where to put ember.exe (default: %LOCALAPPDATA%\Ember\bin)
 #   $env:EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
+#   $env:EMBER_NO_SETUP      set to 1 to only install, and run `ember setup` later
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1's own progress bar makes downloads much slower, so it
 # stays off and curl.exe (part of Windows) draws one instead.
@@ -79,14 +80,31 @@ if (-not ($userPath -split ';' | Where-Object { $_ -eq $dir })) {
 # This window too: run through `iex`, the next command here already finds it.
 if (-not ($env:Path -split ';' | Where-Object { $_ -eq $dir })) { $env:Path = "$($env:Path.TrimEnd(';'));$dir" }
 
+# Releases up to v0.1.4 have no one-step `ember setup`, so ask the program.
+$exe = Join-Path $dir 'ember.exe'
+$ErrorActionPreference = 'Continue'
+try { & $exe setup --check 2>$null | Out-Null; $guided = $LASTEXITCODE -eq 0 } catch { $guided = $false }
+
 Write-Host ''
-Write-Host 'Next step: connect your AI tools (Codex needs no setup):'
-Write-Host '  ember setup all --write'
-Write-Host '(leave off --write to see what it would change first)'
-Write-Host 'Then check that tracking works:'
-Write-Host '  ember doctor'
-Write-Host ''
-Write-Host 'Later, inside each project:  ember setup git --write'
-Write-Host 'To sign in (optional):       ember login --browser'
-Write-Host ''
+if ($guided -and -not $env:EMBER_NO_SETUP) {
+    # Set up the tools and editors found, and offer to sign in. It asks before
+    # each step, and changes nothing where there is nobody to answer.
+    & $exe setup
+    Write-Host ''
+} else {
+    if ($guided) {
+        Write-Host 'Next step: set up your AI tools and editors, and sign in if you like:'
+        Write-Host '  ember setup'
+    } else {
+        Write-Host 'Next step: connect your AI tools (Codex needs no setup):'
+        Write-Host '  ember setup all --write'
+        Write-Host '(leave off --write to see what it would change first)'
+        Write-Host 'To sign in (optional):       ember login --browser'
+    }
+    Write-Host 'Then check that tracking works:'
+    Write-Host '  ember doctor'
+    Write-Host ''
+    Write-Host 'Later, inside each project:  ember setup git --write'
+    Write-Host ''
+}
 Write-Host 'Ember updates itself about once a day. To stop that: ember update --auto off'

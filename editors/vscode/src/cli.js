@@ -57,7 +57,22 @@ function candidates(setting, env = process.env) {
   if (env.EMBER_INSTALL_DIR) dirs.push(env.EMBER_INSTALL_DIR);
   if (WINDOWS && env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'Ember', 'bin'));
   dirs.push(path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.cargo', 'bin'));
-  return [...new Set(dirs)].map((d) => path.join(d, exe)).filter((f) => fs.existsSync(f));
+  const files = [...new Set(dirs)].map((d) => path.join(d, exe));
+  // `ember setup` notes where it is, for the desktop app or a folder of your own.
+  const noted = note(env);
+  if (noted) files.push(noted);
+  return files.filter((f) => fs.existsSync(f));
+}
+
+/** The program named in Ember's data folder, or undefined. @param {NodeJS.ProcessEnv} env */
+function note(env) {
+  const dir = env.EMBER_DIR || path.join(os.homedir(), '.ember');
+  try {
+    const file = fs.readFileSync(path.join(dir, 'program'), 'utf8').trim();
+    return path.isAbsolute(file) ? file : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
