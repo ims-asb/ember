@@ -54,8 +54,9 @@ const AWAY_WATCHING: i64 = 20;
 /// The same while the mouse is over an app time doesn't count in: scrolling goes to
 /// that one, so you may be swiping through videos beside your terminal. Typing in
 /// the app in front touches a key more often than this. While the AI works and has
-/// given you nothing new, such a use doesn't count at all: there is nothing to type
-/// in your terminal, so it is that other window's, often on a second screen.
+/// given you nothing new, such a use doesn't count at all: it is mostly that other
+/// window's, often on a second screen. What this misses is typing meanwhile, a next
+/// prompt or code by hand, with the mouse left there.
 const AWAY_BESIDE: i64 = 10;
 /// Once the AI is done, trying your project or looking something up in a browser
 /// counts for this long after you leave a work app...
