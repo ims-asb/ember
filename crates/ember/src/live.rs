@@ -9,10 +9,12 @@
 //! `ember report`, so the app and the command line cannot disagree.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use ember_core::{BlockKind, Event, EventKind, Filing, Rules};
 use serde::Serialize;
 
+use crate::follow::Follower;
 use crate::{control, store, sync, tz};
 
 const DAY: i64 = 86_400;
@@ -235,14 +237,20 @@ pub fn build<E: Filing + Clone>(
 
 /// The snapshot for right now, from the local log.
 pub fn snapshot() -> Result<Snapshot, String> {
+    // The app asks every few seconds, so what was read is kept.
+    static LOG: Mutex<Option<Follower>> = Mutex::new(None);
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
-    let events = store::load_filed()?;
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    // Nothing on the screen goes further back than the week shown.
+    let events = log
+        .get_or_insert_with(Follower::default)
+        .read(&dir.join("ledger.jsonl"), store::now() - 8 * DAY)?;
     crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
     crate::relay::start_if_wanted();
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let mut snap = build(
-        &events,
+        events,
         &c,
         sync::load_config().is_ok(),
         store::now(),
