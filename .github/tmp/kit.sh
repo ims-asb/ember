@@ -24,7 +24,7 @@ if [ "$1" = before ]; then
   hook UserPromptSubmit
   for i in 1 2 3 4; do sleep $((20 + i * 7)); seq $i 40 >> a.txt; git add a.txt; git commit -qm "step $i"; hook Stop; sleep 9; hook UserPromptSubmit; done
   hook Stop
-  $ember sync
+  $ember sync; $ember link "$url"; $ember sync
   say "receipt"; $ember receipt --submit --yes | tee $T/receipt.txt
   link=$(grep -o "$s/s/[0-9a-f]\{32\}" $T/receipt.txt | head -1); echo "link: $link"; echo "$link" > $T/link
   say "put the link in the pull request"
