@@ -1,0 +1,25 @@
+name: tmp-jetbrains
+on:
+  push:
+    branches: [claude/project-thread-hfpyw0]
+permissions:
+  contents: read
+jobs:
+  jetbrains:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: stable }
+      - run: sudo apt-get update && sudo apt-get install -y xvfb openbox
+      - run: cargo build --locked -p ember
+      - name: Unit tests and build
+        working-directory: editors/jetbrains
+        run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew test buildPlugin driverJar
+      - run: curl -fsSL https://download.jetbrains.com/idea/ideaIC-2024.3.5.tar.gz | tar xz -C "$RUNNER_TEMP"
+      - name: The real editor test
+        timeout-minutes: 15
+        working-directory: editors/jetbrains
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c "openbox & python3 tests/run.py --ide '$(echo "$RUNNER_TEMP"/idea-IC-*)' --ember ../../target/debug/ember" | tee out.txt | grep -v '^PICTURE'
