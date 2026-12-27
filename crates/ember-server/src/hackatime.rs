@@ -33,6 +33,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use ember_core::pushed::is_pushed;
 use ember_core::{encode, intervals, BlockKind};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -222,7 +223,7 @@ impl Status {
     }
 }
 
-type Iv = (i64, i64);
+pub(crate) type Iv = (i64, i64);
 
 struct Reader<'a> {
     source: &'a dyn Source,
@@ -273,8 +274,9 @@ impl Reader<'_> {
             .filter_map(Value::as_str)
             // Hackatime's filters split names at commas, so one with a comma
             // can't be asked about. "kairos - x" is time Kairos copied there,
-            // under rules that aren't Hackatime's.
+            // under rules that aren't Hackatime's, and "ember - x" is our own.
             .filter(|n| !n.contains(',') && !n.starts_with("kairos - "))
+            .filter(|n| !is_pushed(n))
             .filter(|n| n.trim() == *n && (1..=100).contains(&n.len()))
             .filter(|n| !n.chars().any(char::is_control))
             .map(String::from)
@@ -383,7 +385,7 @@ impl Reader<'_> {
 
 /// Two projects at the same moment: the one that started first has it. What is
 /// left never overlaps, oldest first, with touching stretches of a project joined.
-fn once(mut list: Vec<(String, Iv)>) -> Vec<(String, Iv)> {
+pub(crate) fn once(mut list: Vec<(String, Iv)>) -> Vec<(String, Iv)> {
     list.sort_unstable_by(|a, b| (a.1 .0, &a.0).cmp(&(b.1 .0, &b.0)));
     let mut out: Vec<(String, Iv)> = Vec::new();
     let mut free = i64::MIN;
@@ -671,7 +673,7 @@ fn day_number(date: &str) -> Option<i64> {
 }
 
 /// `list` without `holes`. Both sorted; `holes` merged.
-fn minus(list: Vec<(String, Iv)>, holes: &[Iv]) -> Vec<(String, Iv)> {
+pub(crate) fn minus(list: Vec<(String, Iv)>, holes: &[Iv]) -> Vec<(String, Iv)> {
     let mut out = Vec::new();
     let mut first = 0;
     for (project, (start, end)) in list {

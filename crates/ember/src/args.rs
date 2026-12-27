@@ -230,7 +230,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "auto",
         positional: &["[on|off]", "[NAME]"],
-        valued: &[],
+        valued: &[("--project", "NAME")],
         switches: &["--yes"],
     },
     Command {
@@ -517,6 +517,8 @@ mod tests {
             &["auto", "on", "hackatime"],
             &["auto", "on", "hackatime", "--yes"],
             &["auto", "off", "hackatime"],
+            &["auto", "on", "hackatime-send", "--project", "p", "--yes"],
+            &["auto", "off", "hackatime-send"],
             &["auto", "on", "hand-edits"],
             &["auto", "off", "hand-edits"],
             &["auto", "on", "hand-coding"],

@@ -49,8 +49,14 @@ impl Entry {
 /// itself, so a receipt can leave out another project's event (keeping only its
 /// digest) and the chain still checks out.
 pub fn event_digest(event: &Event) -> String {
-    let body = serde_json::to_string(event).expect("events always serialize");
-    hex(&Sha256::digest(body.as_bytes()))
+    digest_into(&mut Vec::new(), event)
+}
+
+/// [`event_digest`] writing the JSON into `buf`, so a long log reuses one.
+fn digest_into(buf: &mut Vec<u8>, event: &Event) -> String {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, event).expect("events always serialize");
+    hex(&Sha256::digest(&buf))
 }
 
 fn entry_hash(seq: u64, prev: &str, event: &Event) -> String {
@@ -65,8 +71,15 @@ fn link_hash(seq: u64, prev: &str, digest: &str) -> String {
     hex(&h.finalize())
 }
 
+// Every entry read is hashed twice, so no `format!` per byte here.
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+    out
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,12 +106,24 @@ impl std::fmt::Display for VerifyError {
 #[derive(Default)]
 pub struct Verifier {
     entries: Vec<Entry>,
+    /// The `(seq, hash)` the first line must follow, when not the log's start.
+    after: Option<(u64, String)>,
     line: usize,
+    buf: Vec<u8>,
 }
 
 impl Verifier {
     pub fn new() -> Verifier {
         Verifier::default()
+    }
+
+    /// Check lines that follow an entry checked before, such as the ones added
+    /// to a log since it was last read. [`Verifier::finish`] returns only those.
+    pub fn after(seq: u64, hash: String) -> Verifier {
+        Verifier {
+            after: Some((seq, hash)),
+            ..Verifier::default()
+        }
     }
 
     /// Check the next line. Blank lines are skipped.
@@ -110,8 +135,13 @@ impl Verifier {
         }
         let entry: Entry =
             serde_json::from_str(raw).map_err(|_| VerifyError::Unreadable { line })?;
-        let expected = Entry::next(self.entries.last(), entry.event.clone());
-        if entry != expected {
+        let before = self.entries.last().map(|p| (p.seq, p.hash.as_str()));
+        let before = before.or_else(|| self.after.as_ref().map(|(s, h)| (*s, h.as_str())));
+        let (seq, prev) = before.map_or((0, GENESIS), |(seq, hash)| (seq + 1, hash));
+        if entry.seq != seq
+            || entry.prev != prev
+            || entry.hash != link_hash(seq, prev, &digest_into(&mut self.buf, &entry.event))
+        {
             return Err(VerifyError::Broken {
                 line,
                 seq: entry.seq,
@@ -301,6 +331,31 @@ mod tests {
         let entries = verify(&build(5)).unwrap();
         assert_eq!(entries.len(), 5);
         assert_eq!(entries[0].prev, GENESIS);
+    }
+
+    /// Logs on disk and synced to a server must keep verifying.
+    #[test]
+    fn hashes_are_what_they_always_were() {
+        let entry = Entry::next(None, ev(10));
+        assert_eq!(
+            entry.hash,
+            "ec65dcc91807e36ec4c1151e524d052857fe139a5ea5c17c8bdcaae72cfa2102"
+        );
+    }
+
+    #[test]
+    fn the_rest_of_a_log_verifies_from_where_it_was_left() {
+        let text = build(5);
+        let lines: Vec<&str> = text.lines().collect();
+        let second = verify(&lines[..2].join("\n")).unwrap().remove(1);
+        let mut rest = Verifier::after(second.seq, second.hash.clone());
+        for line in &lines[2..] {
+            rest.push(line).unwrap();
+        }
+        assert_eq!(rest.finish(), verify(&text).unwrap()[2..]);
+        // A line that doesn't follow is caught.
+        let mut skipped = Verifier::after(second.seq, second.hash);
+        assert!(skipped.push(lines[3]).is_err());
     }
 
     #[test]
