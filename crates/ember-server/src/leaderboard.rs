@@ -362,6 +362,25 @@ mod tests {
         db::open(":memory:").unwrap()
     }
 
+    #[test]
+    fn a_board_reads_the_index_and_not_the_table() {
+        let plan: Vec<String> = conn()
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT user_id, date, SUM(credited_secs) FROM days
+                 WHERE date BETWEEN '2026-12-01' AND '2026-12-07' GROUP BY user_id, date",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("COVERING INDEX days_board")),
+            "{plan:?}"
+        );
+    }
+
     fn user(c: &Connection, name: &str, joined: bool) -> i64 {
         c.execute(
             "INSERT INTO users (username, token_hash, created_at) VALUES (?1, ?1, 0)",
