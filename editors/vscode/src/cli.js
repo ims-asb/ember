@@ -90,7 +90,8 @@ function readJson(file) {
 /** Whether tracking is paused, and whether `ember auto on hand-edits` is on. */
 function control() {
   const c = readJson(path.join(dataDir(), 'control.json'));
-  return { paused: c?.paused === true, handEdits: c?.hand_edits === true };
+  // Not chosen: on once you were told about it.
+  return { paused: c?.paused === true, handEdits: (c?.hand_edits ?? c?.hand_told) === true };
 }
 
 /**

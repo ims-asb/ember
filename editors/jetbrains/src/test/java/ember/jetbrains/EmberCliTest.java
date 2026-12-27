@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import ember.jetbrains.EmberCli.HandEdits;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,12 +60,30 @@ class EmberCliTest {
     }
 
     @Test
-    void readsWhetherEmberWatchesTheFiles() {
-        assertEquals(HandEdits.ON, EmberCli.readHandEdits("claude  on\nhand-edits   on   30 min after an AI tool\n"));
-        assertEquals(HandEdits.OFF, EmberCli.readHandEdits("claude  on\r\n  hand-edits  off  ember auto on hand-edits\r\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits("claude  on\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits("hand-edits  sometimes\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits(null));
+    void leavesAnEditToTheWatcherOnlyWhereItIsWatching() throws IOException {
+        Path data = Files.createDirectories(home.resolve(".ember"));
+        Path game = Files.createDirectories(home.resolve("game/.git")).getParent();
+        Path src = Files.createDirectories(game.resolve("src"));
+        Files.writeString(data.resolve("control.json"), "{\"paused\":false,\"hand_told\":true}");
+        // Switched on, but no AI tool was used here: the watcher isn't looking.
+        assertFalse(watched(src, 10_000));
+        Path notes = Files.createDirectories(data.resolve("hand-edits"));
+        String root = game.toString().replace("\\", "\\\\");
+        Files.writeString(notes.resolve("a.json"), "{\"root\":\"" + root + "\",\"project\":\"game\",\"last_ai\":10000}");
+        assertTrue(watched(src, 10_000));
+        assertFalse(watched(src, 10_000 + 30 * 60));
+        assertFalse(watched(home, 10_000));
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"hand_edits\":false}");
+        assertFalse(watched(src, 10_000));
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":false,\"hand_edits\":null}");
+        assertFalse(watched(src, 10_000));
+        // Where the data is can be chosen.
+        Files.writeString(data.resolve("control.json"), "{\"hand_edits\":true}");
+        assertTrue(EmberCli.watched(Map.of("EMBER_DIR", data.toString()), "nowhere", src, 10_000));
+    }
+
+    private boolean watched(Path folder, long now) {
+        return EmberCli.watched(Map.of(), home.toString(), folder, now);
     }
 
     @Test
