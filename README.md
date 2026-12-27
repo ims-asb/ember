@@ -55,13 +55,19 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 (`ember update --check` just looks). The command-line `ember` also updates itself
 about once a day; `ember update --auto off` stops that.
 
+From the release after v0.1.4, the install script goes straight on to `ember setup`:
+it lists the AI tools and editors it found, asks before changing them, adds
+Ember's editor plugins and offers to sign you in. Set `EMBER_NO_SETUP=1` to only
+install.
+
 On macOS and Linux, if the next command says `ember: command not found`, open a
 new terminal.
 
 ## Use
 
 ```sh
-ember setup all --write              # every supported tool found in your home folder
+ember setup                          # tools, editor plugins and sign-in, asking first
+ember setup all --write              # the same tools and plugins, without questions or sign-in
 ember setup claude-code --write      # or one tool; shows the change first without --write
 ember setup cursor --write
 cd my-project && ember setup git --write

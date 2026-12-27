@@ -33,7 +33,8 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_h
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::{
     self as manager, ZwlrForeignToplevelManagerV1,
 };
-use zbus::blocking::Proxy as Bus;
+use zbus::wire::DynamicDeserialize;
+use zbus::{block_on, Connection as Dbus, DynamicType, Proxy as Bus};
 
 const NOTIFIER: &str = "ext_idle_notifier_v1";
 /// The first version that reports input even while something (a video, a
@@ -53,6 +54,8 @@ const EXTENSION_NAME: &str = "dev.ember.Front";
 const KWIN: &str = "org.kde.KWin";
 const KWIN_SCRIPT: &str = "ember-front";
 const DESK: &str = "dev.ember.Desk";
+/// How long a question over D-Bus may take.
+const ANSWER: Duration = Duration::from_secs(2);
 
 /// What this desktop offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,26 +72,47 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn bus() -> Option<zbus::blocking::Connection> {
-    zbus::blocking::connection::Builder::session()
-        .ok()?
-        .method_timeout(Duration::from_secs(2))
-        .build()
-        .ok()
+fn bus() -> Option<Dbus> {
+    block_on(
+        zbus::connection::Builder::session()
+            .method_timeout(ANSWER)
+            .build(),
+    )
+    .ok()
 }
 
-fn has_owner(bus: &zbus::blocking::Connection, name: &str) -> bool {
-    zbus::blocking::fdo::DBusProxy::new(bus)
-        .ok()
-        .zip(name.try_into().ok())
-        .is_some_and(|(d, name)| d.name_has_owner(name).unwrap_or(false))
+fn has_owner(bus: &Dbus, name: &str) -> bool {
+    let Ok(name) = name.try_into() else {
+        return false;
+    };
+    block_on(async {
+        let dbus = zbus::fdo::DBusProxy::new(bus).await?;
+        dbus.name_has_owner(name).await
+    })
+    .unwrap_or(false)
 }
 
-fn extension_answer(bus: &zbus::blocking::Connection) -> Option<String> {
-    Bus::new(bus, SHELL, EXTENSION_PATH, EXTENSION_NAME)
-        .ok()?
-        .call("Get", &())
-        .ok()
+/// One question over D-Bus; `None` when nothing answers it.
+fn call<R>(
+    bus: &Dbus,
+    to: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: &(impl serde::Serialize + DynamicType),
+) -> Option<R>
+where
+    R: for<'d> DynamicDeserialize<'d>,
+{
+    block_on(async {
+        let proxy = Bus::new(bus, to, path, interface).await?;
+        proxy.call(method, body).await
+    })
+    .ok()
+}
+
+fn extension_answer(bus: &Dbus) -> Option<String> {
+    call(bus, SHELL, EXTENSION_PATH, EXTENSION_NAME, "Get", &())
 }
 
 fn globals() -> Option<(bool, bool)> {
@@ -328,7 +352,7 @@ struct Session {
     seen: Arc<Mutex<Seen>>,
     /// The thread reading Wayland events ended: the compositor is gone.
     gone: Arc<AtomicBool>,
-    bus: Option<zbus::blocking::Connection>,
+    bus: Option<Dbus>,
     /// What KWin's script last said.
     kwin: Arc<Mutex<String>>,
 }
@@ -393,43 +417,44 @@ impl Desk {
     }
 }
 
-fn serve_kwin(front: Arc<Mutex<String>>) -> Option<zbus::blocking::Connection> {
-    let bus = zbus::blocking::connection::Builder::session()
-        .ok()?
-        .method_timeout(Duration::from_secs(2))
-        .name(DESK)
-        .ok()?
-        .serve_at("/dev/ember/Desk", Desk(front))
-        .ok()?
-        .build()
-        .ok()?;
+fn serve_kwin(front: Arc<Mutex<String>>) -> Option<Dbus> {
+    let bus = block_on(
+        zbus::connection::Builder::session()
+            .method_timeout(ANSWER)
+            .name(DESK)
+            .serve_at("/dev/ember/Desk", Desk(front))
+            .build(),
+    )
+    .ok()?;
     load_kwin_script(&bus)?;
     Some(bus)
 }
 
-fn kwin_scripting(bus: &zbus::blocking::Connection) -> Option<Bus<'static>> {
-    Bus::new(bus, KWIN, "/Scripting", "org.kde.kwin.Scripting").ok()
+fn kwin_scripting<R>(
+    bus: &Dbus,
+    method: &str,
+    body: &(impl serde::Serialize + DynamicType),
+) -> Option<R>
+where
+    R: for<'d> DynamicDeserialize<'d>,
+{
+    let interface = "org.kde.kwin.Scripting";
+    call(bus, KWIN, "/Scripting", interface, method, body)
 }
 
-fn load_kwin_script(bus: &zbus::blocking::Connection) -> Option<()> {
+fn load_kwin_script(bus: &Dbus) -> Option<()> {
     let file = crate::store::ensure_dir().ok()?.join("kwin_front.js");
     std::fs::write(&file, include_str!("kwin_front.js")).ok()?;
-    let scripting = kwin_scripting(bus)?;
     // One left behind by a watcher that was killed.
-    let _: bool = scripting.call("unloadScript", &KWIN_SCRIPT).ok()?;
-    let id: i32 = scripting
-        .call("loadScript", &(file.to_str()?, KWIN_SCRIPT))
-        .ok()?;
+    let _: bool = kwin_scripting(bus, "unloadScript", &KWIN_SCRIPT)?;
+    let id: i32 = kwin_scripting(bus, "loadScript", &(file.to_str()?, KWIN_SCRIPT))?;
     if id < 0 {
         return None;
     }
     // Plasma 6's path, then Plasma 5's.
     [format!("/Scripting/Script{id}"), format!("/{id}")]
         .into_iter()
-        .find_map(|path| {
-            let script = Bus::new(bus, KWIN, path, "org.kde.kwin.Script").ok()?;
-            script.call::<_, _, ()>("run", &()).ok()
-        })
+        .find_map(|path| call::<()>(bus, KWIN, &path, "org.kde.kwin.Script", "run", &()))
 }
 
 fn with_session<T>(ask: impl FnOnce(&Session) -> Option<T>) -> Option<T> {
@@ -448,8 +473,8 @@ pub fn idle_secs() -> Option<i64> {
     with_session(|s| match s.desktop {
         Desktop::Wlroots | Desktop::Kde => locked(&s.seen).idle.secs(crate::store::now()),
         Desktop::Gnome { .. } => {
-            let monitor = Bus::new(s.bus.as_ref()?, MUTTER, MUTTER_PATH, MUTTER).ok()?;
-            let ms: u64 = monitor.call("GetIdletime", &()).ok()?;
+            let bus = s.bus.as_ref()?;
+            let ms: u64 = call(bus, MUTTER, MUTTER_PATH, MUTTER, "GetIdletime", &())?;
             i64::try_from(ms / 1_000).ok()
         }
     })
@@ -460,9 +485,7 @@ pub fn front_app() -> Option<String> {
         Desktop::Wlroots => locked(&s.seen).windows.front(),
         Desktop::Kde => {
             let bus = s.bus.as_ref()?;
-            let loaded: bool = kwin_scripting(bus)?
-                .call("isScriptLoaded", &KWIN_SCRIPT)
-                .ok()?;
+            let loaded: bool = kwin_scripting(bus, "isScriptLoaded", &KWIN_SCRIPT)?;
             // KWin was restarted: what it said last is no longer true.
             if !loaded {
                 locked(&s.kwin).clear();
@@ -479,9 +502,7 @@ pub fn front_app() -> Option<String> {
 pub fn close() {
     if let Some(s) = locked(&SESSION).take() {
         if let (Desktop::Kde, Some(bus)) = (s.desktop, &s.bus) {
-            if let Some(scripting) = kwin_scripting(bus) {
-                let _ = scripting.call::<_, _, bool>("unloadScript", &KWIN_SCRIPT);
-            }
+            let _ = kwin_scripting::<bool>(bus, "unloadScript", &KWIN_SCRIPT);
         }
     }
 }

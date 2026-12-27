@@ -33,6 +33,7 @@ Not legal advice.
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
+| Where the program is | `~/.ember/program` | Written when `ember setup` adds an editor plugin, so the plugin can find `ember` or the desktop app. Never sent. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 
 Read but not kept: the prompt text in hook payloads (counted, dropped), Codex

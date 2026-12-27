@@ -27,6 +27,30 @@ install adds it: one line marked `added by Ember` in your shell's startup file o
 macOS and Linux (set `EMBER_NO_PATH_EDIT=1` to skip that), your user `PATH` on
 Windows.
 
+## One-step setup
+
+From the release after v0.1.4, both scripts finish by running `ember setup`, which:
+
+1. Lists what it found and, after you say yes, adds Ember's hooks to your AI
+   tools. Each file it changes is backed up first.
+2. Adds Ember's extension to VS Code, VS Code Insiders, VSCodium, Cursor and
+   Windsurf, through the editor's own command line. The extension is carried
+   inside `ember`, so nothing is downloaded for it. It has only been tried in
+   VS Code.
+3. Adds Ember's plugin to JetBrains editors 2024.2 or newer and Android Studio:
+   `ember-jetbrains.jar` from the release of your version, checked against
+   `SHA256SUMS`, put in each editor's plugin folder.
+4. Offers to sign in with Hack Club. The answer is no unless you type `y`.
+
+An editor is only touched if you have used it. With nobody to answer (a script, a
+server), nothing changes; `ember setup --yes` does steps 1 to 3. Run `ember setup`
+again after installing another tool or editor. `ember setup all --write` refreshes
+the plugins after an update, and `ember setup all --remove --write` takes out the
+hooks and plugins. `ember setup vscode` and `ember setup jetbrains` do one kind
+of plugin. Set `EMBER_NO_SETUP=1` to have the scripts only install.
+
+Git commit hooks are per project: `ember setup git --write` inside each one.
+
 Builds: Linux x86_64 and arm64, macOS arm64 and x86_64, Windows x86_64.
 
 Read a script before you pipe it into a shell. Both are short.

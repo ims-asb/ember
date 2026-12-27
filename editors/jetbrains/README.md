@@ -13,7 +13,8 @@ only parts that all JetBrains editors share. It has been tested in IntelliJ IDEA
 
 ## Install
 
-It isn't in JetBrains Marketplace. Build it with Java 21. The first time, that
+From the release after v0.1.4, `ember setup` adds it for you: restart the editor.
+It isn't in JetBrains Marketplace. To build it yourself, use Java 21. The first time, that
 downloads IntelliJ IDEA 2024.2:
 
 ```sh
