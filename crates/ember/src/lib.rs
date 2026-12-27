@@ -21,6 +21,7 @@ pub mod doctor;
 pub mod editors;
 pub mod explain;
 pub mod explain_page;
+mod follow;
 pub mod freebuff;
 pub mod goals;
 pub mod gone;
