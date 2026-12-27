@@ -1,6 +1,7 @@
 arch=$1
 here="$PWD/.github/tmp"
 cd "$RUNNER_TEMP"
+exec 2>&1
 say() { printf '\n===== %s\n' "$*"; }
 n=0
 shot() { n=$((n+1)); screencapture -x f.png && sips -Z 1100 -s format jpeg -s formatOptions 45 f.png --out s.jpg >/dev/null && echo "PICTURE $n-$1 $(base64 -i s.jpg)"; }
@@ -30,11 +31,11 @@ app=/Applications/Ember.app; bin=$app/Contents/MacOS/ember-app
 xattr -r -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" $app
 say "gatekeeper"; spctl -a -vv $app 2>&1; codesign -dv $app 2>&1; lipo -archs $bin
 plutil -p $app/Contents/Info.plist
-open $app 2>&1; sleep 8; shot quarantined-open; pgrep -fl ember
-pkill -f ember-app; killall CoreServicesUIAgent 2>/dev/null; sleep 2
+open $app 2>&1 & sleep 10; shot quarantined-open; pgrep -fl ember
+pkill -x open; pkill -9 -f ember-app; killall CoreServicesUIAgent 2>/dev/null; sleep 3
 xattr -dr com.apple.quarantine $app
 say "open anyway"
-open $app 2>&1; sleep 12; pgrep -fl ember; shot first-open
+open $app 2>&1 & sleep 15; pgrep -fl ember; shot first-open
 ui dump
 ui "start counting"; shot after-start; ui dump
 say "hooks"; cat ~/.claude/settings.json; cat ~/.cursor/hooks.json
