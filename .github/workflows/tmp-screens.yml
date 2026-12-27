@@ -1,0 +1,30 @@
+name: tmp screens probe
+on: { push: { branches: [claude/project-thread-3615ya] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - run: cargo build -p ember --locked
+        shell: bash
+      - run: cargo test -p ember --lib --locked --no-run --message-format=json | tee tests.json >/dev/null
+        shell: bash
+      - name: A second screen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.amyuni.com/downloads/usbmmidd_v2.zip -OutFile $env:RUNNER_TEMP\usbmmidd.zip
+          Expand-Archive $env:RUNNER_TEMP\usbmmidd.zip $env:RUNNER_TEMP\usbmmidd
+          cd $env:RUNNER_TEMP\usbmmidd\usbmmidd_v2
+          .\deviceinstaller64.exe install usbmmidd.inf usbmmidd
+          .\deviceinstaller64.exe enableidd 1
+          Start-Sleep 8
+      - name: Probe
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python); EXE=target/debug/ember; [ -f $EXE.exe ] && EXE=$EXE.exe
+          UNIT=$("$PY" -c "import json;print([m['executable'] for m in map(json.loads,open('tests.json')) if m.get('executable') and m['target']['name']=='ember' and m['profile']['test'] and 'lib' in m['target']['kind']][0])")
+          "$PY" -u .github/tmp-screens/probe.py $EXE "$UNIT"
