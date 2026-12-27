@@ -13,9 +13,10 @@ submissions:
 To see it working first, run the [sample site](#sample-site). It needs only
 Node 20 or newer.
 
-**The Airtable script and the GitHub Action have never run on the real Airtable or
-GitHub.** They were only tested against stand-ins, so try them on a few submissions
-of your own first.
+**The Airtable script has never run on the real Airtable.** It was only tested
+against stand-ins, so try it on a few submissions of your own first. The GitHub
+Action has run on a real pull request, but its two-workflow setup for pull requests
+from forks hasn't.
 
 Nothing here is published to npm, PyPI or the GitHub Marketplace. You use it from
 this folder.
