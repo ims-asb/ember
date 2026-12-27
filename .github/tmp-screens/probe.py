@@ -164,11 +164,12 @@ else:
             if not u.EnumDisplayDevicesW(None, i, ctypes.byref(d), 0): return out
             if d.flags & 1: out.append((d.name, d.flags))
             i += 1
-    def put(x, y):
+    def put(x, y, size=None):
         name = next(n for n, f in devices() if not f & 4)
         m = DEVMODE(); m.size = ctypes.sizeof(m)
         u.EnumDisplaySettingsW(name, -1, ctypes.byref(m))
-        m.fields, m.x, m.y, m.w, m.h = 0x20 | 0x80000 | 0x100000, x, y, 1280, 720
+        m.fields, m.x, m.y = 0x20, x, y
+        if size: m.fields, m.w, m.h = 0x20 | 0x80000 | 0x100000, *size
         print("    move second screen:", u.ChangeDisplaySettingsExW(name, ctypes.byref(m), None, 1 | 0x10000000, None), u.ChangeDisplaySettingsExW(None, None, None, 0, None))
         time.sleep(3)
     def scale(steps):
@@ -187,17 +188,24 @@ else:
             r = u.DisplayConfigGetDeviceInfo(ctypes.byref(g))
             print("    screen", i, "scaling read", r, g.min, g.cur, g.max)
             if i == n.value - 1 and r == 0:
-                s = SET(HEAD(-4, ctypes.sizeof(SET), lo, hi, sid), g.min + steps)
+                s = SET(HEAD(-4, ctypes.sizeof(SET), lo, hi, sid), min(g.min + steps, g.max))
                 print("    scaling set", u.DisplayConfigSetDeviceInfo(ctypes.byref(s)))
         time.sleep(3)
+        @ctypes.WINFUNCTYPE(W.BOOL, W.HANDLE, W.HDC, ctypes.POINTER(W.RECT), W.LPARAM)
+        def dpi(mon, dc, r, _):
+            x, y = ctypes.c_uint(), ctypes.c_uint(); ctypes.windll.shcore.GetDpiForMonitor(W.HANDLE(mon), 0, ctypes.byref(x), ctypes.byref(y))
+            print("    screen at", r.contents.left, r.contents.top, "scaled", round(x.value / 96 * 100), "%"); return True
+        u.EnumDisplayMonitors(None, None, dpi, 0)
     print("devices", devices())
-    for side, at in (("right", None), ("left", (-1280, 0)), ("above", (0, -720))):
+    w2, h2 = screens()[1][2:]
+    for side, at in (("right", None), ("left", (-w2, 0)), ("above", (0, -h2))):
         if at: put(*at)
+        if at: check(screens()[1][:2] == at, f"the second screen is {side}")
         got = arrangement(side)
         if got and side == "left": watcher(*got)
     two = screens()
     if len(two) == 2:
-        put(two[0][2], 0); scale(2); arrangement("right, second screen at 150%")
-        put(-1280, 0); arrangement("left, second screen at 150%")
+        put(two[0][2], 0, (1920, 1080)); scale(2); arrangement("right, second screen 1920x1080 and scaled")
+        put(-1920, 0); check(screens()[1][0] < 0, "the scaled screen is left"); arrangement("left, second screen 1920x1080 and scaled")
 print("\nBAD:", len(bad)); [print(" ", b) for b in bad]
 sys.exit(1 if bad else 0)
