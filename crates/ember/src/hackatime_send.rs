@@ -386,16 +386,18 @@ fn turn_off(cfg: &Config, dir: &Path, project: Option<&str>) -> Result<String, S
     ))
 }
 
-/// The line in `ember auto`.
+/// The line in `ember auto`. Nothing while it's off: few servers allow it.
 pub fn auto_line(dir: &Path, now: i64) -> String {
     let st = load(dir);
+    if !st.on {
+        return String::new();
+    }
     let words = match (&st.last_error, st.last_try) {
-        _ if !st.on => {
-            "off   Ember hours aren't sent to Hackatime. Turn on: ember auto on hackatime-send --project NAME"
-                .to_string()
-        }
         (Some(e), _) => format!("on    last try failed: {e}"),
-        (None, Some(t)) => format!("on    sending Ember hours to Hackatime, last try {}", ago(now, t)),
+        (None, Some(t)) => format!(
+            "on    sending Ember hours to Hackatime, last try {}",
+            ago(now, t)
+        ),
         (None, None) => "on    sending Ember hours to Hackatime, not tried yet".to_string(),
     };
     format!("hackatime-send  {words}\n")

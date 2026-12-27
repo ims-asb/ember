@@ -202,7 +202,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
 | Hackatime time the server read, and your pauses (`hackatime_links`, `hackatime_spans`, `hackatime_pauses`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |
-| Projects you send to Hackatime (`hackatime_send`), and which times were sent (`hackatime_sent`) | the projects until you turn it off, the times for 400 days; both go when you delete the account | the times stay after you turn it off, so they are never sent twice |
+| Projects you send to Hackatime (`hackatime_send`), and which times were sent (`hackatime_sent`) | the projects until you turn it off, the times until you delete the account | the times stay after you turn it off, so they are never sent twice |
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |

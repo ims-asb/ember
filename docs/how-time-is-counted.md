@@ -279,8 +279,8 @@ as `ember - NAME`. It is off until you turn it on, for each project.
 - Minutes Hackatime already has, in any project, are left out for good.
 - Private projects and time on a held receipt are left out.
 - Stretches shorter than 2 minutes are left out. Breaks Ember counted as work are too.
-- If Ember later credits you less for a day it already sent, that much is held back from
-  later time.
+- If Ember later credits you less for a day it already sent, however long ago, that much
+  of your next time on that project is never sent.
 - All of it is marked as AI coding, also what you typed by hand, so it never avoids the cut
   Hackatime and some programs make for AI time.
 

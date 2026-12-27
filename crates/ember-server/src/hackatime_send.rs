@@ -47,8 +47,6 @@ const DAY: i64 = 86_400;
 const SETTLE: i64 = 6 * 3_600;
 /// How far back time may still be sent, for a computer that was offline.
 const REACH_DAYS: i64 = 14;
-/// How long the list of what was sent is kept.
-const KEEP: i64 = 400 * DAY;
 /// Stretches in one answer. The rest comes with the next one.
 const MAX_STRETCHES: usize = 500;
 const MAX_CHOSEN: i64 = 100;
@@ -63,14 +61,18 @@ pub const SCHEMA: &str = "
         PRIMARY KEY (user_id, project)
     );
     -- Every stretch dealt with, once: 'claimed' (a computer is sending it),
-    -- 'sent', or 'left' (Hackatime already had something then). They never
-    -- overlap.
+    -- 'sent', 'left' (Hackatime already had something then) or 'paid' (never
+    -- sent, because an earlier day turned out to have too much there). They
+    -- never overlap. `day` is the person's day when it was written, in days
+    -- since 1970. Kept until the account is deleted, like the daily totals: a
+    -- total can shrink at any time.
     CREATE TABLE IF NOT EXISTS hackatime_sent (
         user_id  INTEGER NOT NULL REFERENCES users(id),
         start_ts INTEGER NOT NULL,
         end_ts   INTEGER NOT NULL,
         project  TEXT    NOT NULL,
         state    TEXT    NOT NULL,
+        day      INTEGER NOT NULL,
         PRIMARY KEY (user_id, start_ts)
     );";
 
@@ -103,7 +105,6 @@ fn chosen(conn: &Connection, user: i64) -> rusqlite::Result<BTreeMap<String, i64
 struct Credited {
     /// The person's UTC offset, in seconds.
     offset: i64,
-    window: Iv,
     chosen: BTreeMap<String, i64>,
     /// Credited stretches per chosen project, merged.
     blocks: BTreeMap<String, Vec<Iv>>,
@@ -137,7 +138,6 @@ impl Credited {
         let held = intervals::merge(db::held_intervals(conn, user, window.0, window.1)?);
         Ok(Credited {
             offset,
-            window,
             chosen,
             blocks,
             held,
@@ -164,55 +164,97 @@ impl Credited {
 /// A stretch with its project.
 type Stretch = (String, Iv);
 
-fn ledger(conn: &Connection, user: i64, (lo, hi): Iv) -> rusqlite::Result<Vec<(Stretch, String)>> {
+/// A row of `hackatime_sent`.
+struct Row {
+    stretch: Stretch,
+    state: String,
+    day: i64,
+}
+
+fn ledger(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Row>> {
     conn.prepare(
-        "SELECT project, start_ts, end_ts, state FROM hackatime_sent
-         WHERE user_id = ?1 AND start_ts < ?3 AND end_ts > ?2 ORDER BY start_ts",
+        "SELECT project, start_ts, end_ts, state, day FROM hackatime_sent
+         WHERE user_id = ?1 ORDER BY start_ts",
     )?
-    .query_map(params![user, lo, hi], |r| {
-        Ok(((r.get(0)?, (r.get(1)?, r.get(2)?)), r.get(3)?))
+    .query_map(params![user], |r| {
+        Ok(Row {
+            stretch: (r.get(0)?, (r.get(1)?, r.get(2)?)),
+            state: r.get(3)?,
+            day: r.get(4)?,
+        })
     })?
     .collect()
 }
 
-/// What may still be sent, oldest first.
-fn sendable(conn: &Connection, user: i64, c: &Credited) -> rusqlite::Result<Vec<Stretch>> {
-    let mut credited: HashMap<(String, i64), i64> = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT credited_secs FROM days WHERE user_id = ?1 AND project = ?2 AND date = ?3",
-    )?;
-    let (first, last) = (c.day_of(c.window.0), c.day_of(c.window.1 - 1));
-    for project in c.chosen.keys() {
-        for day in first..=last {
-            let date = ember_core::utc_date(day * DAY);
-            let mut rows = stmt.query(params![user, project, date])?;
-            if let Some(r) = rows.next()? {
-                credited.insert((project.clone(), day), r.get(0)?);
-            }
-        }
-    }
-    let credit = |key: &(String, i64)| credited.get(key).copied().unwrap_or(0);
+/// Seconds per project and day.
+type PerDay = BTreeMap<(String, i64), i64>;
 
-    let done = ledger(conn, user, c.window)?;
+/// What may still be sent, and what never will be because it pays for time
+/// that Hackatime has too much of. Both oldest first.
+struct Open {
+    send: Vec<Stretch>,
+    pay: Vec<Stretch>,
+}
+
+fn sendable(conn: &Connection, user: i64, c: &Credited) -> rusqlite::Result<Open> {
+    let credited: HashMap<(String, String), i64> = conn
+        .prepare("SELECT project, date, credited_secs FROM days WHERE user_id = ?1")?
+        .query_map(params![user], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let credit = |(project, day): &(String, i64)| {
+        let key = (project.clone(), ember_core::utc_date(day * DAY));
+        credited.get(&key).copied().unwrap_or(0)
+    };
+
     let mut taken: Vec<Iv> = c.held.clone();
-    let mut sent: BTreeMap<(String, i64), i64> = BTreeMap::new();
-    for ((project, iv), state) in done {
+    // The part of each day's credit that is used up: by the person's days as
+    // they are now, and as they were when it was written down.
+    let (mut used, mut used_then) = (PerDay::new(), PerDay::new());
+    let mut paid: HashMap<String, i64> = HashMap::new();
+    for row in ledger(conn, user)? {
+        let (project, iv) = row.stretch;
         taken.push(iv);
-        if state != "left" {
-            for (day, (s, e)) in c.by_day(iv) {
-                *sent.entry((project.clone(), day)).or_default() += e - s;
-            }
+        if row.state == "left" {
+            continue;
+        }
+        for (day, (s, e)) in c.by_day(iv) {
+            *used.entry((project.clone(), day)).or_default() += e - s;
+        }
+        *used_then.entry((project.clone(), row.day)).or_default() += iv.1 - iv.0;
+        if row.state == "paid" {
+            *paid.entry(project).or_default() += iv.1 - iv.0;
         }
     }
     // Credited time can shrink after it was sent. Hackatime keeps it, so that
-    // much of the project's next time stays here.
-    let mut owed: HashMap<String, i64> = HashMap::new();
-    for (key, secs) in &sent {
-        *owed.entry(key.0.clone()).or_default() += (secs - credit(key)).max(0);
+    // much of the project's next time stays here. All days count, however long
+    // ago. In another time zone old stretches fall on other days than their
+    // totals do, which looks like too much was sent, so the smaller of the two
+    // counts. `most` below holds in any case.
+    let over = |used: &PerDay| {
+        let mut out: HashMap<String, i64> = HashMap::new();
+        for (key, secs) in used {
+            *out.entry(key.0.clone()).or_default() += (secs - credit(key)).max(0);
+        }
+        out
+    };
+    let then = over(&used_then);
+    let mut owed = over(&used);
+    for (project, secs) in &mut owed {
+        let least = (*secs).min(then.get(project).copied().unwrap_or(0));
+        *secs = (least - paid.get(project).copied().unwrap_or(0)).max(0);
+    }
+
+    // A project never gets more in all than is credited in all.
+    let mut most = paid;
+    for ((project, _), secs) in &credited {
+        *most.entry(project.clone()).or_default() += secs;
+    }
+    for ((project, _), secs) in &used {
+        *most.entry(project.clone()).or_default() -= secs;
     }
 
     let mut all = Vec::new();
-    let mut blocks: HashMap<(String, i64), i64> = HashMap::new();
+    let mut blocks = PerDay::new();
     for (project, list) in &c.blocks {
         let since = c.chosen[project];
         for &iv in list {
@@ -229,36 +271,43 @@ fn sendable(conn: &Connection, user: i64, c: &Credited) -> rusqlite::Result<Vec<
         }
     }
 
-    let mut out = Vec::new();
+    let (mut send, mut pay) = (Vec::new(), Vec::new());
     for ((day, project), list) in free {
         let key = (project.clone(), day);
         // Blocks bridge short gaps nobody was credited for. As if all of those
         // were in the part that is left.
         let bridged = (blocks.get(&key).copied().unwrap_or(0) - credit(&key)).max(0);
         let room = (intervals::total(&list) - bridged)
-            .min(credit(&key) - sent.get(&key).copied().unwrap_or(0))
+            .min(credit(&key) - used.get(&key).copied().unwrap_or(0))
             .max(0);
         let owed = owed.entry(project.clone()).or_default();
-        let pay = room.min(*owed);
-        *owed -= pay;
-        out.extend(
-            intervals::trim_to(&list, room - pay)
-                .into_iter()
+        let due = room.min(*owed);
+        *owed -= due;
+        let most = most.entry(project.clone()).or_default();
+        let fits = (room - due).min(*most).max(0);
+        *most -= fits;
+        let now = intervals::trim_to(&list, fits);
+        let rest = intervals::subtract(&list, &now);
+        let named = |iv| (project.clone(), iv);
+        pay.extend(intervals::trim_to(&rest, due).into_iter().map(named));
+        send.extend(
+            now.into_iter()
                 .filter(|(s, e)| e - s >= MIN_PUSHED)
-                .map(|iv| (project.clone(), iv)),
+                .map(named),
         );
     }
-    out.sort_by_key(|(_, iv)| *iv);
-    out.truncate(MAX_STRETCHES);
-    Ok(out)
+    send.sort_by_key(|(_, iv)| *iv);
+    send.truncate(MAX_STRETCHES);
+    Ok(Open { send, pay })
 }
 
 /// What a computer said it would send and hasn't said it did, as long as it is
 /// still credited. Sending it twice is safe: the heartbeats are the same.
 fn unconfirmed(conn: &Connection, user: i64, c: &Credited) -> rusqlite::Result<Vec<Stretch>> {
-    let mut out = ledger(conn, user, c.window)?;
-    out.retain(|((project, iv), state)| {
-        state == "claimed"
+    let mut out = ledger(conn, user)?;
+    out.retain(|row| {
+        let (project, iv) = &row.stretch;
+        row.state == "claimed"
             && c.chosen.get(project).is_some_and(|since| *since <= iv.0)
             && c.blocks
                 .get(project)
@@ -267,7 +316,7 @@ fn unconfirmed(conn: &Connection, user: i64, c: &Credited) -> rusqlite::Result<V
     });
     Ok(out
         .into_iter()
-        .map(|(s, _)| s)
+        .map(|row| row.stretch)
         .take(MAX_STRETCHES)
         .collect())
 }
@@ -325,7 +374,7 @@ async fn show(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
     let on = is_on(&conn).map_err(internal)?;
     let list = if on {
         let c = Credited::load(&conn, user, now()).map_err(internal)?;
-        sendable(&conn, user, &c).map_err(internal)?
+        sendable(&conn, user, &c).map_err(internal)?.send
     } else {
         Vec::new()
     };
@@ -424,7 +473,8 @@ fn read_claim(v: &Value) -> Option<(Stretch, Vec<Iv>)> {
 
 /// Write down what a computer is about to send. A stretch that isn't exactly
 /// one that may be sent now is passed over: something changed since it asked,
-/// or another computer was first.
+/// or another computer was first. Time that pays for an earlier day is written
+/// down too, or it would be sent once that day is paid for.
 fn write_claims(
     conn: &Connection,
     user: i64,
@@ -433,12 +483,15 @@ fn write_claims(
 ) -> rusqlite::Result<()> {
     let open = sendable(conn, user, c)?;
     let mut add = conn.prepare(
-        "INSERT OR IGNORE INTO hackatime_sent (user_id, start_ts, end_ts, project, state)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR IGNORE INTO hackatime_sent (user_id, start_ts, end_ts, project, state, day)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
+    for (project, (s, e)) in &open.pay {
+        add.execute(params![user, s, e, project, "paid", c.day_of(*s)])?;
+    }
     let mut used = std::collections::HashSet::new();
     for (stretch, keep) in claims {
-        if !open.contains(stretch) || !used.insert(stretch) {
+        if !open.send.contains(stretch) || !used.insert(stretch) {
             continue;
         }
         let (project, iv) = stretch;
@@ -446,10 +499,10 @@ fn write_claims(
         let mut keep = intervals::subtract(keep, &outside);
         keep.retain(|(s, e)| e - s >= MIN_PUSHED);
         for (s, e) in intervals::subtract(&[*iv], &keep) {
-            add.execute(params![user, s, e, project, "left"])?;
+            add.execute(params![user, s, e, project, "left", c.day_of(s)])?;
         }
         for (s, e) in keep {
-            add.execute(params![user, s, e, project, "claimed"])?;
+            add.execute(params![user, s, e, project, "claimed", c.day_of(s)])?;
         }
     }
     Ok(())
@@ -468,14 +521,8 @@ async fn claim(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Ap
         .filter(|l| l.len() <= MAX_STRETCHES)
         .and_then(|l| l.iter().map(read_claim).collect::<Option<Vec<_>>>())
         .ok_or(err(StatusCode::BAD_REQUEST, "bad list of stretches"))?;
-    let at = now();
-    let c = Credited::load(&conn, user, at).map_err(internal)?;
+    let c = Credited::load(&conn, user, now()).map_err(internal)?;
     let tx = conn.transaction().map_err(internal)?;
-    tx.execute(
-        "DELETE FROM hackatime_sent WHERE user_id = ?1 AND end_ts < ?2",
-        params![user, at - KEEP],
-    )
-    .map_err(internal)?;
     write_claims(&tx, user, &c, &claims).map_err(internal)?;
     let list = unconfirmed(&tx, user, &c).map_err(internal)?;
     tx.commit().map_err(internal)?;

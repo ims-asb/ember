@@ -132,11 +132,12 @@ async fn claim_only(app: &Router, busy: &[Iv]) -> Vec<Stretch> {
 }
 
 /// `run` without the routes, which allow only so many requests a minute.
-fn run_direct(s: &AppState, busy: &[Iv], confirm: bool) -> Vec<Stretch> {
+fn run_direct(s: &AppState, at: i64, busy: &[Iv], confirm: bool) -> Vec<Stretch> {
     let conn = db::lock(&s.conn);
-    let c = Credited::load(&conn, 1, now()).unwrap();
+    let c = Credited::load(&conn, 1, at).unwrap();
     let claims: Vec<_> = sendable(&conn, 1, &c)
         .unwrap()
+        .send
         .into_iter()
         .map(|(p, iv)| ((p, iv), intervals::subtract(&[iv], busy)))
         .collect();
@@ -344,6 +345,52 @@ async fn credit_that_shrank_after_it_was_sent_comes_off_later_time() {
     assert!(open(&app).await.is_empty());
 }
 
+/// Time that paid for a day with too much stays here, also once that day is
+/// longer ago than anything that may still be sent.
+#[test]
+fn time_that_was_held_back_is_never_sent_later() {
+    let (_, s) = setup();
+    chose(&s, "game", 0);
+    let day = ten() - 20 * DAY;
+    let go = |days: i64| secs(&run_direct(&s, day + days * DAY, &[], true));
+    work(&s, "game", day, 3_600);
+    assert_eq!(go(1), 3_600);
+    sql(&s, "UPDATE days SET credited_secs = 0");
+    work(&s, "game", day + 5 * DAY, 3_600);
+    for later in 6..20 {
+        assert_eq!(go(later), 0, "{later} days later");
+    }
+    // It was paid for once. What comes after is sent.
+    work(&s, "game", day + 18 * DAY, 3_600);
+    assert_eq!(go(19), 3_600);
+
+    // Now none of the 7,200 sent is credited, and there is nothing to pay
+    // with until long after.
+    sql(&s, "UPDATE days SET credited_secs = 0");
+    work(&s, "game", day + 60 * DAY, 9_000);
+    assert_eq!(go(61), 9_000 - 7_200);
+}
+
+/// Old totals stay on the days of the old time zone. That isn't too much sent.
+#[test]
+fn another_time_zone_holds_nothing_back() {
+    let (_, s) = setup();
+    sql(&s, "UPDATE users SET utc_offset_minutes = 480 WHERE id = 1");
+    chose(&s, "game", 0);
+    let day = midnight(40);
+    for d in 0..5 {
+        // 09:00 to 10:00 in China, which is the evening before in California.
+        work(&s, "game", day + d * DAY + 3_600, 3_600);
+    }
+    assert_eq!(secs(&run_direct(&s, day + 6 * DAY, &[], true)), 5 * 3_600);
+    sql(
+        &s,
+        "UPDATE users SET utc_offset_minutes = -480 WHERE id = 1",
+    );
+    work(&s, "game", day + 20 * DAY + 20 * 3_600, 3_600);
+    assert_eq!(secs(&run_direct(&s, day + 22 * DAY, &[], true)), 3_600);
+}
+
 #[tokio::test]
 async fn held_receipts_keep_their_time_here() {
     let (app, s) = setup();
@@ -439,9 +486,21 @@ async fn days_are_the_persons_own() {
     );
 }
 
-/// Random days, moves, late syncs, busy times and lost answers. Whatever
-/// happens, what Hackatime then counts is never more than Ember credits, on
-/// any project, and no two stretches overlap.
+/// Seconds Hackatime counts for a project after these stretches were sent.
+fn counted(sent: &[Stretch], project: &str) -> i64 {
+    let mut times: Vec<i64> = sent
+        .iter()
+        .filter(|x| x.0 == project)
+        .flat_map(|(_, (s, e))| beats(*s, *e))
+        .collect();
+    times.push(0); // an old heartbeat, so the first one counts too
+    times.sort_unstable();
+    times.windows(2).map(|w| (w[1] - w[0]).min(120)).sum()
+}
+
+/// Two months of random days, late syncs, days that lose credit, trips, busy
+/// times and lost answers. Whenever something is sent, Hackatime then counts
+/// no more for that project than Ember credits, and no two stretches overlap.
 #[test]
 fn hackatime_never_counts_more_than_ember_credited() {
     let mut seed = 11u64;
@@ -449,62 +508,74 @@ fn hackatime_never_counts_more_than_ember_credited() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         ((seed >> 33) as i64) % n
     };
-    let mut total = 0;
+    let (mut total, mut shrunk) = (0, 0);
     for _ in 0..25 {
         let (_, s) = setup();
+        let mut at = midnight(70);
         for project in ["a", "b"] {
-            chose(&s, project, midnight(8) + rand(2 * DAY));
+            chose(&s, project, at - rand(6 * DAY));
         }
         let mut sent: Vec<Stretch> = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..20 {
             // A late sync of one day of one project, from some computer.
             let project = ["a", "b", "c"][rand(3) as usize];
-            let mut at = midnight(2 + rand(6));
-            let end = at + DAY;
-            while at < end - 6_000 {
+            let mut start = at - (2 + rand(6)) * DAY;
+            let end = start + DAY;
+            while start < end - 6_000 {
                 let len = 30 + rand(5_000);
-                block(
-                    &s,
-                    project,
-                    at,
-                    at + len,
-                    ["human", "inferred"][rand(2) as usize],
-                );
-                credit(&s, project, at, len - rand(len.min(400)));
-                at += len + rand(20_000);
+                let kind = ["human", "inferred"][rand(2) as usize];
+                block(&s, project, start, start + len, kind);
+                credit(&s, project, start, len - rand(len.min(400)));
+                start += len + rand(20_000);
             }
-            let a = midnight(8) + rand(7 * DAY);
+            // Some day, maybe long ago, loses credit.
+            if rand(3) == 0 {
+                let date = ember_core::utc_date(at - rand(30) * DAY);
+                sql(
+                    &s,
+                    &format!(
+                        "UPDATE days SET credited_secs = credited_secs / {} WHERE date = '{date}'",
+                        2 + rand(5)
+                    ),
+                );
+            }
+            if rand(8) == 0 {
+                let offset = [-480, 0, 480][rand(3) as usize];
+                sql(
+                    &s,
+                    &format!("UPDATE users SET utc_offset_minutes = {offset}"),
+                );
+            }
+            let a = at - rand(8 * DAY);
             let busy = [(a, a + rand(DAY))];
-            sent.extend(run_direct(&s, &busy, rand(3) > 0));
+            let before = sent.clone();
+            sent.extend(run_direct(&s, at, &busy, rand(3) > 0));
             sent.sort();
             sent.dedup();
+            for project in ["a", "b", "c"] {
+                let credited: i64 = db::lock(&s.conn)
+                    .query_row(
+                        "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE project = ?1",
+                        params![project],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let now = counted(&sent, project);
+                if now != counted(&before, project) {
+                    assert!(project != "c" && now <= credited, "{project}");
+                } else if now > credited {
+                    shrunk += 1;
+                }
+            }
+            at += rand(5) * DAY;
         }
         total += secs(&sent);
         let mut clock: Vec<Iv> = sent.iter().map(|x| x.1).collect();
         clock.sort_unstable();
         assert!(clock.windows(2).all(|w| w[0].1 <= w[1].0), "overlap");
-        for project in ["a", "b", "c"] {
-            let mut times: Vec<i64> = sent
-                .iter()
-                .filter(|x| x.0 == project)
-                .flat_map(|(_, (s, e))| beats(*s, *e))
-                .collect();
-            times.push(0); // an old heartbeat, so the first one counts too
-            times.sort_unstable();
-            let counted: i64 = times.windows(2).map(|w| (w[1] - w[0]).min(120)).sum();
-            let credited: i64 = db::lock(&s.conn)
-                .query_row(
-                    "SELECT COALESCE(SUM(credited_secs), 0) FROM days WHERE project = ?1",
-                    params![project],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let chosen = project != "c";
-            assert!(counted <= if chosen { credited } else { 0 }, "{project}");
-        }
     }
     assert!(
-        total > 100 * 3_600,
-        "the test sent next to nothing: {total}"
+        total > 100 * 3_600 && shrunk > 0,
+        "the test tried next to nothing: {total} s, {shrunk}"
     );
 }

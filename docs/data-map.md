@@ -92,7 +92,7 @@ Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.r
 | `editor_days` | rolled-up editor seconds |
 | `external_days`, `external_accounts` | Hackatime daily totals your computer reported, and your Hackatime user number. Never added to a total |
 | `hackatime_links`, `hackatime_spans`, `hackatime_pauses` | only with one total on: whether project names only Hackatime has may show, when you paused Ember, when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
-| `hackatime_send`, `hackatime_sent` | only if you send hours to Hackatime: the projects you chose and since when; start, end and project of each stretch sent, or left out because Hackatime had it. Times are kept 400 days. Never public |
+| `hackatime_send`, `hackatime_sent` | only if you send hours to Hackatime: the projects you chose and since when; start, end, day and project of each stretch sent, or left out for good (Hackatime had it, or an earlier day had too much there). Kept until the account is deleted. Never public |
 | `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `settings` | server settings, including the seal key |

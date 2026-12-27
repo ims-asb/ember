@@ -2519,7 +2519,7 @@ mod prune_tests {
                  INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
                  INSERT INTO hackatime_pauses VALUES ({id}, 12, 14);
                  INSERT INTO hackatime_send VALUES ({id}, 'p', 1);
-                 INSERT INTO hackatime_sent VALUES ({id}, 10, 200, 'p', 'sent');
+                 INSERT INTO hackatime_sent VALUES ({id}, 10, 200, 'p', 'sent', 0);
                  INSERT INTO timelapses VALUES ('t{id}', 'h{id}', {id}, 9, 1, 16, 16, 's', 1, 2);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
