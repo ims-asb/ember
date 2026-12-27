@@ -3,6 +3,7 @@ on: { push: { branches: [claude/project-thread-kefhtw] } }
 permissions: { contents: read }
 jobs:
   vscode-mac:
+    if: contains(github.event.head_commit.message, 'run:vscode-mac')
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -18,6 +19,7 @@ jobs:
           ls
           for f in $(ls -t | head -3); do sips -Z 900 -s format jpeg -s formatOptions 50 "$f" --out /tmp/s.jpg >/dev/null; echo "PICTURE $f $(base64 -i /tmp/s.jpg)"; done
   app-mac:
+    if: contains(github.event.head_commit.message, 'run:app-mac')
     strategy:
       fail-fast: false
       matrix:
@@ -30,12 +32,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: bash .github/tmp/mac.sh ${{ matrix.arch }}
   hackatime:
+    if: contains(github.event.head_commit.message, 'run:hackatime')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
       postgres:
         image: postgres:18
-        env: { POSTGRES_PASSWORD: pw }
+        env: { POSTGRES_PASSWORD: pw, POSTGRES_DB: app_development }
         ports: ["5432:5432"]
         options: --health-cmd pg_isready --health-interval 5s --health-retries 20
     env:
