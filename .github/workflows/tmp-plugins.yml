@@ -15,8 +15,10 @@ jobs:
       - run: cargo build --locked -p ember
       - run: curl -fsSL 'https://update.code.visualstudio.com/latest/linux-x64/stable' | tar xz -C "$RUNNER_TEMP"
       - name: ember setup, then type in a real VS Code
+        timeout-minutes: 12
         run: |
           code_dir="$RUNNER_TEMP/VSCode-linux-x64"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.vscode" "$HOME/own folder" "$HOME/game"
           cp target/debug/ember "$HOME/own folder/ember"
           ember="$HOME/own folder/ember"
@@ -84,8 +86,10 @@ jobs:
           unzip -j build/distributions/*.zip '*/lib/*.jar' -d jars; ls -l jars; [ "$(ls jars | wc -l)" = 1 ]
       - run: curl -fsSL https://download.jetbrains.com/idea/ideaIC-2024.3.5.tar.gz | tar xz -C "$RUNNER_TEMP"
       - name: The jar alone, in the default plugin folder
+        timeout-minutes: 8
         run: |
           ide="$(echo "$RUNNER_TEMP"/idea-IC-*)"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.config/JetBrains/IdeaIC2024.3"
           # What `ember setup jetbrains` finds, and where it would put the jar.
           target/debug/ember setup jetbrains
@@ -93,9 +97,11 @@ jobs:
           cp editors/jetbrains/jars/*.jar "$plugins/ember-jetbrains.jar"
           target/debug/ember setup
           "$ide/bin/idea.sh" format -h -Djava.awt.headless=true || true
-          grep -i "custom plugins\|ember" "$HOME"/.cache/JetBrains/IdeaIC2024.3/log/idea.log | cut -c1-300 | head
-          grep -q "custom plugins:.*Ember" "$HOME"/.cache/JetBrains/IdeaIC2024.3/log/idea.log
+          log="$(find "$RUNNER_TEMP" -name idea.log | head -1)"; echo "log: $log"
+          grep -i "custom plugins\|ember" "$log" | cut -c1-300 | head
+          grep -qi "custom plugins:.*Ember" "$log"
       - name: The real editor test, with the jar instead of the zip
+        timeout-minutes: 15
         working-directory: editors/jetbrains
         run: |
           python3 - <<'P'
