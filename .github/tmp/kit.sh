@@ -42,8 +42,8 @@ else
   $server programs create terra Terra
   key=$($server programs key terra | tee /dev/stderr | grep -o '[A-Za-z0-9_-]\{24,\}' | tail -1)
   api() { curl -s -H "Authorization: Bearer $key" -H 'content-type: application/json' "$@"; echo; }
-  crew=$(api -X POST $s/api/programs/terra/crews -d '{"name":"A"}'); echo "$crew"
-  cid=$(echo "$crew" | jq -r '.id // .crew.id')
+  crew=$(api -X POST $s/api/programs/terra/crews -d '{"name":"A","team":"Sun"}'); echo "$crew"
+  cid=$(echo "$crew" | jq -r '.id // .crew.id // .crew_id')
   api -X PUT $s/api/programs/terra/crews/$cid/members/tess -d '{"project":"proj"}'
   list=$(api $s/api/programs/terra/submissions); echo "$list" | head -c 2000; echo
   sid=$(cat $T/link | sed 's#.*/s/##')
