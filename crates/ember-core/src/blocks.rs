@@ -4,6 +4,8 @@
 //! page can draw *when* in the day the work happened. Blocks hold times,
 //! the project name and the tool, nothing else.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::credit::{credit_spans, Rules};
@@ -102,39 +104,41 @@ pub fn pieces<E: Filing>(events: &[E], rules: Rules) -> Vec<Block> {
 fn remove_overlaps(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_by_key(|s| (!s.kind.is_credited(), s.start, s.end));
     let mut placed: Vec<Span> = Vec::new();
+    // The same stretches in time order. They don't overlap, so their ends are
+    // in order too, and only a span's neighbours have to be looked at. The app
+    // does this every few seconds for a week of work.
+    let mut taken: BTreeSet<(i64, i64)> = BTreeSet::new();
+    let mut under = Vec::new();
     for span in spans {
-        let mut pieces = vec![(span.start, span.end)];
-        for p in &placed {
-            pieces = pieces
-                .into_iter()
-                .flat_map(|(a, b)| cut(a, b, p.start, p.end))
-                .collect();
-        }
-        for (start, end) in pieces {
+        under.clear();
+        under.extend(
+            taken
+                .range(..(span.end, i64::MIN))
+                .rev()
+                .take_while(|(_, end)| *end > span.start),
+        );
+        let mut from = span.start;
+        let mut keep = |start: i64, end: i64| {
+            taken.insert((start, end));
             placed.push(Span {
                 start,
                 end,
                 ..span.clone()
             });
+        };
+        for &(start, end) in under.iter().rev() {
+            if start > from {
+                keep(from, start);
+            }
+            from = from.max(end);
+        }
+        // An empty span stays unless it is inside a stretch.
+        if from < span.end || under.is_empty() {
+            keep(from, span.end);
         }
     }
     placed.sort_by_key(|s| (s.start, s.end));
     placed
-}
-
-/// What is left of `a..b` after removing `c..d`.
-fn cut(a: i64, b: i64, c: i64, d: i64) -> Vec<(i64, i64)> {
-    if d <= a || c >= b {
-        return vec![(a, b)];
-    }
-    let mut left = Vec::new();
-    if c > a {
-        left.push((a, c));
-    }
-    if d < b {
-        left.push((d, b));
-    }
-    left
 }
 
 /// Join neighbours. `blocks` must be sorted and not overlapping.
@@ -210,6 +214,76 @@ mod tests {
             project: project.into(),
             tool: tool.into(),
             kind,
+        }
+    }
+
+    /// What `remove_overlaps` did before it only looked at neighbours: every
+    /// span cut by every stretch placed before it.
+    fn cut_by_all(mut spans: Vec<Span>) -> Vec<Span> {
+        spans.sort_by_key(|s| (!s.kind.is_credited(), s.start, s.end));
+        let mut placed: Vec<Span> = Vec::new();
+        for span in spans {
+            let mut pieces = vec![(span.start, span.end)];
+            for p in &placed {
+                pieces = pieces
+                    .into_iter()
+                    .flat_map(|(a, b)| {
+                        if p.end <= a || p.start >= b {
+                            return vec![(a, b)];
+                        }
+                        let mut left = Vec::new();
+                        if p.start > a {
+                            left.push((a, p.start));
+                        }
+                        if p.end < b {
+                            left.push((p.end, b));
+                        }
+                        left
+                    })
+                    .collect();
+            }
+            for (start, end) in pieces {
+                placed.push(Span {
+                    start,
+                    end,
+                    ..span.clone()
+                });
+            }
+        }
+        placed.sort_by_key(|s| (s.start, s.end));
+        placed
+    }
+
+    #[test]
+    fn overlaps_are_removed_as_before() {
+        let mut seed = 1u64;
+        let mut below = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for round in 0..20_000 {
+            let spans: Vec<Span> = (0..below(12))
+                .map(|i| {
+                    let start = below(30) as i64;
+                    Span {
+                        project: "p".into(),
+                        start,
+                        // Empty ones too.
+                        end: start + below(8) as i64,
+                        tool: format!("t{i}"),
+                        kind: if below(2) == 0 {
+                            BlockKind::Agent
+                        } else {
+                            BlockKind::Human
+                        },
+                    }
+                })
+                .collect();
+            assert_eq!(
+                remove_overlaps(spans.clone()),
+                cut_by_all(spans.clone()),
+                "round {round}: {spans:?}"
+            );
         }
     }
 

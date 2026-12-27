@@ -106,6 +106,8 @@ impl std::fmt::Display for VerifyError {
 #[derive(Default)]
 pub struct Verifier {
     entries: Vec<Entry>,
+    /// The `(seq, hash)` the first line must follow, when not the log's start.
+    after: Option<(u64, String)>,
     line: usize,
     buf: Vec<u8>,
 }
@@ -113,6 +115,15 @@ pub struct Verifier {
 impl Verifier {
     pub fn new() -> Verifier {
         Verifier::default()
+    }
+
+    /// Check lines that follow an entry checked before, such as the ones added
+    /// to a log since it was last read. [`Verifier::finish`] returns only those.
+    pub fn after(seq: u64, hash: String) -> Verifier {
+        Verifier {
+            after: Some((seq, hash)),
+            ..Verifier::default()
+        }
     }
 
     /// Check the next line. Blank lines are skipped.
@@ -124,10 +135,9 @@ impl Verifier {
         }
         let entry: Entry =
             serde_json::from_str(raw).map_err(|_| VerifyError::Unreadable { line })?;
-        let (seq, prev) = self
-            .entries
-            .last()
-            .map_or((0, GENESIS), |p| (p.seq + 1, p.hash.as_str()));
+        let before = self.entries.last().map(|p| (p.seq, p.hash.as_str()));
+        let before = before.or_else(|| self.after.as_ref().map(|(s, h)| (*s, h.as_str())));
+        let (seq, prev) = before.map_or((0, GENESIS), |(seq, hash)| (seq + 1, hash));
         if entry.seq != seq
             || entry.prev != prev
             || entry.hash != link_hash(seq, prev, &digest_into(&mut self.buf, &entry.event))
@@ -331,6 +341,21 @@ mod tests {
             entry.hash,
             "ec65dcc91807e36ec4c1151e524d052857fe139a5ea5c17c8bdcaae72cfa2102"
         );
+    }
+
+    #[test]
+    fn the_rest_of_a_log_verifies_from_where_it_was_left() {
+        let text = build(5);
+        let lines: Vec<&str> = text.lines().collect();
+        let second = verify(&lines[..2].join("\n")).unwrap().remove(1);
+        let mut rest = Verifier::after(second.seq, second.hash.clone());
+        for line in &lines[2..] {
+            rest.push(line).unwrap();
+        }
+        assert_eq!(rest.finish(), verify(&text).unwrap()[2..]);
+        // A line that doesn't follow is caught.
+        let mut skipped = Verifier::after(second.seq, second.hash);
+        assert!(skipped.push(lines[3]).is_err());
     }
 
     #[test]
