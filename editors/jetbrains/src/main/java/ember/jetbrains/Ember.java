@@ -16,6 +16,7 @@ import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Key;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.util.EnvironmentUtil;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -121,16 +122,13 @@ public final class Ember {
                 warnOnce();
                 return;
             }
-            if (edit) {
-                EmberCli.HandEdits watcher = EmberCli.handEdits(ember, folder);
-                if (watcher == EmberCli.HandEdits.ON) {
-                    leftToWatcher++;
-                    return;
-                }
-                if (watcher == EmberCli.HandEdits.UNKNOWN) {
-                    problem = "Edits are not counted: ember auto doesn't say if hand-edits is on.";
-                    return;
-                }
+            if (edit && EmberCli.watched(
+                    EnvironmentUtil.getEnvironmentMap(),
+                    System.getProperty("user.home"),
+                    folder,
+                    System.currentTimeMillis() / 1000)) {
+                leftToWatcher++;
+                return;
             }
             if (!EmberCli.event(ember, folder, kind, EmberCli.projectName(folder, opened))) {
                 problem = "Ember couldn't log an event. Run ember doctor in a terminal.";
@@ -151,7 +149,7 @@ public final class Ember {
     /** What was sent since the editor started, for the settings page. */
     String status() {
         String text = edits + " edits and " + runs + " runs sent since the editor started.";
-        if (leftToWatcher > 0) text += "\n" + leftToWatcher + " edits left to ember auto on hand-edits, which is on.";
+        if (leftToWatcher > 0) text += "\n" + leftToWatcher + " edits left to ember auto on hand-edits, which was watching.";
         if (!problem.isEmpty()) text += "\n" + problem;
         return text;
     }

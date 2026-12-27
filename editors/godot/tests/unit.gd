@@ -15,7 +15,7 @@ func _init() -> void:
 	typing()
 	fingerprints()
 	saves()
-	hand_edits_setting()
+	hand_edits_watching()
 	finding_ember()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(FILE))
 	print("unit: %s" % ("ok" if failed == 0 else "%d failed" % failed))
@@ -92,15 +92,31 @@ func saves() -> void:
 	check("a new scene's first save", evidence.saved(FILE, 3001))
 
 
-func hand_edits_setting() -> void:
-	var on := "hackatime   off   x\nhand-edits  on    logging code\n"
-	check("on", EmberCli.read_hand_edits(0, on) == EmberCli.HandEdits.ON)
-	var off := "hand-edits  off   isn't seen. Turn on: ember auto on hand-edits\r\n"
-	check("off", EmberCli.read_hand_edits(0, off) == EmberCli.HandEdits.OFF)
-	check(
-		"an old ember", EmberCli.read_hand_edits(0, "hackatime off") == EmberCli.HandEdits.UNKNOWN
-	)
-	check("a failure", EmberCli.read_hand_edits(1, off) == EmberCli.HandEdits.UNKNOWN)
+func hand_edits_watching() -> void:
+	var folder := ProjectSettings.globalize_path("res://watch_test").simplify_path()
+	var data := folder.path_join("data")
+	var game := folder.path_join("game")
+	for dir: String in [data.path_join("hand-edits"), game.path_join(".git"), game.path_join("src")]:
+		DirAccess.make_dir_recursive_absolute(dir)
+	var src := game.path_join("src")
+	var control := data.path_join("control.json")
+	write_json(control, {"hand_told": true})
+	# Switched on, but no AI tool was used here: the watcher isn't looking.
+	check("no note", not EmberCli.watched(data, src, 10_000))
+	write_json(data.path_join("hand-edits/a.json"), {"root": game, "last_ai": 10_000})
+	check("an AI tool just used", EmberCli.watched(data, src, 10_000))
+	check("half an hour on", not EmberCli.watched(data, src, 10_000 + 30 * 60))
+	check("another folder", not EmberCli.watched(data, data, 10_000))
+	write_json(control, {"hand_told": true, "hand_edits": false})
+	check("switched off", not EmberCli.watched(data, src, 10_000))
+	write_json(control, {"hand_told": false, "hand_edits": null})
+	check("not told yet", not EmberCli.watched(data, src, 10_000))
+
+
+func write_json(path: String, what: Dictionary) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(JSON.stringify(what))
+	file.close()
 
 
 func finding_ember() -> void:

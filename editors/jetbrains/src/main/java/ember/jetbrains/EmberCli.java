@@ -2,6 +2,10 @@
 // Copyright (C) Ember contributors. See LICENSE.
 package ember.jetbrains;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.intellij.openapi.util.SystemInfo;
 import com.intellij.util.EnvironmentUtil;
 import java.io.File;
@@ -14,19 +18,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Runs the installed {@code ember} command. Nothing else in the plugin talks to Ember.
  *
- * <p>Only {@code ember --version}, {@code ember auto} (to read one setting) and {@code ember event} are ever
- * run, with no file name or path in the arguments. {@code ember} obeys {@code ember pause} and {@code ember exclude} by itself: it looks
+ * <p>Only {@code ember --version} and {@code ember event} are ever run, with no file name or path in the
+ * arguments. {@code ember} obeys {@code ember pause} and {@code ember exclude} by itself: it looks
  * at the folder it is started in.
  */
 final class EmberCli {
-    enum HandEdits { ON, OFF, UNKNOWN }
-
     static final String TOOL = "jetbrains";
     private static final long TIMEOUT_SECS = 20;
+    /** The hand-edits watcher follows a repository this long after an AI tool was used in it. */
+    private static final long WATCH_SECS = 30 * 60;
 
     private EmberCli() {}
 
@@ -101,11 +106,6 @@ final class EmberCli {
         }
     }
 
-    /** Whether Ember watches the files itself. Then it would log the same edit a second time. */
-    static HandEdits handEdits(Path ember, Path folder) throws IOException, InterruptedException {
-        return readHandEdits(output(ember, folder, List.of("auto")));
-    }
-
     /** What {@code ember} prints, or null if it fails or takes too long. */
     private static String output(Path ember, Path folder, List<String> args) throws IOException, InterruptedException {
         Process process = builder(ember, folder, args).start();
@@ -118,17 +118,57 @@ final class EmberCli {
         return process.exitValue() == 0 ? output : null;
     }
 
-    /** What {@code ember auto} says about hand edits. */
-    static HandEdits readHandEdits(String output) {
-        if (output == null) return HandEdits.UNKNOWN;
-        for (String line : output.split("\\R")) {
-            String[] words = line.trim().split("\\s+");
-            if (words.length > 1 && words[0].equals("hand-edits")) {
-                if (words[1].equals("on")) return HandEdits.ON;
-                if (words[1].equals("off")) return HandEdits.OFF;
-            }
+    /**
+     * Whether Ember's own watcher is looking at the repository {@code folder} is in. It logs your edits there
+     * itself, so they must not be sent too. It only does that where an AI tool was used in the last half hour,
+     * which its notes in the data folder say. Everywhere else, being switched on logs nothing.
+     */
+    static boolean watched(Map<String, String> env, String home, Path folder, long now) {
+        String chosen = env.getOrDefault("EMBER_DIR", "");
+        Path data = chosen.isEmpty() ? Path.of(home, ".ember") : Path.of(chosen);
+        JsonObject control = json(data.resolve("control.json"));
+        if (control == null) return false;
+        // Not chosen: on once you were told about it.
+        JsonElement on = control.get("hand_edits");
+        if (on == null || on.isJsonNull()) on = control.get("hand_told");
+        Path root = repository(folder);
+        if (on == null || !on.isJsonPrimitive() || !on.getAsBoolean() || root == null) return false;
+        try (Stream<Path> notes = Files.list(data.resolve("hand-edits"))) {
+            return notes.anyMatch(file -> watches(json(file), root, now));
+        } catch (IOException e) {
+            return false;
         }
-        return HandEdits.UNKNOWN;
+    }
+
+    private static boolean watches(JsonObject note, Path root, long now) {
+        if (note == null || !note.has("root") || !note.has("last_ai")) return false;
+        try {
+            if (now - note.get("last_ai").getAsLong() >= WATCH_SECS) return false;
+            // Windows paths are noted in their long form, which Java can't read.
+            String noted = note.get("root").getAsString();
+            if (noted.startsWith("\\\\?\\")) noted = noted.substring(4);
+            return Files.isSameFile(root, Path.of(noted));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static JsonObject json(Path file) {
+        try {
+            JsonElement read = JsonParser.parseString(Files.readString(file));
+            return read.isJsonObject() ? read.getAsJsonObject() : null;
+        } catch (IOException | JsonParseException e) {
+            // Not there, or being written right now.
+            return null;
+        }
+    }
+
+    /** The nearest folder with a {@code .git}, or null. */
+    private static Path repository(Path folder) {
+        for (Path at = folder; at != null; at = at.getParent()) {
+            if (Files.exists(at.resolve(".git"))) return at;
+        }
+        return null;
     }
 
     /** Logs an event in {@code folder}. False if {@code ember} couldn't. */
@@ -163,9 +203,7 @@ final class EmberCli {
      * {@code ember} can work it out.
      */
     static String projectName(Path folder, Path opened) {
-        for (Path at = folder; at != null; at = at.getParent()) {
-            if (Files.exists(at.resolve(".git"))) return null;
-        }
+        if (repository(folder) != null) return null;
         Path name = opened.getFileName();
         return name == null ? null : name.toString();
     }

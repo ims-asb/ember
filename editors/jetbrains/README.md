@@ -45,9 +45,9 @@ repository, as it does everywhere. Only when there is no repository does the
 plugin pass a name: the one of the folder you opened. `ember pause` and `ember
 exclude` work as usual, because `ember` itself obeys them.
 
-**With `ember auto on hand-edits` on, the plugin sends no edits,** only runs. Ember
-watches the files itself then, and the same edit would be logged twice. If the
-plugin can't tell whether it is on, it sends no edits either.
+**Where `ember auto on hand-edits` is watching, the plugin sends no edits,** only
+runs: the same edit would be logged twice. That is in a repository where an AI
+tool was used in the last 30 minutes. Everywhere else the plugin sends them.
 
 **Edits carry no size.** `ember event human_edit` measures everything that changed
 in the repository since the last edit, including lines an AI tool wrote, and would
