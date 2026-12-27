@@ -110,15 +110,23 @@ jobs:
           log="$HOME/.cache/JetBrains/IdeaIC2024.3/log/idea.log"
           grep -i "custom plugins\|ember" "$log" | cut -c1-300 | head
           grep -qi "custom plugins:.*Ember" "$log"
-      - name: The real editor test, with the jar instead of the zip
-        timeout-minutes: 15
+      - name: The real editor test as it is on main (zip, fresh Ember)
+        timeout-minutes: 12
+        working-directory: editors/jetbrains
+        run: xvfb-run -a -s "-screen 0 1400x900x24" sh -c "openbox & python3 tests/run.py --ide '$(echo "$RUNNER_TEMP"/idea-IC-*)' --ember ../../target/debug/ember" | grep -v '^PICTURE' || true
+      - name: The same test with only the jar, and hand-edits off as the test expects
+        timeout-minutes: 12
         working-directory: editors/jetbrains
         run: |
+          set -o pipefail
           python3 - <<'P'
           p = "tests/run.py"; s = open(p).read()
           old = "    with zipfile.ZipFile(built) as archive:\n        archive.extractall(plugins)\n"
           assert old in s
           s = s.replace(old, "    (jar,) = (BUILD.parent / 'jars').glob('*.jar')\n    shutil.copy(jar, plugins / 'ember-jetbrains.jar')\n")
+          old = "    result = root / \"result.txt\"\n"
+          assert old in s
+          s = s.replace(old, "    subprocess.run([str(ember), 'auto', 'off', 'hand-edits'], env=env, check=True)\n" + old)
           open(p, "w").write(s)
           P
           xvfb-run -a -s "-screen 0 1400x900x24" sh -c "openbox & python3 tests/run.py --ide '$(echo "$RUNNER_TEMP"/idea-IC-*)' --ember ../../target/debug/ember" | grep -v '^PICTURE'
