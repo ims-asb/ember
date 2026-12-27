@@ -26,11 +26,12 @@ open $app; sleep 12; shot first-open
 while read -r x y name; do
   case "$x" in
     hooks) say hooks; hook UserPromptSubmit; sleep 45; hook Stop; hook UserPromptSubmit; sleep 8; shot after-prompts ;;
+    wait) sleep $y; shot "$name" ;;
     *) tap $x $y "$name"; shot "$name" ;;
   esac
 done < "$here/taps"
 say settings; cat ~/.claude/settings.json ~/.cursor/hooks.json
 say login; ls ~/Library/LaunchAgents; cat ~/Library/LaunchAgents/*[Ee]mber* 2>/dev/null; pgrep -fl ember
 say doctor; (cd proj && $bin doctor 2>&1); (cd proj && $bin report 2>&1); $bin verify 2>&1; $bin status; $bin auto
-find ~/.ember -maxdepth 3 | head -30
+find ~/.ember -maxdepth 4 | head -60; du -sh ~/.ember/kindle ~/.ember/lapse 2>/dev/null
 true

@@ -2,3 +2,7 @@
 390 694 start-counting
 726 98 done
 463 723 timelapse
+392 222 start-recording
+wait 35 recording-35s
+392 222 stop
+wait 10 after-stop
