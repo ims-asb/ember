@@ -49,8 +49,14 @@ impl Entry {
 /// itself, so a receipt can leave out another project's event (keeping only its
 /// digest) and the chain still checks out.
 pub fn event_digest(event: &Event) -> String {
-    let body = serde_json::to_string(event).expect("events always serialize");
-    hex(&Sha256::digest(body.as_bytes()))
+    digest_into(&mut Vec::new(), event)
+}
+
+/// [`event_digest`] writing the JSON into `buf`, so a long log reuses one.
+fn digest_into(buf: &mut Vec<u8>, event: &Event) -> String {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, event).expect("events always serialize");
+    hex(&Sha256::digest(&buf))
 }
 
 fn entry_hash(seq: u64, prev: &str, event: &Event) -> String {
@@ -65,8 +71,15 @@ fn link_hash(seq: u64, prev: &str, digest: &str) -> String {
     hex(&h.finalize())
 }
 
+// Every entry read is hashed twice, so no `format!` per byte here.
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+    out
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +107,7 @@ impl std::fmt::Display for VerifyError {
 pub struct Verifier {
     entries: Vec<Entry>,
     line: usize,
+    buf: Vec<u8>,
 }
 
 impl Verifier {
@@ -110,8 +124,14 @@ impl Verifier {
         }
         let entry: Entry =
             serde_json::from_str(raw).map_err(|_| VerifyError::Unreadable { line })?;
-        let expected = Entry::next(self.entries.last(), entry.event.clone());
-        if entry != expected {
+        let (seq, prev) = self
+            .entries
+            .last()
+            .map_or((0, GENESIS), |p| (p.seq + 1, p.hash.as_str()));
+        if entry.seq != seq
+            || entry.prev != prev
+            || entry.hash != link_hash(seq, prev, &digest_into(&mut self.buf, &entry.event))
+        {
             return Err(VerifyError::Broken {
                 line,
                 seq: entry.seq,
@@ -301,6 +321,16 @@ mod tests {
         let entries = verify(&build(5)).unwrap();
         assert_eq!(entries.len(), 5);
         assert_eq!(entries[0].prev, GENESIS);
+    }
+
+    /// Logs on disk and synced to a server must keep verifying.
+    #[test]
+    fn hashes_are_what_they_always_were() {
+        let entry = Entry::next(None, ev(10));
+        assert_eq!(
+            entry.hash,
+            "ec65dcc91807e36ec4c1151e524d052857fe139a5ea5c17c8bdcaae72cfa2102"
+        );
     }
 
     #[test]

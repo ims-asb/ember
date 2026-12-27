@@ -110,6 +110,23 @@ fn handle(msg: &Value) -> Result<Value, String> {
     Ok(json!({"ok": true, "logged": ping(msg)?}))
 }
 
+/// The project of the newest event. The browser asks every minute, so this looks
+/// at the end of the log before reading all of it.
+fn last_project() -> Result<Option<String>, String> {
+    let newest = store::recent(64 * 1024)?
+        .into_iter()
+        .rev()
+        .find(|e| !e.kind.is_move());
+    Ok(match newest {
+        Some(e) => Some(e.project),
+        None => store::load()?
+            .into_iter()
+            .rev()
+            .find(|e| !e.event.kind.is_move())
+            .map(|e| e.event.project),
+    })
+}
+
 fn ping(msg: &Value) -> Result<bool, String> {
     let now = store::now();
     let last = last_path()
@@ -124,12 +141,9 @@ fn ping(msg: &Value) -> Result<bool, String> {
         Some(p) => p,
         // A chat could be about anything, so it never guesses a project.
         None if tool != "browser" => return Err("pick a project for AI chats".into()),
-        None => store::load()?
-            .iter()
-            .rev()
-            .find(|e| !e.event.kind.is_move())
-            .map(|e| e.event.project.clone())
-            .ok_or("no project yet: use an AI tool or `ember event` once first")?,
+        None => {
+            last_project()?.ok_or("no project yet: use an AI tool or `ember event` once first")?
+        }
     };
     store::append(Event {
         ts: now,
