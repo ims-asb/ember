@@ -27,6 +27,14 @@ export const EMBER = path.resolve(process.env.EMBER_BIN ?? path.join(target, 'de
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** The keys as this system has them: a Mac uses Command, and has no Ctrl+Home or Ctrl+End. */
+export function key(name, mac = process.platform === 'darwin') {
+  if (!mac) return name;
+  return name.replace(/Control\+((?:Shift\+)?)Home$/, 'Meta+$1ArrowUp')
+    .replace(/Control\+((?:Shift\+)?)End$/, 'Meta+$1ArrowDown')
+    .replace('Control+', 'Meta+');
+}
+
 /** Wait until `look` gives something, or fail with `what`. */
 export async function until(what, look, ms = 15_000) {
   const end = Date.now() + ms;
@@ -221,7 +229,7 @@ export class Editor {
 
   /** Open a file and put the cursor at its end. */
   async file(name) {
-    await this.page.keyboard.press('Control+p');
+    await this.page.keyboard.press(key('Control+p'));
     const input = this.page.locator('.quick-input-widget input').first();
     await input.waitFor({ state: 'visible' });
     await input.fill(name);
@@ -237,7 +245,7 @@ export class Editor {
   }
 
   async end() {
-    await this.page.keyboard.press('Control+End');
+    await this.page.keyboard.press(key('Control+End'));
     await sleep(100);
   }
 
@@ -249,14 +257,14 @@ export class Editor {
   }
 
   async press(...keys) {
-    for (const key of keys) {
-      await this.page.keyboard.press(key);
+    for (const name of keys) {
+      await this.page.keyboard.press(key(name));
       await sleep(80);
     }
   }
 
   async save() {
-    await this.page.keyboard.press('Control+s');
+    await this.page.keyboard.press(key('Control+s'));
     await until('the save', async () => (await this.page.locator('.tab.active.dirty').count()) === 0);
   }
 

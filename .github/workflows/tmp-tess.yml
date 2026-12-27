@@ -1,0 +1,31 @@
+name: tmp-tess
+on: { push: { branches: [claude/project-thread-kefhtw] } }
+permissions: { contents: read }
+jobs:
+  vscode-mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { toolchain: stable }
+      - run: cargo build --bins --locked
+      - run: npm ci && npm test && PICTURES=$RUNNER_TEMP/shots npm run test:editor
+        working-directory: editors/vscode
+      - if: always()
+        run: |
+          cd $RUNNER_TEMP/shots 2>/dev/null || exit 0
+          ls
+          for f in $(ls -t | head -3); do sips -Z 900 -s format jpeg -s formatOptions 50 "$f" --out /tmp/s.jpg >/dev/null; echo "PICTURE $f $(base64 -i /tmp/s.jpg)"; done
+  app-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: bash .github/tmp/mac.sh ${{ matrix.arch }}

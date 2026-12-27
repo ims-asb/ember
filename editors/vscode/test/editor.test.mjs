@@ -135,7 +135,7 @@ describe('the extension in VS Code', { concurrency }, () => {
 
     await step('in a file git ignores is not logged', async () => {
       const got = await editsFrom(home, async () => {
-        await editor.page.keyboard.press('Control+n');
+        await editor.press('Control+n');
         await editor.press('Control+w');
         await editor.file('game/dist/out.js');
         await editor.type('built');
