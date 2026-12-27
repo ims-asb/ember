@@ -26,37 +26,16 @@ def pr(n):
 
 # ---------- Home ----------
 
-# A made-up week for the hero: (day, [(start hour, hours, tool)]).
-WEEK = [
-    ("Mon", [(16, 1.25, "claude"), (19.5, 1.5, "claude")]),
-    ("Tue", [(15.5, .75, "cursor"), (20, 2, "claude")]),
-    ("Wed", [(17, 1, "codex"), (18.25, .5, "git"), (21, 1.25, "claude")]),
-    ("Thu", [(7, .5, "git"), (16.5, 2.25, "cursor")]),
-    ("Fri", [(19, 1.5, "claude"), (20.75, 1, "codex"), (22.25, .75, "claude")]),
-    ("Sat", [(10, 2.5, "claude"), (13.5, 1.75, "cursor"), (16, 1, "claude"), (20, 1.5, "codex")]),
-    ("Sun", [(11, 1.5, "cursor"), (14, 2.25, "claude"), (17, .5, "git")]),
-]
-TOOL_NAMES = [("claude", "Claude Code"), ("cursor", "Cursor"), ("codex", "Codex"), ("git", "git")]
+# A made-up hour for the home page: (kind, minutes, label).
+HOUR = [("you", 18, "you prompt and read"), ("ai", 20, "AI works alone"), ("you", 22, "you test and fix")]
 
 
-def _hm(hours):
-    m = round(hours * 60)
-    return f"{m // 60} h {m % 60:02d} min"
-
-
-def week_strips():
-    rows = []
-    for day, blocks in WEEK:
-        bars = "".join(f'<i class="w-{k}" style="left:{s / 24 * 100:.2f}%;width:{n / 24 * 100:.2f}%"></i>' for s, n, k in blocks)
-        rows.append(f'<div class="w-row"><span>{day}</span><b>{bars}</b></div>')
-    total = sum(n for _, blocks in WEEK for _, n, _ in blocks)
-    keys = "".join(f'<li><i class="w-{k}"></i>{n}</li>' for k, n in TOOL_NAMES)
-    return f'''<figure class="week">
-    <figcaption><span>A made-up week</span><b>{_hm(total)}</b></figcaption>
-    <div role="img" aria-label="Seven strips, one a day from midnight to midnight, showing when a made-up person built and with which tool: mostly afternoons and evenings, the most on Saturday.">{"".join(rows)}
-    <div class="w-axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div></div>
-    <ul>{keys}</ul>
-   </figure>'''
+def hour_bar():
+    parts = "".join(
+        f'<li class="hr-{k}" style="flex-grow:{m}"><i></i><b>{m} min</b><span>{label}</span></li>' for k, m, label in HOUR)
+    you = sum(m for k, m, _ in HOUR if k == "you")
+    return f'''<ol class="hr">{parts}</ol>
+  <p class="hr-total"><b>{you} min</b> counted out of {sum(m for _, m, _ in HOUR)}</p>'''
 
 
 # Every tool with a help page: (page, name).
@@ -69,85 +48,47 @@ TOOLS = [
 ]
 
 
-def _tool_list(items):
-    return "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in items)
-
-
 def home():
+    tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-top">
-  <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
-  <div class="h-intro">
-   <p>Ember counts the time you spend prompting, reading, testing and fixing things. If the AI runs for 20 minutes while you make a sandwich, that's 20 minutes for the AI and none for you.</p>
-   <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">Read the help</a></p>
+ <div class="h-in h-top">
+  <div>
+   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
+   <p class="h-lead">A time tracker for building with AI. It counts your time, not the AI's.</p>
+   <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">How to set it up</a></p>
+   <p class="h-small">Free and open source. Mac, Windows and Linux.</p>
   </div>
-  {week_strips()}
+  <figure class="h-shot">
+   <img src="assets/app.png" width="800" height="1320" alt="The Ember app with made-up data: 3 hours 11 minutes counted today, 56 minutes of AI working alone left out, and a bar for each of the last 7 days.">
+  </figure>
  </div>
 </section>
 
-<section class="h-sec" id="install" aria-labelledby="install-title">
+<section class="h-sec" id="counts" aria-labelledby="counts-title">
  <div class="h-in">
-  <h2 id="install-title">Setting it up</h2>
-  <ol class="h-steps">
-   <li><h3>Get the CLI</h3>
-    <div>{os_tabs("home", cmd(INSTALL_SH), cmd(INSTALL_PS), cmd(INSTALL_SH))}
-    <p>Not into terminals? There's a desktop app on the <a href="download.html">download page</a>.</p></div></li>
-   <li><h3>Hook up your AI tools</h3>
-    <div>{cmd("ember setup all --write")}
-    <p>It finds the ones in your home folder and shows you each change it makes to their settings.</p></div></li>
-   <li><h3>Go make something</h3>
-    <div>{cmd("ember report")}
-    <p>There's no timer to start, or to forget to stop. Run this when you want to see your time.</p></div></li>
-  </ol>
+  <h2 id="counts-title">AI time doesn't count</h2>
+  {hour_bar()}
+  <p><a href="docs/time.html">All the counting rules</a></p>
  </div>
 </section>
 
 <section class="h-sec h-alt" id="receipt" aria-labelledby="receipt-title">
  <div class="h-in h-split">
-  <h2 id="receipt-title">If someone checks your hours</h2>
+  <h2 id="receipt-title">Hand in your hours</h2>
   <div>
-   <p>Send them a receipt. It's a page with one project's time on it, and it looks a bit like this:</p>
-   <div class="ticket" role="group" aria-labelledby="t-head">
-    <div class="t-h" id="t-head"><span>A made-up hour</span><span>receipt preview</span></div>
-    <div><div class="t-r"><span>9:05</span><b><i style="width:8%"></i></b><span>5 min</span></div><div class="t-r"><span>9:14</span><b><i style="width:5%"></i></b><span>3 min</span></div><div class="t-r"><span>9:38</span><b><i style="width:8%"></i></b><span>5 min</span></div></div>
-    <div class="t-t"><span>Counted</span><span>13 min</span></div>
-   </div>
-   <ul class="h-ticks">
-    <li><code>ember receipt --submit</code> gives you a link to hand in</li>
-    <li>The server counts the time again with the same rules</li>
-    <li>Your other projects only show up as hashes</li>
-   </ul>
-   <p>You need to <a href="docs/index.html#signin">sign in</a> for this part. Are you the one checking? Here's <a href="docs/organizers.html#read">how to read a receipt</a>, and some <a href="review-demo/index.html">made-up ones to practice on</a>. Look at the project too, because Ember can't tell who was at the keyboard.</p>
+   <p>Send a receipt: one link with your time on a project. The server counts it again with the same rules.</p>
+   <p>Your prompts and code stay on your computer. <a href="docs/privacy.html">What gets sent</a></p>
+   <p>Checking someone's hours? <a href="review-demo/index.html">Try made-up receipts</a>.</p>
   </div>
  </div>
 </section>
 
-<section class="h-sec" id="privacy" aria-labelledby="privacy-title">
- <div class="h-in">
-  <h2 id="privacy-title">What gets sent</h2>
-  <div class="h-sent">
-   <div><h3>Once you sign in</h3>
-    <ul class="yes"><li>Time per project, per day</li><li>When each stretch of work started and ended</li><li>How many prompts you sent</li><li>Your time zone and a random device ID</li><li>Commit titles, but only in a receipt</li></ul></div>
-   <div><h3>Never</h3>
-    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots, unless you share a timelapse yourself</li><li>Which keys you press</li></ul></div>
-  </div>
-  <p class="h-note">If you don't sign in, your log just stays on your computer. Profiles and receipts are public. Run <code>ember export</code> to see exactly what a sync would send, or read the <a href="docs/privacy.html">privacy page</a> for all of it.</p>
+<section class="h-sec" id="tools" aria-labelledby="tools-title">
+ <div class="h-in h-split">
+  <h2 id="tools-title">Works with</h2>
+  <ul class="h-tools">{tools}</ul>
  </div>
-</section>
-
-<section class="h-sec h-alt" id="tools" aria-labelledby="tools-title">
- <div class="h-in">
-  <h2 id="tools-title">Tools it can track</h2>
-  <ul class="h-tools">{_tool_list(TOOLS)}</ul>
-  <p class="h-note">It runs on Mac, Windows and Linux. Around your AI sessions, a small background process also <a href="docs/privacy.html#activity">notices keyboard and mouse use</a>, so reading and typing code yourself count too. You can turn that off.</p>
- </div>
-</section>
-
-<section class="h-close" aria-labelledby="close-title">
- <h2 id="close-title">Show you did it.</h2>
- <p>Ember is free and open source. It's also new, and the <a href="{REPO}/blob/main/docs/known-limits.md">list of known limits</a> is long. If your time looks wrong, <a href="{REPO}/issues">open an issue</a>.</p>
- <a class="h-btn" href="download.html">Download Ember</a>
 </section>
 </main>'''
     return frame("index.html", "Ember: show you did it",
