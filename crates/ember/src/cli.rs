@@ -478,11 +478,17 @@ fn setup_all(write: bool) -> Result<(), String> {
         .filter(|(_, dirs)| detected(&home, dirs))
         .map(|(name, _)| *name)
         .collect();
-    found.extend(
-        plugins::found(&plugins::Places::here(&home))
-            .into_iter()
-            .map(|p| p.target),
-    );
+    // `ember remote add` runs this on a server, and what it asked you about there
+    // is hooks alone.
+    let by_ssh_script =
+        std::env::var_os("SSH_CONNECTION").is_some() && !std::io::stdin().is_terminal();
+    if !by_ssh_script {
+        found.extend(
+            plugins::found(&plugins::Places::here(&home))
+                .into_iter()
+                .map(|p| p.target),
+        );
+    }
     if found.is_empty() {
         let read = appctl::read_without_setup();
         if read.is_empty() {
@@ -663,10 +669,14 @@ fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
         return Ok(());
     }
     let done = plugins::install(target, &places)?;
-    println!(
-        "Added Ember to {}. Restart the editor to start counting.",
-        done.join(", ")
-    );
+    if done.is_empty() {
+        println!("The plugin you added by hand is left as it is.");
+    } else {
+        println!(
+            "Added Ember to {}. Restart the editor to start counting.",
+            done.join(", ")
+        );
+    }
     if hint {
         println!("{}", after_setup_hint());
     }
