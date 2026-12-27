@@ -249,6 +249,7 @@ What is left out of Hackatime's part:
   total says it is partial. Heavy real use is about a thousand a month.
 - Projects Kairos copied to Hackatime (`kairos - NAME`), and names with a comma, which
   Hackatime can't be asked about.
+- Hours Ember itself sent there (`ember - NAME`).
 
 A day never passes 24 hours. The time is read about every half hour, goes back one
 year, and is removed if Hackatime bans the account or its public stats are off.
@@ -264,6 +265,26 @@ badges, share cards or the server's public totals.
 | Ember credits 10:00 to 10:30, your editor sent heartbeats 10:00 to 11:00 | 30 min |
 | Your editor sends heartbeats while Claude runs alone for 40 min | 0 |
 | Hackatime has 3 hours of "ai coding" | 0 |
+
+## Sending hours to Hackatime
+
+Some programs read only Hackatime. If the server allows it, `ember auto on hackatime-send
+--project NAME` sends the hours Ember credits you for that project to your own Hackatime,
+as `ember - NAME`. It is off until you turn it on, for each project.
+
+- **Never more than Ember credited**, for each project and day.
+- Only time after you turned it on. A day is sent about 6 hours after it ends, and up to 14
+  days later if your computer was off.
+- No minute twice, also after `ember move` or turning it off and on again.
+- Minutes Hackatime already has, in any project, are left out for good.
+- Private projects and time on a held receipt are left out.
+- Stretches shorter than 2 minutes are left out. Breaks Ember counted as work are too.
+- If Ember later credits you less for a day it already sent, that much is held back from
+  later time.
+- All of it is marked as AI coding, also what you typed by hand, so it never avoids the cut
+  Hackatime and some programs make for AI time.
+
+Expect a bit less on Hackatime than on Ember.
 
 ## Art apps
 

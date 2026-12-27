@@ -323,6 +323,20 @@ fn interleaved_ai_time_never_adds_more_than_hackatimes_own_count() {
 }
 
 #[test]
+fn time_ember_sent_there_is_not_read_back() {
+    let (_, s) = setup();
+    // Under a name Ember uses, and whatever category it has by then.
+    let fake = Fake::default()
+        .beat(ten(), 60, "ember - game", "ai coding")
+        .beat(ten() + 7_200, 60, "ember - game", "coding")
+        .beat(ten() + 14_400, 30, "ember-game", "coding");
+    read_all(&s, &fake);
+    assert_eq!(added_secs(&s), 1_800);
+    let asked = fake.asked.lock().unwrap();
+    assert!(!asked.iter().any(|a| a.contains("ember%20-%20game")));
+}
+
+#[test]
 fn two_projects_at_once_count_once() {
     let (_, s) = setup();
     let fake =

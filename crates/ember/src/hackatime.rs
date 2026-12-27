@@ -17,6 +17,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
+use ember_core::pushed::is_pushed;
 use serde::{Deserialize, Serialize};
 
 use crate::sync::Config;
@@ -77,6 +78,15 @@ pub struct HtError {
     pub retry_after: Option<u64>,
 }
 
+impl HtError {
+    pub(crate) fn new(msg: impl Into<String>) -> HtError {
+        HtError {
+            msg: msg.into(),
+            retry_after: None,
+        }
+    }
+}
+
 impl fmt::Display for HtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.msg)
@@ -84,10 +94,7 @@ impl fmt::Display for HtError {
 }
 
 fn err(msg: impl Into<String>) -> HtError {
-    HtError {
-        msg: msg.into(),
-        retry_after: None,
-    }
+    HtError::new(msg)
 }
 
 fn clean_key(key: &str) -> bool {
@@ -185,18 +192,36 @@ struct Reply {
     retry_after: Option<u64>,
 }
 
-fn http_get(url: &str, key: Option<&str>, timeout: Duration) -> Result<Reply, String> {
+fn http(
+    url: &str,
+    key: Option<&str>,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<Reply, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .build()
         .into();
-    let mut req = agent.get(url);
-    if let Some(k) = key {
-        req = req.header("Authorization", format!("Bearer {k}"));
-    }
-    let mut res = req.call().map_err(|e| e.to_string())?;
+    let auth = key.map(|k| format!("Bearer {k}"));
+    let sent = match body {
+        None => {
+            let mut req = agent.get(url);
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req.call()
+        }
+        Some(body) => {
+            let mut req = agent.post(url);
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req.send_json(body)
+        }
+    };
+    let mut res = sent.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     let retry_after = res
         .headers()
@@ -242,7 +267,30 @@ fn failure(src: &Source, r: &Reply) -> HtError {
 }
 
 fn send(src: &Source, url: &str, timeout: Duration) -> Result<Reply, HtError> {
-    let r = http_get(url, Some(&src.key), timeout).map_err(|e| {
+    exchange(src, url, None, timeout)
+}
+
+/// Ask Hackatime with the person's own key: a POST of `body`, or a GET without
+/// one. `path` starts after the host, and the answer has to be JSON.
+pub(crate) fn ask(
+    src: &Source,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<serde_json::Value, HtError> {
+    let base = src.api_url.strip_suffix(SUFFIX).unwrap_or(&src.api_url);
+    let r = exchange(src, &format!("{base}{path}"), body, timeout)?;
+    serde_json::from_str(&r.body)
+        .map_err(|_| err(format!("{} did not answer like Hackatime", src.host())))
+}
+
+fn exchange(
+    src: &Source,
+    url: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<Reply, HtError> {
+    let r = http(url, Some(&src.key), body, timeout).map_err(|e| {
         err(redact(
             &format!("could not reach {}: {}", src.host(), tidy(&e, 200)),
             &src.key,
@@ -350,7 +398,8 @@ pub fn fetch_days(
 /// because with the person's own key Hackatime answers 200 either way.
 pub fn public_stats_off(src: &Source, id: &str, timeout: Duration) -> Option<bool> {
     let base = src.api_url.strip_suffix(SUFFIX)?;
-    let r = http_get(&format!("{base}/api/v1/users/{id}/stats"), None, timeout).ok()?;
+    let url = format!("{base}/api/v1/users/{id}/stats");
+    let r = http(&url, None, None, timeout).ok()?;
     match r.status {
         200 => Some(false),
         403 => {
@@ -461,7 +510,7 @@ fn save_state(dir: &Path, st: &State) {
     }
 }
 
-fn ago(now: i64, then: i64) -> String {
+pub(crate) fn ago(now: i64, then: i64) -> String {
     let m = ((now - then).max(0) + 30) / 60;
     if m < 1 {
         "just now".into()
@@ -710,6 +759,7 @@ pub fn sync_step(
     };
     let rows: Vec<_> = days
         .iter()
+        .filter(|d| !is_pushed(&d.project))
         .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
         .map(|d| serde_json::json!({"date": d.date, "project": d.project, "secs": d.secs}))
         .collect();
@@ -775,6 +825,7 @@ fn history_step(
     let mut by_day: std::collections::BTreeMap<String, Vec<&Day>> = Default::default();
     for d in days
         .iter()
+        .filter(|d| !is_pushed(&d.project))
         .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
     {
         by_day.entry(d.date.clone()).or_default().push(d);
@@ -982,6 +1033,7 @@ fn auto_list(
             out.push_str(&format!("{line}\n"));
         }
     }
+    out.push_str(&crate::hackatime_send::auto_line(dir, now));
     out.push_str(&crate::activity::auto_line(dir));
     out.push_str(&crate::handedits::auto_line(dir));
     out.push_str(&crate::ssh_seen::auto_line(dir));
@@ -1064,7 +1116,7 @@ fn total_on(
     Ok(())
 }
 
-fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
+pub(crate) fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
     if yes || tty {
         return Ok(());
     }
@@ -1076,7 +1128,12 @@ fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
 }
 
 /// Show what will happen and ask. Only a clear yes counts.
-fn agreed(text: &str, yes: bool, input: &mut dyn BufRead, out: &mut dyn std::io::Write) -> bool {
+pub(crate) fn agreed(
+    text: &str,
+    yes: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+) -> bool {
     let _ = write!(out, "{text}");
     if yes {
         return true;

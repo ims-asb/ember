@@ -237,6 +237,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     conn.execute_batch(crate::leaderboard::SCHEMA)?;
     conn.execute_batch(crate::program_board::SCHEMA)?;
     conn.execute_batch(crate::hackatime::SCHEMA)?;
+    conn.execute_batch(crate::hackatime_send::SCHEMA)?;
     let has_names: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('hackatime_links') WHERE name = 'names'")?
         .exists([])?;
@@ -984,6 +985,36 @@ pub fn receipt_intervals(
     for row in rows {
         let (text, span) = row?;
         all.extend(parse_intervals(text).unwrap_or_else(|| vec![span]));
+    }
+    Ok(all)
+}
+
+/// The clock time of this user's receipts that are held right now, between two
+/// times. A review that can't be read counts as held.
+pub fn held_intervals(
+    conn: &Connection,
+    user: i64,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT review, intervals, first_ts, last_ts FROM submissions
+         WHERE user_id = ?1 AND win_from < ?3 AND win_to > ?2",
+    )?;
+    let rows = stmt.query_map(params![user, from, to], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get(1)?,
+            (r.get::<_, i64>(2)?, r.get::<_, i64>(3)?),
+        ))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (review, text, span) = row?;
+        let review: serde_json::Value = serde_json::from_str(&review).unwrap_or_default();
+        if review.is_null() || review_held(&review) {
+            all.extend(parse_intervals(text).unwrap_or_else(|| vec![span]));
+        }
     }
     Ok(all)
 }
@@ -2487,6 +2518,8 @@ mod prune_tests {
                  INSERT INTO hackatime_links (user_id, since) VALUES ({id}, 1);
                  INSERT INTO hackatime_spans VALUES ({id}, 'p', 10, 20);
                  INSERT INTO hackatime_pauses VALUES ({id}, 12, 14);
+                 INSERT INTO hackatime_send VALUES ({id}, 'p', 1);
+                 INSERT INTO hackatime_sent VALUES ({id}, 10, 200, 'p', 'sent');
                  INSERT INTO timelapses VALUES ('t{id}', 'h{id}', {id}, 9, 1, 16, 16, 's', 1, 2);
                  INSERT INTO chain_claims VALUES ('c{id}', {id}, 'ledger');
                  INSERT INTO crew_members (crew_id, user_id, added_at) VALUES (1, {id}, 1);
@@ -2525,6 +2558,8 @@ mod prune_tests {
         assert_eq!(v["hackatime_spans"][0]["end_ts"], 20);
         assert_eq!(v["hackatime_links"][0]["since"], 1);
         assert_eq!(v["hackatime_pauses"][0]["end_ts"], 14);
+        assert_eq!(v["hackatime_send"][0]["project"], "p");
+        assert_eq!(v["hackatime_sent"][0]["end_ts"], 200);
         assert_eq!(v["private_projects"][0], "secret");
         assert_eq!(v["project_repos"][0]["repo_url"], "https://github.com/x/y");
         // Tables without their own section still come out, minus user_id.
@@ -2543,7 +2578,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 22);
+        assert_eq!(gone, 24);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'

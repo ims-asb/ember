@@ -21,6 +21,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
 | `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
+| `EMBER_HACKATIME_SEND` | `on` lets people send the hours Ember credits them to their own Hackatime (`ember auto on hackatime-send --project NAME`). Unset: off for everyone. Ask Hackatime's Fraud Squad before you turn it on ([why](known-limits.md#sending-hours-to-hackatime)) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
@@ -61,6 +62,7 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | POST | `/api/sync` | token | send daily totals |
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
 | GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id; `{"names": false}` hides project names only Hackatime has. PUT `/api/hackatime/pauses` says when Ember was paused. See [events.md](events.md#one-total-with-hackatime) |
+| GET, PUT, DELETE | `/api/hackatime/send` | token | the projects whose hours go to the person's own Hackatime, and what may be sent now. PUT `{"project": NAME}` adds one, DELETE stops one, or all with no body. POST `/api/hackatime/send/claim` and `/done` are for the computer that sends. 404 unless `EMBER_HACKATIME_SEND=on`. See [events.md](events.md#sending-hours-to-hackatime) |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
