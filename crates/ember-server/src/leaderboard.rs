@@ -33,7 +33,11 @@ pub const SCHEMA: &str = "
         user_id INTEGER PRIMARY KEY REFERENCES users(id),
         since   INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS days_date ON days(date);";
+    -- Holds all a board reads from `days`, so it never visits the table: a
+    -- week's board over a full month took 0.3 s without, with every other
+    -- request waiting.
+    CREATE INDEX IF NOT EXISTS days_board ON days(date, user_id, credited_secs);
+    DROP INDEX IF EXISTS days_date;";
 
 /// No one earns more than this from one day on a board (the red-team report
 /// recommends 14 hours).
@@ -356,6 +360,25 @@ mod tests {
 
     fn conn() -> Connection {
         db::open(":memory:").unwrap()
+    }
+
+    #[test]
+    fn a_board_reads_the_index_and_not_the_table() {
+        let plan: Vec<String> = conn()
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT user_id, date, SUM(credited_secs) FROM days
+                 WHERE date BETWEEN '2026-12-01' AND '2026-12-07' GROUP BY user_id, date",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("COVERING INDEX days_board")),
+            "{plan:?}"
+        );
     }
 
     fn user(c: &Connection, name: &str, joined: bool) -> i64 {

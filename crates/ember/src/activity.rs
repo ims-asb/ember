@@ -53,7 +53,10 @@ const AWAY: i64 = 60;
 const AWAY_WATCHING: i64 = 20;
 /// The same while the mouse is over an app time doesn't count in: scrolling goes to
 /// that one, so you may be swiping through videos beside your terminal. Typing in
-/// the app in front touches a key more often than this.
+/// the app in front touches a key more often than this. While the AI works and has
+/// given you nothing new, such a use doesn't count at all: it is mostly that other
+/// window's, often on a second screen. What this misses is typing meanwhile, a next
+/// prompt or code by hand, with the mouse left there.
 const AWAY_BESIDE: i64 = 10;
 /// Once the AI is done, trying your project or looking something up in a browser
 /// counts for this long after you leave a work app...
@@ -353,13 +356,13 @@ impl Trip {
                 return (Some(t), AWAY);
             }
             self.left = Some(seen.at);
-            let mut away = if only_working(log, &t.project, seen.at) {
-                AWAY_WATCHING
-            } else {
-                AWAY
-            };
-            if c.activity_more && away > AWAY_BESIDE && (seen.over)().is_some_and(|o| !counts(&o)) {
-                away = away.min(AWAY_BESIDE);
+            let working = only_working(log, &t.project, seen.at);
+            let mut away = if working { AWAY_WATCHING } else { AWAY };
+            if c.activity_more && (seen.over)().is_some_and(|o| !counts(&o)) {
+                if working {
+                    return (None, AWAY);
+                }
+                away = AWAY_BESIDE;
             }
             return (Some(t), back(away));
         }
@@ -1125,6 +1128,26 @@ mod tests {
         assert!(play_with(&swipes, 300, AWAY_BESIDE).is_empty());
         let keys: Vec<_> = (0..=10).map(|i| (i * 5, true)).collect();
         assert_eq!(play_with(&keys, 200, AWAY_BESIDE), vec![(0, 50)]);
+    }
+
+    #[test]
+    fn scrolling_another_window_while_the_ai_works_is_not_work() {
+        // The agent still works, and you prompted last.
+        let (c, log) = (told(), [prompt(100, "game")]);
+        let mut trip = Trip::default();
+        let mut at = |c: &Control, over| see(&mut trip, c, &log, 110, "code", over);
+        // Watching it, or coding by hand meanwhile.
+        assert_eq!(at(&c, "code").1, AWAY_WATCHING);
+        // A chat or a video on the other screen, scrolled with your terminal in front.
+        for over in ["discord.exe", "firefox"] {
+            assert_eq!(at(&c, over).0, None, "{over}");
+        }
+        // Not looked at before you were told.
+        let old = Control {
+            activity_more: false,
+            ..told()
+        };
+        assert_eq!(at(&old, "firefox").1, AWAY_WATCHING);
     }
 
     #[test]
