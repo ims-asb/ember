@@ -29,6 +29,10 @@ pub fn is_target(name: &str) -> bool {
     name == VSCODE || name == JETBRAINS
 }
 
+/// What the plugins record, said before asking to add them.
+pub const RECORDS: &str = "Editor plugins count the time you type and run code by hand. \
+                           They never send your code or file names.";
+
 /// The VS Code extension's id: `publisher.name` in its `package.json`.
 const EXTENSION_ID: &str = "ember.ember-time";
 
@@ -307,20 +311,18 @@ pub fn plan(target: &str, editors: &[String]) -> String {
 /// Add the plugin for `target` to every editor it fits. Returns the names of
 /// the editors it went into.
 pub fn install(target: &str, places: &Places) -> Result<Vec<String>, String> {
-    let done = if target == VSCODE {
-        install_vscode(places)?
+    // First, so the editors that do get the plugin can use it if another fails.
+    note_program(&store::data_dir()?, &store::self_path())?;
+    if target == VSCODE {
+        install_vscode(places)
     } else {
-        install_jetbrains(places, &update::UreqHttp, update::current_version())?
-    };
-    if !done.is_empty() {
-        note_program(&store::data_dir()?, &store::self_path())?;
+        install_jetbrains(places, &update::UreqHttp, update::current_version())
     }
-    Ok(done)
 }
 
 /// Tell the plugins where this program is.
 fn note_program(dir: &Path, exe: &str) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    store::create_private_dir(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join(PROGRAM_NOTE);
     fs::write(&path, exe).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
@@ -353,6 +355,22 @@ fn install_vscode(places: &Places) -> Result<Vec<String>, String> {
     each
 }
 
+/// What a plugin command did: the editors it worked for, or what went wrong,
+/// naming the ones it did work for.
+fn outcome(done: Vec<String>, failed: Vec<String>) -> Result<Vec<String>, String> {
+    if failed.is_empty() {
+        Ok(done)
+    } else if done.is_empty() {
+        Err(failed.join("; "))
+    } else {
+        Err(format!(
+            "done for {}, but not {}",
+            done.join(", "),
+            failed.join("; ")
+        ))
+    }
+}
+
 /// Do `f` for every editor; one that fails doesn't stop the others.
 fn each_editor(
     editors: &[(&'static Code, PathBuf)],
@@ -366,17 +384,7 @@ fn each_editor(
             Err(e) => failed.push(format!("{}: {e}", code.name)),
         }
     }
-    if failed.is_empty() {
-        Ok(done)
-    } else if done.is_empty() {
-        Err(failed.join("; "))
-    } else {
-        Err(format!(
-            "added to {}, but not {}",
-            done.join(", "),
-            failed.join("; ")
-        ))
-    }
+    outcome(done, failed)
 }
 
 /// Run an editor's command line, giving up after [`WAIT`].
@@ -441,16 +449,25 @@ fn install_jetbrains(
     let jar = update::release_binary(http, version, JAR)
         .map_err(|e| format!("could not get the plugin from release v{version}: {e}"))?;
     let mut done = Vec::new();
+    let mut failed = Vec::new();
     for (name, plugins) in editors {
         // Written beside, then renamed: an editor never reads half a file.
         let part = plugins.join(format!("{JAR}.part"));
-        fs::create_dir_all(&plugins)
+        let written = fs::create_dir_all(&plugins)
             .and_then(|()| fs::write(&part, &jar))
-            .and_then(|()| fs::rename(&part, plugins.join(JAR)))
-            .map_err(|e| format!("{name}: cannot write in {}: {e}", plugins.display()))?;
-        done.push(name);
+            .and_then(|()| fs::rename(&part, plugins.join(JAR)));
+        match written {
+            Ok(()) => done.push(name),
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                failed.push(format!(
+                    "{name} (cannot write in {}: {e}; close it and try again)",
+                    plugins.display()
+                ));
+            }
+        }
     }
-    Ok(done)
+    outcome(done, failed)
 }
 
 /// Take Ember's plugin for `target` out again (or only say which editors have
@@ -473,17 +490,21 @@ pub fn remove(target: &str, places: &Places, write: bool) -> Result<Vec<String>,
         });
     }
     let mut done = Vec::new();
+    let mut failed = Vec::new();
     for (name, plugins) in places.jetbrains_editors() {
         let jar = plugins.join(JAR);
         if !jar.is_file() {
             continue;
         }
-        if write {
-            fs::remove_file(&jar).map_err(|e| format!("cannot remove {}: {e}", jar.display()))?;
+        match if write { fs::remove_file(&jar) } else { Ok(()) } {
+            Ok(()) => done.push(name),
+            Err(e) => failed.push(format!(
+                "{name} (cannot remove {}: {e}; close it and try again)",
+                jar.display()
+            )),
         }
-        done.push(name);
     }
-    Ok(done)
+    outcome(done, failed)
 }
 
 /// The extension as a `.vsix`: a zip with a manifest beside the files.
@@ -707,6 +728,34 @@ mod tests {
         assert!(jar.exists());
         assert_eq!(remove(JETBRAINS, &p, true).unwrap(), done);
         assert!(!jar.exists());
+    }
+
+    #[test]
+    fn one_editor_that_cannot_be_written_does_not_stop_the_others() {
+        let p = places("locked");
+        fs::create_dir_all(p.config.join("JetBrains/CLion2024.3")).unwrap();
+        fs::create_dir_all(p.config.join("JetBrains/WebStorm2024.3")).unwrap();
+        let clion = p.jetbrains_editors()[0].1.clone();
+        // A folder where the jar goes: the rename fails, as on a locked file.
+        fs::create_dir_all(clion.join(JAR)).unwrap();
+        let err = install_jetbrains(&p, &Release(b"the plugin".to_vec()), "9.9.9").unwrap_err();
+        assert!(
+            err.starts_with("done for WebStorm 2024.3, but not CLion"),
+            "{err}"
+        );
+        assert!(err.contains("close it and try again"), "{err}");
+        assert!(!clion.join(format!("{JAR}.part")).exists());
+        assert!(p.jetbrains_editors()[1].1.join(JAR).is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_note_makes_a_folder_only_you_can_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = places("note").home.join(".ember");
+        note_program(&dir, "/opt/ember").unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[cfg(unix)]

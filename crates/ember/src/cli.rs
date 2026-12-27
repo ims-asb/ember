@@ -582,6 +582,9 @@ fn setup_guided(yes: bool) -> Result<(), String> {
                 println!("  {note}");
             }
         }
+        if !new_plugins.is_empty() {
+            println!("{}", plugins::RECORDS);
+        }
         println!("`ember setup all` shows each change, and `ember setup all --remove --write` undoes them.");
         if !yes {
             if !terminal {
@@ -663,8 +666,9 @@ fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
     };
     if !write {
         println!(
-            "Ember would {}.\nRun again with --write to do it.",
-            plugins::plan(target, &found.editors)
+            "Ember would {}.\n{}\nRun again with --write to do it.",
+            plugins::plan(target, &found.editors),
+            plugins::RECORDS
         );
         return Ok(());
     }

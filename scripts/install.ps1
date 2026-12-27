@@ -90,6 +90,7 @@ if ($guided -and -not $env:EMBER_NO_SETUP) {
     # Set up the tools and editors found, and offer to sign in. It asks before
     # each step, and changes nothing where there is nobody to answer.
     & $exe setup
+    if ($LASTEXITCODE -ne 0) { Write-Host "Setup didn't finish. To try again: ember setup" }
     Write-Host ''
 } else {
     if ($guided) {
@@ -108,3 +109,6 @@ if ($guided -and -not $env:EMBER_NO_SETUP) {
     Write-Host ''
 }
 Write-Host 'Ember updates itself about once a day. To stop that: ember update --auto off'
+# The install worked. Don't hand a script that runs this the exit code of the
+# `setup` calls above, which older releases and a half-done setup make nonzero.
+$global:LASTEXITCODE = 0
