@@ -136,6 +136,27 @@ pub fn filed(entries: &[Entry]) -> Vec<Filed> {
         .collect()
 }
 
+/// [`filed`] when the entries aren't needed afterwards, so that a long log
+/// isn't held in memory twice.
+pub fn into_filed(entries: Vec<Entry>) -> Vec<Filed> {
+    let events: Vec<Option<&Event>> = entries.iter().map(|e| Some(&e.event)).collect();
+    let moved: Vec<Option<String>> = claims(&events)
+        .into_iter()
+        .map(|c| c.and_then(|c| c.to).map(str::to_string))
+        .collect();
+    drop(events);
+    entries
+        .into_iter()
+        .zip(moved)
+        .filter(|(e, _)| !e.event.kind.is_move())
+        .map(|(e, to)| Filed {
+            project: to.unwrap_or_else(|| e.event.project.clone()),
+            event: e.event,
+            budget: None,
+        })
+        .collect()
+}
+
 /// One move in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {

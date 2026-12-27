@@ -361,7 +361,7 @@ pub fn load() -> Result<Vec<Entry>, String> {
 /// Load and verify the whole log, with every event under the project its time
 /// belongs to now (see `ember move`). Use this for anything that adds up time.
 pub fn load_filed() -> Result<Vec<Filed>, String> {
-    Ok(ember_core::moves::filed(&load()?))
+    Ok(ember_core::moves::into_filed(load()?))
 }
 
 /// Load and verify the log at `path`, reading it line by line so the file's
