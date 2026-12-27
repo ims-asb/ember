@@ -1,0 +1,108 @@
+name: tmp-plugins
+on:
+  push:
+    branches: [claude/project-thread-5frp35]
+permissions:
+  contents: read
+jobs:
+  vscode-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: stable }
+      - run: sudo apt-get update && sudo apt-get install -y xvfb openbox xdotool
+      - run: cargo build --locked -p ember
+      - run: curl -fsSL 'https://update.code.visualstudio.com/latest/linux-x64/stable' | tar xz -C "$RUNNER_TEMP"
+      - name: ember setup, then type in a real VS Code
+        run: |
+          code_dir="$RUNNER_TEMP/VSCode-linux-x64"
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.vscode" "$HOME/own folder" "$HOME/game"
+          cp target/debug/ember "$HOME/own folder/ember"
+          ember="$HOME/own folder/ember"
+          export PATH="$code_dir/bin:$PATH"
+          which -a code
+          "$ember" setup
+          echo "--- with --yes"
+          "$ember" setup --yes < /dev/null
+          code --list-extensions --show-versions | tee list.txt
+          grep ember.ember-time list.txt
+          grep -c ember "$HOME/.vscode/extensions/extensions.json"
+          echo "--- again"; "$ember" setup < /dev/null
+          cd "$HOME/game"; git init -q; printf 'x = 1\n' > game.py; git add .; git -c user.name=t -c user.email=t@example.invalid commit -qm start
+          mkdir -p "$HOME/ud/User"; echo '{"workbench.startupEditor":"none","files.autoSave":"off","editor.autoClosingBrackets":"never","security.workspace.trust.enabled":false}' > "$HOME/ud/User/settings.json"
+          cat > "$HOME/type.sh" <<'T'
+          openbox & sleep 2
+          "$1/code" --no-sandbox --disable-workspace-trust --user-data-dir "$HOME/ud" "$HOME/game" "$HOME/game/game.py" > "$HOME/code.log" 2>&1 &
+          sleep 40
+          xdotool mousemove 700 300 click 1; sleep 1
+          for i in $(seq 1 30); do xdotool type --delay 300 "y$i = 2"; xdotool key Return; sleep 1; if [ $((i % 5)) = 0 ]; then xdotool key ctrl+s; sleep 20; fi; done
+          T
+          xvfb-run -a -s "-screen 0 1400x900x24" sh "$HOME/type.sh" "$code_dir" || true
+          echo "--- log"; cat "$HOME/.ember/ledger.jsonl" | cut -c1-300
+          echo "--- file"; head -5 game.py
+          grep -h "ember" "$HOME"/ud/logs/*/window1/exthost/exthost.log | head
+          grep -q '"tool":"vscode"' "$HOME/.ember/ledger.jsonl"
+          echo "--- remove"; "$ember" setup all --remove --write
+          if code --list-extensions | grep ember; then echo "still installed"; exit 1; fi
+  vscode-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: stable }
+      - run: cargo build --locked -p ember
+      - name: ember setup into a VS Code found where its installer puts it
+        shell: pwsh
+        run: |
+          $local = "$env:RUNNER_TEMP\local folder"
+          $dir = "$local\Programs\Microsoft VS Code"
+          Invoke-WebRequest https://update.code.visualstudio.com/latest/win32-x64-archive/stable -OutFile "$env:RUNNER_TEMP\code.zip"
+          Expand-Archive "$env:RUNNER_TEMP\code.zip" $dir
+          $env:HOME = "$env:RUNNER_TEMP\Test User"; $env:USERPROFILE = $env:HOME; $env:LOCALAPPDATA = $local
+          New-Item -ItemType Directory -Force "$env:HOME\.vscode" | Out-Null
+          $env:Path = ($env:Path -split ';' | Where-Object { $_ -notmatch 'VS Code' }) -join ';'
+          & target\debug\ember.exe setup --yes
+          if ($LASTEXITCODE) { throw 'setup failed' }
+          $list = & "$dir\bin\code.cmd" --list-extensions
+          $list
+          if ($list -notcontains 'ember.ember-time') { throw 'not installed' }
+          & target\debug\ember.exe setup all --remove --write
+          if ((& "$dir\bin\code.cmd" --list-extensions) -contains 'ember.ember-time') { throw 'still installed' }
+  jetbrains:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: stable }
+      - run: sudo apt-get update && sudo apt-get install -y xvfb openbox
+      - run: cargo build --locked -p ember
+      - name: Build the plugin as release.yml does
+        working-directory: editors/jetbrains
+        run: |
+          JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew buildPlugin driverJar
+          unzip -j build/distributions/*.zip '*/lib/*.jar' -d jars; ls -l jars; [ "$(ls jars | wc -l)" = 1 ]
+      - run: curl -fsSL https://download.jetbrains.com/idea/ideaIC-2024.3.5.tar.gz | tar xz -C "$RUNNER_TEMP"
+      - name: The jar alone, in the default plugin folder
+        run: |
+          ide="$(echo "$RUNNER_TEMP"/idea-IC-*)"
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/.config/JetBrains/IdeaIC2024.3"
+          # What `ember setup jetbrains` finds, and where it would put the jar.
+          target/debug/ember setup jetbrains
+          plugins="$HOME/.local/share/JetBrains/IdeaIC2024.3"; mkdir -p "$plugins"
+          cp editors/jetbrains/jars/*.jar "$plugins/ember-jetbrains.jar"
+          target/debug/ember setup
+          "$ide/bin/idea.sh" format -h -Djava.awt.headless=true || true
+          grep -i "custom plugins\|ember" "$HOME"/.cache/JetBrains/IdeaIC2024.3/log/idea.log | cut -c1-300 | head
+          grep -q "custom plugins:.*Ember" "$HOME"/.cache/JetBrains/IdeaIC2024.3/log/idea.log
+      - name: The real editor test, with the jar instead of the zip
+        working-directory: editors/jetbrains
+        run: |
+          python3 - <<'P'
+          p = "tests/run.py"; s = open(p).read()
+          old = "    with zipfile.ZipFile(built) as archive:\n        archive.extractall(plugins)\n"
+          assert old in s
+          s = s.replace(old, "    (jar,) = (BUILD.parent / 'jars').glob('*.jar')\n    shutil.copy(jar, plugins / 'ember-jetbrains.jar')\n")
+          open(p, "w").write(s)
+          P
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c "openbox & python3 tests/run.py --ide '$(echo "$RUNNER_TEMP"/idea-IC-*)' --ember ../../target/debug/ember" | grep -v '^PICTURE'
