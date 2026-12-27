@@ -3,6 +3,8 @@
 726 98 done
 463 723 timelapse
 392 222 start-recording
-wait 35 recording-35s
+wait 6 asked
+745 327 deny
+wait 25 denied-25s
 392 222 stop
-wait 10 after-stop
+wait 8 after-stop
