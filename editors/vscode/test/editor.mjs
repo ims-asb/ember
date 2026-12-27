@@ -200,7 +200,11 @@ export class Editor {
   async #desktop(user, extensions, env) {
     const { downloadAndUnzipVSCode } = await import('@vscode/test-electron');
     download ??= downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable');
-    const executablePath = await download;
+    let executablePath = await download;
+    // VS Code on a Mac renamed its program from Electron to Code, which this downloader doesn't know yet.
+    if (process.platform === 'darwin' && !fs.existsSync(executablePath)) {
+      executablePath = path.join(path.dirname(executablePath), 'Code');
+    }
     this.app = await _electron.launch({
       executablePath,
       env,
