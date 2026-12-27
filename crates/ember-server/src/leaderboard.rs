@@ -33,7 +33,11 @@ pub const SCHEMA: &str = "
         user_id INTEGER PRIMARY KEY REFERENCES users(id),
         since   INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS days_date ON days(date);";
+    -- Holds all a board reads from `days`, so it never visits the table: a
+    -- week's board over a full month took 0.3 s without, with every other
+    -- request waiting.
+    CREATE INDEX IF NOT EXISTS days_board ON days(date, user_id, credited_secs);
+    DROP INDEX IF EXISTS days_date;";
 
 /// No one earns more than this from one day on a board (the red-team report
 /// recommends 14 hours).
