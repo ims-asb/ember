@@ -61,6 +61,8 @@ After that it syncs by itself while they work.
 - Project names are Ember's (usually the folder name), which can differ from the
   Hackatime project. A project the person made private counts in their total but
   can't be asked for by name.
+- If you read Ember **and** Hackatime, skip Hackatime projects that start with
+  `ember - `. Those are hours Ember sent there, so adding both counts them twice.
 - `trust_factor` comes back as it does from Hackatime; `red` means the log was
   edited.
 - A key may make 120 requests a minute. For a whole cohort, one call takes 200

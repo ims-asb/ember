@@ -969,6 +969,41 @@ partial, checked_at}`, or null when it is off. A project's JSON and a receipt's 
 `hackatime_secs`. When two receipts for a project cover the same time, only the first
 one shows it.
 
+## Sending hours to Hackatime
+
+For programs that read only Hackatime. Off unless the server has
+`EMBER_HACKATIME_SEND=on` **and** the person ran
+`ember auto on hackatime-send --project NAME`. The server says what may be sent; the
+person's computer sends it, with the Hackatime key in its WakaTime config. The key never
+reaches the Ember server.
+
+About once an hour the computer:
+
+1. reads `GET /api/hackatime/send`:
+   `{"available": true, "projects": [{"project", "private", "sent_secs"}], "stretches": [{"project", "start", "end"}]}`
+   (Unix seconds);
+2. reads the person's own heartbeats around those times from Hackatime, and leaves out
+   the minutes it already has;
+3. tells `POST /api/hackatime/send/claim` which parts it will send. The server writes them
+   down **before** anything is sent, and answers with the parts to send;
+4. sends them to Hackatime as heartbeats, then tells `POST /api/hackatime/send/done`.
+
+If the connection drops in between, the same heartbeats are sent again. Hackatime drops
+exact repeats, so they count once.
+
+| Heartbeat field | Value |
+| --- | --- |
+| `project` | `ember - NAME` |
+| `category` | `ai coding`, for all of it |
+| `type`, `entity` | `app`, the project's Ember page |
+| `time` | the first is 120 seconds into the stretch, then every 120 seconds, and one at the end |
+| `user_agent`, `machine` | `ember/1`, `ember` |
+
+Hackatime counts up to 120 seconds *before* each heartbeat, which is why the first one is
+not at the start. Which time is sent is in
+[how time is counted](how-time-is-counted.md#sending-hours-to-hackatime). If you read both
+Ember and Hackatime, skip projects that start with `ember - `, or you count those hours twice.
+
 ## Hackatime totals reported by your computer
 
 `PUT /api/external/hackatime` takes `{"account": "12345", "from": "2026-12-05",

@@ -231,6 +231,7 @@ const AS_REPLACED: &[&str] = &[
     "hackatime_links",
     "hackatime_spans",
     "hackatime_pauses",
+    "hackatime_send",
     "external_accounts",
     "external_days",
     // Only a list: the videos are files, and are never in a backup.
@@ -254,6 +255,8 @@ const FROM_BOTH: &[&str] = &[
     "devices",
     "admin_log",
     "audit_log",
+    // Without it, a restore would send the same hours to Hackatime again.
+    "hackatime_sent",
 ];
 
 /// Like `FROM_BOTH`, for a table with no key to match rows by.

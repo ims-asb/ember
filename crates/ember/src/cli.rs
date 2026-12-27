@@ -49,6 +49,8 @@
 //!   ember update [--check]        replace this binary with the latest release (checks its SHA-256)
 //!   ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
 //!                                 list the automatic things and turn each on or off
+//!   ember auto on|off hackatime-send [--project NAME] [--yes]
+//!                                 send the hours Ember credits to your own Hackatime
 //!   ember wakatime [on [--yes]|off|status]
 //!                                 send editor WakaTime plugins' time to Ember as well as to where
 //!                                 it went before (off restores)
@@ -75,9 +77,9 @@ use std::io::{IsTerminal, Read};
 
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
-    editors, explain, explain_page, goals, gone, hackatime, handedits, hooks, journal, kindle,
-    logread, moves, native_host, preview, remote, session_notes, setup, ssh_seen, store, sync,
-    taskui, tokens, turns, tz, update, wakatime, wsl,
+    editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
+    journal, kindle, logread, moves, native_host, preview, remote, session_notes, setup, ssh_seen,
+    store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -127,6 +129,7 @@ const USAGE: &str = "usage:
   ember import
   ember leaderboard [join|leave|status] [PROGRAM]
   ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]
+  ember auto on|off hackatime-send [--project NAME] [--yes]
   ember wakatime [on [--yes]|off|status]";
 
 /// The short, friendly overview shown by `ember` and `ember help`.
@@ -293,6 +296,9 @@ pub fn run() -> ExitCode {
         ["activity-watch"] => result(activity::watch()),
         ["wakatime-relay"] => result(crate::relay::run()),
         ["hand-watch"] => result(handedits::watch()),
+        ["auto", on @ ("on" | "off"), "hackatime-send", rest @ ..] => {
+            result(hackatime_send::run(*on == "on", rest))
+        }
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
         ["setup", "all", rest @ ..] if rest.contains(&"--remove") => {
@@ -1974,6 +1980,9 @@ pub(crate) fn run_sync(rest: &[&str]) -> Result<(), String> {
             // Never fails the sync: a Hackatime problem is only noted.
             if let Ok(dir) = store::data_dir() {
                 hackatime::sync_step(&cfg, &dir, store::now(), hackatime::DEFAULT_TIMEOUT, |c| {
+                    hackatime::source(Some(c))
+                });
+                hackatime_send::step(&cfg, &dir, store::now(), hackatime::DEFAULT_TIMEOUT, |c| {
                     hackatime::source(Some(c))
                 });
             }

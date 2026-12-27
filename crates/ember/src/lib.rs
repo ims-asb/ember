@@ -26,6 +26,7 @@ pub mod freebuff;
 pub mod goals;
 pub mod gone;
 pub mod hackatime;
+pub mod hackatime_send;
 pub mod handedits;
 pub mod headless;
 pub mod hermes;

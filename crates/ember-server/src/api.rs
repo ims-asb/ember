@@ -254,6 +254,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::trackertracker::routes())
         .merge(crate::blue::routes())
         .merge(crate::hackatime::routes())
+        .merge(crate::hackatime_send::routes())
         .merge(crate::timelapse::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -334,6 +335,12 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
                 Some(Rate::per_minute(10)),
             )
         }
+        // Three requests an hour from each computer, and two to turn it on.
+        p if p.starts_with("/api/hackatime/send") => (
+            "hackatime-send",
+            Rate::per_minute(300),
+            Some(Rate::per_minute(30)),
+        ),
         "/api/submitted" => (
             "submitted",
             Rate::per_minute(60),

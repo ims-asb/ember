@@ -192,6 +192,17 @@ that made it, can be undone, and is logged both times.
   Ember doesn't check that time. Fake heartbeats that get past Hackatime get into the
   sum too, and so does an AI tool that Hackatime sees as ordinary coding, on a computer
   without Ember. That is why it is labelled, never verified and kept off receipts' hours.
+- <a id="sending-hours-to-hackatime"></a>**Sending hours to Hackatime** (`ember auto on
+  hackatime-send`) is off on every server until its owner turns it on. Hackatime has no
+  written rule about hours from another tracker, but its maintainer asks people who build
+  one to talk to the Fraud Squad before using it for real projects, and tools that make up
+  heartbeats get people banned. So ask first.
+  - It was tested on a private copy of Hackatime's own code, never on
+    hackatime.hackclub.com.
+  - Ember can't take back what it sent. Hackatime can't delete single heartbeats.
+  - A program that adds Ember's and Hackatime's hours itself must skip projects that start
+    with `ember - `. Ember also skips a project of your own with such a name.
+  - `ember wakatime status` shows Hackatime's own total, with these hours in it.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,
