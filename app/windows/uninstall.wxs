@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Removing the app takes Ember's hooks out of your AI tools first, as
      scripts/uninstall.ps1 does. Otherwise Claude Code would go on running a program
-     that isn't there, at every prompt. An update keeps them: it removes the old
+     that isn't there, at every prompt. This also undoes starting with Windows. An update keeps them: it removes the old
      version with UPGRADINGPRODUCTCODE set. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
@@ -11,15 +11,8 @@
     <CustomAction Id="RemoveEmberHooks" FileKey="Path" ExeCommand="setup all --remove --write"
                   Execute="immediate" Impersonate="yes" Return="ignore" />
 
-    <!-- The "start with Windows" entry, if it is this app's. -->
-    <SetProperty Id="WixQuietExecCmdLine" Before="RemoveEmberStartup" Sequence="execute"
-                 Value="&quot;[SystemFolder]cmd.exe&quot; /c reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Ember | findstr /i ember-app.exe &amp;&amp; reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Ember /f" />
-    <CustomAction Id="RemoveEmberStartup" BinaryKey="WixCA" DllEntry="WixQuietExec"
-                  Execute="immediate" Impersonate="yes" Return="ignore" />
-
     <InstallExecuteSequence>
       <Custom Action="RemoveEmberHooks" Before="InstallInitialize">REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
-      <Custom Action="RemoveEmberStartup" After="RemoveEmberHooks">REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

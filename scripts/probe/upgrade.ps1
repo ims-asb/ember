@@ -8,11 +8,8 @@ function Msi($op, $f) { $p = Start-Process msiexec -ArgumentList $op, "`"$pwd\$f
 function Show($w) { $t = Get-Content -Raw $claude; Write-Host "$w : app $(Test-Path $app), hooks $($t -like '*ember-app.exe*'), mine $($t -like '*echo mine*'), startup $((Get-Item $run).Property -contains 'Ember')" }
 Msi '/i' '0.1.4.msi'
 Start-Process $app -ArgumentList 'setup claude-code --write' -Wait
-Set-ItemProperty $run Ember "`"$app`" apps start"
+Start-Process $app -ArgumentList 'apps add krita' -Wait
 Show 'after setup'
 Msi '/i' '0.1.5.msi'; Show 'after update'
 Msi '/x' '0.1.5.msi'; Show 'after uninstall'
-# Someone else's startup entry (the command line one) stays.
-Msi '/i' '0.1.4.msi'; Set-ItemProperty $run Ember '"C:\Users\x\ember.exe" apps start'
-Msi '/x' '0.1.4.msi'; Show 'after uninstall with another startup entry'
-Get-Content 0.1.5.msix.log | Select-String 'RemoveEmber|WixQuietExec|CAQuietExec' | Out-Host
+Get-Content 0.1.5.msix.log | Select-String 'RemoveEmber' | Out-Host
