@@ -376,7 +376,9 @@ impl Trip {
         if !is_in(BROWSERS, front) {
             // Trying your own game or app. Unlike a browser, it can only be your
             // project, so it counts while the AI works too.
-            let own = (is_on(c) && c.activity_programs)
+            // With the mouse over another app that doesn't count, that's what you use.
+            let beside = || (seen.over)().is_some_and(|o| o != front && !counts(&o));
+            let own = (is_on(c) && c.activity_programs && !beside())
                 .then(|| (seen.own)())
                 .flatten();
             self.browsing = own.is_some();
@@ -730,7 +732,8 @@ Ember counts time you spend reading and coding by hand, not only prompts, whethe
 you use an AI tool. While your computer is on, it checks every 5 seconds:
   - how long ago you last used the keyboard or mouse
   - which app is in front, and which one the mouse is over
-  - whether the program in front was started from a project you use an AI tool in
+  - where the program in front is stored and, for Python, Node and the like, which file it
+    was told to run. It compares that with your project folders, then drops it
 While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
 Terminals, code editors and AI apps count, and a web browser or your own program for up
@@ -1127,6 +1130,21 @@ mod tests {
             ..told()
         };
         assert!(!counted(&not_told, "mygame", 520));
+    }
+
+    #[test]
+    fn a_video_beside_your_own_program_does_not_count() {
+        let c = told();
+        // Also while the AI works.
+        for log in [vec![prompt(0, "game")], done(5).to_vec()] {
+            let mut trip = Trip::default();
+            see(&mut trip, &c, &log, 20, "xterm", "xterm");
+            let mut over = |app, now| see(&mut trip, &c, &log, now, "mygame", app).0.is_some();
+            assert!(!over("vlc", 30));
+            assert!(over("mygame", 40));
+            // The terminal beside it, to read what the game prints.
+            assert!(over("xterm", 50));
+        }
     }
 
     #[test]

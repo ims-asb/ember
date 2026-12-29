@@ -3,7 +3,8 @@
 
 //! What Ember asks your computer about you, for `activity`: how long ago the
 //! keyboard or mouse was last used, which app is in front, which one the mouse is
-//! over, and whether the program in front is one from your project folder.
+//! over, and where the program in front is stored (for Python, Node and the like,
+//! also which file it was told to run).
 //!
 //! This is the only file that asks. It can't see which key was pressed and doesn't
 //! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
@@ -86,8 +87,9 @@ pub fn front_app() -> Option<String> {
 }
 
 /// What the program in front runs: its own file and, for a language runtime (Python,
-/// Node, Godot and so on), what its command line names. Empty where the desktop
-/// doesn't say (Wayland). Only compared with your project folders, never kept.
+/// Node, Godot and so on), the file it was told to run, read from its command line.
+/// Empty where the desktop doesn't say (Wayland). Only compared with your project
+/// folders, never kept.
 pub fn front_program() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     if set("WAYLAND_DISPLAY") {
@@ -121,12 +123,14 @@ fn is_runtime(exe: &Path) -> bool {
 /// has it too.
 fn program_paths(program: Running) -> Vec<PathBuf> {
     let runtime = is_runtime(&program.exe);
-    let mut paths = vec![program.exe];
+    let mut paths: Vec<PathBuf> = program.exe.canonicalize().into_iter().collect();
     if let (true, Some(cwd)) = (runtime, program.cwd) {
-        let named = program.args.iter().filter(|a| !a.starts_with('-'));
-        paths.extend(named.map(|a| cwd.join(a)));
+        // Only the first file it names: a later one, such as a folder of assets,
+        // may be in a project by chance.
+        let mut named = program.args.iter().filter(|a| !a.starts_with('-'));
+        paths.extend(named.find_map(|a| cwd.join(a).canonicalize().ok()));
     }
-    paths.iter().filter_map(|p| p.canonicalize().ok()).collect()
+    paths
 }
 
 /// Call when done asking, so nothing is left behind in the desktop.
@@ -178,6 +182,13 @@ fn bundle_id(text: &str) -> Option<String> {
     let (_, id) = text.split_once('=')?;
     let id = id.trim().trim_matches('"');
     (!id.is_empty() && !id.contains(['[', ' '])).then(|| id.to_string())
+}
+
+/// The bundle id, or a stand-in for a program that has none, such as a game run
+/// straight from its file (`cargo run`). Without one it could never be in front.
+#[cfg(any(target_os = "macos", test))]
+fn app_name(text: &str) -> Option<String> {
+    bundle_id(text).or_else(|| text.contains("[ NULL ]").then(|| "no-bundle-id".into()))
 }
 
 #[cfg(target_os = "macos")]
@@ -244,7 +255,7 @@ mod system {
 
     pub fn front_app() -> Option<String> {
         let front = lsappinfo(&["front"]).filter(|a| !a.is_empty())?;
-        super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &front])?)
+        super::app_name(&lsappinfo(&["info", "-only", "bundleid", &front])?)
     }
 
     fn output(program: &str, args: &[&str]) -> Option<String> {
@@ -330,7 +341,7 @@ mod system {
     pub fn app_under_mouse() -> Option<String> {
         let app = lsappinfo(&["find", &format!("pid={}", pid_under_mouse()?)])?;
         let app = Some(app).filter(|a| !a.is_empty())?;
-        super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &app])?)
+        super::app_name(&lsappinfo(&["info", "-only", "bundleid", &app])?)
     }
 }
 
@@ -550,14 +561,16 @@ mod tests {
     fn a_runtimes_project_is_what_its_command_line_names() {
         let dir = std::env::temp_dir().join(format!("ember-program-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["python3", "vlc", "main.py"] {
+        for f in ["python3", "vlc", "main.py", "assets"] {
             std::fs::write(dir.join(f), "").unwrap();
         }
         let dir = dir.canonicalize().unwrap();
         let paths = |exe: &str| {
             program_paths(Running {
                 exe: dir.join(exe),
-                args: vec!["-u".into(), "main.py".into(), "gone.py".into()],
+                args: ["-u", "gone.py", "main.py", "assets"]
+                    .map(String::from)
+                    .into(),
                 cwd: Some(dir.clone()),
             })
         };
@@ -577,6 +590,9 @@ mod tests {
         for none in ["", "\"CFBundleIdentifier\"=[ NULL ] ", "x=\"\"", "nothing"] {
             assert_eq!(id(none), None, "{none:?}");
         }
+        let unbundled = app_name("\"CFBundleIdentifier\"=[ NULL ] ");
+        assert_eq!(unbundled.as_deref(), Some("no-bundle-id"));
+        assert_eq!(app_name("nothing"), None);
     }
 
     /// Asks the real system. A test machine may have no screen, so this only

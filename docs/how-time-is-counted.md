@@ -75,7 +75,8 @@ So Ember checks every 5 seconds:
 
 - how long ago you last used the keyboard or mouse, and
 - which app is in front, and which one the mouse is over, and
-- whether the program in front was started from a project you use an AI tool in.
+- where the program in front is stored and, for Python, Node and the like, which file it was
+  told to run. Both are compared with your project folders, then dropped.
 
 Terminals, code editors and AI coding apps count. A web browser counts only for a short trip (see below).
 
@@ -99,7 +100,7 @@ own project (below).
   the program in front counts while you use it at least every 10 seconds, also while the AI
   works, if it was run from a git repository where you used an AI tool in the last 30 minutes:
   its own file is in that folder, or it is Python, Node, Java, Godot, LÖVE and the like and its
-  command names a file in it. A program only started from that folder doesn't count, nor
+  command names a file in it (only the first file it names). A program only started from that folder doesn't count, nor
   does anything if the repository is your whole home folder. This needs
   hand edits on (that is where Ember notes your folders). On Windows only the program's own
   file is seen, and on Wayland nothing is.
