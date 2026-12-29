@@ -21,7 +21,7 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ember_core::ledger::GENESIS;
@@ -262,7 +262,7 @@ pub(crate) fn ssh(
 ) -> Result<Answer, String> {
     check_host(host)?;
     let program = std::env::var_os("EMBER_SSH").unwrap_or_else(|| "ssh".into());
-    let mut cmd = Command::new(&program);
+    let mut cmd = store::outside(&program);
     cmd.args(ssh_args(host, command, how))
         .stdin(match input {
             Some(_) => Stdio::piped(),

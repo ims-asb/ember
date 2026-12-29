@@ -393,6 +393,7 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::FAILURE;
         }
+        ember::store::leave_appimage();
         return ember::cli::run();
     }
     tauri::Builder::default()

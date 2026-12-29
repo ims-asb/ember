@@ -8,7 +8,6 @@
 //! than falling back to a picture of the whole screen.
 
 use std::path::Path;
-use std::process::Command;
 
 use crate::kindle::low_priority;
 
@@ -79,9 +78,12 @@ pub fn parse_props(text: &str) -> (Vec<String>, Option<u32>) {
 }
 
 fn xprop(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("xprop").args(args).output().map_err(|_| {
-        "--app needs `xprop` (for example `sudo apt install x11-utils`)".to_string()
-    })?;
+    let out = crate::store::outside("xprop")
+        .args(args)
+        .output()
+        .map_err(|_| {
+            "--app needs `xprop` (for example `sudo apt install x11-utils`)".to_string()
+        })?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -97,7 +99,7 @@ pub fn check_supported() -> Result<(), String> {
         );
     }
     xprop(&["-root", "_NET_ACTIVE_WINDOW"])?;
-    Command::new("import")
+    crate::store::outside("import")
         .arg("-version")
         .output()
         .map_err(|_| {
@@ -131,7 +133,7 @@ pub fn grab(apps: &[String], path: &Path, low_cpu: bool) -> Result<(), String> {
     } else {
         ("import".to_string(), args)
     };
-    let done = Command::new(prog).args(args).output();
+    let done = crate::store::outside(prog).args(args).output();
     let took = matches!(done, Ok(o) if o.status.success()) && path.exists();
     keep_if_still_front(path, took, &id, front_window(apps))
 }
