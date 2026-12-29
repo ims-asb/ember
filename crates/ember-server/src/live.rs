@@ -265,6 +265,7 @@ pub fn stats_for(s: &AppState, username: &str) -> Result<Value, (StatusCode, Str
 // ---------------------------------------------------------------- routes
 
 async fn stats_json(State(s): State<AppState>, Path(username): Path<String>) -> api::ApiResult {
+    let username = username.to_lowercase();
     Ok(Json(stats_for(&s, &username)?).into_response())
 }
 
@@ -273,6 +274,7 @@ async fn stats_json(State(s): State<AppState>, Path(username): Path<String>) -> 
 /// suspended stand-in and the stream ends after it, so an open page stops
 /// getting numbers and holds no slot.
 async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::ApiResult {
+    let username = username.to_lowercase();
     let user = {
         let conn = s.conn.lock().map_err(api::internal)?;
         db::user_id(&conn, &username)
