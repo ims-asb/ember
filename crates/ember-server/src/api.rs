@@ -7666,7 +7666,7 @@ mod tests {
         })
         .join();
         let app = router(state);
-        let (code, _) = call(
+        let (code, body) = call(
             &app,
             "POST",
             "/api/signup",
@@ -7675,6 +7675,15 @@ mod tests {
         )
         .await;
         assert_eq!(code, StatusCode::CREATED);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let token = body["token"].as_str().unwrap();
+        for page in ["/u/luke", "/api/users/luke/stats"] {
+            let (code, body) = call(&app, "GET", page, None, json!(null)).await;
+            assert_eq!(code, StatusCode::OK, "{page}: {body}");
+        }
+        let goal = json!({"daily_secs": 3_600});
+        let (code, body) = call(&app, "PUT", "/api/goals", Some(token), goal).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
     }
 
     #[tokio::test]

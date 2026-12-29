@@ -252,7 +252,7 @@ pub fn stats(conn: &Connection, user: i64, username: &str, now: i64) -> rusqlite
 /// Stats for a username. A suspended account gets the same stand-in as its
 /// profile (`"suspended": true` and a message), with no numbers.
 pub fn stats_for(s: &AppState, username: &str) -> Result<Value, (StatusCode, String)> {
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     let user = db::user_id(&conn, username)
         .map_err(api::internal)?
         .ok_or(api::err(StatusCode::NOT_FOUND, "no such user"))?;
@@ -274,7 +274,7 @@ async fn stats_json(State(s): State<AppState>, Path(username): Path<String>) -> 
 /// getting numbers and holds no slot.
 async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::ApiResult {
     let user = {
-        let conn = s.conn.lock().map_err(api::internal)?;
+        let conn = db::lock(&s.conn);
         db::user_id(&conn, &username)
             .map_err(api::internal)?
             .ok_or(api::err(StatusCode::NOT_FOUND, "no such user"))?
@@ -346,7 +346,7 @@ async fn set_goals(
             ));
         }
     }
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     // A suspended account can't change its goals, like every other write.
     let (user, _) = api::writer(&conn, token)?;
     let (daily, weekly) = goals_for(&conn, user).map_err(api::internal)?;
