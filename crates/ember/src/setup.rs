@@ -910,9 +910,11 @@ pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String>
         return Ok(Removal::Nothing);
     }
     // Ember's own file (copilot's ember.json) has nothing left but a version.
+    // `strip_ember` takes out an emptied `hooks`, so one that is left holds
+    // hooks someone added themselves.
     let only_version = v
         .as_object()
-        .is_some_and(|m| m.keys().all(|k| k == "version" || k == "hooks"));
+        .is_some_and(|m| m.keys().all(|k| k == "version"));
     if file_name == "ember.json" && only_version {
         return Ok(Removal::DeleteFile);
     }
@@ -1568,6 +1570,16 @@ mod tests {
         assert_eq!(
             remove_json_hooks(&copilot, "ember.json").unwrap(),
             Removal::DeleteFile
+        );
+        // Someone's own hook in the same file stays.
+        let mine = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let both = merge_copilot_hooks(Some(mine), EXE).unwrap();
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "ember.json").unwrap() else {
+            panic!("the file holds a hook of the person's own")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            serde_json::from_str::<Value>(mine).unwrap()
         );
         let gemini = merge_gemini_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
         let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json").unwrap() else {
