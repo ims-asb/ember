@@ -43,7 +43,7 @@ spec.loader.exec_module(accuracy)
 class Sitting:
     """One tool, one scene, one home folder."""
 
-    def __init__(self, tool, scene, folder, number, ember, ssh):
+    def __init__(self, tool, scene, folder, seed, ember, ssh):
         self.folder, self.scene, self.ember, self.ssh = folder, scene, ember, ssh
         home, project = folder / "home", folder / "game"
         home.mkdir(parents=True)
@@ -57,7 +57,7 @@ class Sitting:
         self.tool = tools.ALL[tool](home, project, self.model.url)
         env.update(self.tool.env)
         self.home, self.project = home, project
-        self.screen = screen.Screen(number, folder / "screen", env)
+        self.screen = screen.Screen(seed, folder / "screen", env)
         self.env = self.screen.env
         # What someone who installs Ember does: connect the tool, and read what else it counts.
         if self.tool.setup:
@@ -127,10 +127,10 @@ class Sitting:
             w.kill()
         lock = self.home / ".ember" / "activity-watch.lock"
         for proc in Path("/proc").glob("[0-9]*"):
-            # The background process this home's Ember started, and nothing else.
+            # What was started from this sitting's own home folder, and nothing else: Ember's
+            # background process, and the servers that Codex and Cline leave running.
             try:
-                if b"activity-watch" in (proc / "cmdline").read_bytes() and \
-                        f"HOME={self.home}\0".encode() in (proc / "environ").read_bytes():
+                if f"HOME={self.home}\0".encode() in (proc / "environ").read_bytes():
                     os.kill(int(proc.name), signal.SIGTERM)
             except OSError:
                 pass
@@ -289,10 +289,13 @@ def main():
     ap.add_argument("--version", default=".", help="the Ember that reads the logs: a git ref (default: this folder)")
     ap.add_argument("--out", type=Path, help="where to keep everything (default: a new folder under /tmp)")
     ap.add_argument("--again", type=Path, help="don't play: read the sittings in this folder again")
+    ap.add_argument("--table", type=Path, nargs=2, metavar=("BEFORE", "AFTER"), help="don't play: print results.md from two folders")
     ap.add_argument("--terminal-only", action="store_true", help="as over SSH: Ember can't see the keyboard or the screen")
     ap.add_argument("--jobs", type=int, default=12)
     args = ap.parse_args()
     results = []
+    if args.table:
+        return print(table(*args.table))
     if args.again:
         reader = own_copy(args.again, args.version)
         folders = sorted(p.parent for p in args.again.rglob("truth.json"))
@@ -316,16 +319,15 @@ def main():
             print(f"{name}: not installed", flush=True)
             continue
         jobs += [(name, s) for s in args.scenes if scenes.fits(tools.ALL[name], s)]
-    numbers, lock = iter(range(100, 10_000)), threading.Lock()
+    lock = threading.Lock()
 
     def one(job):
         name, scene = job
         with lock:
-            number = next(numbers)
             time.sleep(2)  # so they don't all start in the same second
         folder = out / f"{name}.{scene}{'.terminal' if args.terminal_only else ''}"
         try:
-            sitting = Sitting(name, scene, folder, number, ember, args.terminal_only)
+            sitting = Sitting(name, scene, folder, f"{name}.{scene}", ember, args.terminal_only)
             sitting.play()
             r = result(folder, reader)
             print(line(r), flush=True)
@@ -348,6 +350,37 @@ def summary(results):
             print(f"{name:12} {len(mine):2} sittings   your time off by {miss(mine, 'you'):.0%} on average, {total(mine, 'you'):+.0%} in total   "
                   f"AI alone {miss(mine, 'alone'):.0%} on average, {total(mine, 'alone'):+.0%} in total   "
                   f"{sum(r['away'] for r in mine) / max(1, sum(r['got_you'] for r in mine)):.0%} counted while away")
+
+
+def table(*folders):
+    """results.md: the same sittings with two versions of Ember."""
+    both = [{(r["tool"], r["scene"]): r for r in (json.loads(p.read_text()) for p in f.rglob("result.json"))} for f in folders]
+    keys = [(t, s) for t in tools.ALL for s in scenes.ALL if all((t, s) in b for b in both)]
+    out = ["## By tool", "", "| Tool | Sittings | Your time, average miss | Your time, total | Counted while you were away | "
+           "AI alone, average miss | AI alone, total |", "| --- | --- | --- | --- | --- | --- | --- |"]
+
+    def arrow(rows, show):
+        return " → ".join(show(r) for r in rows)
+
+    def cells(rows):
+        return " | ".join([arrow(rows, lambda r: f"{miss(r, 'you'):.0%}"), arrow(rows, lambda r: f"{total(r, 'you'):+.0%}"),
+                           arrow(rows, lambda r: f"{sum(x['away'] for x in r) / max(1, sum(x['got_you'] for x in r)):.0%}"),
+                           arrow(rows, lambda r: f"{miss(r, 'alone'):.0%}"), arrow(rows, lambda r: f"{total(r, 'alone'):+.0%}")])
+    for name in [*tools.ALL, "all"]:
+        mine = [[b[k] for k in keys if name in (k[0], "all")] for b in both]
+        if mine[0]:
+            out.append(f"| {name} | {len(mine[0])} | {cells(mine)} |")
+    out += ["", "## By scene, all tools", "", "| Scene | Sittings | Your time, average miss | Your time, total | Counted while you were away | "
+            "AI alone, average miss | AI alone, total |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for scene, play in scenes.ALL.items():
+        mine = [[b[k] for k in keys if k[1] == scene] for b in both]
+        if mine[0]:
+            out.append(f"| {scene}: {play.__doc__.strip().splitlines()[0].rstrip('.')} | {len(mine[0])} | {cells(mine)} |")
+    out += ["", "## Every sitting", "", "Seconds. \"True\" differs a little between two runs, so each count has its own.", "",
+            "| Tool | Scene | Your time: before (true) | after (true) | AI alone: before (true) | after (true) |", "| --- | --- | --- | --- | --- | --- |"]
+    for k in keys:
+        out.append(f"| {k[0]} | {k[1]} | " + " | ".join(f"{b[k]['got_' + w]} ({b[k][w]})" for w in ("you", "alone") for b in both) + " |")
+    return "\n".join(out)
 
 
 def miss(rows, what):

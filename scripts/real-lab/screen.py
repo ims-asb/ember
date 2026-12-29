@@ -100,20 +100,25 @@ class Window:
 
 
 class Screen:
-    def __init__(self, number, folder, env):
+    def __init__(self, seed, folder, env):
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
-        self.env = {**env, "DISPLAY": f":{number}"}
         quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.server = subprocess.Popen(["Xvfb", f":{number}", "-screen", "0", "1280x900x24", "-nolisten", "tcp"], **quiet)
-        for _ in range(100):
-            if Path(f"/tmp/.X11-unix/X{number}").exists():
-                break
-            time.sleep(0.1)
+        # The X server picks a free number itself. Two runs of the lab that both counted up from
+        # 100 once shared their screens, and typed into each other's windows.
+        ours, its = os.pipe()
+        self.server = subprocess.Popen(["Xvfb", "-displayfd", str(its), "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+                                       pass_fds=[its], **quiet)
+        os.close(its)
+        with os.fdopen(ours) as pipe:
+            number = pipe.readline().strip()
+        if not number:
+            raise RuntimeError("Xvfb didn't start")
+        self.env = {**env, "DISPLAY": f":{number}"}
         time.sleep(0.3)
         self.manager = subprocess.Popen(["openbox"], env=self.env, **quiet)
         time.sleep(0.7)
-        self.random = random.Random(number)
+        self.random = random.Random(seed)
 
     def _xdo(self, *args):
         subprocess.run(["xdotool", *args], env=self.env, check=True, stderr=subprocess.DEVNULL, timeout=600)
