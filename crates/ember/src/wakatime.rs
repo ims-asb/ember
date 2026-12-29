@@ -194,14 +194,12 @@ fn set_line(text: &str, key: &str, value: Option<&str>) -> String {
             out.push(line.to_string());
             continue;
         }
-        if in_settings {
-            if split(t).is_some_and(|(k, _)| k == key) {
-                if let (Some(v), false) = (value, done) {
-                    out.push(v.to_string());
-                }
-                done = true;
-                continue;
+        if in_settings && split(t).is_some_and(|(k, _)| k == key) {
+            if let (Some(v), false) = (value, done) {
+                out.push(v.to_string());
             }
+            done = true;
+            continue;
         }
         out.push(line.to_string());
     }
