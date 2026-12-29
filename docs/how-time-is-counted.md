@@ -406,6 +406,7 @@ is still AI alone time.
 The wait for "allow this?" is left out of AI alone time in Codex, Copilot, Gemini, Qwen, opencode
 and Kilo, as in Claude Code. Gemini doesn't say when you allowed a command, so there the time the
 command ran is left out too. Codex says how long a command took, and Ember takes the rest as the wait.
+Cline and Hermes don't say that they waited, so in those it still counts as the AI working.
 
 Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks or plugin for this: run
 `ember setup <tool> --write` once after updating. `ember doctor` says when that is
