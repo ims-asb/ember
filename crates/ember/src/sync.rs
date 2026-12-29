@@ -694,6 +694,18 @@ fn start_auto_sync() -> Option<std::process::Child> {
 /// Sign in through the browser: ask the server for a pairing, open the
 /// sign-in page, and wait for the token. Nothing secret is in the URL.
 pub fn browser_login(server: &str) -> Result<String, String> {
+    browser_login_while(server, &|| true)
+}
+
+/// Like [`browser_login`], and stops waiting once `wanted` says no.
+pub(crate) fn browser_login_while(
+    server: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    pair(server, wanted, &open_in_browser)
+}
+
+fn pair(server: &str, wanted: &dyn Fn() -> bool, open: &dyn Fn(&str)) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
@@ -720,19 +732,32 @@ pub fn browser_login(server: &str) -> Result<String, String> {
     let expires = v["expires_in"].as_u64().unwrap_or(600);
 
     println!("Opening your browser to sign in. If it does not open, go to:\n  {url}");
-    open_in_browser(url);
+    open(url);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
+    // You are busy in the browser meanwhile, so one poll that goes wrong is no
+    // reason to stop: the next one asks the same thing.
+    let mut trouble = None;
     while std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_secs(interval));
-        let mut res = agent
+        if !wanted() {
+            return Err("sign-in stopped".into());
+        }
+        let mut res = match agent
             .post(format!("{server}/api/device/poll"))
             .send_json(serde_json::json!({ "device_code": device }))
-            .map_err(|e| format!("could not reach {server}: {e}"))?;
+        {
+            Ok(res) => res,
+            Err(e) => {
+                trouble = Some(format!("could not reach {server}: {e}"));
+                continue;
+            }
+        };
         let status = res.status().as_u16();
         let body = res.body_mut().read_to_string().unwrap_or_default();
         match status {
-            202 => continue,
+            202 => trouble = None,
+            429 | 500..=599 => trouble = Some(format!("{server} answered {status}")),
             200 => {
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 return v["token"]
@@ -743,7 +768,8 @@ pub fn browser_login(server: &str) -> Result<String, String> {
             _ => return Err(format!("sign-in failed: {}", body.trim())),
         }
     }
-    Err("sign-in timed out. Run `ember login --browser` again.".into())
+    Err(trouble
+        .unwrap_or_else(|| "sign-in timed out. Run `ember login --browser` again.".to_string()))
 }
 
 /// Best effort: the URL is printed too, so a failure here is fine.
@@ -762,11 +788,15 @@ pub fn open_in_browser(url: &str) {
         c.arg(url);
         c
     };
-    let _ = cmd
+    if let Ok(child) = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // The app runs for days: without this, each click leaves a dead process.
+        reap(child);
+    }
 }
 
 #[cfg(test)]
@@ -1069,6 +1099,41 @@ pub(crate) mod tests {
         // Port 1 on localhost refuses connections.
         let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
         assert!(err.contains("could not reach"), "{err}");
+    }
+
+    const PAIRING: &str =
+        r#"{"device_code":"d","verification_url":"http://127.0.0.1/x","interval":1}"#;
+
+    #[test]
+    fn a_poll_that_goes_wrong_does_not_end_the_sign_in() {
+        let (url, server) = fake_server_seq(vec![
+            ("200 OK", PAIRING),
+            ("202 Accepted", "{}"),
+            ("502 Bad Gateway", "<html>"),
+            // Hung up without an answer.
+            ("", ""),
+            ("200 OK", r#"{"token":"t"}"#),
+        ]);
+        let opened = std::cell::Cell::new(0);
+        let open = |_: &str| opened.set(opened.get() + 1);
+        assert_eq!(pair(&url, &|| true, &open), Ok("t".into()));
+        assert_eq!(opened.get(), 1);
+        server.join().unwrap();
+
+        // The server said no: that is final.
+        let (url, server) = fake_server_seq(vec![("200 OK", PAIRING), ("410 Gone", "expired")]);
+        assert_eq!(
+            pair(&url, &|| true, &|_| {}),
+            Err("sign-in failed: expired".into())
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_nobody_waits_for_ends() {
+        let (url, server) = fake_server_seq(vec![("200 OK", PAIRING)]);
+        assert!(pair(&url, &|| false, &|_| {}).is_err());
+        server.join().unwrap();
     }
 
     #[test]

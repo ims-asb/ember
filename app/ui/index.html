@@ -55,11 +55,12 @@
     <p class="msg">Time counts while a chosen app is in front and you're using it, under the project in its box. Ember never reads what's in the app. It starts with your computer while any app is chosen.</p>
     <p id="art-msg" class="msg" role="status"></p></section>
   <section id="account"><h2>account</h2>
-    <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
+    <div id="signed-in" hidden><div class="row" id="who-row"><span id="who"></span></div>
       <div class="actions"><button id="profile" class="btn on">open profile</button><button id="sign-out" class="btn">sign out</button></div></div>
     <div id="signed-out" hidden><p class="msg">Signing in sends your hours and project names to the server. You can do it later.</p>
       <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div>
       <details id="server-d" class="quiet"><summary id="server-n">server</summary><label for="server">your program's server, if it has its own</label><input id="server" type="url" autocomplete="off" spellcheck="false"></details></div>
+    <p id="account-problem" class="msg" role="status"></p>
     <p id="account-msg" class="msg" role="status"></p></section>
   <section id="activity-sec"><h2>reading and hand coding</h2>
     <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app, or a browser for a moment</label>

@@ -70,6 +70,8 @@ jobs:
         working-directory: app
       - run: cargo clippy --locked -- -D warnings
         working-directory: app
+      - run: node --test tests/ui.test.mjs
+        working-directory: app
 
   # Dependency licenses (must stay AGPL-compatible, see deny.toml) and advisories.
   deny:

@@ -6,6 +6,7 @@
 //! `login --browser`, `exclude`), so the two cannot drift apart.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
@@ -36,7 +37,6 @@ pub struct Settings {
     pub auto: Vec<&'static str>,
     /// The one you're signed in to, or the usual one.
     pub server: String,
-    pub username: Option<String>,
     pub excluded: Vec<Excluded>,
     /// Whether to say when a newer version is out.
     pub update_notices: bool,
@@ -174,24 +174,63 @@ pub fn catch_up() {
     sync::maybe_auto_sync_and_reap();
 }
 
-/// Everything the setup screen shows. Asks the server who you are, so it can
-/// take a few seconds when the server is slow; the app calls it on demand only.
+/// Who the setup screen says you are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Account {
+    /// This computer has a sign-in, and the server didn't refuse it.
+    pub signed_in: bool,
+    pub username: Option<String>,
+    /// Why there is no username, though this computer has a sign-in.
+    pub problem: Option<String>,
+}
+
+/// Asks the server who you are, so it can take a few seconds when the server is
+/// slow; the app calls it on demand only.
+pub fn account() -> Account {
+    let Ok(cfg) = sync::load_config() else {
+        return Account {
+            signed_in: false,
+            username: None,
+            problem: None,
+        };
+    };
+    account_of(
+        &cfg.server,
+        sync::whoami(&cfg, std::time::Duration::from_secs(4)),
+    )
+}
+
+fn account_of(server: &str, who: sync::Who) -> Account {
+    let host = server.trim_start_matches("https://");
+    let (signed_in, username, problem) = match who {
+        sync::Who::User(name) => (true, Some(name), None),
+        sync::Who::Rejected => (
+            false,
+            None,
+            Some(format!("{host} signed this computer out. Your time is still here, and is sent once you sign in again.")),
+        ),
+        sync::Who::Failed(_) => (
+            true,
+            None,
+            Some(format!("Can't reach {host} right now. Your time is kept here and sent later.")),
+        ),
+    };
+    Account {
+        signed_in,
+        username,
+        problem,
+    }
+}
+
+/// Everything the setup screen shows but your account. Asks no server.
 pub fn settings() -> Result<Settings, String> {
     let dir = store::data_dir()?;
     let cfg = sync::load_config().ok();
-    let username =
-        cfg.as_ref().and_then(
-            |c| match sync::whoami(c, std::time::Duration::from_secs(4)) {
-                sync::Who::User(name) => Some(name),
-                _ => None,
-            },
-        );
     let control = control::load(&dir)?;
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
         auto: read_without_setup(),
         server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
-        username,
         activity: Some(crate::activity::is_on(&control)),
         excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
@@ -290,11 +329,18 @@ pub fn clean_server(input: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+/// Counts the presses of the sign-in button.
+static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+
 /// Sign in with Hack Club in the browser, like `ember login --browser`.
-/// Blocks until sign-in finishes or times out; returns your username.
+/// Blocks until sign-in finishes or times out; returns your username. Calling it
+/// again, because you closed the browser's tab, ends the call before it.
 pub fn sign_in(server: &str) -> Result<String, String> {
     let server = clean_server(server)?;
-    let token = sync::browser_login(&server)?;
+    let mine = SIGN_INS.fetch_add(1, Ordering::Relaxed) + 1;
+    let latest = || SIGN_INS.load(Ordering::Relaxed) == mine;
+    let token = sync::browser_login_while(&server, &latest)
+        .map_err(|e| e.replace("Run `ember login --browser` again.", "Try again."))?;
     let cfg = sync::Config { server, token };
     sync::save_config(&cfg)?;
     match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
@@ -410,6 +456,20 @@ pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_server_that_is_down_does_not_look_like_signed_out() {
+        let of = |who| account_of("https://ember.example.com", who);
+        let down = of(sync::Who::Failed("502".into()));
+        assert!(down.signed_in && down.username.is_none());
+        assert!(down.problem.unwrap().contains("ember.example.com"));
+        // This one has to sign in again, and is told why.
+        let out = of(sync::Who::Rejected);
+        assert!(!out.signed_in && out.problem.is_some());
+        let fine = of(sync::Who::User("sam".into()));
+        assert_eq!(fine.username.as_deref(), Some("sam"));
+        assert_eq!(fine.problem, None);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ember-appctl-{name}-{}", std::process::id()));

@@ -141,6 +141,7 @@ async function call(cmd, args) {
   // Opened in a plain browser (design preview): read saved sample data.
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
+  if (cmd === "account") return { signed_in: true, username: "sam" };
   if (cmd === "reminders_on") return true;
   if (cmd === "server_offer") return (await fetch("offer.json")).json();
   if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();
@@ -197,11 +198,9 @@ async function loadSettings() {
   try { $("remind").checked = await call("reminders_on"); $("remind").disabled = false; }
   catch (e) { $("remind").disabled = true; $("account-msg").textContent = String(e); }
 
-  $("signed-in").hidden = !s.username;
-  $("signed-out").hidden = !!s.username;
-  if (s.username) $("who").textContent = "signed in as " + s.username;
-  else if (!$("server").value) $("server").value = s.server;
+  if (!$("server").value) $("server").value = s.server;
   serverName();
+  loadAccount();
 
   $("notices").checked = s.update_notices;
   $("activity-sec").hidden = s.activity == null;
@@ -218,6 +217,22 @@ async function loadSettings() {
     r.append(p, b);
     return r;
   }));
+}
+
+// On its own, because a slow server takes seconds to answer.
+let asked = 0;
+async function loadAccount() {
+  const mine = ++asked;
+  let a;
+  try { a = await call("account"); } catch (e) { return; }
+  // You may have signed in or out while this one was on its way.
+  if (mine !== asked) return;
+  $("signed-in").hidden = !a.signed_in;
+  $("signed-out").hidden = a.signed_in;
+  $("who-row").hidden = $("profile").hidden = !a.username;
+  $("who").textContent = "signed in as " + (a.username || "");
+  // While you are signing in, that line is about the sign-in.
+  if (!signing) $("account-problem").textContent = a.problem || "";
 }
 
 async function setArtApp(id, on, project) {
@@ -289,14 +304,26 @@ function serverName() {
   $("server-n").textContent = "server: " + $("server").value.replace(/^https?:\/\//, "");
 }
 $("server").oninput = serverName;
-$("sign-in").onclick = () => busy($("sign-in"), $("account-msg"), "finish signing in in your browser", async () => {
-  await call("sign_in", { server: $("server").value });
-  await loadSettings();
-  return "";
-});
+// Pressing it again, because you closed the browser's tab, starts over.
+let signing = 0;
+$("sign-in").onclick = async () => {
+  const btn = $("sign-in"), msg = $("account-msg"), mine = signing = Date.now();
+  msg.classList.remove("bad");
+  $("account-problem").textContent = "";
+  msg.textContent = "finish signing in in your browser. closed it? press the button again";
+  btn.disabled = true;
+  setTimeout(() => (btn.disabled = false), 3000);
+  let bad = "";
+  try { await call("sign_in", { server: $("server").value }); } catch (e) { bad = String(e); }
+  if (signing !== mine) return;
+  signing = 0;
+  msg.classList.toggle("bad", !!bad);
+  msg.textContent = bad;
+  loadAccount();
+};
 $("sign-out").onclick = () => busy($("sign-out"), $("account-msg"), "", async () => {
   await call("sign_out");
-  await loadSettings();
+  await loadAccount();
 });
 $("profile").onclick = () => busy($("profile"), $("account-msg"), "", async () => { await call("open_profile"); });
 $("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () => {
