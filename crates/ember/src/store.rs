@@ -348,7 +348,15 @@ pub(crate) fn start_detached(cmd: &mut std::process::Command) -> Option<std::pro
 
 /// Hold a named lock in the data folder while `f` runs.
 pub fn locked<T>(name: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let dir = ensure_dir()?;
+    locked_in(&ensure_dir()?, name, f)
+}
+
+/// [`locked`] for the data folder `dir`, which has to exist.
+pub(crate) fn locked_in<T>(
+    dir: &std::path::Path,
+    name: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let _lock = Lock::take(dir.join(format!("{name}.lock")))?;
     f()
 }
