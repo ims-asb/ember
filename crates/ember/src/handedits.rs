@@ -291,6 +291,14 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
     repos
 }
 
+/// The project whose folder one of these files is in, among those an AI tool was
+/// used in lately.
+pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> Option<String> {
+    let holds = |r: &Repo| program.iter().any(|p| p.starts_with(&r.root));
+    let repos = active_repos(dir, now);
+    repos.into_iter().find(holds).map(|r| r.project)
+}
+
 /// Every repository noted, most recently used first. Notes that are no longer
 /// needed are deleted.
 fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {

@@ -323,9 +323,12 @@ struct Seen<'a> {
     front: Option<&'a str>,
     /// Asks which app the mouse is over. Only asked when it matters.
     over: &'a dyn Fn() -> Option<String>,
+    /// Asks which project the program in front was started from, if any. Only
+    /// asked when it matters.
+    own: &'a dyn Fn() -> Option<String>,
 }
 
-/// Follows you from a work app to a web browser and back.
+/// Follows you from a work app to a web browser, or to your own program, and back.
 #[derive(Default)]
 struct Trip {
     /// The last use of a work app.
@@ -367,8 +370,21 @@ impl Trip {
             return (Some(t), back(away));
         }
         let near = self.left.is_some_and(|t| seen.at - t <= BROWSER_TRIP);
-        if !(c.activity_more && near && is_in(BROWSERS, front)) {
+        if !(c.activity_more && near) {
             return (None, AWAY);
+        }
+        if !is_in(BROWSERS, front) {
+            // Trying your own game or app. Unlike a browser, it can only be your
+            // project, so it counts while the AI works too.
+            let own = (is_on(c) && c.activity_programs)
+                .then(|| (seen.own)())
+                .flatten();
+            self.browsing = own.is_some();
+            let t = own.map(|project| Target {
+                project,
+                tool: ACTIVITY_TOOL.into(),
+            });
+            return (t, back(AWAY));
         }
         let t = project_target(c, log, seen.at).filter(|t| !only_working(log, &t.project, seen.at));
         self.browsing = t.is_some();
@@ -664,10 +680,15 @@ pub fn watch() -> Result<(), String> {
                 if at > last_input {
                     last_input = at;
                     let front = desk::front_app();
+                    let own = || {
+                        let program = c.hand_edits_on().then(desk::front_program)?;
+                        crate::handedits::project_of_program(&dir, &program, at)
+                    };
                     let seen = Seen {
                         at,
                         front: front.as_deref(),
                         over: &desk::app_under_mouse,
+                        own: &own,
                     };
                     let working = counts_alone(&c) && front.as_deref().is_some_and(counts);
                     if working && (at - noted_at).abs() >= AT_WORK_EVERY {
@@ -709,9 +730,11 @@ Ember counts time you spend reading and coding by hand, not only prompts, whethe
 you use an AI tool. While your computer is on, it checks every 5 seconds:
   - how long ago you last used the keyboard or mouse
   - which app is in front, and which one the mouse is over
+  - whether the program in front was started from a project you use an AI tool in
 While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
-Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video
+Terminals, code editors and AI apps count, and a web browser or your own program for up
+to 2 minutes. A video
 beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
 what you type, your code, file names, what's on your screen, or which app it was.
 Ember starts with your computer for this.";
@@ -725,7 +748,8 @@ To turn off all of it: ember auto off activity, and ember auto off hand-edits";
 /// with no AI around), to people who saw an older one. Someone who turned activity
 /// off isn't asked again, and gets none of it.
 pub fn must_tell(c: &Control) -> bool {
-    c.activity != Some(false) && !(c.activity_told && c.activity_more && c.hand_told)
+    let told = c.activity_told && c.activity_more && c.activity_programs && c.hand_told;
+    c.activity != Some(false) && !told
 }
 
 /// Start or stop starting with the computer, whichever the switches now need. Reading
@@ -939,6 +963,7 @@ mod tests {
         Control {
             activity_told: true,
             activity_more: true,
+            activity_programs: true,
             hand_coding: Some(false),
             ..Default::default()
         }
@@ -1068,6 +1093,8 @@ mod tests {
             at,
             front: Some(front),
             over: &over,
+            // A program named "mygame" is run from the project "game".
+            own: &|| (front == "mygame").then(|| "game".to_string()),
         };
         let (target, away) = trip.target(c, &seen, log);
         (target.map(|t| t.tool), away)
@@ -1075,6 +1102,42 @@ mod tests {
 
     fn done(ts: i64) -> [Event; 2] {
         [prompt(0, "game"), ev(ts, "game", EventKind::AgentStop)]
+    }
+
+    #[test]
+    fn your_own_program_counts_for_a_short_trip_from_a_work_app() {
+        let c = told();
+        // The AI is still at work: trying your own project is work all the same.
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut counted =
+            |c: &Control, app, now| see(&mut trip, c, &log, now, app, "xterm").0.is_some();
+        // Not until you have been in a work app.
+        assert!(!counted(&c, "mygame", 10));
+        assert!(counted(&c, "xterm", 20));
+        assert!(counted(&c, "mygame", 30));
+        assert!(counted(&c, "mygame", 20 + BROWSER_TRIP));
+        assert!(!counted(&c, "mygame", 21 + BROWSER_TRIP));
+        // Another program isn't yours.
+        assert!(counted(&c, "xterm", 500));
+        assert!(!counted(&c, "othergame", 510));
+        // And nothing is looked at before you were told about it.
+        let not_told = Control {
+            activity_programs: false,
+            ..told()
+        };
+        assert!(!counted(&not_told, "mygame", 520));
+    }
+
+    #[test]
+    fn a_pause_in_your_own_program_ends_the_stretch_as_in_a_browser() {
+        let c = told();
+        let log = done(5);
+        let mut trip = Trip::default();
+        see(&mut trip, &c, &log, 20, "xterm", "xterm");
+        assert_eq!(see(&mut trip, &c, &log, 60, "mygame", "mygame").1, AWAY);
+        let next = see(&mut trip, &c, &log, 80, "mygame", "mygame");
+        assert_eq!(next.1, AWAY_BROWSER);
     }
 
     #[test]
