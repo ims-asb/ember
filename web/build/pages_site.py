@@ -36,44 +36,135 @@ TOOLS = [
 ]
 
 
-# A made-up hour for the home page, one square a minute: (kind, minutes, line).
+# A made-up hour for the home page, one block a minute: (kind, minutes, line).
 HOUR = [("you", 18, "you prompt and read"), ("ai", 20, "AI works alone"), ("you", 22, "you test and fix")]
+
+# A made-up week for the picture at the top, one square an hour from 8am to
+# midnight: "o" is your time, "a" the AI working alone, "." nothing.
+WEEK = [
+    ("Mon", "........ooa.oo.."),
+    ("Tue", ".......oaa..ooo."),
+    ("Wed", ".........ooao..."),
+    ("Thu", "..o......oooa..."),
+    ("Fri", "...........ooaao"),
+    ("Sat", "..oooaao.ooo.oa."),
+    ("Sun", "...ooa.ooooaa..."),
+]
+
+# Small pictures for the two lists, on a 7 by 7 grid.
+ICONS = {
+    "clock": ["..###..", ".#...#.", "#..#..#", "#..##.#", "#.....#", ".#...#.", "..###.."],
+    "chat": ["#######", "#.....#", "#.#.#.#", "#.....#", "#######", ".##....", ".#....."],
+    "commit": ["..###..", "..#.#..", "###.###", "..#.#..", "..###..", ".......", "......."],
+    "globe": ["..###..", ".#.#.#.", "#######", "#..#..#", "#######", ".#.#.#.", "..###.."],
+    "lock": ["..###..", ".#...#.", ".#...#.", "#######", "###.###", "###.###", "#######"],
+}
+SENT = [("clock", "When you worked, and on which project"), ("chat", "How many prompts you sent"),
+        ("commit", "Commit titles, only in a receipt"), ("globe", "Your time zone and a random device ID")]
+STAYS = [("lock", "Your prompts and the AI's replies"), ("lock", "Your code"),
+         ("lock", "File names and paths"), ("lock", "Which keys you press")]
+
+
+def icon(name):
+    squares = "".join(f'<rect x="{x}" y="{y}" width="1" height="1"/>'
+                      for y, row in enumerate(ICONS[name]) for x, c in enumerate(row) if c == "#")
+    return f'<svg viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true" focusable="false" fill="currentColor">{squares}</svg>'
+
+
+def week_grid():
+    kinds = {"o": "you", "a": "ai", ".": ""}
+    rows = "".join(
+        f'<div class="w-row"><span>{day}</span>' + "".join(f'<i class="{kinds[c]}"></i>' for c in hours) + "</div>"
+        for day, hours in WEEK)
+    you = sum(hours.count("o") for _, hours in WEEK)
+    alone = sum(hours.count("a") for _, hours in WEEK)
+    return f'''<figure class="week px">
+   <figcaption><b>{you} h</b><span>your time in a made-up week</span></figcaption>
+   <div class="w-grid" role="img" aria-label="Seven rows of squares, one row a day and one square an hour. Orange squares are a made-up person's own time, {you} hours. Brown squares are the AI working alone, {alone} hours.">{rows}</div>
+   <ul><li class="you"><i></i>you</li><li class="ai"><i></i>AI alone, {alone} h, not counted</li></ul>
+  </figure>'''
 
 
 def hour_strip():
-    squares = "".join(f'<i class="{k}"></i>' * m for k, m, _ in HOUR)
-    keys = "".join(f'<li class="{k}" style="flex-grow:{m}"><i></i><b>{m} min</b> {line}</li>' for k, m, line in HOUR)
+    blocks = "".join(f'<i class="{k}"></i>' * m for k, m, _ in HOUR)
+    keys = "".join(f'<li class="{k}"><i></i><b>{m} min</b> {line}</li>' for k, m, line in HOUR)
     you = sum(m for k, m, _ in HOUR if k == "you")
-    return f'''<div class="strip" aria-hidden="true">{squares}</div>
- <ul class="keys">{keys}</ul>
- <p class="h-total">{you} of {sum(m for _, m, _ in HOUR)} minutes count.</p>'''
+    return f'''<div class="strip" aria-hidden="true">{blocks}</div>
+    <ul class="keys">{keys}</ul>
+    <p class="h-total">{you} of {sum(m for _, m, _ in HOUR)} minutes count.</p>'''
 
 
 def home():
     tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
+    sent, stays = ("".join(f"<li>{icon(i)}<span>{text}</span></li>" for i, text in rows) for rows in (SENT, STAYS))
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <h1 id="h-title">Show you did it</h1>
- <p>Ember tracks the time you spend building with AI.</p>
- <p><a class="h-btn" href="download.html">Download</a></p>
- <p class="h-small">Free. Mac, Windows and Linux.</p>
+ <div class="h-in h-two">
+  <div>
+   <h1 id="h-title">Show you<br>did it</h1>
+   <p class="h-lead">Ember tracks the time you spend building with AI.</p>
+   <p class="h-cta"><a class="h-btn px" href="download.html">Download</a><a href="docs/index.html">How to set it up</a></p>
+   <p class="h-small">Free and open source. Mac, Windows and Linux.</p>
+  </div>
+  {week_grid()}
+ </div>
 </section>
+<div class="flames down" aria-hidden="true"></div>
 
 <section class="h-sec" id="counts" aria-labelledby="counts-title">
- <h2 id="counts-title">Only your time counts</h2>
- {hour_strip()}
+ <div class="h-in h-two">
+  <div>
+   <h2 id="counts-title">Only your time counts</h2>
+   <p>Prompting, reading, testing and fixing all count. When the AI works on its own, that time is shown apart.</p>
+   <p><a href="docs/time.html">Counting rules</a></p>
+  </div>
+  <div>
+    {hour_strip()}
+  </div>
+ </div>
 </section>
 
-<section class="h-band" id="receipt" aria-labelledby="receipt-title">
- <h2 id="receipt-title">Hand in your hours</h2>
- <p>Send one link. The server counts the time again.</p>
- <p>Your prompts and code stay on your computer.</p>
- <p class="h-links"><a href="docs/index.html">Set it up</a> <a href="docs/time.html">Counting rules</a> <a href="docs/privacy.html">Privacy</a> <a href="review-demo/index.html">For reviewers</a></p>
+<section class="h-sec" id="how" aria-labelledby="how-title">
+ <div class="h-in h-two">
+  <div>
+   <h2 id="how-title">How it works</h2>
+   <ol class="h-steps">
+    <li class="px"><b>Install it</b><span>One download. It finds your AI tools.</span></li>
+    <li class="px"><b>Build like you normally do</b><span>No timer to start or stop.</span></li>
+    <li class="px"><b>Hand in your hours</b><span>Send one link. The server counts the time again.</span></li>
+   </ol>
+  </div>
+  <div class="camp px">
+   <img src="assets/art/camp.png" width="960" height="288" alt="Pixel art of a campfire at night. A person on a log types on a laptop beside a smiling flame, and a robot types on its own further off.">
+   <div class="term px"><p>a sample day</p><p><b>3h 11m</b></p><p>AI alone 56m, not counted</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="h-sec" id="privacy" aria-labelledby="privacy-title">
+ <div class="h-in">
+  <h2 id="privacy-title">What gets sent</h2>
+  <p>Nothing, until you sign in. <a href="docs/privacy.html">The full list</a></p>
+  <div class="h-two h-lists">
+   <div class="frame px"><h3>Sent to the server</h3><ul>{sent}</ul></div>
+   <div class="frame px"><h3>Stays on your computer</h3><ul>{stays}</ul></div>
+  </div>
+ </div>
 </section>
 
 <section class="h-sec" id="tools" aria-labelledby="tools-title">
- <h2 id="tools-title">Works with</h2>
- <ul class="h-tools">{tools}</ul>
+ <div class="h-in h-two">
+  <h2 id="tools-title">Works with</h2>
+  <ul class="h-tools">{tools}</ul>
+ </div>
+</section>
+
+<div class="flames" aria-hidden="true"></div>
+<section class="h-end" aria-labelledby="end-title">
+ <div class="h-in">
+  <h2 id="end-title">Start counting your hours</h2>
+  <p class="h-cta"><a class="h-btn px" href="download.html">Download</a><a href="review-demo/index.html">Checking hours? See the reviewer demo</a></p>
+ </div>
 </section>
 </main>'''
     return frame("index.html", "Ember: show you did it",
