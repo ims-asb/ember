@@ -7,7 +7,7 @@ foreach ($v in 'v0.1.0','v0.1.1','v0.1.2','v0.1.3') {
   Invoke-WebRequest -UseBasicParsing "https://github.com/ims-asb/ember/releases/download/$v/ember-windows-x86_64.exe" -OutFile $e
   Try-It "$v setup" { & $e setup all --write }
   Try-It "$v event" { & $e event human_edit --project proj }
-  if ($v -ne 'v0.1.0' -and $v -ne 'v0.1.1') { Try-It "$v auto on" { & $e auto on }; Try-It "$v apps start" { & $e apps start }; Start-Sleep 5 }
+  if ($v -ne 'v0.1.0' -and $v -ne 'v0.1.1') { Try-It "$v auto on" { foreach ($a in "activity","hand-edits","hand-coding") { & $e auto on $a } }; Try-It "$v apps start" { & $e apps start }; Start-Sleep 5 }
   $bin = "$u\bin"; Show-Ember
   Try-It "$v update" { & $e update }
   Show-Ember

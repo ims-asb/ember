@@ -10,7 +10,7 @@ foreach ($v in 'v0.1.1','v0.1.3','v0.1.4') {
   Inst
   Get-ChildItem "$env:ProgramFiles\Ember" | Out-Host
   $p = Start-Process $app -ArgumentList 'setup claude-code --write' -Wait -PassThru; Write-Host "setup $($p.ExitCode)"
-  $p = Start-Process $app -ArgumentList 'auto on' -Wait -PassThru; Write-Host "auto on $($p.ExitCode)"
+  foreach ($a in 'activity','hand-edits','hand-coding') { $p = Start-Process $app -ArgumentList "auto on $a" -Wait -PassThru; Write-Host "auto on $a $($p.ExitCode)" }
   $p = Start-Process $app -ArgumentList 'apps start' -Wait -PassThru; Write-Host "apps start $($p.ExitCode)"
   Start-Process $app; Start-Sleep 8
   Show-Ember
