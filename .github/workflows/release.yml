@@ -218,9 +218,15 @@ jobs:
           if ($gui.HasExited) { throw "the app exited by itself ($($gui.ExitCode))" }
           Stop-Process -Id $gui.Id -Force
           $gui.WaitForExit()
+          # Removing the app must not leave Claude Code running a missing program.
+          $claude = "$env:USERPROFILE\.claude\settings.json"
+          New-Item -ItemType Directory -Force (Split-Path $claude) | Out-Null
+          Start-Process $exe -ArgumentList 'setup claude-code --write' -Wait
+          if ((Get-Content -Raw $claude) -notlike '*ember-app.exe*') { throw 'the hooks were not added' }
           $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
           if (Test-Path $exe) { throw 'still installed' }
+          if ((Get-Content -Raw $claude) -like '*ember-app.exe*') { throw 'the hooks are still there' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
