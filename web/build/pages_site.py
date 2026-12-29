@@ -26,18 +26,6 @@ def pr(n):
 
 # ---------- Home ----------
 
-# A made-up hour for the home page: (kind, minutes, label).
-HOUR = [("you", 18, "you prompt and read"), ("ai", 20, "AI works alone"), ("you", 22, "you test and fix")]
-
-
-def hour_bar():
-    parts = "".join(
-        f'<li class="hr-{k}" style="flex-grow:{m}"><i></i><b>{m} min</b><span>{label}</span></li>' for k, m, label in HOUR)
-    you = sum(m for k, m, _ in HOUR if k == "you")
-    return f'''<ol class="hr">{parts}</ol>
-  <p class="hr-total"><b>{you} min</b> counted out of {sum(m for _, m, _ in HOUR)}</p>'''
-
-
 # Every tool with a help page: (page, name).
 TOOLS = [
     ("claude-code", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot"),
@@ -48,48 +36,42 @@ TOOLS = [
 ]
 
 
+# What the home page shows: (picture, width, height, alt, heading, line).
+# The pictures are drawn by art.py.
+HOW = [
+    ("you", 26, 28, "Pixel art of a person typing on a laptop, sitting on a log", "You work. It counts.",
+     "Prompting, reading, testing, fixing."),
+    ("robot", 22, 27, "Pixel art of a robot typing on a laptop", "The AI alone doesn't.",
+     "Go get a snack. The clock stops."),
+    ("receipt", 14, 20, "Pixel art of a paper receipt with a tick", "Hand in your hours.",
+     "One link. The server checks the maths."),
+]
+
+
 def home():
+    how = "".join(
+        f'<li><span><img src="assets/art/{n}.png" width="{w * 4}" height="{h * 4}" alt="{alt}"></span><h2>{head}</h2><p>{line}</p></li>'
+        for n, w, h, alt, head, line in HOW)
     tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
- <div class="h-in h-top">
-  <div>
-   <h1 id="h-title"><span>Show you</span> <span>did it.</span></h1>
-   <p class="h-lead">A time tracker for building with AI. It counts your time, not the AI's.</p>
-   <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a class="h-btn h-ghost" href="docs/index.html">How to set it up</a></p>
-   <p class="h-small">Free and open source. Mac, Windows and Linux.</p>
-  </div>
-  <figure class="h-shot">
-   <img src="assets/app.png" width="800" height="1320" alt="The Ember app with made-up data: 3 hours 11 minutes counted today, 56 minutes of AI working alone left out, and a bar for each of the last 7 days.">
-  </figure>
- </div>
+ <h1 id="h-title">Show you did it</h1>
+ <p>Ember tracks the time you spend building with AI.</p>
+ <p><a class="h-btn" href="download.html">Download</a></p>
+ <p class="h-small">Free. Mac, Windows and Linux.</p>
+ <img class="h-camp" src="assets/art/camp.png" width="1280" height="384" alt="Pixel art of a campfire at night. A person on a log types on a laptop beside a smiling flame, and a robot types on its own further off.">
 </section>
 
-<section class="h-sec" id="counts" aria-labelledby="counts-title">
- <div class="h-in">
-  <h2 id="counts-title">AI time doesn't count</h2>
-  {hour_bar()}
-  <p><a href="docs/time.html">All the counting rules</a></p>
- </div>
-</section>
+<div class="h-ground">
+<ul class="h-how" id="counts">{how}</ul>
 
-<section class="h-sec h-alt" id="receipt" aria-labelledby="receipt-title">
- <div class="h-in h-split">
-  <h2 id="receipt-title">Hand in your hours</h2>
-  <div>
-   <p>Send a receipt: one link with your time on a project. The server counts it again with the same rules.</p>
-   <p>Your prompts and code stay on your computer. <a href="docs/privacy.html">What gets sent</a></p>
-   <p>Checking someone's hours? <a href="review-demo/index.html">Try made-up receipts</a>.</p>
-  </div>
- </div>
+<section class="h-more" id="tools" aria-labelledby="tools-title">
+ <h2 id="tools-title">Works with</h2>
+ <ul class="h-tools">{tools}</ul>
+ <p>Your prompts and code stay on your computer.</p>
+ <p><a href="docs/index.html">Set it up</a> <a href="docs/time.html">Counting rules</a> <a href="docs/privacy.html">Privacy</a> <a href="review-demo/index.html">For reviewers</a></p>
 </section>
-
-<section class="h-sec" id="tools" aria-labelledby="tools-title">
- <div class="h-in h-split">
-  <h2 id="tools-title">Works with</h2>
-  <ul class="h-tools">{tools}</ul>
- </div>
-</section>
+</div>
 </main>'''
     return frame("index.html", "Ember: show you did it",
                  "Ember counts the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt someone can check.",
