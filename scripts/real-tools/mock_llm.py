@@ -54,6 +54,8 @@ def pick_tool(tools, finishing=False):
 
 
 class Handler(BaseHTTPRequestHandler):
+    quiet = False
+
     def log_message(self, *a):
         pass
 
@@ -90,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             req = {}
         path = self.path.split("?")[0]
-        print(f"POST {path}", file=sys.stderr, flush=True)
+        if not self.quiet:
+            print(f"POST {path}", file=sys.stderr, flush=True)
         if path.endswith("/count_tokens"):
             self.send_json({"input_tokens": 10})
         elif path.endswith("/messages"):
