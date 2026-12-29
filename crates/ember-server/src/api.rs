@@ -1036,8 +1036,9 @@ async fn sync(
         e.0 += r.credited_secs;
         e.1.push(r.project.as_str());
     }
-    // A sync that changes the offset replaces the stored days from its window on.
-    let reset = db::reset_from(&conn, user, zone.as_ref()).map_err(internal)?;
+    // A sync that changes the offset, or the first from this computer since it
+    // changed, replaces the stored days from its window on.
+    let reset = db::reset_from(&conn, user, &device, zone.as_ref()).map_err(internal)?;
     for (date, (secs, projects)) in per_date {
         let replaced = reset.as_deref().is_some_and(|from| date >= from);
         // An offset change deletes only this device's rows, so the other
@@ -8813,6 +8814,37 @@ mod tests {
             60,
             "{before_window} is outside the new sync's window but was deleted"
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_offset_counts_each_computers_time_once() {
+        let (app, conn) = app_and_conn();
+        let t = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        let hour_on = |days_ago: i64| {
+            json!([{"date": ember_core::utc_date(now() - days_ago * 86_400), "project": "game",
+                    "credited_secs": 3_600, "inferred_secs": 0, "agent_alone_secs": 0,
+                    "prompts": 1, "generic_prompts": 0}])
+        };
+        // Two computers at UTC+8, each with an hour just after midnight.
+        for device in ["aaaa", "bbbb"] {
+            let (c, b) = sync_dev(&app, &t, device, 480, hour_on(1)).await;
+            assert_eq!(c, StatusCode::OK, "{b}");
+        }
+        // Both move to UTC, where the same hours fall on the day before.
+        for device in ["aaaa", "bbbb"] {
+            let (c, b) = sync_dev(&app, &t, device, 0, hour_on(2)).await;
+            assert_eq!(c, StatusCode::OK, "{b}");
+        }
+        let total: i64 = db::lock(&conn)
+            .query_row("SELECT SUM(credited_secs) FROM days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 2 * 3_600, "an hour counted on two dates");
     }
 
     #[tokio::test]
