@@ -1,0 +1,18 @@
+name: tmp own-program probe
+on: { push: { branches: [claude/project-thread-3615ya] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - run: cargo build -p ember --locked
+        shell: bash
+      - name: Probe
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python); EXE=target/debug/ember; [ -f $EXE.exe ] && EXE=$EXE.exe
+          [ "$RUNNER_OS" = macOS ] && "$PY" -m pip install -q --break-system-packages pygame || true
+          "$PY" -u .github/tmp-own/probe.py $EXE
