@@ -61,8 +61,8 @@ def head(path, title, desc, share):
     picture in assets/share/ that link previews show."""
     root = root_of(path)
     img = f"{SITE_URL}assets/share/{share}.png"
-    # The home page's header is orange, in light and dark.
-    theme = '<meta name="theme-color" content="#ff8c37">' if path == "index.html" else (
+    # The home page has one look, warm white, in light and dark.
+    theme = '<meta name="theme-color" content="#fdf6ee">' if path == "index.html" else (
         '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">\n'
         '<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">')
     url = SITE_URL + ("" if path == "index.html" else path)

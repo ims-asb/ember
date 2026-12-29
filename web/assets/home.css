@@ -1,112 +1,82 @@
-/* The home page only. Two colours that sit well together, a burnt orange and a
-   warm white, with smooth type. Pixels appear in a few places: the week at the
-   top, the flame edges (art/, drawn by build/art.py), notched corners, the
-   campfire and the little list pictures. Other pages are plain (pages.css and
-   docs.css); shared header and footer are in site.css. */
-@font-face{font-family:Nunito;src:url(fonts/nunito-latin-wght-normal.woff2) format("woff2");font-weight:200 1000;font-display:swap}
-.page-home{--orange:#c4480a;--flame:#ff8c37;--pale:#ffd9b3;--paper:#fcf6ef;--ink:#3a1606;--soft:#80503a;--sans:Nunito,var(--site-sans);color-scheme:light}
+/* The home page only. The page is one day drawn as a 24 hour strip: orange is
+   your time, stripes are the AI alone, and the end of your bars burns off into
+   square sparks. Other pages are plain (pages.css and docs.css); shared header
+   and footer are in site.css. */
+@font-face{font-family:Schibsted;src:url(fonts/schibsted-latin-wght-normal.woff2) format("woff2");font-weight:400 900;font-display:swap}
+.page-home{--flame:#f9761f;--deep:#c4480a;--pale:#ffd9b3;--paper:#fdf6ee;--ink:#3a1606;--soft:#80503a;--head:Schibsted,var(--site-sans);--body:Schibsted,var(--site-sans);color-scheme:light}
 *{box-sizing:border-box;min-width:0}
-body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 19px/1.55 var(--sans);overflow-x:clip}
-.page-home a{color:var(--orange);text-underline-offset:4px}
+body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1.55 var(--body);overflow-x:clip}
+.page-home a{color:var(--deep);text-underline-offset:4px}
 .page-home :focus-visible{outline:3px solid var(--ink);outline-offset:3px}
-.home h1,.home h2,.home h3{font-weight:800;letter-spacing:-.025em;line-height:1.05;margin:0}
-.home h2{font-size:clamp(34px,4.2vw,56px);margin-bottom:20px}
-.home p,.home ul,.home ol,.home figure{margin:0;padding:0}
+.home h1,.home h2,.home h3{font-family:var(--head);font-weight:800;letter-spacing:-.025em;line-height:1.08;margin:0}
+.home h1{font-size:clamp(38px,4.6vw,62px)}
+.home h2{font-size:clamp(26px,2.8vw,34px);margin-bottom:14px}
+.home h3{font-size:20px;margin-bottom:6px}
+.home p,.home ul,.home ol{margin:0;padding:0;list-style:none}
 .home p{margin-bottom:14px}
-.home ul,.home ol{list-style:none}
 
 .h-in{max-width:1208px;margin:0 auto;padding-inline:24px}
-.h-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px clamp(32px,5vw,72px);align-items:center}
-.h-sec{padding-block:clamp(48px,6vw,88px)}
+.h-sec{padding-top:clamp(56px,6vw,88px)}
+.h-top{display:flex;flex-wrap:wrap;gap:20px 48px;align-items:flex-end;justify-content:space-between;padding-top:clamp(24px,4vw,48px)}
+.h-lead{margin-top:8px!important}
+.h-cta{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin:20px 0 0!important;font-weight:700}
+.page-home a.h-btn{display:inline-block;background:var(--deep);color:var(--paper);text-decoration:none;border-radius:6px;padding:10px 26px}
+.page-home a.h-btn:hover{background:var(--ink)}
 
-/* Notched pixel corners. */
-.px{--n:4px;clip-path:polygon(0 var(--n),var(--n) var(--n),var(--n) 0,calc(100% - var(--n)) 0,calc(100% - var(--n)) var(--n),100% var(--n),100% calc(100% - var(--n)),calc(100% - var(--n)) calc(100% - var(--n)),calc(100% - var(--n)) 100%,var(--n) 100%,var(--n) calc(100% - var(--n)),0 calc(100% - var(--n)))}
+.h-total{text-align:right;margin-left:auto}
+.h-total p{margin:0}
+.h-total .h-tag{display:inline-block;background:var(--pale);border-radius:4px;padding:1px 10px;font-size:14px;font-weight:700;margin-bottom:8px}
+.h-big{font-family:var(--head);font-weight:800;font-size:clamp(52px,7vw,92px);line-height:1;letter-spacing:-.035em;color:var(--deep);font-variant-numeric:tabular-nums}
+.h-sub{font-size:15px;color:var(--soft)}
 
-.h-hero,.h-end{background:var(--orange);color:var(--paper)}
-.h-hero{padding-block:clamp(32px,5vw,72px) 24px}
-.page-home .h-hero a,.page-home .h-end a{color:var(--paper)}
-.page-home .h-hero :focus-visible,.page-home .h-end :focus-visible{outline-color:var(--paper)}
-.h-hero h1{font-size:clamp(52px,6.4vw,88px);letter-spacing:-.035em;line-height:.98;margin-bottom:22px}
-.h-lead{font-size:clamp(20px,1.8vw,23px);max-width:28ch}
-.h-cta{display:flex;flex-wrap:wrap;align-items:center;gap:14px 26px;margin:26px 0 14px!important;font-weight:800}
-.page-home .h-btn{display:inline-block;background:var(--paper);text-decoration:none;font-weight:800;font-size:20px;padding:13px 36px}
-.page-home a.h-btn{color:var(--ink)}
-.page-home .h-btn:hover{background:var(--pale)}
-.page-home .h-btn:focus-visible{outline:0;background:var(--pale)}
-.h-small{font-size:16px}
+.h-stage{padding-top:28px}
+.h-stage canvas{display:block;width:100%;height:250px;cursor:pointer;touch-action:pan-y}
+.h-player{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:3px solid var(--ink);padding-top:10px}
+.h-player button{font:700 16px var(--body);color:var(--deep);background:none;border:2px solid var(--deep);border-radius:6px;min-height:44px;min-width:132px;cursor:pointer}
+.h-player time{font-weight:800;font-variant-numeric:tabular-nums;min-width:3.2em}
+.h-player input{flex:1 1 180px;accent-color:var(--deep);height:32px}
+.h-key{display:flex;gap:8px 22px;flex-wrap:wrap;font-size:14px;font-weight:700;margin-top:10px!important}
+.h-key i{display:inline-block;width:14px;height:14px;margin-right:7px;vertical-align:-2px;background:var(--flame)}
+.h-key .ai i{background:repeating-linear-gradient(135deg,var(--pale) 0 4px,#fff 4px 7px)}
 
-/* The week, a square an hour. */
-.week{--n:12px;background:var(--ink);color:var(--paper);padding:clamp(18px,3vw,34px)!important;justify-self:end;width:100%;max-width:540px}
-.week figcaption{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:18px;font-size:16px;color:var(--pale)}
-.week figcaption b{font-size:clamp(36px,4vw,52px);line-height:1;color:var(--paper);letter-spacing:-.03em}
-.w-grid{display:grid;gap:5px}
-.w-row{display:grid;grid-template-columns:3em repeat(16,minmax(0,1fr));gap:5px;align-items:center;font-size:13px;font-weight:700;color:var(--pale)}
-.w-row i,.week li i{display:block;aspect-ratio:1;background:#ffffff14}
-.week i.you,.week li.you i{background:var(--flame)}
-.week i.ai,.week li.ai i{background:#8a4420}
-.week ul{display:flex;flex-wrap:wrap;gap:6px 22px;margin-top:18px;font-size:15px;font-weight:700}
-.week li{display:flex;align-items:center;gap:8px}
-.week li i{width:12px}
+.h-days button{display:grid;grid-template-columns:120px 1fr 96px;gap:20px;align-items:center;width:100%;min-height:52px;padding:0 8px;text-align:left;font:600 17px var(--body);color:var(--ink);background:none;border:0;border-top:2px solid var(--pale);cursor:pointer}
+.h-days button:hover{background:#fff}
+.h-days button[aria-pressed=true]{background:#fff;box-shadow:inset 5px 0 0 var(--deep)}
+.h-days .mini{position:relative;height:22px}
+.h-days .mini i{position:absolute;top:0;bottom:0;background:var(--flame)}
+.h-days .mini i.ai{background:var(--pale)}
+/* A few squares come off the end of each of your stretches. */
+.h-days .mini i.you::after{content:"";position:absolute;right:-5px;top:2px;width:5px;height:5px;background:var(--flame);box-shadow:0 10px var(--flame),5px 4px #f9761f80,0 -5px #f9761f4d}
+.h-days em{font-style:normal;text-align:right}
+.h-fine{font-size:15px;color:var(--soft);margin-top:14px!important}
 
-/* The flame edges. One tile is 72 by 12 squares, drawn at 8px a square. */
-.flames{height:96px;background:url(art/flames.png) bottom center/576px 96px repeat-x;image-rendering:pixelated}
-.flames.down{transform:scaleY(-1);margin-top:-1px}
-.flames:not(.down){margin-bottom:-1px}
-
-.strip{display:grid;grid-template-columns:repeat(30,minmax(0,1fr));gap:4px}
-.strip i{display:block;aspect-ratio:1/1.6;background:var(--flame)}
-.strip i.ai{background:var(--pale)}
-.keys{display:grid;gap:6px;margin-top:20px!important}
-.keys li{display:flex;align-items:center;gap:10px}
-.keys i{flex:none;width:14px;height:14px;background:var(--flame)}
-.keys li.ai i{background:var(--pale)}
-.keys b{font-weight:800;min-width:3.6em}
-.h-total{margin-top:16px!important;font-weight:800;font-size:23px}
-
-.h-steps{display:grid;gap:12px}
-.h-steps li{background:#fff;padding:16px 20px;display:flex;flex-direction:column;border-left:6px solid var(--orange)}
-.h-steps b{font-weight:800;font-size:22px}
-.h-steps span{color:var(--soft);font-size:17px}
-.camp{--n:8px;position:relative;height:400px;background:var(--ink);overflow:hidden}
-.camp img{position:absolute;bottom:0;left:50%;translate:-50% 0;width:960px;max-width:none;height:288px;image-rendering:pixelated}
-.term{position:absolute;top:24px;left:24px;background:var(--paper);padding:14px 20px;font-size:16px;line-height:1.35}
-.home .term p{margin:0}
-.term b{font-size:32px;letter-spacing:-.02em}
-
-.h-lists{align-items:stretch;margin-top:26px;gap:24px}
-.frame{--n:6px;background:#fff;padding:24px 28px}
-.frame h3{font-size:23px;margin-bottom:8px}
-.frame li{display:flex;gap:16px;align-items:center;padding:13px 0;border-top:2px dotted var(--pale)}
-.frame svg{flex:none;width:28px;height:28px;color:var(--orange)}
-.frame+.frame svg{color:var(--ink)}
-
-#tools .h-two{align-items:start}
+.h-rows li{display:grid;grid-template-columns:minmax(0,17em) 1fr;gap:4px 24px;padding:14px 0;border-top:2px solid var(--pale)}
+.h-rows b{font-family:var(--head);font-weight:800}
+.h-lists{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px;margin-top:22px}
+.h-lists li{padding:10px 0;border-top:2px solid var(--pale)}
 .h-tools{display:flex;flex-wrap:wrap;gap:4px 24px;font-weight:700}
 .h-tools a{display:inline-block;padding:5px 0;text-decoration:none}
 .page-home .h-tools a{color:var(--ink)}
-.page-home .h-tools a:hover{color:var(--orange);text-decoration:underline}
+.page-home .h-tools a:hover{color:var(--deep);text-decoration:underline}
+.h-end{padding-bottom:64px}
 
-.h-end{padding-block:40px 56px}
-
-/* The same header and footer as the other pages, in orange, without search or
-   the theme switch: this page has one look. */
-.page-home .site-head{background:var(--orange);color:var(--paper);border:0}
+/* The same header and footer as the other pages, on the page's own colour,
+   without search or the theme switch: this page has one look. */
+.page-home .site-head{background:var(--paper);color:var(--ink);border:0}
 .page-home .site-bar{max-width:1208px;margin:0 auto;padding-inline:24px}
 .page-home .site-find,.page-home .site-theme{display:none}
-.page-home .site-brand{font-family:var(--sans);font-weight:800;font-size:28px;color:var(--paper)}
-.page-home .site-brand svg{width:32px;height:32px}
-.page-home .site-brand svg g{fill:var(--paper)}
-.page-home .site-brand svg>rect{fill:var(--flame)}
+.page-home .site-brand{font-family:var(--head);font-weight:800;font-size:26px;color:var(--ink)}
 .page-home .site-nav{margin-left:auto}
-.page-home .site-nav a{color:var(--paper);font-weight:700}
-.page-home .site-head :focus-visible,.page-home .site-foot :focus-visible{outline-color:var(--paper)}
-.page-home .site-foot{background:var(--orange);color:var(--paper);border:0;border-top:2px solid #ffffff33;margin:0;font-family:var(--sans)}
-.page-home .site-foot nav a{color:var(--paper)}
+.page-home .site-nav a{color:var(--ink);font-weight:700}
+.page-home .site-foot{background:var(--paper);color:var(--soft);border:0;border-top:2px solid var(--pale);margin:0;font-family:var(--body)}
+.page-home .site-foot a{color:var(--ink)}
+.page-home .site-foot .site-in{max-width:1208px;padding-inline:24px}
 
-@media(max-width:900px){
-  .h-two{grid-template-columns:minmax(0,1fr)}
-  .week{justify-self:start}
-  .camp{height:340px}
-  .w-row,.w-grid{gap:3px}
+@media(max-width:640px){
+  .h-total{text-align:left;margin-left:0}
+  .h-stage canvas{height:190px}
+  .h-days button{grid-template-columns:44px 1fr 72px;gap:10px;font-size:15px}
+  .h-days .full{display:none}
+  .h-rows li,.h-lists{grid-template-columns:minmax(0,1fr)}
 }
-@media(max-width:560px){.camp{height:300px}.camp img{width:640px;height:192px}}
+@media(min-width:641px){.h-days .short{display:none}}
