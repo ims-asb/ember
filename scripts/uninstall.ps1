@@ -15,12 +15,20 @@ if (Test-Path $exe) {
     try { & $exe setup all --remove --write } catch { Write-Host 'Could not remove the hooks automatically; see the list below.' }
 }
 
+# Windows can't delete a program that is running, and Ember may be, in the
+# background or in a terminal. That includes the last version (ember.exe.old).
+$running = @(Get-Process ember* | Where-Object { $_.Path -and $_.Path.StartsWith($exe, [StringComparison]::OrdinalIgnoreCase) })
+if ($running) {
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+}
 if (Test-Path $exe) {
     Remove-Item -Force $exe
     Write-Host "Removed $exe"
 } else {
     Write-Host "No ember.exe found in $dir"
 }
+foreach ($n in @('') + 2..9) { Remove-Item -Force "$exe.old$n" -ErrorAction SilentlyContinue }
 if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -Force }
 
 # Take the folder back out of the user's PATH.
