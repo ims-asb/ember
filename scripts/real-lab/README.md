@@ -11,10 +11,13 @@ python3 scripts/real-lab/run.py                          # every tool and scene
 python3 scripts/real-lab/run.py codex --scenes chat killed
 python3 scripts/real-lab/run.py --terminal-only          # as over SSH: Ember can't see keyboard or screen
 python3 scripts/real-lab/run.py --again FOLDER           # read the same sittings with the Ember built now
+python3 scripts/real-lab/run.py --table BEFORE AFTER     # the tables in results.md, from two folders
 ```
 
 It runs in real time. A sitting takes 4 to 9 minutes, and 20 at a time (`--jobs 20`) take about
 50 minutes for all 120. So it isn't part of CI.
+Don't run `scripts/accuracy/run.py` at the same time: both build Ember in the same folder. To play an older
+Ember, build it and pass `--ember PROGRAM --version GIT_REF`.
 
 ## What it needs
 

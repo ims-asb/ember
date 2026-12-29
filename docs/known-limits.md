@@ -144,6 +144,10 @@ that made it, can be undone, and is logged both times.
   tidier than real life. Where Ember can't see it (some Wayland desktops, SSH, turned off), your time comes out
   too low, most of all when you read for over 5 minutes, code by hand, or send more
   than 3 prompts in a row without a commit, edit or test (rule 8).
+- [scripts/real-lab](../scripts/real-lab/results.md) plays short sittings with ten real tools, real typing on a
+  hidden screen and a fake model. The biggest miss left: if you walk away after the AI finishes and come back
+  with a prompt, up to about 2 minutes of that break still count as reading, even though Ember saw that nobody
+  touched the computer (rule 3). It ran on Linux only.
 - The credit rules have never been calibrated against a large group of real people.
   The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
