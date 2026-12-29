@@ -114,12 +114,12 @@ class Sitting:
             scenes.ALL[self.scene](me)
             # The person looks at `ember report` a little later. The background process has done its round by then.
             time.sleep(75 if not self.ssh else 5)
-        finally:
-            for w in self.windows:
-                (self.folder / f"last-{w.name}.txt").write_text(w.text())
             (self.folder / "truth.json").write_text(json.dumps(
                 {"tool": self.tool.name, "scene": self.scene, "ssh": self.ssh, "end": time.time(), "tz": self.env["TZ"],
                  "you": me.you, "stops": me.stops, "env": self.tool.env}))
+        finally:
+            for w in self.windows:
+                (self.folder / f"last-{w.name}.txt").write_text(w.text())
             self.stop()
 
     def stop(self):

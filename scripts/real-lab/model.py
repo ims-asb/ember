@@ -115,7 +115,8 @@ def call(do, tools):
     if what in ("shell", "permit", "background"):
         # `sleep` is allowed up front, `python3` is what the tool has to ask about.
         # Qwen Code turns down a bare `sleep` unless a comment says it is meant.
-        run = f"sleep {do['secs']} # intentional-sleep: build" if what != "permit" else f"python3 -c 'import time; time.sleep({do['secs']})'"
+        # The number is there because Gemini CLI stops when it sees the same command again and again.
+        run = f"sleep {do['secs']} # intentional-sleep: build {next(BUILDS)}" if what != "permit" else f"python3 -c 'import time; time.sleep({do['secs']})'"
         if what == "background" and do.get("shell_job"):
             run = f"(sleep {do['secs']}; echo built) > build.log 2>&1 &"
         name, args = pick_tool([{"name": n, "parameters": s} for n, s in tools.items()]) or (None, None)
@@ -167,6 +168,9 @@ def call(do, tools):
                                   allow_freeform=True)
         return None
     raise ValueError(what)
+
+
+BUILDS = itertools.count(1)
 
 
 class LabHandler(Handler):

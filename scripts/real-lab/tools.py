@@ -162,7 +162,7 @@ class Pi(Tool):
 
 class Cline(Tool):
     name = logged_as = "cline"
-    ready = r"Ask anything"
+    ready = r"What can I do for you|Ask anything"
     can = {"ask", "interrupt"}
     command = ("cline",)
     dialogs = (("Open ClinePass", ("Escape",)),)  # an ad
