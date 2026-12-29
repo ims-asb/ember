@@ -113,6 +113,15 @@ fn typed(message: &Value) -> Option<String> {
     })
 }
 
+/// Is it the result of something Cline did?
+fn ran(message: &Value) -> bool {
+    let parts = message.get("content").and_then(Value::as_array);
+    parts.is_some_and(|p| {
+        p.iter()
+            .any(|p| p.get("type").and_then(Value::as_str) == Some("tool_result"))
+    })
+}
+
 const QUESTION: &str = "ask_question";
 
 /// The part of a message about Cline's question tool, if it has one.
@@ -193,7 +202,14 @@ pub(crate) fn read_new_at(now: i64, file: &Path, st: &mut FileState) -> Vec<Even
                     st.last = ts;
                     continue;
                 }
-                let Some(text) = typed(m) else { continue };
+                let Some(text) = typed(m) else {
+                    if st.open && st.asked.is_none() && ran(m) {
+                        st.last = ts;
+                        // Cline doesn't write anything when it is killed, so say that it was at work.
+                        out.push(event(ts, TOOL, cwd, EventKind::AgentTool));
+                    }
+                    continue;
+                };
                 if text.trim().is_empty() {
                     continue;
                 }
@@ -286,14 +302,16 @@ mod tests {
         let (dir, file) = session("once", true);
         let mut st = FileState::default();
         let events = read_new_at(NOW, &file, &mut st);
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].project, "game");
         match &events[0].kind {
             EventKind::Prompt(s) => assert_eq!(s.words, 5),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(events[1].kind, EventKind::AgentStop));
-        assert_eq!(events[1].ts - events[0].ts, 60);
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert_eq!(events[1].ts - events[0].ts, 30);
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        assert_eq!(events[2].ts - events[0].ts, 60);
         assert!(!serde_json::to_string(&events).unwrap().contains("jump"));
         assert!(read_new_at(NOW, &file, &mut st).is_empty());
         std::fs::remove_dir_all(dir).unwrap();

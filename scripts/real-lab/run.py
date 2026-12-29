@@ -89,6 +89,10 @@ class Sitting:
         if not window.wait(self.tool.ready, 180):
             raise RuntimeError(f"{self.tool.name} didn't start:\n{window.text()}")
         time.sleep(3)
+        for pattern, keys in self.tool.dialogs:  # some come up late
+            if re.search(pattern, window.text()):
+                self.screen.key(*keys)
+                time.sleep(2)
         self.tool.keep_warm()
         return window
 
@@ -272,9 +276,9 @@ def line(r):
             f"AI alone {r['got_alone']:4d}s of {r['alone']:4d}s ({off(r['got_alone'], r['alone'])})   {r['prompts']} prompts{day}")
 
 
-def own_copy(folder):
-    """The Ember built from this folder, with a clock that can be set. A copy, so a later build can't pull it away."""
-    return Path(shutil.copy2(accuracy.build("."), folder / "ember")).resolve()
+def own_copy(folder, version):
+    """Ember with a clock that can be set, to read the logs. A copy, so a later build can't pull it away."""
+    return Path(shutil.copy2(accuracy.build(version), folder / "ember")).resolve()
 
 
 def main():
@@ -282,6 +286,7 @@ def main():
     ap.add_argument("tools", nargs="*", help=f"some of: {' '.join(tools.ALL)}")
     ap.add_argument("--scenes", nargs="*", default=list(scenes.ALL))
     ap.add_argument("--ember", help="the program the tools and hooks use (default: a release build of this folder)")
+    ap.add_argument("--version", default=".", help="the Ember that reads the logs: a git ref (default: this folder)")
     ap.add_argument("--out", type=Path, help="where to keep everything (default: a new folder under /tmp)")
     ap.add_argument("--again", type=Path, help="don't play: read the sittings in this folder again")
     ap.add_argument("--terminal-only", action="store_true", help="as over SSH: Ember can't see the keyboard or the screen")
@@ -289,7 +294,7 @@ def main():
     args = ap.parse_args()
     results = []
     if args.again:
-        reader = own_copy(args.again)
+        reader = own_copy(args.again, args.version)
         folders = sorted(p.parent for p in args.again.rglob("truth.json"))
         folders = [f for f in folders if not args.tools or f.name.split(".")[0] in args.tools]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -304,7 +309,7 @@ def main():
     ember = Path(ember).resolve()
     out = args.out or Path(tempfile.mkdtemp(prefix="ember-real-lab-"))
     out.mkdir(parents=True, exist_ok=True)
-    reader = own_copy(out)
+    reader = own_copy(out, args.version)
     jobs = []
     for name in args.tools or list(tools.ALL):
         if not shutil.which(tools.ALL[name].command[0]):

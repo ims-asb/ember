@@ -165,6 +165,7 @@ class Cline(Tool):
     ready = r"Ask anything"
     can = {"ask", "interrupt"}
     command = ("cline",)
+    dialogs = (("Open ClinePass", ("Escape",)),)  # an ad
 
     def configure(self):
         auth = real.TOOLS["cline"][0](self.home, self.url)[1][0]

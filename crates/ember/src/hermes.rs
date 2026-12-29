@@ -400,6 +400,10 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
             st.open.insert(r.session.clone(), r.ts);
             // Other tools can finish while the question is still open.
             let Some(said) = r.content.as_deref().and_then(answer) else {
+                if !st.asked.contains_key(&r.session) {
+                    // Hermes doesn't write anything when it is killed, so say that it was at work.
+                    out.push(event(r.ts, TOOL, cwd, EventKind::AgentTool));
+                }
                 return;
             };
             let asked = st.asked.remove(&r.session);
@@ -557,15 +561,17 @@ mod tests {
 
         let mut st = DbState::default();
         let events = read_new_at(NOW, &db.path(), &mut st).unwrap();
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].tool, "hermes");
         assert_eq!(events[0].project, "game");
         match &events[0].kind {
             EventKind::Prompt(s) => assert_eq!(s.words, 7),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(events[1].kind, EventKind::AgentStop));
-        assert_eq!(events[1].ts - events[0].ts, 60);
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert_eq!(events[1].ts - events[0].ts, 30);
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        assert_eq!(events[2].ts - events[0].ts, 60);
         assert!(read_new_at(NOW, &db.path(), &mut st).unwrap().is_empty());
 
         // A turn started in one import and finished in the next.
