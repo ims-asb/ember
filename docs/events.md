@@ -267,7 +267,8 @@ follows on its own. The server keeps the last one on the account.
 
 - **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
   `date` is a local date. The window it sends starts at the person's midnight
-  too (`window_from`).
+  too (`window_from`). Your time is counted for each day on its own. AI alone time is
+  cut at midnight, so an AI that works all night shows on both days.
 - **Pages and JSON:** "today", the chart's last bar and the status bar use the
   stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
   pages say which zone "today" is in, like "today (UTC+14)".

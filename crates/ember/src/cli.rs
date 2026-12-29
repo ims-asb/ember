@@ -1300,22 +1300,25 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
     if days.is_some() || out.is_some() {
         return Err("--days and --out go with --web".into());
     }
-    let events: Vec<Filed> = store::load_filed()?
+    let rules = Rules::default();
+    let events = store::load_filed()?;
+    let agent_alone: i64 = ember_core::agent_alone_by_day_at(&events, rules, offset)
+        .remove(&date)
+        .unwrap_or_default()
+        .iter()
+        .filter(|b| project.is_none_or(|p| b.project == p))
+        .map(|b| b.end - b.start)
+        .sum();
+    let events: Vec<Filed> = events
         .into_iter()
         .filter(|e| ember_core::utc_date(e.ts + offset) == date)
         .collect();
-    let rules = Rules::default();
     // Credit the whole day, then pick the project: switching projects
     // affects what each one earns.
     let whys: Vec<ember_core::Why> = ember_core::explain(&events, rules)
         .into_iter()
         .filter(|w| project.is_none_or(|p| w.project == p))
         .collect();
-    let agent_alone: i64 = credit(&events, rules)
-        .iter()
-        .filter(|(p, _)| project.is_none_or(|want| p.as_str() == want))
-        .map(|(_, t)| t.agent_alone)
-        .sum();
     let title = format!("{date}, {}", project.unwrap_or("all projects"));
     print!(
         "{}",
@@ -1840,15 +1843,18 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
         .map(|(f, _)| f);
-    let events = sendable_events(own, since);
+    // From two days earlier: an AI can work past the window's first midnight, and one
+    // turn counts for a day at most.
+    let mut events = sendable_events(own, since - 2 * 86_400);
     let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
     for (date, project) in emptied_by_moves(&entries, since, offset) {
         emptied.push((date, sendable_project(&project)));
     }
+    let rows = day_rows(&events, since, offset, emptied);
+    events.retain(|e| e.ts >= since);
     let (blocks_from, blocks) = block_window(&events, since);
-    let rows = day_rows(&events, offset, emptied);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -1913,14 +1919,17 @@ fn sendable_events(events: impl Iterator<Item = Filed>, since: i64) -> Vec<Filed
         .collect()
 }
 
-/// One row per day and project, as the server's `days` takes them. Days and
+/// One row per day and project from `since` on, as the server's `days` takes them. Days and
 /// projects in `emptied` get a row even when nothing is left there.
 fn day_rows(
     events: &[Filed],
+    since: i64,
     offset: i64,
     emptied: Vec<(String, String)>,
 ) -> Vec<serde_json::Value> {
     let mut totals = ember_core::credit_by_day_at(events, Rules::default(), offset);
+    let first = ember_core::utc_date(since + offset);
+    totals.retain(|(date, _), _| *date >= first);
     for key in emptied {
         totals.entry(key).or_default();
     }
@@ -2731,9 +2740,36 @@ mod tests {
         assert_eq!(events.len(), 2);
         let (_, blocks) = block_window(&events, 500);
         assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
-        let rows = day_rows(&events, 0, vec![("1970-01-01".into(), "x".repeat(100))]);
+        let rows = day_rows(
+            &events,
+            500,
+            0,
+            vec![("1970-01-01".into(), "x".repeat(100))],
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["project"], "x".repeat(100));
+    }
+
+    #[test]
+    fn an_ai_at_work_since_before_the_window_counts_on_its_first_day() {
+        let since = 86_400 * 20_000;
+        let at = |ts, kind| {
+            let mut e = edit_at(since + ts, "a");
+            e.kind = kind;
+            Filed {
+                project: "a".into(),
+                event: e,
+                budget: None,
+            }
+        };
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        let events = [
+            at(-3_600, EventKind::Prompt(prompt)),
+            at(7_200, EventKind::AgentStop),
+        ];
+        let rows = day_rows(&events, since, 0, vec![]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent_alone_secs"], 7_200);
     }
 
     #[test]

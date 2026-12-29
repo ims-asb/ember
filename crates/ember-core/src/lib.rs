@@ -24,7 +24,10 @@ pub mod report;
 
 pub use blocks::{blocks, pieces, Block, BlockKind};
 pub use credit::{credit, credit_with_tools, explain, ProjectTotals, Reason, Rules, Why};
-pub use day::{credit_by_day, credit_by_day_at, parse_rfc3339, utc_date, utc_minute, utc_rfc3339};
+pub use day::{
+    agent_alone_by_day_at, credit_by_day, credit_by_day_at, parse_rfc3339, utc_date, utc_minute,
+    utc_rfc3339,
+};
 pub use event::{
     base_tool, is_art_tool, is_chat_tool, is_known_tool, DiffStat, Event, EventKind, PromptStats,
     ACTIVITY_TOOL, KNOWN_TOOLS, SSH_SUFFIX, WSL_SUFFIX,
