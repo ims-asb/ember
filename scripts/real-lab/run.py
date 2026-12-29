@@ -40,6 +40,10 @@ accuracy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(accuracy)
 
 
+PROGRAMS = (".codex/packages", ".codex/.tmp", ".cache/copilot", ".config/opencode/node_modules", ".config/kilo/node_modules", ".npm",
+            ".hermes/bin")
+
+
 class Sitting:
     """One tool, one scene, one home folder."""
 
@@ -137,6 +141,9 @@ class Sitting:
         lock.unlink(missing_ok=True)
         self.screen.stop()
         self.model.shutdown()
+        # Copies of themselves that the tools put in every new home. 120 of those filled a disk.
+        for copy in PROGRAMS:
+            shutil.rmtree(self.home / copy, ignore_errors=True)
 
 
 def timezone(scene):
