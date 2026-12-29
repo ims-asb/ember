@@ -75,13 +75,13 @@ def case(kind):
         if mac:
             mine = app(f"{proj}/bin", "Mine", "com.example.mine"); launch(mine)
         else:
-            shutil.copy(f"{root}/../mine.exe" if os.path.exists(f"{root}/../mine.exe") else f"{here}/mine.exe", f"{proj}/bin/mygame.exe")
+            shutil.copy(os.path.join(here, "mine.exe"), f"{proj}/bin/mygame.exe")
             mine, p = start([f"{proj}/bin/mygame.exe"]); procs.append(p)
     elif kind == "outside, started from the project":
         if mac:
             mine = app(out, "Other", "com.example.other"); os.chdir(proj); launch(mine); os.chdir(os.path.dirname(os.path.dirname(here)))
         else:
-            shutil.copy(f"{here}/mine.exe", f"{out}/othergame.exe")
+            shutil.copy(os.path.join(here, "mine.exe"), f"{out}/othergame.exe")
             p = os.getcwd(); os.chdir(proj); mine, q = start([f"{out}/othergame.exe"]); os.chdir(p); procs.append(q)
     else:  # a runtime running a script of the project (Mac)
         open(f"{proj}/game.py", "w").write("import pygame\npygame.init(); pygame.display.set_mode((400,300))\nwhile True:\n  [None for e in pygame.event.get()]; pygame.time.wait(50)\n")
@@ -106,7 +106,7 @@ def case(kind):
     ember("auto", "off", "activity"); time.sleep(8)
 
 if win:
-    subprocess.run([r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe", "/nologo", "/target:winexe", f"/out:{here}/mine.exe", f"{here}/mine.cs"], check=True)
+    subprocess.run([r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe", "/nologo", "/target:winexe", "/out:" + os.path.join(here, "mine.exe"), os.path.join(here, "mine.cs")], check=True)
 for kind in ["in the project", "outside, started from the project"] + (["a script in the project"] if mac else []):
     print(f"\n== {kind}", flush=True)
     try: case(kind)
