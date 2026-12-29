@@ -16,6 +16,7 @@ const script = readFileSync(new URL("app.js", ui), "utf8");
 
 class El {
   constructor() {
+    this.onclick = this.onchange = null;
     Object.assign(this, { text: "", hidden: false, disabled: false, value: "", checked: false, children: [], style: {} });
     const on = new Set();
     this.classList = {
@@ -43,7 +44,9 @@ export async function open(commands = {}) {
     kindle_auto: () => ({}), server_offer: () => null, update_notice: () => null, ...commands,
   };
   const timers = [], calls = [];
+  let late = 0;
   const page = {
+    Date: class extends Date { static now() { return Date.now() + late; } },
     document: {
       getElementById: (id) => ids.get(id) ?? assert.fail(`no #${id} in index.html`),
       createElement: () => new El(),
@@ -65,6 +68,9 @@ export async function open(commands = {}) {
     $: (id) => ids.get(id) ?? assert.fail(`no #${id}`),
     /** Every timer once: what a few seconds do. */
     async tick() { for (const f of timers) f(); await sleep(5); },
+    /** The clock, not the timers. */
+    later(ms) { late += ms; },
+    async setBox(id, on) { ids.get(id).checked = on; ids.get(id).onchange(); await sleep(5); },
     async press(id) { ids.get(id).onclick(); await sleep(5); },
   };
 }
@@ -129,4 +135,44 @@ test("with the browser's tab closed, signing in can be started again", async () 
   await sleep(5);
   assert.equal(app.$("account-msg").textContent, "sign-in failed: expired");
   assert.equal(app.$("account-msg").classList.contains("bad"), true);
+});
+
+const FULL = "Can't save your settings: the disk is full";
+const full = () => { throw FULL; };
+
+test("a pause that can't be saved says so", async () => {
+  const app = await open({ set_paused: full });
+  await app.press("pause");
+  assert.equal(app.$("err").hidden, false);
+  assert.equal(app.$("err").textContent, FULL);
+  assert.equal(app.$("pause").textContent, "pause");
+});
+
+test("a box that can't be saved says so and goes back", async () => {
+  const app = await setup({ set_update_notices: full, set_reminders: full, set_activity: full });
+  for (const [id, on] of [["notices", false], ["remind", false], ["activity", false]]) {
+    app.$("err").hidden = true;
+    await app.setBox(id, on);
+    assert.equal(app.$(id).checked, true, id);
+    assert.equal(app.$("err").hidden, false, id);
+  }
+});
+
+test("a folder that can't be taken off the list says so", async () => {
+  const { $ } = await setup({
+    settings: () => ({ ...SETTINGS, excluded: [{ path: "/home/a/diary" }] }), include_folder: full,
+  });
+  $("excluded").children[0].children[1].onclick();
+  await sleep(5);
+  assert.equal($("exclude-msg").textContent, FULL);
+});
+
+test("an error goes away on every screen", async () => {
+  const app = await setup({ set_reminders: full });
+  await app.setBox("remind", false);
+  await app.tick();
+  assert.equal(app.$("err").hidden, false, "long enough to read");
+  app.later(11_000);
+  await app.tick();
+  assert.equal(app.$("err").hidden, true);
 });

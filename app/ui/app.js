@@ -60,6 +60,9 @@ function fail(e) {
   $("err").hidden = false;
   errUntil = Date.now() + 10000;
 }
+function clearFail() {
+  if (Date.now() > errUntil) $("err").hidden = true;
+}
 
 function render(s) {
   const h = Math.floor(s.you / 3600), m = Math.floor((s.you % 3600) / 60);
@@ -129,10 +132,13 @@ function render(s) {
   const p = $("pause");
   p.textContent = s.paused ? "resume" : "pause";
   p.classList.toggle("on", s.paused);
-  p.onclick = async () => { await call("set_paused", { paused: !s.paused }); refresh(); };
+  p.onclick = async () => {
+    try { await call("set_paused", { paused: !s.paused }); } catch (e) { fail(e); }
+    refresh();
+  };
   lastOk = true;
   $("app").hidden = view !== "main";
-  if (Date.now() > errUntil) $("err").hidden = true;
+  clearFail();
 }
 
 const tauri = window.__TAURI__ && window.__TAURI__.core;
@@ -213,7 +219,10 @@ async function loadSettings() {
     const p = el("span", "cut", x.path);
     p.title = x.path;
     const b = el("button", "x", "remove");
-    b.onclick = async () => { await call("include_folder", { path: x.path }); loadSettings(); };
+    b.onclick = () => busy(b, $("exclude-msg"), "", async () => {
+      await call("include_folder", { path: x.path });
+      await loadSettings();
+    });
     r.append(p, b);
     return r;
   }));
@@ -272,15 +281,17 @@ async function busy(btn, msgEl, working, f) {
   btn.disabled = false;
 }
 
-$("remind").onchange = async () => {
-  try { await call("set_reminders", { on: $("remind").checked }); }
-  catch (e) { fail(e); }
-};
+// A box whose change can't be saved goes back to what still holds.
+async function tick(id, cmd) {
+  const on = $(id).checked;
+  try { await call(cmd, { on }); } catch (e) { $(id).checked = !on; fail(e); }
+}
+$("remind").onchange = () => tick("remind", "set_reminders");
 async function setActivity(on) {
   try { await call("set_activity", { on }); } catch (e) { fail(e); }
 }
 // On the welcome screen the box is saved by "start counting", not on its own.
-$("activity").onchange = () => { if (!first) setActivity($("activity").checked); };
+$("activity").onchange = () => { if (!first) tick("activity", "set_activity"); };
 $("tell-ok").onclick = async () => { await setActivity(true); refresh(); };
 const setHackatime = async (on) => { try { await call("set_hackatime", { on }); } catch (e) { fail(e); } refresh(); };
 $("ht-ok").onclick = () => setHackatime(true);
@@ -334,7 +345,7 @@ $("exclude").onclick = () => busy($("exclude"), $("exclude-msg"), "", async () =
 $("why").onclick = async () => { try { await call("open_explain"); } catch (e) { fail(e); } };
 
 async function refresh() {
-  if (view !== "main") return;
+  if (view !== "main") { clearFail(); return; }
   try { render(await call("snapshot")); }
   catch (e) { $("err").textContent = String(e); $("err").hidden = false; }
 }
@@ -386,7 +397,7 @@ $("offer-no").onclick = () => answerServer($("offer-no"), "", async () => {
 });
 $("offer-ok").onclick = () => { reading = false; checkServer(); };
 $("update").onclick = () => call("open_releases");
-$("notices").onchange = async () => { await call("set_update_notices", { on: $("notices").checked }); checkUpdate(); };
+$("notices").onchange = async () => { await tick("notices", "set_update_notices"); checkUpdate(); };
 
 // ---- timelapses ----
 const size = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1e6)) + " MB";
