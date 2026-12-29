@@ -4,6 +4,7 @@
 //! Sending daily totals to an Ember server. Only what `ember export` prints is sent.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use ember_core::receipt::Seal;
 use serde::{Deserialize, Serialize};
@@ -722,25 +723,59 @@ pub fn browser_login(server: &str) -> Result<String, String> {
     println!("Opening your browser to sign in. If it does not open, go to:\n  {url}");
     open_in_browser(url);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(interval));
-        let mut res = agent
+    wait_for_token(
+        &agent,
+        server,
+        device,
+        Duration::from_secs(interval),
+        Duration::from_secs(expires),
+    )
+}
+
+/// How long sign-in keeps asking a server that can't be reached or says it is
+/// having trouble. A dropped connection or an overloaded server is usually over
+/// long before that.
+const SIGN_IN_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Ask every `interval` whether the person has signed in, for up to `expires`.
+fn wait_for_token(
+    agent: &ureq::Agent,
+    server: &str,
+    device: &str,
+    interval: Duration,
+    expires: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + expires;
+    let mut heard = Instant::now();
+    while Instant::now() < deadline {
+        std::thread::sleep(interval);
+        let trouble = match agent
             .post(format!("{server}/api/device/poll"))
             .send_json(serde_json::json!({ "device_code": device }))
-            .map_err(|e| format!("could not reach {server}: {e}"))?;
-        let status = res.status().as_u16();
-        let body = res.body_mut().read_to_string().unwrap_or_default();
-        match status {
-            202 => continue,
-            200 => {
-                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                return v["token"]
-                    .as_str()
-                    .map(String::from)
-                    .ok_or_else(|| "the server's reply was not understood".into());
+        {
+            Err(e) => format!("could not reach {server}: {e}"),
+            Ok(mut res) => {
+                let status = res.status();
+                let body = res.body_mut().read_to_string().unwrap_or_default();
+                match status.as_u16() {
+                    202 => {
+                        heard = Instant::now();
+                        continue;
+                    }
+                    200 => {
+                        let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                        return v["token"]
+                            .as_str()
+                            .map(String::from)
+                            .ok_or_else(|| "the server's reply was not understood".into());
+                    }
+                    429 | 500..=599 => format!("{server} said {status}: {}", body.trim()),
+                    _ => return Err(format!("sign-in failed: {}", body.trim())),
+                }
             }
-            _ => return Err(format!("sign-in failed: {}", body.trim())),
+        };
+        if heard.elapsed() >= SIGN_IN_PATIENCE {
+            return Err(trouble);
         }
     }
     Err("sign-in timed out. Run `ember login --browser` again.".into())
@@ -781,6 +816,48 @@ pub(crate) mod tests {
             time: 1_000 + entries,
             mac: "b".repeat(64),
         }
+    }
+
+    #[test]
+    fn sign_in_outlasts_a_dropped_connection_and_a_server_in_trouble() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        // One connection is dropped, then the proxy has no server behind it,
+        // then the person hasn't signed in yet, then they have.
+        let answers = [
+            "",
+            "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\ncontent-length: 15\r\nconnection: close\r\n\r\n{\"token\":\"t-1\"}",
+        ];
+        let done = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = Vec::new();
+                // The whole question, or the answer may be cut off.
+                while !asked.ends_with(b"}") {
+                    let mut some = [0; 1024];
+                    let n = stream.read(&mut some).unwrap();
+                    asked.extend_from_slice(&some[..n]);
+                }
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .build()
+            .into();
+        let token = wait_for_token(
+            &agent,
+            &server,
+            "code",
+            Duration::from_millis(10),
+            Duration::from_secs(20),
+        );
+        assert_eq!(token.as_deref(), Ok("t-1"));
+        done.join().unwrap();
     }
 
     #[test]
