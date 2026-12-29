@@ -22,10 +22,13 @@ function send(event, cwd, session_id, prompt, waited) {
 
 // An answer quicker than this was given by a program, not a person.
 const MIN_ANSWER_MS = 2000
+// Work that starts again this soon after a stop is on a prompt typed ahead.
+const TYPED_AHEAD_MS = 1000
 
 export const EmberPlugin = async ({ directory, client }) => {
   const cwd = directory || process.cwd()
-  const stopped = new Set()
+  // Sessions that stopped, and when.
+  const stopped = new Map()
   const asked = new Map()
   // Commands waiting for your yes, per session, and since when.
   const waiting = new Map()
@@ -97,11 +100,19 @@ export const EmberPlugin = async ({ directory, client }) => {
         if (waited > 0 && !stopped.has(id)) send("tool", cwd, id, undefined, waited)
         return
       }
+      if (event?.type === "session.status" && props?.status?.type === "busy") {
+        // Kilo Code says it stopped, then goes straight on with what you typed ahead.
+        if (Date.now() - (stopped.get(id) ?? -Infinity) >= TYPED_AHEAD_MS) return
+        stopped.delete(id)
+        // A little later, so it can't land before the stop.
+        if (!children.get(id)) setTimeout(() => stopped.has(id) || send("tool", cwd, id), TYPED_AHEAD_MS)
+        return
+      }
       const idle =
         event?.type === "session.idle" ||
         (event?.type === "session.status" && props?.status?.type === "idle")
       if (idle && !stopped.has(id)) {
-        stopped.add(id)
+        stopped.set(id, Date.now())
         waiting.delete(id)
         if (!children.get(id)) send("stop", cwd, id)
       }

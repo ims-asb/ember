@@ -45,6 +45,18 @@ await on("session.status", { sessionID: "me", status: { type: "idle" } })
 await on("session.idle", { sessionID: "me" })
 await say("me", { type: "text", text: "task finished", synthetic: true })
 await say("me", { type: "file" })
+// Kilo Code stops for a moment, then goes on with a prompt that was typed ahead.
+await say("me", typed("two"))
+await on("session.idle", { sessionID: "me" })
+await on("session.status", { sessionID: "me", status: { type: "busy" } })
+await later(1100)
+await p["tool.execute.after"]({ sessionID: "me" })
+await later(150)
+await on("session.idle", { sessionID: "me" })
+await later(1100)
+// A new prompt later on is only that.
+await on("session.status", { sessionID: "me", status: { type: "busy" } })
+await later(1100)
 "#;
 
 #[test]
@@ -95,6 +107,11 @@ fn only_what_you_typed_or_answered_is_reported_as_yours() {
         ("stop", ""),
         ("tool", ""),
         ("prompt", ""),
+        ("prompt", "two"),
+        ("stop", ""),
+        ("tool", ""),
+        ("tool", ""),
+        ("stop", ""),
     ]
     .map(|(a, b)| (a.to_string(), b.to_string()));
     assert_eq!(seen, want);

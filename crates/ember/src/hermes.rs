@@ -199,7 +199,7 @@ fn query(c: &Connection) -> Option<String> {
     };
     Some(format!(
         "SELECT m.id, m.session_id, m.role, m.content, m.tool_calls, m.timestamp, {display},
-            {summary}, {source}, s.cwd,
+            {summary}, {source}, COALESCE(s.cwd, p.cwd),
             s.source = 'subagent' OR instr(COALESCE(s.model_config, ''), '\"_delegate_from\"') > 0,
             {copy}, p.id, {parent_source}
          FROM messages m JOIN sessions s ON s.id = m.session_id
@@ -567,7 +567,8 @@ mod tests {
         for (id, parent) in [("sub", "s1"), ("bot-sub", "bot")] {
             db.session(id, "subagent");
             db.c.execute(
-                "UPDATE sessions SET parent_session_id = ?2 WHERE id = ?1",
+                // Hermes doesn't say where a subagent runs.
+                "UPDATE sessions SET parent_session_id = ?2, cwd = NULL WHERE id = ?1",
                 [id, parent],
             )
             .unwrap();
@@ -609,7 +610,9 @@ mod tests {
             (95, "done"),
         ];
         assert_eq!(got, want);
-        assert!(events.iter().all(|e| e.session == events[0].session));
+        assert!(events
+            .iter()
+            .all(|e| e.session == events[0].session && e.project == "game"));
         db.close();
     }
 
