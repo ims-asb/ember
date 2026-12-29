@@ -36,22 +36,20 @@ TOOLS = [
 ]
 
 
-# What the home page shows: (picture, width, height, alt, heading, line).
-# The pictures are drawn by art.py.
-HOW = [
-    ("you", 26, 28, "Pixel art of a person typing on a laptop, sitting on a log", "You work. It counts.",
-     "Prompting, reading, testing, fixing."),
-    ("robot", 22, 27, "Pixel art of a robot typing on a laptop", "The AI alone doesn't.",
-     "Go get a snack. The clock stops."),
-    ("receipt", 14, 20, "Pixel art of a paper receipt with a tick", "Hand in your hours.",
-     "One link. The server checks the maths."),
-]
+# A made-up hour for the home page, one square a minute: (kind, minutes, line).
+HOUR = [("you", 18, "you prompt and read"), ("ai", 20, "AI works alone"), ("you", 22, "you test and fix")]
+
+
+def hour_strip():
+    squares = "".join(f'<i class="{k}"></i>' * m for k, m, _ in HOUR)
+    keys = "".join(f'<li class="{k}" style="flex-grow:{m}"><i></i><b>{m} min</b> {line}</li>' for k, m, line in HOUR)
+    you = sum(m for k, m, _ in HOUR if k == "you")
+    return f'''<div class="strip" aria-hidden="true">{squares}</div>
+ <ul class="keys">{keys}</ul>
+ <p class="h-total">{you} of {sum(m for _, m, _ in HOUR)} minutes count.</p>'''
 
 
 def home():
-    how = "".join(
-        f'<li><span><img src="assets/art/{n}.png" width="{w * 4}" height="{h * 4}" alt="{alt}"></span><h2>{head}</h2><p>{line}</p></li>'
-        for n, w, h, alt, head, line in HOW)
     tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-hero" aria-labelledby="h-title">
@@ -59,19 +57,24 @@ def home():
  <p>Ember tracks the time you spend building with AI.</p>
  <p><a class="h-btn" href="download.html">Download</a></p>
  <p class="h-small">Free. Mac, Windows and Linux.</p>
- <img class="h-camp" src="assets/art/camp.png" width="1280" height="384" alt="Pixel art of a campfire at night. A person on a log types on a laptop beside a smiling flame, and a robot types on its own further off.">
 </section>
 
-<div class="h-ground">
-<ul class="h-how" id="counts">{how}</ul>
+<section class="h-sec" id="counts" aria-labelledby="counts-title">
+ <h2 id="counts-title">Only your time counts</h2>
+ {hour_strip()}
+</section>
 
-<section class="h-more" id="tools" aria-labelledby="tools-title">
+<section class="h-band" id="receipt" aria-labelledby="receipt-title">
+ <h2 id="receipt-title">Hand in your hours</h2>
+ <p>Send one link. The server counts the time again.</p>
+ <p>Your prompts and code stay on your computer.</p>
+ <p class="h-links"><a href="docs/index.html">Set it up</a> <a href="docs/time.html">Counting rules</a> <a href="docs/privacy.html">Privacy</a> <a href="review-demo/index.html">For reviewers</a></p>
+</section>
+
+<section class="h-sec" id="tools" aria-labelledby="tools-title">
  <h2 id="tools-title">Works with</h2>
  <ul class="h-tools">{tools}</ul>
- <p>Your prompts and code stay on your computer.</p>
- <p><a href="docs/index.html">Set it up</a> <a href="docs/time.html">Counting rules</a> <a href="docs/privacy.html">Privacy</a> <a href="review-demo/index.html">For reviewers</a></p>
 </section>
-</div>
 </main>'''
     return frame("index.html", "Ember: show you did it",
                  "Ember counts the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt someone can check.",

@@ -1,56 +1,76 @@
-/* The home page only: a night at a campfire. One deep colour and cream, a
-   pixel font, and no boxes. The pictures (art/, drawn by build/art.py) have
-   see-through skies, so --night is the only colour to change. Other pages are
-   plain (pages.css and docs.css); shared header and footer are in site.css. */
-@font-face{font-family:Pixelify;src:url(fonts/pixelify-sans-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
+/* The home page only. Shades of orange on a pale orange paper, with a few
+   square-pixel touches: the headings' font, the mark, the button's corners,
+   the hour drawn as one square a minute and the stepped edges of the band.
+   Other pages are plain (pages.css and docs.css); shared header and footer
+   are in site.css. */
 @font-face{font-family:Pixelify;src:url(fonts/pixelify-sans-latin-700-normal.woff2) format("woff2");font-weight:700;font-display:swap}
-.page-home{--night:#5a2030;--cream:#fff1d6;--soft:#e9c9b8;--flame:#ffc23d;color-scheme:dark}
+@font-face{font-family:Nunito;src:url(fonts/nunito-latin-wght-normal.woff2) format("woff2");font-weight:200 1000;font-display:swap}
+.page-home{--paper:#fff4e6;--ink:#5c2208;--soft:#8a4a2a;--orange:#f9761f;--deep:#b23c08;--pale:#ffd9b3;--sans:Nunito,var(--site-sans);--pix:Pixelify,var(--site-mono);color-scheme:light}
 *{box-sizing:border-box;min-width:0}
-body.page-home{margin:0;background:var(--night);color:var(--cream);font:400 20px/1.5 Pixelify,var(--site-mono);overflow-x:clip;font-variant-ligatures:none}
-.page-home a{color:var(--cream);text-underline-offset:5px}
-.page-home a:hover{color:var(--flame)}
-.page-home :focus-visible{outline:3px solid var(--flame);outline-offset:3px}
-.page-home img{display:block;max-width:none;image-rendering:pixelated}
-.home h1,.home h2{font-weight:700;line-height:1.15;margin:0}
+body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 19px/1.55 var(--sans);overflow-x:clip}
+.page-home a{color:var(--deep);text-underline-offset:4px}
+.page-home :focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.home h1,.home h2{font-family:var(--pix);font-weight:700;font-variant-ligatures:none;line-height:1.15;margin:0}
+.home h2{font-size:30px;margin-bottom:22px}
 .home p,.home ul{margin:0;padding:0}
 .home ul{list-style:none}
+.h-hero,.h-sec,.h-band{text-align:center;padding-inline:24px}
 
-.h-hero{text-align:center;padding-top:clamp(36px,7vh,72px);display:flex;flex-direction:column;align-items:center;overflow:hidden}
-.h-hero h1{font-size:clamp(34px,4.4vw,56px);margin-bottom:12px}
-.h-hero p{margin:0 20px 18px}
-.h-hero .h-small{font-size:16px;color:var(--soft);margin-bottom:0}
+.h-hero{padding-block:clamp(48px,9vh,96px) clamp(16px,3vh,32px)}
+.h-hero h1{font-size:clamp(36px,4.6vw,58px);margin-bottom:14px}
+.h-hero p{margin-bottom:22px}
+.h-hero .h-small{font-size:15px;color:var(--soft);margin:0}
 /* A button with pixel corners. */
-.page-home .h-btn{display:inline-block;background:var(--cream);color:var(--night);font-weight:700;font-size:22px;text-decoration:none;padding:12px 34px;
+.page-home .h-btn{display:inline-block;background:var(--deep);color:var(--paper);font-weight:800;font-size:20px;text-decoration:none;padding:13px 36px;
   clip-path:polygon(0 8px,4px 8px,4px 4px,8px 4px,8px 0,calc(100% - 8px) 0,calc(100% - 8px) 4px,calc(100% - 4px) 4px,calc(100% - 4px) 8px,100% 8px,100% calc(100% - 8px),calc(100% - 4px) calc(100% - 8px),calc(100% - 4px) calc(100% - 4px),calc(100% - 8px) calc(100% - 4px),calc(100% - 8px) 100%,8px 100%,8px calc(100% - 4px),4px calc(100% - 4px),4px calc(100% - 8px),0 calc(100% - 8px))}
-.page-home .h-btn:hover{background:var(--flame);color:var(--night)}
-.page-home .h-btn:focus-visible{outline:0;background:var(--flame)}
-/* Never drawn under 3x, so a narrow screen sees the middle of the camp. */
-.h-camp{width:max(100%,960px);height:auto;flex:none;margin-top:8px}
+.page-home .h-btn:hover{background:var(--ink)}
+.page-home .h-btn:focus-visible{outline:0;background:var(--ink)}
 
-/* The ground is the camp picture's own ground colour, carried on down. */
-.h-ground{background:linear-gradient(#0000005a,#0000005a)}
-.h-how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px;max-width:960px;margin:0 auto!important;padding:56px 24px 24px!important;text-align:center}
-.h-how span{display:flex;height:112px;align-items:flex-end;justify-content:center;margin-bottom:18px}
-.h-how h2{font-size:21px;margin-bottom:6px}
-.h-how p{color:var(--soft);font-size:18px}
-.h-more{max-width:760px;margin:0 auto;padding:56px 24px 64px;text-align:center}
-.h-more h2{font-size:23px;margin-bottom:14px}
-.h-tools{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 22px;font-size:18px}
-.h-tools a{display:inline-block;padding:4px 0;text-decoration:none}
-.page-home .h-tools a{color:var(--soft)}
-.page-home .h-tools a:hover{color:var(--flame);text-decoration:underline}
-.h-more p{margin-top:28px}
-.h-more p+p{margin-top:10px;display:flex;flex-wrap:wrap;justify-content:center;gap:4px 24px}
-@media(max-width:700px){.h-how{grid-template-columns:minmax(0,1fr);gap:36px}}
+.h-sec{max-width:980px;margin:0 auto;padding-block:clamp(40px,6vw,72px)}
+/* One hour, a square a minute. */
+.strip{display:grid;grid-template-columns:repeat(60,minmax(0,1fr));gap:2px}
+.strip i{display:block;height:44px;background:var(--orange)}
+.strip i.ai{background:var(--pale)}
+.keys{display:flex;gap:2px;margin-top:14px!important;text-align:left;font-size:17px;line-height:1.35}
+.keys li{flex-basis:0}
+.keys li i{display:none}
+.keys b{display:block;font-weight:800;font-size:20px}
+.h-total{margin-top:26px!important;font-weight:800;font-size:22px}
+
+/* The deep orange band, with stepped pixel edges. */
+.h-band{position:relative;background:var(--deep);color:var(--paper);padding-block:clamp(56px,7vw,80px);margin-block:12px}
+.h-band::before,.h-band::after{content:"";position:absolute;left:0;right:0;height:12px;
+  background:linear-gradient(90deg,var(--deep) 24px,#0000 0) 0 100%/48px 6px repeat-x,linear-gradient(90deg,var(--deep) 12px,#0000 0) 6px 0/48px 12px repeat-x}
+.h-band::before{bottom:100%}
+.h-band::after{top:100%;transform:scaleY(-1)}
+.h-band p+p{margin-top:4px}
+.page-home .h-band a{color:var(--paper)}
+.page-home .h-band :focus-visible{outline-color:var(--paper)}
+.h-band .h-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 28px;margin-top:24px;font-weight:700}
+
+.h-tools{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 24px;font-weight:700;max-width:760px;margin:0 auto!important}
+.h-tools a{display:inline-block;padding:5px 0;text-decoration:none}
+.page-home .h-tools a{color:var(--ink)}
+.page-home .h-tools a:hover{color:var(--deep);text-decoration:underline}
 
 /* The same header and footer as the other pages, without search or the theme
-   switch: this page is always night. */
-.page-home .site-head{background:var(--night);color:var(--cream);border:0}
+   switch: this page is always light. */
+.page-home .site-head{background:var(--paper);color:var(--ink);border:0}
 .page-home .site-bar{max-width:1100px;margin:0 auto}
 .page-home .site-find,.page-home .site-theme{display:none}
-.page-home .site-brand,.page-home .site-nav a{font-family:Pixelify,var(--site-mono);color:var(--cream)}
-.page-home .site-brand svg *{fill:currentColor}
+.page-home .site-brand{font-family:var(--pix);font-variant-ligatures:none;color:var(--ink);letter-spacing:0}
+.page-home .site-brand svg{width:28px;height:28px}
 .page-home .site-nav{margin-left:auto}
-.page-home .site-nav a:hover{color:var(--flame);text-decoration-color:var(--flame)}
-.page-home .site-foot{background:color-mix(in srgb,var(--night),#000 55%);color:var(--soft);border:0;font:400 16px/1.5 Pixelify,var(--site-mono)}
-.page-home .site-foot nav a,.page-home .site-foot .site-brand{color:var(--cream);font-family:Pixelify,var(--site-mono)}
+.page-home .site-nav a{color:var(--ink);font-weight:700}
+.page-home .site-nav a:hover{color:var(--deep);text-decoration-color:var(--deep)}
+.page-home .site-foot{background:var(--ink);color:var(--pale);border:0;margin-top:24px;font-family:var(--sans)}
+.page-home .site-foot nav a{color:var(--paper)}
+
+@media(max-width:700px){
+  .strip{gap:1px}
+  .keys{flex-direction:column;gap:8px}
+  .keys li{display:flex;align-items:center;gap:8px;flex-grow:0!important;flex-basis:auto}
+  .keys li i{display:block;flex:none;width:14px;height:14px;background:var(--orange)}
+  .keys li.ai i{background:var(--pale)}
+  .keys b{display:inline;font-size:17px}
+}
