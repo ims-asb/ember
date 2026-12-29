@@ -104,22 +104,35 @@ fn is_settings(line: &str) -> bool {
     line.trim_start_matches('\u{feff}').trim() == "[settings]"
 }
 
-/// The value of `key` in the `[settings]` section, if set.
-pub(crate) fn get(text: &str, key: &str) -> Option<String> {
-    let mut in_settings = false;
-    for line in text.lines() {
-        let t = line.trim_start_matches('\u{feff}').trim();
-        if t.starts_with('[') {
-            in_settings = is_settings(t);
-        } else if in_settings {
-            if let Some((k, v)) = t.split_once('=') {
-                if k.trim() == key {
-                    return Some(v.trim().to_string());
-                }
-            }
-        }
+/// A setting's name, from a line that sets one. As wakatime-cli reads it, the name
+/// ends at the first `=` or `:`.
+fn split(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if line.starts_with(['#', ';']) {
+        return None;
     }
-    None
+    let (name, value) = line.split_once(['=', ':'])?;
+    Some((name.trim(), value.trim()))
+}
+
+/// A setting's value as wakatime-cli reads it: up to a comment on the same line, and
+/// without quotes around it.
+fn plain(value: &str) -> &str {
+    let value = value.split(['#', ';']).next().unwrap_or_default().trim();
+    ['"', '\'']
+        .into_iter()
+        .find_map(|q| {
+            let inside = value.strip_prefix(q)?.strip_suffix(q)?;
+            (!inside.contains(q)).then_some(inside)
+        })
+        .unwrap_or(value)
+}
+
+/// The value of `key` in the `[settings]` section, if set. The last one counts when
+/// there are more, as for wakatime-cli.
+pub(crate) fn get(text: &str, key: &str) -> Option<String> {
+    let line = line_of(text, key)?;
+    split(&line).map(|(_, v)| plain(v).to_string())
 }
 
 /// The keys in `[project_api_key]`, which gives some projects a key of their own.
@@ -140,17 +153,19 @@ pub(crate) fn project_keys(text: &str) -> Vec<String> {
     out
 }
 
-/// The whole line that sets `key` in `[settings]`, without its line break.
+/// The whole line that sets `key` in `[settings]`, without its line break. The last
+/// one when there are more.
 fn line_of(text: &str, key: &str) -> Option<String> {
     let mut in_settings = false;
+    let mut found = None;
     for line in text.lines() {
         if line.trim_start_matches('\u{feff}').trim().starts_with('[') {
             in_settings = is_settings(line);
-        } else if in_settings && line.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-            return Some(line.to_string());
+        } else if in_settings && split(line).is_some_and(|(k, _)| k == key) {
+            found = Some(line.to_string());
         }
     }
-    None
+    found
 }
 
 /// `text` with `key` in `[settings]` set to `value`, or removed when `value`
@@ -180,14 +195,12 @@ fn set_line(text: &str, key: &str, value: Option<&str>) -> String {
             continue;
         }
         if in_settings {
-            if let Some((k, _)) = t.split_once('=') {
-                if k.trim() == key {
-                    if let (Some(v), false) = (value, done) {
-                        out.push(v.to_string());
-                    }
-                    done = true;
-                    continue;
+            if split(t).is_some_and(|(k, _)| k == key) {
+                if let (Some(v), false) = (value, done) {
+                    out.push(v.to_string());
                 }
+                done = true;
+                continue;
             }
         }
         out.push(line.to_string());
@@ -678,6 +691,27 @@ mod tests {
                 "bulk",
                 Some("\u{feff}[settings]\napi_url   = https://w.example/api/users/current/heartbeats.bulk\napi_key = k"),
                 Some(("https://w.example/api", "k")),
+            ),
+            // Other ways to write the same, which wakatime-cli understands.
+            (
+                "quotes",
+                Some("[settings]\napi_url = \"https://h.example/v1\"\napi_key = 'k'\n"),
+                Some(("https://h.example/v1", "k")),
+            ),
+            (
+                "comments",
+                Some("[settings]\n# api_key = old\napi_url = https://h.example/v1 ; mine\napi_key = k # new\n"),
+                Some(("https://h.example/v1", "k")),
+            ),
+            (
+                "colons",
+                Some("[settings]\napi_url: https://h.example/v1\napi_key: k\n"),
+                Some(("https://h.example/v1", "k")),
+            ),
+            (
+                "twice",
+                Some("[settings]\napi_url = https://h.example/v1\napi_key = old\ndebug = true\napi_key = k\n"),
+                Some(("https://h.example/v1", "k")),
             ),
             ("nothing-in-it", Some("[settings]\ndebug = true\n\n\n"), None),
             ("empty", Some(""), None),
