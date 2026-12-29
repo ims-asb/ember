@@ -2205,6 +2205,8 @@ struct Anchors {
     /// entries they count (`unwitnessed`) are left out of the verified total.
     notes: Vec<String>,
     unwitnessed: HashSet<u64>,
+    /// Entries that count, first seen [`LATE_SYNC`] or more after their time.
+    late: HashSet<u64>,
 }
 
 /// Compare a log's hash at one entry with what the server recorded.
@@ -2293,6 +2295,8 @@ fn anchor_flags(
             } else {
                 late += 1;
             }
+        } else if at.saturating_sub(ev.ts) >= LATE_SYNC {
+            a.late.insert(e.seq());
         }
     }
     if late > 0 {
@@ -2439,7 +2443,7 @@ impl Around {
         heads: &[db::SyncHead],
         earlier_verified: &[db::EarlierVerified],
         now: i64,
-    ) -> receipt::Nearby {
+    ) -> (receipt::Nearby, usize) {
         // Only what counts here. Another project's entries are in this receipt
         // too, as bare links, and must still be judged with it.
         let mut seen: HashSet<String> = receipt::counted_events(r)
@@ -2458,6 +2462,7 @@ impl Around {
             active: Vec::new(),
             ai: Vec::new(),
             art: Vec::new(),
+            held_elsewhere: Vec::new(),
         };
         let others: Vec<(Receipt, bool)> = self
             .receipts
@@ -2470,7 +2475,12 @@ impl Around {
                 nearby.ai.extend(witnessed_ai(other, user, key, heads, now));
             }
         }
-        for (other, _) in &others {
+        for (other, held) in &others {
+            if *held && receipt::other_log(r, other) {
+                nearby
+                    .held_elsewhere
+                    .extend(receipt::credited_intervals(other));
+            }
             // Which AI use excuses another computer's time isn't known here.
             let ai: &[i64] = if other.device == r.device {
                 &nearby.ai
@@ -2486,7 +2496,59 @@ impl Around {
                 }
             }
         }
-        nearby
+        let hidden = hidden_own(r, &others);
+        (nearby, hidden)
+    }
+}
+
+/// How many entries `r` hides as another project's that the account's other
+/// receipts show to be its own. Ember never leaves those out, so the receipt was
+/// changed by hand, for example to take out what a check would have caught.
+fn hidden_own(r: &Receipt, others: &[(Receipt, bool)]) -> usize {
+    let own: HashSet<&str> = others
+        .iter()
+        .filter(|(other, _)| other.project == r.project)
+        .flat_map(|(other, _)| receipt::shown_own(other))
+        .filter(|(_, e)| (r.from..=r.to).contains(&e.ts))
+        .map(|(hash, _)| hash)
+        .collect();
+    r.entries
+        .iter()
+        .filter(|e| e.event().is_none() && own.contains(e.hash()))
+        .count()
+}
+
+/// The note when more than this much credit, and over half of it, reached the
+/// server [`LATE_SYNC`] or more after it happened.
+const LATE_NOTE_SECS: i64 = 30 * 60;
+/// Ember syncs every few minutes while you work.
+const LATE_SYNC: i64 = 3_600;
+
+/// A log first seen hours after the work can be honest or made up in one go, and
+/// only the person can say which.
+fn late_note(witnessed: &Receipt, late: &HashSet<u64>, secs: i64) -> Option<String> {
+    let mut on_time = witnessed.clone();
+    hide(&mut on_time, late);
+    let came_late = secs - receipt::recompute(&on_time).credited;
+    (came_late > LATE_NOTE_SECS && came_late > secs / 2).then(|| {
+        format!(
+            "{} min of {} reached the server over an hour after they happened, so it did not see that work as it went on. That happens offline, before signing in, and with tools whose logs Ember reads later. Reviewers can ask which.",
+            came_late / 60,
+            secs / 60
+        )
+    })
+}
+
+/// Take entries out of a receipt, keeping their links. A move carries no time of
+/// its own: the entries it moves are checked one by one. Dropping it would give
+/// their time back to the project it left.
+fn hide(r: &mut Receipt, seqs: &HashSet<u64>) {
+    for e in &mut r.entries {
+        if let SegmentEntry::Full(full) = e {
+            if seqs.contains(&full.seq) && !full.event.kind.is_move() {
+                *e = SegmentEntry::redact_bare(full);
+            }
+        }
     }
 }
 
@@ -2522,13 +2584,18 @@ fn check_receipt(
     around: &Around,
     now: i64,
 ) -> Checked {
-    let nearby = around.nearby(r, user, key, heads, earlier_verified, now);
+    let (nearby, hidden) = around.nearby(r, user, key, heads, earlier_verified, now);
     let mut review = receipt::review_beside(r, &nearby.ai);
     let (valid, mut seal_flags) = check_seals(key, user, &r.seals);
     let mut anchors = anchor_flags(&r.entries, heads, &valid, now);
     let overlap_notes = overlap_notes(&r.project, earlier);
 
     review.flags.extend(receipt::nearby_holds(r, &nearby));
+    if hidden > 0 {
+        review.flags.push(format!(
+            "{hidden} entries of this project are hidden here, though another receipt shows them: the receipt was changed after it was made."
+        ));
+    }
     if around.too_many {
         review.flags.push(receipt::TOO_MANY_HOLD.into());
     }
@@ -2575,17 +2642,11 @@ fn check_receipt(
     // Verified time comes only from witnessed entries: take the others out of
     // the log (keeping their links) and run the credit rules again.
     let mut witnessed = r.clone();
-    for e in &mut witnessed.entries {
-        if let SegmentEntry::Full(full) = e {
-            // A move carries no time of its own: the entries it moves are
-            // checked one by one. Dropping it would give their time back to
-            // the project it left.
-            if anchors.unwitnessed.contains(&full.seq) && !full.event.kind.is_move() {
-                *e = SegmentEntry::redact_bare(full);
-            }
-        }
-    }
+    hide(&mut witnessed, &anchors.unwitnessed);
     let witnessed_secs = receipt::recompute(&witnessed).credited;
+    review
+        .notes
+        .extend(late_note(&witnessed, &anchors.late, witnessed_secs));
     let seen = receipt::credited_intervals(&witnessed);
     let (verified_intervals, held_intervals) = if clean {
         let fresh = intervals::subtract(&seen, &before_all);
@@ -2660,9 +2721,10 @@ async fn submit(
         // (less one day of slack).
         let created = db::user_created_at(&conn, user).map_err(internal)?;
         if r.from < created - 86_400 {
+            let most = (now() - created) / 3_600 + 24;
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                "the receipt's window starts before this account existed: make a receipt for a later window",
+                format!("the receipt's window starts more than a day before this account existed. The longest one you can send now is `--hours {most}`"),
             ));
         }
         let device = device_name(Some(&r.device))?;
@@ -2836,6 +2898,7 @@ async fn submit(
             "anchored_heads": anchored,
             "sealed": sealed,
             "witnessed_secs": witnessed_secs,
+            "verified_secs": verified_secs,
         })),
     )
         .into_response())
@@ -4611,11 +4674,8 @@ mod tests {
             assert_eq!(r["claimed_secs"], 1_800, "each claims the whole half hour");
             replies.push(submit_ok(&app, &token, r).await);
         }
-        assert_eq!(
-            replies[0]["verified_secs"],
-            json!(null),
-            "reply has no such field"
-        );
+        let verified: Vec<_> = replies.iter().map(|r| &r["verified_secs"]).collect();
+        assert_eq!(json!(verified), json!([1_800, 0, 0, 0, 0]));
         assert_eq!(verified_of(&app, "/api/users/luke").await, 1_800);
         assert_eq!(
             verified_of(&app, "/api/users/luke/projects/p1").await,

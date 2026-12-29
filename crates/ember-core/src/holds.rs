@@ -25,6 +25,7 @@ const JUDGEMENT: &[&str] = &[
     "come from receipts with prompts but no edit, test or commit",
     "count only because the keyboard or mouse was in use",
     "are art app time, with only keyboard and mouse use behind it",
+    "is already on a held receipt made from another log",
 ];
 
 /// Whether a reviewer may release this hold (a text from `Review::flags`).

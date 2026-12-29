@@ -122,14 +122,15 @@ the receipt with the project's repository and with what was actually made.
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
 reworded or uniform prompts, repeated diffstats, and a log another account synced
-first are *holds*, and so is over 3 hours of art app time on one date. The receipt's time stays out of
+first are *holds*, and so are over 3 hours of art app time on one date and over 10 minutes that are already
+on a held receipt made from another log (another computer's, say). The receipt's time stays out of
 verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
 Generic prompts, no commits, the AI running alone, no hand edits and many hours over
 few committed lines are notes: they never hold time. A reviewer of
 a program the person is in can release a hold about how the work looks, with a written
-reason. Holds about the log, the clock or a copied log can't be released.
+reason. Holds about the log, the clock, a copied log or a receipt changed after it was made can't be released.
 
 A program key says which program is asking, not which person: the reviewer types their
 name. Ember refuses the receipt owner's own username, but someone who holds the key could
