@@ -804,7 +804,7 @@ fn less_here(in_wsl: bool, support: Support) -> Option<String> {
         Support::Yes => None,
         Support::NeedsGnomeExtension => Some(GNOME_HINT.into()),
         Support::No => Some(format!(
-            "Here only the changed code can be seen: {UNSUPPORTED}."
+            "Here only the changed code counts, not reading: {CANT_SEE}."
         )),
     }
 }
@@ -857,7 +857,7 @@ pub fn set(on: bool) -> Result<(), String> {
             desk::install_gnome_extension()?;
         }
         if support == Support::No {
-            println!("Activity: on, but {UNSUPPORTED}.");
+            println!("Activity: on, but it can't work here: {CANT_SEE}.");
         } else {
             println!("Activity: on.\n{WHAT}\n{HOW_TO_STOP}");
             if support == Support::NeedsGnomeExtension {
@@ -882,7 +882,7 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     if on {
         println!("Hand coding without AI: on.\n{WHAT}\n{HOW_TO_STOP}");
         if !desk::supported() {
-            println!("But {UNSUPPORTED}.");
+            println!("But it can't work here: {CANT_SEE}.");
         }
         let here = std::env::current_dir().ok();
         match here.and_then(|d| crate::handedits::remember(&dir, &d)) {
@@ -899,8 +899,8 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front in WSL, over SSH, \
-                           with no screen or on this Wayland desktop";
+const CANT_SEE: &str = "Ember can't see the app in front in WSL, over SSH, with no screen or on \
+                        this Wayland desktop";
 const GNOME_HINT: &str = "On GNOME it needs a small extension to see which app is in front. \
                           To add it: ember auto on activity";
 const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front. \
@@ -1368,10 +1368,10 @@ mod tests {
     fn the_notice_in_wsl_sends_you_to_windows() {
         let text = less_here(true, Support::No).unwrap();
         assert!(text.contains("ember wsl add"), "{text}");
-        assert!(!text.contains("can be seen"), "{text}");
+        assert!(!text.contains("changed code counts"), "{text}");
         assert!(less_here(false, Support::No)
             .unwrap()
-            .contains("can be seen"));
+            .contains("changed code counts"));
         assert_eq!(less_here(false, Support::Yes), None);
     }
 

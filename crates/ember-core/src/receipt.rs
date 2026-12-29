@@ -1236,13 +1236,44 @@ fn tests_after_edits(events: &[Event]) -> std::collections::BTreeSet<i64> {
     out
 }
 
+/// What an agent does counts as AI use this long after the last prompt. A stop or
+/// a tool with no prompt before it says nothing about a person using the AI.
+const RUN_FROM_PROMPT: i64 = 3_600;
+
+/// A run goes on for hours from one prompt. Past [`RUN_FROM_PROMPT`] it still counts
+/// this long after a prompt or tool use that counted.
+const RUN_GOES_ON: i64 = 10 * 60;
+
 /// When an AI tool was used, by every entry `r` shows in full, with the entry's
-/// number. Time moved to another project is still AI use.
-pub fn ai_times(r: &Receipt) -> impl Iterator<Item = (u64, i64)> + '_ {
-    r.entries.iter().filter_map(|entry| {
-        let e = entry.event()?;
-        e.kind.is_ai().then_some((entry.seq(), e.ts))
-    })
+/// number: the prompts, and what an agent did in a run that began with one.
+/// Time moved to another project is still AI use.
+pub fn ai_times(r: &Receipt) -> impl Iterator<Item = (u64, i64)> {
+    prompted_ai(
+        r.entries
+            .iter()
+            .filter_map(|entry| Some((entry.seq(), entry.event()?))),
+    )
+    .into_iter()
+}
+
+/// The rule of [`ai_times`] for numbered events in any order.
+fn prompted_ai<'a>(events: impl Iterator<Item = (u64, &'a Event)>) -> Vec<(u64, i64)> {
+    let mut used: Vec<(u64, &Event)> = events.filter(|(_, e)| e.kind.is_ai()).collect();
+    used.sort_by_key(|(seq, e)| (e.ts, *seq));
+    let (mut asked, mut busy) = (None, None);
+    let within = |since: Option<i64>, ts: i64, secs| since.is_some_and(|t| ts - t <= secs);
+    used.retain(|(_, e)| {
+        if matches!(e.kind, EventKind::Prompt(_)) {
+            asked = Some(e.ts);
+        }
+        let counts = within(asked, e.ts, RUN_FROM_PROMPT) || within(busy, e.ts, RUN_GOES_ON);
+        // A stop ends a run, so it doesn't carry one on.
+        if counts && !matches!(e.kind, EventKind::AgentStop) {
+            busy = Some(e.ts);
+        }
+        counts
+    });
+    used.into_iter().map(|(seq, e)| (seq, e.ts)).collect()
 }
 
 /// [`ai_times`] inside the submitted window.
@@ -1265,12 +1296,28 @@ pub fn projects_that_vouch(r: &Receipt, ledger: &[Entry]) -> Vec<String> {
         return Vec::new();
     }
     let window = r.from - WATCHED_AFTER_AI..=r.to;
-    let mut used: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
-    for e in ledger.iter().map(|e| &e.event) {
-        if e.kind.is_ai() && e.project != r.project && window.contains(&e.ts) {
-            used.entry(&e.project).or_default().push(e.ts);
+    let mut by_project: BTreeMap<&str, Vec<(u64, &Event)>> = BTreeMap::new();
+    for entry in ledger {
+        let e = &entry.event;
+        if e.project != r.project && window.contains(&e.ts) {
+            by_project
+                .entry(&e.project)
+                .or_default()
+                .push((entry.seq, e));
         }
     }
+    // By the rule the server uses on the receipt that would be sent.
+    let used: BTreeMap<&str, Vec<i64>> = by_project
+        .into_iter()
+        .map(|(project, events)| {
+            let ai = prompted_ai(events.into_iter());
+            (
+                project,
+                ai.into_iter().map(|(_, ts)| ts).collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, ai)| !ai.is_empty())
+        .collect();
     let all: Vec<i64> = used.values().flatten().copied().collect();
     if used.is_empty() || is_doubted(r, &all) {
         return Vec::new();
@@ -1424,6 +1471,43 @@ pub struct Nearby {
     pub ai: Vec<i64>,
     /// What [`art_time`] says of each of them.
     pub art: Vec<(i64, i64)>,
+    /// The time on held ones made from another log than this receipt.
+    pub held_elsewhere: Vec<(i64, i64)>,
+}
+
+/// Two computers used at once overlap by a little. More than this of a held
+/// receipt's time, claimed again from another computer, needs a reviewer too.
+const HELD_ELSEWHERE_SECS: i64 = 10 * 60;
+
+fn held_elsewhere_hold(mine: &[(i64, i64)], held: &[(i64, i64)]) -> Option<String> {
+    let both = intervals::overlap(mine, &intervals::merge(held.to_vec()));
+    (both > HELD_ELSEWHERE_SECS).then(|| {
+        format!(
+            "{} min of this time is already on a held receipt made from another log: another computer's, or this one's before it was rebuilt. Held out of verified time.",
+            both / 60
+        )
+    })
+}
+
+/// Whether `other` and `r` come from different logs. Each is an unbroken run of its
+/// log, so two from one log that cover the same time share entries, and every number
+/// they share is the same entry. A rebuilt log can keep its first entries.
+pub fn other_log(r: &Receipt, other: &Receipt) -> bool {
+    let have: BTreeMap<u64, &str> = r.entries.iter().map(|e| (e.seq(), e.hash())).collect();
+    let mut shared = other
+        .entries
+        .iter()
+        .filter_map(|e| Some(have.get(&e.seq())? == &e.hash()))
+        .peekable();
+    shared.peek().is_none() || shared.any(|same| !same)
+}
+
+/// The entries of this receipt's own project that it shows in full, by hash.
+pub fn shown_own(r: &Receipt) -> impl Iterator<Item = (&str, &Event)> {
+    r.entries
+        .iter()
+        .filter_map(|entry| Some((entry.hash(), entry.event()?)))
+        .filter(|(_, e)| e.project == r.project && !e.kind.is_move())
 }
 
 /// The events of `r` that count toward it, for another receipt's [`Nearby`].
@@ -1532,6 +1616,7 @@ pub fn nearby_holds(r: &Receipt, nearby: &Nearby) -> Vec<String> {
     // Long days and missing breaks, over the time the other receipts have
     // verified plus what this one would add.
     let credit = credited_intervals(r);
+    holds.extend(held_elsewhere_hold(&credit, &nearby.held_elsewhere));
     let fresh = intervals::subtract(&credit, &nearby.verified);
     if !fresh.is_empty() && !nearby.verified.is_empty() {
         let all = intervals::merge(fresh.iter().chain(&nearby.verified).copied().collect());
@@ -2163,7 +2248,7 @@ mod tests {
         };
         assert!(holds(&one("game", tested("game", day, 180, None))));
         // Test runs alone earn time under rule 2, and need an AI near them as well.
-        let runs = |ai: bool| {
+        let runs = |ai: Option<bool>| {
             let mut events: Vec<Event> = (0..150)
                 .map(|i| {
                     let mut e = ev(day + i * 80 + i * i % 37, "game", EventKind::TestRun);
@@ -2174,13 +2259,18 @@ mod tests {
                     e
                 })
                 .collect();
-            if ai {
+            if let Some(prompted) = ai {
                 events.extend((0..7).map(|i| ev(day + i * 1_800, "game", EventKind::AgentTool)));
+                if prompted {
+                    events.extend((0..4).map(|i| prompt(day + i * 3_500, "game", false)));
+                }
                 events.sort_by_key(|e| e.ts);
             }
             one("game", events)
         };
-        assert!(holds(&runs(false)) && !holds(&runs(true)));
+        assert!(holds(&runs(None)) && !holds(&runs(Some(true))));
+        // An agent nobody prompted is no sign that a person used one.
+        assert!(holds(&runs(Some(false))));
         // Two projects in one day are added up.
         let (a, b) = (
             one("a", tested("a", day, 100, None)),
@@ -2192,6 +2282,80 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(nearby_holds(&a, &nearby).len(), 1);
+    }
+
+    /// `runs` agent runs of `mins` minutes, each from one prompt, with the person at the
+    /// keyboard. `kind` is what the agent logs, every `every` minutes.
+    fn long_runs(runs: i64, mins: i64, every: usize, kind: EventKind) -> Receipt {
+        let day = 86_400 * 100;
+        let mut events = Vec::new();
+        for k in 0..runs {
+            let from = day + k * (mins + 40) * 60;
+            events.extend(tested("game", from, mins, None));
+            events.push(prompt(from, "game", false));
+            for m in (1..mins).step_by(every) {
+                events.push(ev(from + m * 60 + m * m % 41, "game", kind.clone()));
+            }
+            let mut edit = ev(from + mins * 60, "game", EventKind::HumanEdit);
+            edit.diff = Some(crate::event::DiffStat {
+                added: 12 + k as u32,
+                ..Default::default()
+            });
+            events.push(edit);
+        }
+        events.sort_by_key(|e| e.ts);
+        build(&ledger(events), "game", day, day + 86_399, vec![])
+    }
+
+    #[test]
+    fn a_long_agent_run_from_one_prompt_is_ai_use_to_its_end() {
+        for (runs, mins) in [(1, 180), (2, 180), (3, 120), (1, 300)] {
+            let r = long_runs(runs, mins, 2, EventKind::AgentTool);
+            assert!(r.claimed_secs > (runs * mins - 5) * 60);
+            assert_eq!(doubted(&r, &[]), [], "{runs} runs of {mins} min");
+        }
+        // Stops alone don't show a run that goes on.
+        assert!(is_doubted(
+            &long_runs(2, 180, 25, EventKind::AgentStop),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn a_run_ends_when_its_tools_go_quiet() {
+        let at = |mins: i64, kind| ev(86_400 * 100 + mins * 60, "game", kind);
+        let mut events = vec![
+            at(0, EventKind::AgentTool), // before any prompt
+            prompt(86_400 * 100 + 300, "game", false),
+        ];
+        events.extend((60..=90).step_by(10).map(|m| at(m, EventKind::AgentTool)));
+        events.push(at(95, EventKind::AgentStop));
+        events.push(at(101, EventKind::AgentTool)); // 11 minutes after the last tool
+        let r = build(
+            &ledger(events),
+            "game",
+            86_400 * 100,
+            86_400 * 101 - 1,
+            vec![],
+        );
+        let mins: Vec<i64> = ai_times(&r)
+            .map(|(_, ts)| (ts - 86_400 * 100) / 60)
+            .collect();
+        assert_eq!(mins, [5, 60, 70, 80, 90, 95]);
+    }
+
+    #[test]
+    fn a_project_with_no_prompts_is_not_named_as_one_that_vouches() {
+        let day = 86_400 * 100;
+        let mut log: Vec<Event> = ai_in_another_project()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        log.retain(|e| !matches!(e.kind, EventKind::Prompt(_)));
+        let log = ledger(log);
+        let r = build(&log, "game", day, day + 86_399, vec![]);
+        assert!(is_doubted(&r, &[]));
+        assert!(projects_that_vouch(&r, &log).is_empty());
     }
 
     /// Three hours by hand in `game`, with the AI used in `site` all the while.
