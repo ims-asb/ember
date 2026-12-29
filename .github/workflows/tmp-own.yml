@@ -3,7 +3,7 @@ on: { push: { branches: [claude/project-thread-3615ya] } }
 permissions: { contents: read }
 jobs:
   probe:
-    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-latest] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -14,5 +14,5 @@ jobs:
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python); EXE=target/debug/ember; [ -f $EXE.exe ] && EXE=$EXE.exe
-          [ "$RUNNER_OS" = macOS ] && "$PY" -m pip install -q --break-system-packages pygame || true
+          "$PY" -m pip install -q --break-system-packages pygame-ce
           "$PY" -u .github/tmp-own/probe.py $EXE
