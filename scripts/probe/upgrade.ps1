@@ -8,7 +8,7 @@ function Msi($op, $f) { $p = Start-Process msiexec -ArgumentList $op, "`"$pwd\$f
 function Show($w) { $t = Get-Content -Raw $claude; Write-Host "$w : app $(Test-Path $app), hooks $($t -like '*ember-app.exe*'), mine $($t -like '*echo mine*'), startup $((Get-Item $run).Property -contains 'Ember')" }
 Msi '/i' '0.1.4.msi'
 Start-Process $app -ArgumentList 'setup claude-code --write' -Wait
-Start-Process $app -ArgumentList 'apps add krita' -Wait
+$p = Start-Process $app -ArgumentList 'apps add krita' -PassThru; $p.WaitForExit(60000) | Out-Null
 Show 'after setup'
 Msi '/i' '0.1.5.msi'; Show 'after update'
 Msi '/x' '0.1.5.msi'; Show 'after uninstall'
