@@ -1490,11 +1490,15 @@ fn import_codex() -> Result<usize, String> {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let mut events = Vec::new();
-        for file in codex::rollout_files(&dir) {
+        let files = codex::rollout_files(&dir);
+        for file in &files {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
+            match codex::read_new(file, fp, &hooks::project_name) {
+                Ok(found) => {
+                    let session = codex::session_file(file, fp, &files).to_string_lossy();
+                    events.extend(session_notes::tagged(found, &session));
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }

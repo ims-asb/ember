@@ -6,7 +6,7 @@ import { spawn } from "node:child_process"
 
 const EMBER = __EMBER_EXE__
 
-function send(event, cwd, session_id, prompt) {
+function send(event, cwd, session_id, prompt, waited) {
   try {
     const child = spawn(EMBER, ["hook", "opencode"], {
       stdio: ["pipe", "ignore", "ignore"],
@@ -14,7 +14,7 @@ function send(event, cwd, session_id, prompt) {
     })
     child.on("error", () => {})
     child.stdin.on("error", () => {})
-    child.stdin.end(JSON.stringify({ event, cwd, session_id, prompt }))
+    child.stdin.end(JSON.stringify({ event, cwd, session_id, prompt, waited }))
   } catch {
     // Logging must never break opencode.
   }
@@ -27,6 +27,8 @@ export const EmberPlugin = async ({ directory, client }) => {
   const cwd = directory || process.cwd()
   const stopped = new Set()
   const asked = new Map()
+  // Commands waiting for your yes, per session, and since when.
+  const waiting = new Map()
   // Whether a session is a subagent's. Its prompts come from the agent, not you.
   const children = new Map()
   const isChild = async (id) => {
@@ -80,11 +82,27 @@ export const EmberPlugin = async ({ directory, client }) => {
         if (since && Date.now() - since >= MIN_ANSWER_MS && text.trim()) send("answer", cwd, id, text)
         return
       }
+      if (event?.type === "permission.asked") {
+        const wait = waiting.get(id) ?? { since: Date.now(), open: new Set() }
+        wait.open.add(props.id)
+        waiting.set(id, wait)
+        return
+      }
+      if (event?.type === "permission.replied") {
+        const wait = waiting.get(id)
+        wait?.open.delete(props.requestID)
+        if (!wait || wait.open.size > 0) return
+        waiting.delete(id)
+        const waited = Math.round((Date.now() - wait.since) / 1000)
+        if (waited > 0 && !stopped.has(id)) send("tool", cwd, id, undefined, waited)
+        return
+      }
       const idle =
         event?.type === "session.idle" ||
         (event?.type === "session.status" && props?.status?.type === "idle")
       if (idle && !stopped.has(id)) {
         stopped.add(id)
+        waiting.delete(id)
         if (!children.get(id)) send("stop", cwd, id)
       }
     },
