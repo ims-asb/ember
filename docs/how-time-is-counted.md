@@ -99,7 +99,8 @@ own project (below).
   the program in front counts while you use it at least every 10 seconds, also while the AI
   works, if it was run from a git repository where you used an AI tool in the last 30 minutes:
   its own file is in that folder, or it is Python, Node, Java, Godot, LÖVE and the like and its
-  command names a file in it. A program only started from that folder doesn't count. This needs
+  command names a file in it. A program only started from that folder doesn't count, nor
+  does anything if the repository is your whole home folder. This needs
   hand edits on (that is where Ember notes your folders). On Windows only the program's own
   file is seen, and on Wayland nothing is.
 - **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2

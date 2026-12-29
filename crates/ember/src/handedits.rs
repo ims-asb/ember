@@ -294,7 +294,13 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
 /// The project whose folder one of these files is in, among those an AI tool was
 /// used in lately.
 pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> Option<String> {
-    let holds = |r: &Repo| program.iter().any(|p| p.starts_with(&r.root));
+    // Not a repository that is your whole home folder (dotfiles kept in git): every
+    // game installed there would count.
+    let home = crate::setup::home()
+        .ok()
+        .and_then(|h| h.canonicalize().ok());
+    let whole = |r: &Repo| home.as_ref().is_some_and(|h| h.starts_with(&r.root));
+    let holds = |r: &Repo| !whole(r) && program.iter().any(|p| p.starts_with(&r.root));
     let repos = active_repos(dir, now);
     repos.into_iter().find(holds).map(|r| r.project)
 }

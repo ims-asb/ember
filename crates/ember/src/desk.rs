@@ -9,7 +9,7 @@
 //! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
 //! needs a permission from the system.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 #[path = "desk_wayland.rs"]
@@ -105,8 +105,11 @@ struct Running {
 }
 
 /// Programs that run other files, so their own path says nothing about the project.
-fn is_runtime(name: &str) -> bool {
-    let name = name.strip_suffix(".exe").unwrap_or(name);
+/// Only their command line is read.
+fn is_runtime(exe: &Path) -> bool {
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let name = name.to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
     ["python", "godot"].iter().any(|p| name.starts_with(p))
         || [
             "node", "java", "javaw", "love", "ruby", "electron", "dotnet", "mono", "deno", "bun",
@@ -117,8 +120,7 @@ fn is_runtime(name: &str) -> bool {
 /// The working folder alone says nothing: a video player started from your project
 /// has it too.
 fn program_paths(program: Running) -> Vec<PathBuf> {
-    let name = program.exe.file_name().and_then(|n| n.to_str());
-    let runtime = name.is_some_and(|n| is_runtime(&n.to_lowercase()));
+    let runtime = is_runtime(&program.exe);
     let mut paths = vec![program.exe];
     if let (true, Some(cwd)) = (runtime, program.cwd) {
         let named = program.args.iter().filter(|a| !a.starts_with('-'));
@@ -267,20 +269,24 @@ mod system {
             .to_string();
         // macOS gives the program's whole path here.
         let exe = output("/bin/ps", &["-o", "comm=", "-p", &pid]).filter(|p| !p.is_empty())?;
-        // Words split at spaces, so a file with a space in its name is missed.
-        let args = output("/bin/ps", &["-o", "args=", "-p", &pid]).unwrap_or_default();
-        let args = args.strip_prefix(&exe).unwrap_or(&args);
-        let cwd =
-            output("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"]).and_then(|out| {
-                out.lines()
-                    .find_map(|l| l.strip_prefix('n'))
-                    .map(Into::into)
-            });
-        Some(super::Running {
-            args: args.split_whitespace().map(str::to_string).collect(),
-            exe: exe.into(),
-            cwd,
-        })
+        let mut program = super::Running {
+            exe: exe.clone().into(),
+            args: Vec::new(),
+            cwd: None,
+        };
+        if super::is_runtime(&program.exe) {
+            // Words split at spaces, so a file with a space in its name is missed.
+            let args = output("/bin/ps", &["-o", "args=", "-p", &pid]).unwrap_or_default();
+            let args = args.strip_prefix(&exe).unwrap_or(&args);
+            program.args = args.split_whitespace().map(str::to_string).collect();
+            program.cwd = output("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"])
+                .and_then(|out| {
+                    out.lines()
+                        .find_map(|l| l.strip_prefix('n'))
+                        .map(Into::into)
+                });
+        }
+        Some(program)
     }
 
     /// The process whose window is under the mouse. The list names windows from front to
@@ -479,15 +485,20 @@ mod system {
         let pid = x.get_property(false, front, name, AtomEnum::CARDINAL, 0, 1);
         let pid = pid.ok()?.reply().ok()?.value32()?.next()?;
         let of = |what: &str| format!("/proc/{pid}/{what}");
-        let line = std::fs::read(of("cmdline")).unwrap_or_default();
-        let args = line.split(|b| *b == 0).skip(1).filter(|a| !a.is_empty());
-        Some(super::Running {
+        let mut program = super::Running {
             exe: std::fs::read_link(of("exe")).ok()?,
-            args: args
+            args: Vec::new(),
+            cwd: None,
+        };
+        if super::is_runtime(&program.exe) {
+            let line = std::fs::read(of("cmdline")).unwrap_or_default();
+            let args = line.split(|b| *b == 0).skip(1).filter(|a| !a.is_empty());
+            program.args = args
                 .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect(),
-            cwd: std::fs::read_link(of("cwd")).ok(),
-        })
+                .collect();
+            program.cwd = std::fs::read_link(of("cwd")).ok();
+        }
+        Some(program)
     }
 
     /// The window manager puts windows inside its own, so this goes down from the
