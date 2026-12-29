@@ -570,6 +570,15 @@ pub fn lock_is_stale(path: &std::path::Path) -> bool {
     lock_verdict(path).is_some_and(|(stale, _)| stale)
 }
 
+/// Whether a lock file names a process that no longer runs.
+pub(crate) fn holder_gone(path: &std::path::Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| Holder::parse(&text))
+        .and_then(holder_alive)
+        == Some(false)
+}
+
 impl Lock {
     fn take(path: PathBuf) -> Result<Lock, String> {
         for _ in 0..200 {
