@@ -218,8 +218,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/token/rotate", post(rotate_token))
         .route("/api/token", delete(revoke_token))
         .route("/api/projects/{project}/visibility", put(set_visibility))
-        .route("/api/users/{username}", get(profile_json))
-        .route("/api/users/{username}/blocks", get(crate::blocks::list))
+        // The website lives on its own address and draws someone's day from
+        // these two, so any page may read them. They are public already.
+        .route(
+            "/api/users/{username}",
+            get(profile_json).layer(middleware::map_response(any_origin)),
+        )
+        .route(
+            "/api/users/{username}/blocks",
+            get(crate::blocks::list).layer(middleware::map_response(any_origin)),
+        )
         .route("/u/{username}", get(profile_html))
         .route(
             "/api/users/{username}/projects/{project}",
@@ -265,6 +273,16 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Lets a page on another address read the answer. A wildcard never lets the
+/// browser send sign-in cookies with it.
+async fn any_origin(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    res
 }
 
 /// Every response says not to guess its type. HTML pages also get a strict
@@ -3506,6 +3524,22 @@ mod tests {
 
     fn app() -> Router {
         router(AppState::new(db::open(":memory:").unwrap(), true))
+    }
+
+    #[tokio::test]
+    async fn the_website_may_read_public_hours_and_nothing_else_new() {
+        use tower::ServiceExt;
+        let origin = |uri: &'static str| async move {
+            let req = Request::get(uri).body(axum::body::Body::empty()).unwrap();
+            let res = app().oneshot(req).await.unwrap();
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .cloned()
+        };
+        for open in ["/api/users/luke", "/api/users/luke/blocks"] {
+            assert_eq!(origin(open).await.unwrap(), "*", "{open}");
+        }
+        assert!(origin("/api/me").await.is_none());
     }
 
     async fn call(
