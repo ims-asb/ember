@@ -56,6 +56,12 @@ fn load_submitted(dir: &Path) -> Vec<Submitted> {
         .collect()
 }
 
+/// The end of the last receipt for `project` sent from this computer.
+pub fn submitted_until(dir: &Path, project: &str) -> Option<i64> {
+    let sent = load_submitted(dir).into_iter();
+    sent.filter(|s| s.project == project).map(|s| s.to).max()
+}
+
 /// Every receipt that could hold this computer's time.
 fn all_submitted() -> Result<Vec<Submitted>, String> {
     let mut all = load_submitted(&store::data_dir()?);
