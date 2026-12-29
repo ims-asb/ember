@@ -15,8 +15,9 @@
 //! the only thing a hook that runs elsewhere can be matched on.)
 //!
 //! Events imported from another tool's logs (Codex, Cline, Pi, Hermes,
-//! Freebuff) are matched on their project name only: where `ember` happens to
-//! run says nothing about the folder those sessions ran in.
+//! Freebuff) are not matched on where `ember` runs, which says nothing about the
+//! folder those sessions ran in. Whoever reads a session, or a hook's payload,
+//! asks `logged_project` instead, which knows the excluded folders.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -250,7 +251,45 @@ pub fn include(dir: &Path, folder: &Path) -> Result<Option<Excluded>, String> {
     Ok(Some(gone))
 }
 
+/// With links resolved, as excluded folders are kept. For a file that is gone, the
+/// nearest folder that is still there counts.
+pub(crate) fn real_path(path: &Path) -> PathBuf {
+    for a in path.ancestors() {
+        if let Ok(real) = a.canonicalize() {
+            return match path.strip_prefix(a) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+/// The project to log work in `folder` under. In an excluded folder that is the
+/// excluded folder's own, which `filter` drops. Its real name wouldn't do: with
+/// `~/work` excluded, nothing in an event for `client-a` says it was in there.
+pub(crate) fn logged_project(folder: &Path) -> String {
+    excluded_project(folder).unwrap_or_else(|| hooks::project_name(folder))
+}
+
+/// The project of the excluded folder that `folder` is in, if any.
+pub(crate) fn excluded_project(folder: &Path) -> Option<String> {
+    // With a damaged file nothing is recorded at all: see `filter`.
+    load(&store::data_dir().ok()?).ok()?.excluded_around(folder)
+}
+
 impl Control {
+    fn excluded_around(&self, folder: &Path) -> Option<String> {
+        if self.excluded.is_empty() {
+            return None;
+        }
+        let real = real_path(folder);
+        self.excluded
+            .iter()
+            .find(|x| folder.starts_with(&x.path) || real.starts_with(&x.path))
+            .map(|x| x.project.clone())
+    }
+
     /// Whether code you change yourself is looked for.
     pub fn hand_edits_on(&self) -> bool {
         self.hand_edits.unwrap_or(self.hand_told)
