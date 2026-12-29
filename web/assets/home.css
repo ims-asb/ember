@@ -1,22 +1,29 @@
 /* The home page only. Shades of orange on a pale orange paper, with a few
-   square-pixel touches: the headings' font, the mark, the button's corners,
-   the hour drawn as one square a minute and the stepped edges of the band.
+   square-pixel touches: sparks beside the title, the button's corners, the
+   hour drawn as one block a minute and the stepped edges of the band. The
+   type and the mark stay smooth.
    Other pages are plain (pages.css and docs.css); shared header and footer
    are in site.css. */
-@font-face{font-family:Pixelify;src:url(fonts/pixelify-sans-latin-700-normal.woff2) format("woff2");font-weight:700;font-display:swap}
 @font-face{font-family:Nunito;src:url(fonts/nunito-latin-wght-normal.woff2) format("woff2");font-weight:200 1000;font-display:swap}
-.page-home{--paper:#fff4e6;--ink:#5c2208;--soft:#8a4a2a;--orange:#f9761f;--deep:#b23c08;--pale:#ffd9b3;--sans:Nunito,var(--site-sans);--pix:Pixelify,var(--site-mono);color-scheme:light}
+.page-home{--paper:#fff4e6;--ink:#5c2208;--soft:#8a4a2a;--orange:#f9761f;--deep:#b23c08;--pale:#ffd9b3;--sans:Nunito,var(--site-sans);color-scheme:light}
 *{box-sizing:border-box;min-width:0}
 body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 19px/1.55 var(--sans);overflow-x:clip}
 .page-home a{color:var(--deep);text-underline-offset:4px}
 .page-home :focus-visible{outline:3px solid var(--ink);outline-offset:3px}
-.home h1,.home h2{font-family:var(--pix);font-weight:700;font-variant-ligatures:none;line-height:1.15;margin:0}
+.home h1,.home h2{font-weight:800;letter-spacing:-.02em;line-height:1.15;margin:0}
 .home h2{font-size:30px;margin-bottom:22px}
 .home p,.home ul{margin:0;padding:0}
 .home ul{list-style:none}
 .h-hero,.h-sec,.h-band{text-align:center;padding-inline:24px}
 
 .h-hero{padding-block:clamp(48px,9vh,96px) clamp(16px,3vh,32px)}
+.h-hero{position:relative}
+/* Pixel sparks either side of the title: squares of one 8px grid. */
+.h-hero::before,.h-hero::after{content:"";position:absolute;top:50%;width:8px;height:8px;margin-top:-4px;background:var(--orange);
+  box-shadow:-32px -56px var(--pale),24px -96px var(--orange),-16px 40px var(--pale),40px 64px var(--orange),-48px 96px var(--orange),8px -24px var(--pale),56px -40px var(--deep),-56px 8px var(--deep)}
+.h-hero::before{left:max(72px,calc(50% - 400px))}
+.h-hero::after{right:max(72px,calc(50% - 400px));transform:rotate(180deg)}
+@media(max-width:860px){.h-hero::before,.h-hero::after{display:none}}
 .h-hero h1{font-size:clamp(36px,4.6vw,58px);margin-bottom:14px}
 .h-hero p{margin-bottom:22px}
 .h-hero .h-small{font-size:15px;color:var(--soft);margin:0}
@@ -58,7 +65,7 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 19px/1
 .page-home .site-head{background:var(--paper);color:var(--ink);border:0}
 .page-home .site-bar{max-width:1100px;margin:0 auto}
 .page-home .site-find,.page-home .site-theme{display:none}
-.page-home .site-brand{font-family:var(--pix);font-variant-ligatures:none;color:var(--ink);letter-spacing:0}
+.page-home .site-brand{font-family:var(--sans);font-weight:800;color:var(--ink)}
 .page-home .site-brand svg{width:28px;height:28px}
 .page-home .site-nav{margin-left:auto}
 .page-home .site-nav a{color:var(--ink);font-weight:700}
