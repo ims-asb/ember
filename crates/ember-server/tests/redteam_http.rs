@@ -769,7 +769,6 @@ fn time_approved_then_rejected_counts_for_a_new_account() {
     assert!(s.verified("ada-again") > 2_000);
 }
 
-/// Five and a half hours of keyboard and mouse use, with a test run now and then.
 /// A prompt of its own length, as a person's are.
 fn asked(k: i64) -> EventKind {
     let words = 6 + (k * k * 5 % 47) as u32;
@@ -779,6 +778,8 @@ fn asked(k: i64) -> EventKind {
         ..Default::default()
     })
 }
+
+/// Five and a half hours of keyboard and mouse use, with a test run now and then.
 fn active_log(from: i64, ai: bool) -> Vec<Entry> {
     let mut events = Vec::new();
     for m in 0..330 {
@@ -1034,4 +1035,27 @@ fn a_log_synced_hours_late_gets_a_note() {
             .contains("over an hour after"),
         "{live}"
     );
+}
+
+/// Held work rewritten under a new computer id, with the first entry kept as it was.
+#[test]
+fn held_time_from_a_log_that_shares_its_first_entries_is_held_too() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 4 * 3_600;
+    let end = from + 5_400;
+    let steady = chain((0..90).map(|i| measured(from + i * 60, "p")).collect());
+    let held = submit_window(&s, &t, &steady, from, end);
+    assert_eq!(held["held"], true, "{held}");
+    let device = "ab".repeat(16);
+    let first = steady[0].event.clone();
+    let rest = honest_log(from + 7, end).into_iter().map(|e| e.event);
+    let log = chain(std::iter::once(first).chain(rest).collect());
+    let sync = json!({"ledger_entries": log.len(), "ledger_head": log.last().unwrap().hash,
+                      "days": [], "device": device});
+    assert_eq!(s.req("POST", "/api/sync", Some(&t), Some(sync)).0, 200);
+    let mut r = receipt::build(&log, "p", from, end, vec![]);
+    r.device = device;
+    let again = s.submit(&t, &r).1;
+    assert_eq!(again["held"], true, "{again}");
 }
