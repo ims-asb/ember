@@ -471,8 +471,9 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("junie", &[".junie"]),
 ];
 
-pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+pub(crate) fn detected(home: &std::path::Path, tool: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| home.join(d).is_dir())
+        || setup::tool_folder(home, tool).is_some_and(|d| d.is_dir())
 }
 
 /// `ember setup all`: set up every supported tool found in your home folder, and
@@ -481,7 +482,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let mut found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dirs)| detected(&home, dirs))
+        .filter(|(tool, dirs)| detected(&home, tool, dirs))
         .map(|(name, _)| *name)
         .collect();
     // `ember remote add` runs this on a server, and what it asked you about there
@@ -582,7 +583,7 @@ fn setup_guided(yes: bool) -> Result<(), String> {
             println!("  {}", plugins::plan(p.target, &p.editors));
         }
         if tools.iter().any(|t| t == "claude-code") {
-            let settings = home.join(".claude").join("settings.json");
+            let settings = setup::hook_file_under(&home, "claude-code");
             let old = std::fs::read_to_string(settings).ok();
             if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
                 println!("  {note}");
@@ -976,7 +977,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
     let (path, new, after) = match target {
         "claude-code" => {
             let home = setup::home()?;
-            let path = home.join(".claude").join("settings.json");
+            let path = setup::hook_file_under(&home, "claude-code");
             let old = std::fs::read_to_string(&path).ok();
             let newer = setup::claude_has_turn_hooks(&home);
             let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
@@ -993,11 +994,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Cursor to pick it up.")
         }
         "copilot" => {
-            let dir = match std::env::var_os("COPILOT_HOME") {
-                Some(h) => std::path::PathBuf::from(h),
-                None => setup::home()?.join(".copilot"),
-            };
-            let path = dir.join("hooks").join("ember.json");
+            let path = setup::hook_file_under(&setup::home()?, "copilot");
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
             (
@@ -1013,11 +1010,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Gemini CLI to pick it up.")
         }
         "opencode" => {
-            let path = setup::home()?
-                .join(".config")
-                .join("opencode")
-                .join("plugins")
-                .join("ember.js");
+            let path = setup::hook_file_under(&setup::home()?, "opencode");
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
@@ -1041,7 +1034,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Antigravity to pick it up.")
         }
         "amp" => {
-            let path = setup::amp_plugin_path()?;
+            let path = setup::hook_file_under(&setup::home()?, "amp");
             let old = std::fs::read_to_string(&path).ok();
             let new = setup::amp_plugin(old.as_deref(), &exe)?;
             (

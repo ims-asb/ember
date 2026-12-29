@@ -52,7 +52,7 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
         .map(|(tool, dirs)| {
-            let found = cli::detected(home, dirs);
+            let found = cli::detected(home, tool, dirs);
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {

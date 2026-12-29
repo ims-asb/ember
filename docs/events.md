@@ -781,7 +781,7 @@ earn credit.
 | --- | --- | --- | --- | --- |
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
-| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| opencode | `~/.config/opencode/plugins/ember.js` (or `$XDG_CONFIG_HOME/opencode/plugins`) | `chat.message` | `session.idle` | `tool.execute.after` |
 | Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
 | Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |

@@ -101,6 +101,7 @@ exec sh -s
             .env("HOME", self.0.join(who))
             .env_remove("EMBER_DIR")
             .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("USERPROFILE")
             .env("EMBER_AUTO_SYNC", "0")
