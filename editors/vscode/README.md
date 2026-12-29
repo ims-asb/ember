@@ -80,9 +80,10 @@ For anyone building an Ember plugin for another editor:
    what git sees on disk, so an unsaved edit would have no size. The wait is
    random because Ember holds receipts whose edits come at regular times.
 3. **One owner for each edit.** `ember auto on hand-edits` watches a project for
-   30 minutes after an AI tool was used there, and keeps a note for each project
-   in `hand-edits/` in Ember's data folder. While that note is fresh, this
-   extension leaves the project's hand edits to it. The check is made at the
+   30 minutes after an AI tool was used there. While you use a coding app, it also
+   watches the five projects you used last with no AI around. It keeps a note for
+   each project in `hand-edits/` in Ember's data folder. While those notes say it
+   is watching, this extension leaves the project's hand edits to it. The check is made at the
    moment of the save. AI tools' hooks log prompts and AI edits, never yours, so
    they don't overlap.
 4. **An AI's lines are not yours.** `ember event human_edit` measures everything
