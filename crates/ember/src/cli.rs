@@ -639,6 +639,11 @@ fn ask(question: &str, default: bool) -> bool {
     }
 }
 
+/// Why signing in later costs something: the server's 6 hour witness window.
+const SIGN_IN_SOON: &str =
+    "Going to submit hours to a program? Sign in before you start: a receipt can't verify\n\
+     work from more than 6 hours before you signed in.";
+
 /// The last step of `ember setup`. A failed sign-in doesn't undo the rest.
 fn offer_sign_in(terminal: bool) {
     if sync::load_config().is_ok() || remote::check_may_sync().is_err() {
@@ -650,7 +655,8 @@ fn offer_sign_in(terminal: bool) {
     }
     eprintln!(
         "Signing in is optional. It sends your hours, project names and when you worked\n\
-         (never prompts or code) to {}, where your profile page is public.",
+         (never prompts or code) to {}, where your profile page is public.\n\
+         {SIGN_IN_SOON}",
         sync::DEFAULT_SERVER
     );
     if !ask("Sign in with Hack Club now? [y/N] ", false) {
@@ -1633,10 +1639,18 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         }
     }
     receipt.timelapse = timelapse;
+    // Someone who chose the hours knows the rest is left out.
+    let left_out = if flag(rest, "--hours")?.is_none() {
+        store::load_filed()
+            .ok()
+            .and_then(|events| left_out_hint(&events, &project, from, to))
+    } else {
+        None
+    };
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours{}",
-            other_projects_hint(&project, from)
+            left_out.map_or_else(|| other_projects_hint(&project, from), |l| format!("\n{l}"))
         ));
     }
     let mut review = ember_core::receipt::review(&receipt);
@@ -1660,6 +1674,9 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Submitted {} for `{project}`: {url}",
             duration(receipt.claimed_secs)
         );
+        if let Some(line) = verified_line(&reply, receipt.claimed_secs) {
+            println!("{line}");
+        }
         // `ember move` leaves submitted time alone, signed in or not.
         moves::record_submitted(
             &store::data_dir()?,
@@ -1701,7 +1718,63 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     for f in review_lines(&review) {
         println!("{f}");
     }
+    if let Some(hint) = left_out {
+        println!("{hint}");
+    }
     Ok(())
+}
+
+/// How much of a submitted receipt counts, when that is less than it claims.
+/// The holds and notes after it say why.
+fn verified_line(reply: &serde_json::Value, claimed: i64) -> Option<String> {
+    let verified = reply["verified_secs"].as_i64()?;
+    if reply["held"].as_bool().unwrap_or(false) {
+        return Some("Held for a reviewer: none of it is verified yet.".into());
+    }
+    (duration(verified) != duration(claimed)).then(|| {
+        format!(
+            "Verified: {} of {}. The notes say why.",
+            duration(verified),
+            duration(claimed)
+        )
+    })
+}
+
+/// Less than this left out of a receipt isn't worth a line.
+const LEFT_OUT_SECS: i64 = 10 * 60;
+
+/// A receipt covers the last 24 hours unless told otherwise. When there is earlier
+/// time of `project` that no receipt has and the server could still verify, say how
+/// to include it.
+fn left_out_hint(events: &[Filed], project: &str, from: i64, to: i64) -> Option<String> {
+    let dir = store::data_dir().ok()?;
+    // Nothing from longer before the first sync can be verified.
+    let first_sync = sync::load_seals(&dir).iter().map(|s| s.time).min()?;
+    let since = moves::submitted_until(&dir, project)
+        .unwrap_or(i64::MIN)
+        .max(first_sync - 6 * 3_600)
+        .max(to - 90 * 86_400);
+    let (secs, first) = earlier_time(events, project, since, from)?;
+    let hours = (to - first).div_euclid(3_600) + 1;
+    (secs >= LEFT_OUT_SECS && hours <= 24 * 90).then(|| {
+        format!(
+            "{} of `{project}` from before this window isn't in it. To make a receipt that has it too: --hours {hours}",
+            duration(secs)
+        )
+    })
+}
+
+/// The time `project` has between `since` and `until`, and when it began.
+fn earlier_time(events: &[Filed], project: &str, since: i64, until: i64) -> Option<(i64, i64)> {
+    let events: Vec<Filed> = events
+        .iter()
+        .filter(|e| (since..until).contains(&e.ts))
+        .cloned()
+        .collect();
+    let first = events.iter().filter(|e| e.project == project).map(|e| e.ts);
+    let first = first.min()?;
+    let secs = credit(&events, Rules::default()).get(project)?.credited;
+    Some((secs, first))
 }
 
 /// What to do when this receipt will be held only because the AI ran in another
@@ -2628,6 +2701,49 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_receipt_says_what_it_verified_only_when_that_is_less() {
+        let reply = |held: bool, secs: i64| json!({"held": held, "verified_secs": secs});
+        assert_eq!(verified_line(&reply(false, 3_600), 3_600), None);
+        assert_eq!(verified_line(&json!({}), 3_600), None, "an older server");
+        let some = verified_line(&reply(false, 1_800), 7_200).unwrap();
+        assert!(some.contains("30m of 2h 00m"), "{some}");
+        assert!(verified_line(&reply(true, 0), 60).unwrap().contains("Held"));
+    }
+
+    #[test]
+    fn earlier_time_is_only_this_projects_and_inside_the_limits() {
+        let edits = |project: &str, from: i64| -> Vec<Filed> {
+            (0..20)
+                .map(|i| Filed {
+                    event: Event {
+                        ts: from + i * 60,
+                        project: project.into(),
+                        tool: "cli".into(),
+                        kind: EventKind::HumanEdit,
+                        diff: Some(DiffStat {
+                            added: 3 + i as u32,
+                            ..Default::default()
+                        }),
+                        session: None,
+                    },
+                    project: project.into(),
+                    budget: None,
+                })
+                .collect()
+        };
+        let mut events = edits("game", 10_000);
+        events.extend(edits("site", 20_000));
+        events.extend(edits("game", 90_000));
+        assert_eq!(
+            earlier_time(&events, "game", 0, 80_000),
+            Some((19 * 60, 10_000))
+        );
+        assert_eq!(earlier_time(&events, "game", 12_000, 80_000), None);
+        assert_eq!(earlier_time(&events, "blog", 0, 80_000), None);
+    }
 
     #[test]
     fn the_sign_in_question_does_not_promise_privacy() {

@@ -74,7 +74,9 @@ cd my-project && ember setup git --write
 ember report --days 7
 ```
 
-Signing in is optional. It gives you a public profile and receipts:
+Signing in is optional. It gives you a public profile and receipts. If you will submit
+hours to a program, sign in before you start: a receipt can't verify work from more than
+6 hours before you signed in.
 
 ```sh
 ember login --server https://ember.luke1i.hackclub.app --browser
