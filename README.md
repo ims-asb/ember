@@ -55,13 +55,19 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 (`ember update --check` just looks). The command-line `ember` also updates itself
 about once a day; `ember update --auto off` stops that.
 
+From the release after v0.1.4, the install script goes straight on to `ember setup`:
+it lists the AI tools and editors it found, asks before changing them, adds
+Ember's editor plugins and offers to sign you in. Set `EMBER_NO_SETUP=1` to only
+install.
+
 On macOS and Linux, if the next command says `ember: command not found`, open a
 new terminal.
 
 ## Use
 
 ```sh
-ember setup all --write              # every supported tool found in your home folder
+ember setup                          # tools, editor plugins and sign-in, asking first
+ember setup all --write              # the same tools and plugins, without questions or sign-in
 ember setup claude-code --write      # or one tool; shows the change first without --write
 ember setup cursor --write
 cd my-project && ember setup git --write
@@ -100,6 +106,7 @@ Other commands:
 | `ember move --from OLD --to NEW` | puts time logged under the wrong project under the right one; `--date YYYY-MM-DD` with `--start HH:MM` and `--end HH:MM` moves part of it, `ember move list` shows moves, `ember move undo` takes one back. The log is never edited, and time on a submitted receipt stays put |
 | `ember verify` | checks your local log was not edited |
 | `ember auto [on\|off activity\|hackatime\|hand-coding\|hand-edits]` | lists the automatic things and turns each on or off. `activity` counts reading and coding by hand while you use the keyboard or mouse in a coding app ([how](docs/how-time-is-counted.md#reading-and-coding-by-hand), [what it sees](docs/privacy.md#keyboard-and-mouse-use-on-by-default)). It is on by default, once Ember has told you about it. `hand-coding` (code you write with no AI tool in use) and `hand-edits` (code you write between prompts) are on by default too, after the same notice ([how](docs/how-time-is-counted.md#coding-by-hand-between-prompts)). `hackatime` starts a day after Ember told you about it, or at once with `ember auto on hackatime`, and adds the Hackatime time Ember didn't see to one total, with no minute counted twice ([how](docs/how-time-is-counted.md#one-total-with-hackatime)). It is labelled and never counts as verified. Projects only Hackatime has show as "Private project" on your profile until you run `on` yourself. `off` deletes it from the server |
+| `ember auto on\|off hackatime-send --project NAME` | sends the hours Ember credits you for a project to your own Hackatime, for programs that read only Hackatime. Off by default, and only on servers that allow it ([how](docs/how-time-is-counted.md#sending-hours-to-hackatime)) |
 | `ember wakatime on\|off\|status` | sends the time from editor WakaTime/Hackatime plugins to your Ember server and on to Hackatime, or wherever it went before (edits your WakaTime config; `off` puts the old settings back; `status` also shows today's Hackatime total, read on your computer and not sent to Ember) |
 | `ember devices [remove ID_PREFIX]` | lists the computers you sync from (a short label and last-sync time each; ids are random and kept in `~/.ember/device`; only you can see them), or retires one (up to 10 are active at a time; retiring keeps its counted time) |
 | `ember remote add HOST`, `ember remote` | counts the AI agents you run on a server over SSH, on one timeline with this computer so nothing counts twice ([docs/remote-servers.md](docs/remote-servers.md)) |

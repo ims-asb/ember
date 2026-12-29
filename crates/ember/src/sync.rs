@@ -471,6 +471,50 @@ pub(crate) fn hackatime_total_off(cfg: &Config) -> Result<(), String> {
     }
 }
 
+const SEND: &str = "/api/hackatime/send";
+
+fn json(text: Result<String, String>) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&text?).map_err(|_| "the server's answer made no sense".into())
+}
+
+/// The projects this account sends to Hackatime and what may be sent now.
+/// `None` when this server is too old for that.
+pub(crate) fn hackatime_send(cfg: &Config) -> Result<Option<serde_json::Value>, String> {
+    match request(cfg, "GET", SEND, &serde_json::Value::Null) {
+        Err(e) if e.starts_with("server said 404") => Ok(None),
+        other => json(other).map(Some),
+    }
+}
+
+pub(crate) fn hackatime_send_on(cfg: &Config, project: &str) -> Result<(), String> {
+    put(cfg, SEND, &serde_json::json!({ "project": project })).map(|_| ())
+}
+
+/// Stop one project, or all of them. The answer lists the ones still on.
+pub(crate) fn hackatime_send_off(
+    cfg: &Config,
+    project: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let body = match project {
+        Some(p) => serde_json::json!({ "project": p }),
+        None => serde_json::Value::Null,
+    };
+    json(request(cfg, "DELETE", SEND, &body))
+}
+
+/// Tell the server which parts will be sent. It answers with all there is to send.
+pub(crate) fn hackatime_send_claim(
+    cfg: &Config,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    json(request(cfg, "POST", &format!("{SEND}/claim"), body))
+}
+
+pub(crate) fn hackatime_send_done(cfg: &Config, stretches: &[(i64, i64)]) -> Result<(), String> {
+    let body = serde_json::json!({ "stretches": stretches });
+    request(cfg, "POST", &format!("{SEND}/done"), &body).map(|_| ())
+}
+
 /// Seconds between automatic syncs started by hooks.
 pub const AUTO_SYNC_EVERY: i64 = 300;
 

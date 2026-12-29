@@ -18,6 +18,9 @@
 //!                      secret that opens `GET /api/audit` for a reviewer. Unset: closed.
 //!   EMBER_HACKATIME    `off` to never read Hackatime. Unset: people can add their
 //!                      Hackatime time to their total (see `hackatime.rs`).
+//!   EMBER_HACKATIME_SEND
+//!                      `on` to let people send their Ember hours to their own
+//!                      Hackatime (see `hackatime_send.rs`). Unset: off.
 //!   EMBER_TRUSTED_PROXY
 //!                      comma-separated IP addresses or CIDR ranges of reverse
 //!                      proxies. From these, `X-Forwarded-For` gives the visitor's
@@ -40,6 +43,7 @@ mod db;
 mod device;
 mod graphics;
 mod hackatime;
+mod hackatime_send;
 mod heartbeats;
 mod heatmap;
 mod keys;
@@ -164,6 +168,11 @@ async fn main() {
     };
     let hackatime = hackatime::configure(&conn, env("EMBER_HACKATIME").as_deref())
         .unwrap_or_else(|e| panic!("{e}"));
+    let sends = hackatime_send::configure(&conn, env("EMBER_HACKATIME_SEND").as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
+    if sends {
+        println!("People can send their Ember hours to Hackatime");
+    }
     let mut state = api::AppState::new(conn, open_signup)
         .with_client_addr(client_addr)
         .with_max_devices(max_devices)

@@ -18,6 +18,7 @@ pub mod lapse;
 pub mod ledger;
 pub mod link;
 pub mod moves;
+pub mod pushed;
 pub mod receipt;
 pub mod report;
 

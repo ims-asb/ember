@@ -2,7 +2,7 @@
 
 Counts the time you spend typing, running tests and debugging in VS Code, and
 keeps it apart from time an AI worked alone. You don't need a WakaTime plugin.
-It has been tested in desktop VS Code 1.151 on Linux and Windows, not on a Mac.
+It has been tested in desktop VS Code 1.151 on Linux, Windows and a Mac.
 It uses only standard VS Code extension calls, so it should also run in editors
 that accept VS Code extensions, such as Cursor and Windsurf. Nobody has tried it
 there yet.
@@ -107,6 +107,9 @@ itself keeps and sends: [privacy](https://github.com/ims-asb/ember/blob/main/doc
 installer puts it.
 
 ## Build and test
+
+`ember setup` adds the extension for you (from the release after v0.1.4). To
+build it yourself:
 
 ```sh
 npm ci

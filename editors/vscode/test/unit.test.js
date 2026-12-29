@@ -170,6 +170,11 @@ test('the hand-edits watcher has the project only while it is on and looking', (
   assert.equal(cli.watched(root, now), false, 'half an hour after the last AI use');
   write(false, now - 60);
   assert.equal(cli.watched(root, now), false, 'switched off');
+  // Not chosen: on once you were told about it.
+  write(undefined, now - 60);
+  assert.equal(cli.watched(root, now), false, 'not told yet');
+  fs.writeFileSync(path.join(data, 'control.json'), JSON.stringify({ hand_edits: null, hand_told: true }));
+  assert.equal(cli.watched(root, now), true, 'on by default');
 });
 
 test("Ember.js's own `ember` is not mistaken for Ember", async (t) => {

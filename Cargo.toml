@@ -19,3 +19,12 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Reading the log is parsing and hashing every line of it, and building for size
+# makes that 1.7 times slower. These three cost about 200 KB at full speed.
+[profile.release.package.ember-core]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3

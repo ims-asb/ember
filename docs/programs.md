@@ -181,15 +181,15 @@ Ember may need to show which projects were tracked with it. Whoever runs the ser
 can write every approved project to a CSV file:
 
 ```
-curl -o projects.json https://ships.hackclub.com/api/v1/ysws_entries
-EMBER_PUBLIC_URL=https://ember.example ember-server programs approved --db projects.json > approved.csv
+curl -sSf https://ships.hackclub.com/api/v2/exports/ships.ndjson.gz | gunzip > ships.ndjson
+EMBER_PUBLIC_URL=https://ember.example ember-server programs approved --db ships.ndjson > approved.csv
 ```
 
 One row per person, project and program: Ember's verified hours, the hours approved,
 what kind of receipts they were, the receipt links, the linked repo, and whether that
 code link is in the copy of the Unified DB you gave it (with that entry's program,
-hours and date). `--db` is optional, and takes a JSON array of objects with a
-`code_url` (or an Airtable export with "Code URL").
+hours and date). `--db` is optional, and takes the Ships export above unzipped, a
+JSON array of objects with a `code_url`, or an Airtable export with "Code URL".
 
 - A code link in the DB only shows the project is there. The receipts in the same row
   are what show Ember tracked it.

@@ -48,6 +48,18 @@ printed, and CI doesn't check it.
 tool, flipping between the two every few seconds, a phone in the hand, a game while the AI works,
 prompts said out loud or written in a notes app, and trying the project on another device.
 
+`--chaos` does the same with [chaos.py](chaos.py): a new window every 5 to 10 seconds, mid-prompt too, two
+screens for most people (where they can look or scroll without bringing anything to the front), and games.
+
+Average miss on your time, 2026-12-27, on days no rule was chosen on (seed 52000):
+
+| Days | Before | With "a use over another app while the AI works doesn't count" |
+| --- | --- | --- |
+| messy | 9% | 9% |
+| messier | 18% | 16% |
+| chaos | 12% | 9% |
+| chaos, people with two screens | 13% | 9% |
+
 Average miss on your time, 2026-12-25, on days no rule was chosen on (seed 41000):
 
 | Days | Before | With the app under the mouse and short browser trips |

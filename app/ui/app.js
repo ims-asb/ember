@@ -2,7 +2,7 @@
 const NAMES = {
   "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
   "clip-studio": "clip studio", gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
-  activity: "reading and hand coding",
+  activity: "reading and hand coding", vscode: "vs code", jetbrains: "jetbrains",
 };
 const name = (t) => NAMES[t] || t;
 const listed = (tools) => new Intl.ListFormat("en").format(tools.map(name));
@@ -180,7 +180,7 @@ async function loadSettings() {
   const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
   const auto = s.auto || [];
   $("tool-rows").replaceChildren(
-    ...found.map((t) => row(name(t.tool), TOOL_STATE[t.state], t.state)),
+    ...found.map((t) => row(t.label || name(t.tool), TOOL_STATE[t.state], t.state)),
     ...auto.map((t) => row(name(t), "on, nothing to set up", "on")));
   if (!found.length && !auto.length) {
     $("tool-rows").replaceChildren(el("p", "msg", "No AI tools found on this computer yet. Install one, then come back."));

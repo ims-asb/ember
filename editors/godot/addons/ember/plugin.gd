@@ -46,7 +46,6 @@ func _enter_tree() -> void:
 func _exit_tree() -> void:
 	# Closing Godot closes the game too.
 	_end_play()
-	ember.finish()
 	remove_tool_menu_item(MENU)
 	remove_export_plugin(_export_plugin)
 	get_undo_redo().history_changed.disconnect(_on_history_changed)
@@ -229,7 +228,7 @@ func _show_counts() -> void:
 	if ember.skipped_for_hand_edits > 0:
 		print(
 			(
-				"%d edits left to `ember auto on hand-edits`, which is on."
+				"%d edits left to `ember auto on hand-edits`, which was watching."
 				% ember.skipped_for_hand_edits
 			)
 		)

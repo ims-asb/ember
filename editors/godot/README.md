@@ -35,9 +35,9 @@ on no file name, code, scene, path or project name. `ember` names the project
 after its folder, as it does everywhere. `ember pause` and `ember exclude` work as
 usual, because `ember` itself obeys them.
 
-**With `ember auto on hand-edits` on, the plugin sends no edits,** only plays.
-Ember watches the files itself then, and the same edit would be logged twice. If
-the plugin can't tell whether it is on, it sends no edits either.
+**Where `ember auto on hand-edits` is watching, the plugin sends no edits,** only
+plays: the same edit would be logged twice. That is in a repository where an AI
+tool was used in the last 30 minutes. Everywhere else the plugin sends them.
 
 **Edits carry no size.** `ember event human_edit` measures everything that
 changed in the repository since the last edit, including lines an AI tool wrote,

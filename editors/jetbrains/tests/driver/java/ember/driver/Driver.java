@@ -47,6 +47,7 @@ import java.awt.datatransfer.StringSelection;
 import java.awt.event.InputEvent;
 import java.awt.event.InputMethodEvent;
 import java.awt.event.KeyEvent;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.AttributedString;
@@ -156,7 +157,10 @@ final class Driver implements AppLifecycleListener {
         open("src/SecretPlayer.java");
         logs("typing next to an excluded project", "human_edit", () -> type("a"));
         ember("auto", "on", "hand-edits");
+        logs("typing with hand-edits on and no AI tool used here", "human_edit", () -> type("a"));
+        Path note = watch();
         logsNothing("typing while Ember watches the files itself", () -> type("a"));
+        Files.delete(note);
         ember("auto", "off", "hand-edits");
 
         // ---- places that are not the project ----
@@ -409,6 +413,14 @@ final class Driver implements AppLifecycleListener {
     private void focus() throws Exception {
         edt(() -> IdeFocusManager.getInstance(project).requestFocus(editor.getContentComponent(), true));
         waitFor("the keyboard", () -> editor.getContentComponent().isFocusOwner());
+    }
+
+    /** What a hook of an AI tool notes, so that Ember's watcher looks at this project. */
+    private Path watch() throws IOException {
+        Path notes = Files.createDirectories(LEDGER.resolveSibling("hand-edits"));
+        String root = Path.of(project.getBasePath()).toString().replace("\\", "\\\\");
+        return Files.writeString(notes.resolve("test.json"), "{\"root\":\"" + root
+                + "\",\"last_ai\":" + System.currentTimeMillis() / 1000 + ",\"running\":{}}");
     }
 
     private static void ember(String... args) throws Exception {
