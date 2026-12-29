@@ -57,7 +57,8 @@ fetch() {
 }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+new=
+trap 'rm -rf "$tmp"; if [ -n "$new" ]; then rm -f "$new"; fi' EXIT
 
 echo "Downloading $name..."
 fetch "$base/$name" "$tmp/ember" bar
@@ -87,8 +88,14 @@ if [ "$want" != "$got" ]; then
 fi
 
 mkdir -p "$dir"
-chmod +x "$tmp/ember"
-mv "$tmp/ember" "$dir/ember"
+# The download can be on another disk, where `mv` copies: a full disk or a lost
+# connection would leave half a program in place of a working one. So copy it
+# next to the old one first, and swap them in one step.
+new="$dir/.ember.new.$$"
+cp "$tmp/ember" "$new"
+chmod +x "$new"
+mv -f "$new" "$dir/ember"
+new=
 echo "Installed $dir/ember"
 
 # What to type to run it in this terminal.
@@ -112,9 +119,9 @@ add_to_path() {
       fi
       ;;
     */fish)
-      rc="$HOME/.config/fish/conf.d/ember.fish"
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/ember.fish"
       line='set -gx PATH "$HOME/.local/bin" $PATH # added by Ember'
-      mkdir -p "$HOME/.config/fish/conf.d" 2>/dev/null || return 1
+      mkdir -p "${rc%/*}" 2>/dev/null || return 1
       ;;
     *) rc="$HOME/.profile" ;;
   esac
