@@ -1397,6 +1397,12 @@ struct ProfileQuery {
     days: Option<i64>,
 }
 
+/// The first date of "the last `days` days", today included: the dates the
+/// chart draws.
+fn first_day(days: i64, offset_minutes: i32) -> String {
+    local_date(now() - (days.clamp(1, 3650) - 1) * 86_400, offset_minutes)
+}
+
 fn profile_data(
     s: &AppState,
     username: &str,
@@ -1411,7 +1417,7 @@ fn profile_data(
     }
     // "Today" and the day lines are the user's own (UTC until they sync an offset).
     let offset = db::user_offset(&conn, user).map_err(internal)?;
-    let since = local_date(now() - days.clamp(1, 3650) * 86_400, offset);
+    let since = first_day(days, offset);
     let mut projects = db::projects(&conn, user, &since).map_err(internal)?;
     // Private projects keep their hours (and count in the total) but not their name.
     let private = db::private_projects(&conn, user).map_err(internal)?;
@@ -1896,7 +1902,7 @@ fn project_data(
         .map_err(internal)?
         .ok_or(err(StatusCode::NOT_FOUND, "no such project"))?;
     let offset = db::user_offset(&conn, user).map_err(internal)?;
-    let since = local_date(now() - days.clamp(1, 3650) * 86_400, offset);
+    let since = first_day(days, offset);
     let daily = db::project_daily(&conn, user, project, &since).map_err(internal)?;
     let today = local_date(now(), offset);
     let today_secs = daily
@@ -6503,6 +6509,43 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(profile(&app, "luke").await["total_credited_secs"], 900);
+    }
+
+    #[tokio::test]
+    async fn the_last_seven_days_are_the_seven_the_chart_draws() {
+        let (app, conn) = app_and_conn();
+        let token = signup_token(&app, "luke").await;
+        db::lock(&conn)
+            .execute(
+                "UPDATE users SET created_at = ?1",
+                rusqlite::params![now() - 20 * 86_400],
+            )
+            .unwrap();
+        let hour_on = |days_ago: i64| {
+            let mut row = day("game", 3_600);
+            row["date"] = json!(ember_core::utc_date(now() - days_ago * 86_400));
+            row
+        };
+        // An hour on each of the last ten days.
+        let rows: Vec<_> = (0..10).map(hour_on).collect();
+        let body = json!({"ledger_entries": 1, "ledger_head": HEAD, "days": rows});
+        let (code, body) = call(&app, "POST", "/api/sync", Some(&token), body).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let (_, html) = call(&app, "GET", "/u/luke", None, json!(null)).await;
+        assert!(
+            html.contains("<strong>7h 00m</strong> in the last 7 days"),
+            "{html}"
+        );
+        for days in [1, 7, 9] {
+            let uri = format!("/api/users/luke?days={days}");
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["total_credited_secs"], days * 3_600, "{days} days");
+            let uri = format!("/api/users/luke/projects/game?days={days}");
+            let (_, body) = call(&app, "GET", &uri, None, json!(null)).await;
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["daily"].as_array().unwrap().len() as i64, days);
+        }
     }
 
     // ---- RT-09: day rows are the client's word ----
