@@ -29,7 +29,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
+use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL, OWN_PROGRAM_TOOL};
 
 use crate::control::Control;
 use crate::desk::Support;
@@ -37,7 +37,7 @@ use crate::{apps, control, desk, store, sync, wsl, wsl_link};
 
 /// The background process's lock, in the data folder.
 pub(crate) const LOCK: &str = "activity-watch";
-const POLL: i64 = 5;
+const POLL: i64 = 2;
 /// It ends this long after an AI tool was last used, and so does any claim that
 /// you are working on that project.
 const WORK_WINDOW: i64 = 30 * 60;
@@ -61,7 +61,13 @@ const AWAY_BESIDE: i64 = 10;
 /// Once the AI is done, trying your project or looking something up in a browser
 /// counts for this long after you leave a work app...
 const BROWSER_TRIP: i64 = 120;
-/// ...while you touch something this often. Watching a video is quieter.
+/// ...and your own game or app, run from your project folder, for this long: playing
+/// it through takes longer than a look at a page, and it can't be somebody's video.
+const OWN_TRIP: i64 = 10 * 60;
+/// A glance at the terminal doesn't start those minutes again: that takes this much
+/// use of work apps, or something you did in the project (a prompt, an edit, a test).
+const BACK_AT_WORK: i64 = 60;
+/// Either way only while you touch something this often. Watching a video is quieter.
 const AWAY_BROWSER: i64 = 10;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
@@ -87,6 +93,8 @@ const APPS: &[&str] = &[
     "com.github.wez.wezterm",
     "co.zeit.hyper",
     "org.tabby",
+    "com.raphaelamorim.rio",
+    "dev.commandline.waveterm",
     "com.microsoft.vscode*",
     "com.vscodium*",
     "com.todesktop.230313mzl4w4u92", // Cursor
@@ -114,6 +122,18 @@ const APPS: &[&str] = &[
     "conhost.exe",
     "openconsole.exe",
     "mintty.exe",
+    // A shell or distro opened straight from the Start menu owns its console window.
+    "wsl.exe",
+    "ubuntu.exe",
+    "ubuntu2204.exe",
+    "ubuntu2404.exe",
+    "debian.exe",
+    "bash.exe",
+    "nu.exe",
+    "nvim.exe",
+    "nvim-qt.exe",
+    "rio.exe",
+    "wave.exe",
     "alacritty.exe",
     "wezterm-gui.exe",
     "warp.exe",
@@ -172,12 +192,35 @@ const APPS: &[&str] = &[
     "terminator",
     "tilix",
     "guake",
+    "com.gexperts.tilix",
+    "org.kde.yakuake",
+    "qterminal",
+    "org.lxqt.qterminal",
+    "sakura",
+    "tilda",
+    "terminology",
+    "cool-retro-term",
+    "deepin-terminal",
+    "blackbox-terminal",
+    "com.raggesilver.blackbox",
+    "com.system76.cosmicterm",
+    "io.elementary.terminal",
+    "rxvt",
+    "st",
+    "termite",
+    "rio",
+    "contour",
+    "org.contourterminal.contour",
+    "hyper",
+    "tabby",
+    "waveterm",
     "code",
     "code-insiders",
     "code-oss",
     "code-url-handler", // VS Code on some Wayland desktops
     "vscodium",
     "codium",
+    "com.visualstudio.code*", // Flatpak
     "cursor",
     "windsurf",
     "zed",
@@ -188,6 +231,7 @@ const APPS: &[&str] = &[
     "emacs",
     "gvim",
     "neovide",
+    "nvim-qt",
     "claude",
 ];
 
@@ -241,6 +285,15 @@ fn counts(app: &str) -> bool {
 struct Target {
     project: String,
     tool: String,
+}
+
+impl Target {
+    /// Whether going from this to `next` is no break: the same, or from your editor to
+    /// your own program and back. The time in between is this one's.
+    fn goes_on_as(&self, next: &Target) -> bool {
+        let work = |t: &Target| t.tool == ACTIVITY_TOOL || t.tool == OWN_PROGRAM_TOOL;
+        self == next || (self.project == next.project && work(self) && work(next))
+    }
 }
 
 /// `log` is the newest part of the log, in order. The time goes to the project
@@ -323,14 +376,23 @@ struct Seen<'a> {
     front: Option<&'a str>,
     /// Asks which app the mouse is over. Only asked when it matters.
     over: &'a dyn Fn() -> Option<String>,
+    /// Asks which project the program in front was started from, if any. Only
+    /// asked when it matters.
+    own: &'a dyn Fn() -> Option<String>,
 }
 
-/// Follows you from a work app to a web browser and back.
+/// Follows you from a work app to a web browser, or to your own program, and back.
 #[derive(Default)]
 struct Trip {
     /// The last use of a work app.
     left: Option<i64>,
     browsing: bool,
+    /// When you first used your own program since you were last back at work, its last
+    /// use, and how long you used it and work apps since.
+    trying: Option<i64>,
+    tried: i64,
+    played: i64,
+    worked: i64,
 }
 
 impl Trip {
@@ -355,7 +417,10 @@ impl Trip {
                 self.left = None;
                 return (Some(t), AWAY);
             }
-            self.left = Some(seen.at);
+            let since = self.left.replace(seen.at).map_or(0, |t| seen.at - t);
+            if !was_browsing && (0..=AWAY).contains(&since) {
+                self.worked += since;
+            }
             let working = only_working(log, &t.project, seen.at);
             let mut away = if working { AWAY_WATCHING } else { AWAY };
             if c.activity_more && (seen.over)().is_some_and(|o| !counts(&o)) {
@@ -366,13 +431,55 @@ impl Trip {
             }
             return (Some(t), back(away));
         }
-        let near = self.left.is_some_and(|t| seen.at - t <= BROWSER_TRIP);
-        if !(c.activity_more && near && is_in(BROWSERS, front)) {
+        let trip = if is_in(BROWSERS, front) {
+            BROWSER_TRIP
+        } else {
+            OWN_TRIP
+        };
+        let near = self.left.is_some_and(|t| seen.at - t <= trip);
+        if !(c.activity_more && near) {
             return (None, AWAY);
+        }
+        if !is_in(BROWSERS, front) {
+            // Trying your own game or app. Unlike a browser, it can only be your
+            // project, so it counts while the AI works too.
+            // With the mouse over another app that doesn't count, that's what you use.
+            let beside = || (seen.over)().is_some_and(|o| o != front && !counts(&o));
+            let own = (is_on(c) && c.activity_programs && !beside())
+                .then(|| (seen.own)())
+                .flatten();
+            self.browsing = own.is_some();
+            let own = own.filter(|project| self.still_trying(project, seen.at, log));
+            let t = own.map(|project| Target {
+                project,
+                tool: OWN_PROGRAM_TOOL.into(),
+            });
+            return (t, back(AWAY));
         }
         let t = project_target(c, log, seen.at).filter(|t| !only_working(log, &t.project, seen.at));
         self.browsing = t.is_some();
         (t, back(AWAY))
+    }
+
+    /// Whether your own program still counts at `now`: for [`OWN_TRIP`] of using it,
+    /// until you are back at work.
+    fn still_trying(&mut self, project: &str, now: i64, log: &[Event]) -> bool {
+        // Not only the last one in the log: an import adds older ones after it.
+        let did_something = |since| {
+            log.iter()
+                .any(|e| e.ts > since && e.project == project && e.kind.is_human())
+        };
+        let back = |since| self.worked >= BACK_AT_WORK || did_something(since);
+        // Also when the clock was set back.
+        if self.trying.is_none_or(|t| now < t || back(t)) {
+            self.trying = Some(now);
+            (self.played, self.worked) = (0, 0);
+        } else {
+            let last = self.left.map_or(self.tried, |left| left.max(self.tried));
+            self.played += Some(now - last).filter(|s| *s <= AWAY).unwrap_or(0).max(0);
+        }
+        self.tried = now;
+        self.played <= OWN_TRIP
     }
 }
 
@@ -471,9 +578,11 @@ impl Stretch {
     /// Returns what ended there.
     fn input(&mut self, at: i64, target: Option<Target>, away: i64) -> Option<Event> {
         if let (Some((of, _, last)), Some(t)) = (&mut self.open, &target) {
-            if of == t && at - *last <= away {
+            if of.goes_on_as(t) && at - *last <= away {
                 *last = at;
-                return None;
+                if of == t {
+                    return None;
+                }
             }
         }
         let ended = self.close();
@@ -533,7 +642,7 @@ fn refused_lately(dir: &Path, now: i64) -> bool {
 }
 
 /// How often the watcher asks a desktop that isn't ready: two minutes' worth.
-const READY_TRIES: u32 = 24;
+const READY_TRIES: u32 = 60;
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
 /// in use, none is needed or a WSL distro is linked. This is how it starts for tools
@@ -664,10 +773,15 @@ pub fn watch() -> Result<(), String> {
                 if at > last_input {
                     last_input = at;
                     let front = desk::front_app();
+                    let own = || {
+                        let program = c.hand_edits_on().then(desk::front_program)?;
+                        crate::handedits::project_of_program(&dir, &program, at)
+                    };
                     let seen = Seen {
                         at,
                         front: front.as_deref(),
                         over: &desk::app_under_mouse,
+                        own: &own,
                     };
                     let working = counts_alone(&c) && front.as_deref().is_some_and(counts);
                     if working && (at - noted_at).abs() >= AT_WORK_EVERY {
@@ -706,14 +820,17 @@ fn save(event: Option<Event>) {
 
 const WHAT: &str = "\
 Ember counts time you spend reading and coding by hand, not only prompts, whether or not
-you use an AI tool. While your computer is on, it checks every 5 seconds:
+you use an AI tool. While your computer is on, it checks every 2 seconds:
   - how long ago you last used the keyboard or mouse
   - which app is in front, and which one the mouse is over
+  - where the program in front is stored and, for Python, Node and the like, which file it
+    was told to run. It compares that with your project folders, then drops it
 While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
-Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video
-beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
-what you type, your code, file names, what's on your screen, or which app it was.
+Terminals, code editors and AI apps count, a web browser for up to 2 minutes and your own
+program for up to 10. A video beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
+what you type, your code, file names, what's on your screen, or which app it was,
+except that it was your own program: receipts you send show how long you used that.
 Ember starts with your computer for this.";
 
 const HOW_TO_STOP: &str = "\
@@ -725,7 +842,8 @@ To turn off all of it: ember auto off activity, and ember auto off hand-edits";
 /// with no AI around), to people who saw an older one. Someone who turned activity
 /// off isn't asked again, and gets none of it.
 pub fn must_tell(c: &Control) -> bool {
-    c.activity != Some(false) && !(c.activity_told && c.activity_more && c.hand_told)
+    let told = c.activity_told && c.activity_more && c.activity_programs && c.hand_told;
+    c.activity != Some(false) && !told
 }
 
 /// Start or stop starting with the computer, whichever the switches now need. Reading
@@ -777,8 +895,54 @@ fn less_here(in_wsl: bool, support: Support) -> Option<String> {
         Support::Yes => None,
         Support::NeedsGnomeExtension => Some(GNOME_HINT.into()),
         Support::No => Some(format!(
-            "Here only the changed code can be seen: {UNSUPPORTED}."
+            "Here only the changed code counts, not reading: {CANT_SEE}."
         )),
+    }
+}
+
+/// Window managers that often don't run startup entries (`autostart.rs`), and the
+/// start of the line that runs a program from their own config.
+const OWN_STARTUP: &[(&str, &str, &str)] = &[
+    ("i3", "i3 config", "exec --no-startup-id "),
+    ("sway", "sway config", "exec "),
+    ("hyprland", "hyprland.conf", "exec-once = "),
+    ("river", "river init file", ""),
+    ("bspwm", "bspwmrc", ""),
+];
+
+/// What to say when coding with no AI needs Ember running and `desktop`
+/// (`XDG_CURRENT_DESKTOP`) may not start it after a restart.
+pub(crate) fn startup_hint(c: &Control, desktop: &str, exe: &str) -> Option<String> {
+    let (name, file, start) = desktop.split(':').find_map(|d| {
+        OWN_STARTUP
+            .iter()
+            .find(|(name, ..)| d.eq_ignore_ascii_case(name))
+    })?;
+    // `&` in the two that are shell scripts.
+    let end = if start.is_empty() { " &" } else { "" };
+    needs_no_ai(c).then(|| {
+        format!(
+            "{name} may not start Ember after a restart. If coding with no AI stops counting, add this\n\
+             to your {file}: {start}{exe} apps start{end}"
+        )
+    })
+}
+
+/// [`startup_hint`] for this computer.
+pub(crate) fn startup_hint_here(c: &Control) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
+    startup_hint(c, &desktop, &store::self_path())
+}
+
+/// Run by `status` and `report`, so that on a desktop with no startup entries
+/// looking at your time also starts the watcher again after a restart.
+pub(crate) fn start_if_alone() {
+    let alone = store::data_dir().is_ok_and(|d| control::load(&d).is_ok_and(|c| needs_no_ai(&c)));
+    if alone {
+        start().map(sync::reap);
     }
 }
 
@@ -802,6 +966,9 @@ pub fn tell() {
         return;
     }
     switched(&dir);
+    if let Some(hint) = control::load(&dir).ok().and_then(|c| startup_hint_here(&c)) {
+        println!("{hint}");
+    }
 }
 
 /// `ember auto on|off activity`.
@@ -830,7 +997,7 @@ pub fn set(on: bool) -> Result<(), String> {
             desk::install_gnome_extension()?;
         }
         if support == Support::No {
-            println!("Activity: on, but {UNSUPPORTED}.");
+            println!("Activity: on, but it can't work here: {CANT_SEE}.");
         } else {
             println!("Activity: on.\n{WHAT}\n{HOW_TO_STOP}");
             if support == Support::NeedsGnomeExtension {
@@ -855,7 +1022,7 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     if on {
         println!("Hand coding without AI: on.\n{WHAT}\n{HOW_TO_STOP}");
         if !desk::supported() {
-            println!("But {UNSUPPORTED}.");
+            println!("But it can't work here: {CANT_SEE}.");
         }
         let here = std::env::current_dir().ok();
         match here.and_then(|d| crate::handedits::remember(&dir, &d)) {
@@ -872,8 +1039,8 @@ pub fn set_alone(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-const UNSUPPORTED: &str = "it can't work here: Ember can't see the app in front in WSL, over SSH, \
-                           with no screen or on this Wayland desktop";
+const CANT_SEE: &str = "Ember can't see the app in front in WSL, over SSH, with no screen or on \
+                        this Wayland desktop";
 const GNOME_HINT: &str = "On GNOME it needs a small extension to see which app is in front. \
                           To add it: ember auto on activity";
 const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front. \
@@ -939,6 +1106,7 @@ mod tests {
         Control {
             activity_told: true,
             activity_more: true,
+            activity_programs: true,
             hand_coding: Some(false),
             ..Default::default()
         }
@@ -984,6 +1152,36 @@ mod tests {
     }
 
     #[test]
+    fn some_window_managers_need_their_own_startup_line() {
+        let c = Control {
+            activity_told: true,
+            hand_told: true,
+            ..Control::default()
+        };
+        assert!(needs_no_ai(&c));
+        let hint = |desktop| startup_hint(&c, desktop, "/bin/ember");
+        let sway = hint("sway").unwrap();
+        assert!(
+            sway.ends_with("your sway config: exec /bin/ember apps start"),
+            "{sway}"
+        );
+        let hypr = hint("Hyprland").unwrap();
+        assert!(
+            hypr.ends_with("exec-once = /bin/ember apps start"),
+            "{hypr}"
+        );
+        assert!(hint("bspwm").unwrap().ends_with("apps start &"));
+        for runs_them in ["GNOME", "ubuntu:GNOME", "KDE", "XFCE", ""] {
+            assert_eq!(hint(runs_them), None, "{runs_them}");
+        }
+        // Nothing has to run all the time, so nothing to say.
+        assert_eq!(
+            startup_hint(&Control::default(), "sway", "/bin/ember"),
+            None
+        );
+    }
+
+    #[test]
     fn only_work_apps_count() {
         for app in [
             "com.apple.terminal",
@@ -991,6 +1189,13 @@ mod tests {
             "code.exe",
             "jetbrains-idea",
             "com.google.antigravity-ide",
+            "sakura",
+            "com.system76.cosmicterm",
+            "com.gexperts.tilix",
+            "org.kde.yakuake",
+            "nvim-qt",
+            "nvim.exe",
+            "ubuntu2404.exe",
         ] {
             assert!(counts(app), "{app}");
         }
@@ -999,6 +1204,8 @@ mod tests {
             "steam.exe",
             "com.apple.terminal.evil",
             "codex-game",
+            "stremio",
+            "rio-de-janeiro",
             "",
         ] {
             assert!(!counts(app), "{app}");
@@ -1068,6 +1275,8 @@ mod tests {
             at,
             front: Some(front),
             over: &over,
+            // A program named "mygame" is run from the project "game".
+            own: &|| (front == "mygame").then(|| "game".to_string()),
         };
         let (target, away) = trip.target(c, &seen, log);
         (target.map(|t| t.tool), away)
@@ -1075,6 +1284,165 @@ mod tests {
 
     fn done(ts: i64) -> [Event; 2] {
         [prompt(0, "game"), ev(ts, "game", EventKind::AgentStop)]
+    }
+
+    #[test]
+    fn your_own_program_counts_for_a_short_trip_from_a_work_app() {
+        let c = told();
+        // The AI is still at work: trying your own project is work all the same.
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut counted =
+            |c: &Control, app, now| see(&mut trip, c, &log, now, app, "xterm").0.is_some();
+        // Not until you have been in a work app.
+        assert!(!counted(&c, "mygame", 10));
+        assert!(counted(&c, "xterm", 20));
+        assert!(counted(&c, "mygame", 30));
+        // Longer than a browser does.
+        assert!(counted(&c, "mygame", 21 + BROWSER_TRIP));
+        assert!(counted(&c, "mygame", 20 + OWN_TRIP));
+        assert!(!counted(&c, "mygame", 21 + OWN_TRIP));
+        // Another program isn't yours.
+        assert!(counted(&c, "xterm", 1000));
+        assert!(!counted(&c, "othergame", 1010));
+        // And nothing is looked at before you were told about it.
+        let not_told = Control {
+            activity_programs: false,
+            ..told()
+        };
+        assert!(!counted(&not_told, "mygame", 1020));
+    }
+
+    #[test]
+    fn a_glance_at_the_terminal_does_not_start_the_minutes_again() {
+        let c = told();
+        let mut log = vec![prompt(0, "game")];
+        let mut trip = Trip::default();
+        // Uses `app` every 10 seconds, and says for how many seconds it counted.
+        let mut now = 0;
+        let mut using = |log: &[Event], app, secs: i64| {
+            let uses = (0..secs / 10).filter(|_| {
+                now += 10;
+                see(&mut trip, &c, log, now, app, app).0.is_some()
+            });
+            uses.count() as i64 * 10
+        };
+        assert_eq!(using(&log, "xterm", 10), 10);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        assert_eq!(using(&log, "xterm", 20), 20);
+        // What was left of the ten minutes, however often you look away.
+        let left = using(&log, "mygame", 500);
+        assert!((90..=110).contains(&left), "{left}");
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 0);
+        // A minute of work in all starts them again, in pieces too.
+        assert_eq!(using(&log, "xterm", 50), 50);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // So does a prompt: you said what to change and try it again.
+        log.push(prompt(1_655, "game"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // Also when older ones were imported after it.
+        log.push(prompt(2_175, "game"));
+        log.push(prompt(5, "game"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // But not one in another project.
+        log.push(prompt(2_695, "site"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert!(using(&log, "mygame", 500) < 120);
+    }
+
+    #[test]
+    fn time_in_your_own_program_has_its_own_label_and_no_second_is_lost() {
+        let c = told();
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut stretch = Stretch::default();
+        let mut events = Vec::new();
+        for (at, app) in [
+            (10, "xterm"),
+            (20, "xterm"),
+            (28, "mygame"),
+            (36, "mygame"),
+            (44, "mygame"),
+            (52, "xterm"),
+            (60, "xterm"),
+        ] {
+            let seen = Seen {
+                at,
+                front: Some(app),
+                over: &|| None,
+                own: &|| (app == "mygame").then(|| "game".to_string()),
+            };
+            let (target, away) = trip.target(&c, &seen, &log);
+            events.extend(stretch.input(at, target, away));
+        }
+        events.extend(stretch.close());
+        let logged: Vec<_> = events
+            .iter()
+            .map(|e| match e.kind {
+                EventKind::Active { secs } => (e.tool.as_str(), e.ts - i64::from(secs), e.ts),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (ACTIVITY_TOOL, 10, 28),
+                (OWN_PROGRAM_TOOL, 28, 52),
+                (ACTIVITY_TOOL, 52, 60)
+            ]
+        );
+        // Another project or an art app is a break, as before.
+        let to = |project: &str, tool: &str| Target {
+            project: project.into(),
+            tool: tool.into(),
+        };
+        let own = to("game", OWN_PROGRAM_TOOL);
+        assert!(!own.goes_on_as(&to("site", ACTIVITY_TOOL)));
+        assert!(!own.goes_on_as(&to("game", "blender")));
+    }
+
+    #[test]
+    fn a_look_at_your_program_does_not_use_up_a_later_try() {
+        let c = told();
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut counted = |app, now| see(&mut trip, &c, &log, now, app, app).0.is_some();
+        assert!(counted("xterm", 10));
+        assert!(counted("mygame", 20));
+        // Then you read for a while, hardly touching anything.
+        for at in [100, 300, 500, 700, 900] {
+            assert!(counted("xterm", at));
+        }
+        assert!(counted("mygame", 910));
+    }
+
+    #[test]
+    fn a_video_beside_your_own_program_does_not_count() {
+        let c = told();
+        // Also while the AI works.
+        for log in [vec![prompt(0, "game")], done(5).to_vec()] {
+            let mut trip = Trip::default();
+            see(&mut trip, &c, &log, 20, "xterm", "xterm");
+            let mut over = |app, now| see(&mut trip, &c, &log, now, "mygame", app).0.is_some();
+            assert!(!over("vlc", 30));
+            assert!(over("mygame", 40));
+            // The terminal beside it, to read what the game prints.
+            assert!(over("xterm", 50));
+        }
+    }
+
+    #[test]
+    fn a_pause_in_your_own_program_ends_the_stretch_as_in_a_browser() {
+        let c = told();
+        let log = done(5);
+        let mut trip = Trip::default();
+        see(&mut trip, &c, &log, 20, "xterm", "xterm");
+        assert_eq!(see(&mut trip, &c, &log, 60, "mygame", "mygame").1, AWAY);
+        let next = see(&mut trip, &c, &log, 80, "mygame", "mygame");
+        assert_eq!(next.1, AWAY_BROWSER);
     }
 
     #[test]
@@ -1287,10 +1655,10 @@ mod tests {
     fn the_notice_in_wsl_sends_you_to_windows() {
         let text = less_here(true, Support::No).unwrap();
         assert!(text.contains("ember wsl add"), "{text}");
-        assert!(!text.contains("can be seen"), "{text}");
+        assert!(!text.contains("changed code counts"), "{text}");
         assert!(less_here(false, Support::No)
             .unwrap()
-            .contains("can be seen"));
+            .contains("changed code counts"));
         assert_eq!(less_here(false, Support::Yes), None);
     }
 

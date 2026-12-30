@@ -34,9 +34,34 @@ line ("Also on Hackatime"), for the reviewer to judge.
 `approved_total_secs` is `approved_secs + manual_secs`. Manual hours are never added
 to credited or verified time. All numbers are in seconds; divide by 3600 for hours.
 
-## Setting up (you, on the server)
+## Getting a program key
 
-These commands run on the machine that runs `ember-server`.
+If the server takes requests, you don't need whoever runs it to type anything:
+
+1. Open `/programs` on the server and sign in with Hack Club. This makes no Ember account,
+   and if you have one, it leaves your `ember login` token alone.
+2. Give the program's name, a short name for its address (`/p/<short name>`), a link to a page
+   about it, and what you'll use the key for. One request can wait at a time.
+3. Send the people the page names a link to it on Slack. Ember doesn't message them. They see
+   your request and your Slack id, and press **Approve** or **Decline**.
+4. Back on `/programs`, press **Make your key**. It is shown once, to you only: the people who
+   approved you never see it. You can have five working keys, and revoke any of them there.
+
+Why someone has to say yes: a key reads the exact times of **anyone** on that server, not only
+of your roster. The people who run the server can also turn a program off, which stops all its
+keys and reviewer sessions at once. Turning it on again needs new keys.
+
+### Taking requests (whoever runs the server)
+
+Set `EMBER_PROGRAM_APPROVERS` to the Slack member ids of who may approve, separated by commas
+(in Slack: a profile, the three dots, **Copy member ID**), and restart. Hack Club sign-in must
+be on. With it unset, `/programs` takes no requests and only the commands below make keys.
+Every approval, key and revoked key is in `ember-server users log`.
+
+## Setting up on the server
+
+These commands run on the machine that runs `ember-server`. They work with or without requests.
+A weekly cap is only set here.
 
 ```
 ember-server programs create afterglow "Afterglow"

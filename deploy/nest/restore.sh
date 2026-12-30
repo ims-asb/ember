@@ -17,10 +17,24 @@ FILE="$1"
 [ -f "$FILE" ] || FILE="$FOLDER/$1"
 [ -f "$FILE" ] || { echo "no backup at $1" >&2; exit 1; }
 
+# The restore runs as `ember`, which can't read root's files, such as a copy
+# you just uploaded. Hand it its own copy.
+COPY=""
+tidy() { [ -z "$COPY" ] || rm -f "$COPY"; }
+trap tidy EXIT
+FILE="$(realpath "$FILE")"
+if ! runuser -u ember -- test -r "$FILE"; then
+  COPY="$(mktemp /var/lib/ember/restore-XXXXXX.db)"
+  cp "$FILE" "$COPY"
+  chown ember:ember "$COPY"
+  FILE="$COPY"
+fi
+
 # No backup may start half-way through, and the server must be off.
 systemctl stop ember-backup.timer ember-backup.service ember.service
-trap 'systemctl start ember.service ember-backup.timer' EXIT
+trap 'tidy; systemctl start ember.service ember-backup.timer' EXIT
 runuser -u ember -- env EMBER_DB="$DB" /usr/local/bin/ember-server restore "$FILE" ${2:+"$2"}
+tidy
 trap - EXIT
 systemctl start ember.service ember-backup.timer
 for _ in $(seq 30); do

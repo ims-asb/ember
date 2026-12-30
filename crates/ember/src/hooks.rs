@@ -10,6 +10,8 @@ use std::path::Path;
 use ember_core::{DiffStat, Event, EventKind, PromptStats};
 use serde_json::Value;
 
+use crate::control;
+
 /// Map one Claude Code hook payload to an event. Returns `None` for hooks Ember ignores.
 ///
 /// Claude Code sends JSON on stdin with `hook_event_name`, `cwd`, and for
@@ -35,7 +37,7 @@ pub fn from_claude_code(input: &str, now: i64) -> Result<Option<Event>, String> 
         .flatten();
     Ok(Some(Event {
         ts: now,
-        project: project_name(Path::new(cwd)),
+        project: control::logged_project(Path::new(cwd)),
         tool: "claude-code".into(),
         kind,
         diff,
@@ -184,7 +186,7 @@ pub fn from_cursor(input: &str, now: i64) -> Result<Option<Event>, String> {
         .flatten();
     Ok(Some(Event {
         ts: now,
-        project: project_name(Path::new(root)),
+        project: control::logged_project(Path::new(root)),
         tool: "cursor".into(),
         kind,
         diff,
@@ -365,7 +367,7 @@ pub fn from_antigravity(input: &str, now: i64) -> Result<Option<Event>, String> 
         .unwrap_or(".");
     Ok(Some(Event {
         ts: now,
-        project: project_name(Path::new(cwd)),
+        project: control::logged_project(Path::new(cwd)),
         tool: "antigravity".into(),
         kind,
         diff: None,
@@ -453,7 +455,7 @@ pub fn from_windsurf(input: &str, now: i64) -> Result<Option<Event>, String> {
         .unwrap_or_else(|| ".".into());
     Ok(Some(Event {
         ts: now,
-        project: project_name(&cwd),
+        project: control::logged_project(&cwd),
         tool: "windsurf".into(),
         kind,
         diff: None,
@@ -534,7 +536,7 @@ fn junie_project(v: &Value) -> Option<String> {
     v.get("project_path")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
-        .map(|p| project_name(Path::new(p)))
+        .map(|p| control::logged_project(Path::new(p)))
 }
 
 fn junie_remembered(state: &Path, now: i64) -> Option<String> {
@@ -561,7 +563,7 @@ fn prompt_kind(v: &Value) -> EventKind {
 
 fn project_from_cwd(v: &Value) -> String {
     let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or(".");
-    project_name(Path::new(cwd))
+    control::logged_project(Path::new(cwd))
 }
 
 #[cfg(test)]

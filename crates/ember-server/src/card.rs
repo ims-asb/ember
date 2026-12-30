@@ -252,6 +252,12 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
                 ),
             );
         }
+        if c("own_program_secs") > 0 {
+            row(
+                "In the project's own program, a game or app run from its folder (from the submitter's computer)",
+                hours(c("own_program_secs") as i64),
+            );
+        }
         if c("art_secs") > 0 {
             row(
                 "In art apps, counted from keyboard and mouse use alone",

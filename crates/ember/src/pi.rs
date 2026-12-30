@@ -71,10 +71,7 @@ pub fn import() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        // Log first, then remember the place: a crash in between can only
-        // mean reading a little again, never losing events.
-        store::append_imported(events)?;
-        logread::save_state("pi", &progress)?;
+        logread::append_and_save(events, "pi", &progress)?;
         Ok(n)
     })
 }
