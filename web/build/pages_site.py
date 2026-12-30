@@ -37,7 +37,27 @@ TOOLS = [
 ]
 
 
-# The two lists under the week.
+# What the home page tells a program organizer. Each line has to be true of
+# the server that is running, not only of main.
+CHECKS = [
+    ("The AI running on its own", "Shown apart and never counted."),
+    ("\u201cContinue\u201d, again and again", "A short prompt like that can claim one minute at most."),
+    ("Hours claimed too high", "The server counts again with the same rules and holds the claim."),
+    ("An edited log", "Every entry is chained to the one before, so a change shows."),
+    ("The same minutes sent twice", "They count once across all of a person's receipts."),
+    ("Prompts sent in a loop", "The receipt is held until a reviewer has looked."),
+]
+SERVER = "https://ember.luke1i.hackclub.app"
+STEPS = [
+    ("Members sign in before they build", f"ember login --browser --server {SERVER}",
+     "Only time the server sees within 6 hours is verified. There is no timer to start or stop."),
+    ("They send you a link", "ember receipt --submit --hours 168",
+     "Run inside the project. This one covers the last week."),
+    ("You check it and approve", "",
+     "The link opens in a browser. A receipt with no holds has text ready to paste into your Airtable."),
+]
+
+# The two lists under "What gets sent".
 SENT = ["When you worked, and on which project", "How many prompts you sent",
         "Commit titles, only in a receipt", "Your time zone and a random device ID"]
 STAYS = ["Your prompts and the AI's replies", "Your code", "File names and paths", "Which keys you press"]
@@ -57,7 +77,7 @@ def day_row(i, day, last):
 
 
 def counted(day):
-    return f'counted on {day["name"]}, {dur(day["alone"])} of AI alone left out'
+    return f'counted on {day["name"]}. {dur(day["alone"])} of the AI running alone is not.'
 
 
 def home():
@@ -65,14 +85,18 @@ def home():
     today = week[-1]
     rows = "".join(day_row(i, d, i == len(week) - 1) for i, d in enumerate(week))
     data = json.dumps(week, separators=(",", ":"))
+    checks = "".join(f"<li><b>{what}</b><span>{then}</span></li>" for what, then in CHECKS)
+    steps = "".join(
+        f'<li><b>{what}</b><div>{f"<code>{command}</code>" if command else ""}<span>{note}</span></div></li>'
+        for what, command, note in STEPS)
     tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
     sent, stays = ("".join(f"<li>{text}</li>" for text in rows_) for rows_ in (SENT, STAYS))
     content = f'''<main id="content" class="home" tabindex="-1">
 <section class="h-in h-top" aria-labelledby="h-title">
  <div>
   <h1 id="h-title">Show you did it</h1>
-  <p class="h-lead">Ember tracks the time you spend building with AI.</p>
-  <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a href="docs/index.html">How to set it up</a></p>
+  <p class="h-lead">Hour tracking for YSWS programs. Only a person's own time counts, and the server counts it again before you see it.</p>
+  <p class="h-cta"><a class="h-btn" href="docs/organizers.html">Use it in your program</a><a href="review-demo/index.html">Try the reviewer demo</a></p>
  </div>
  <div class="h-total">
   <p class="h-tag">Example hours</p>
@@ -88,18 +112,21 @@ def home():
 </div>
 
 <section class="h-in h-sec" aria-labelledby="week-title">
- <h2 id="week-title">The week</h2>
+ <h2 id="week-title">One member's week</h2>
  <ul class="h-days">{rows}</ul>
  <p class="h-fine">These hours are an example, not a real person's.</p>
 </section>
 
-<section class="h-in h-sec" id="how" aria-labelledby="how-title">
- <h2 id="how-title">How it works</h2>
- <ol class="h-rows">
-  <li><b>Install it</b><span>One download. It finds your AI tools.</span></li>
-  <li><b>Build like you normally do</b><span>No timer to start or stop.</span></li>
-  <li><b>Hand in your hours</b><span>Send one link. The server counts the time again.</span></li>
- </ol>
+<section class="h-in h-sec" id="accuracy" aria-labelledby="accuracy-title">
+ <h2 id="accuracy-title">Accurate hours</h2>
+ <ul class="h-rows">{checks}</ul>
+ <p class="h-after">It can't prove who sat at the keyboard, so a reviewer still decides. <a href="docs/time.html">Counting rules</a> <a href="docs/organizers.html#holds">What gets held</a></p>
+</section>
+
+<section class="h-in h-sec" id="program" aria-labelledby="program-title">
+ <h2 id="program-title">In your program</h2>
+ <ol class="h-rows h-steps">{steps}</ol>
+ <p class="h-after">Approve and reject buttons and weekly totals need your program added on the server. <a href="docs/organizers.html#run">How that works</a></p>
 </section>
 
 <section class="h-in h-sec" id="privacy" aria-labelledby="privacy-title">
@@ -117,14 +144,14 @@ def home():
 </section>
 
 <section class="h-in h-sec h-end" aria-labelledby="end-title">
- <h2 id="end-title">Start counting your hours</h2>
- <p>Free and open source. Mac, Windows and Linux.</p>
- <p class="h-cta"><a class="h-btn" href="download.html">Download</a><a href="review-demo/index.html">Checking hours? See the reviewer demo</a></p>
+ <h2 id="end-title">Use Ember in your program</h2>
+ <p>Free and open source. Members can be on Mac, Windows or Linux.</p>
+ <p class="h-cta"><a class="h-btn" href="docs/organizers.html">Organizer guide</a><a href="download.html">Building something? Download Ember</a></p>
 </section>
 <script type="application/json" id="week-data">{data}</script>
 </main>'''
     return frame("index.html", "Ember: show you did it",
-                 "Ember counts the time you spend building with AI tools, leaves out the time the AI runs alone, and can turn your hours into a receipt someone can check.",
+                 "Hour tracking for YSWS programs. Ember counts a person's own time building with AI, leaves out the AI running alone, and gives reviewers a receipt the server has checked.",
                  content, share="home", css=("assets/home.css",), js=("assets/home.js",),
                  body_class="page-home")
 

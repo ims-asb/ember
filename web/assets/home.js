@@ -71,7 +71,7 @@
   function words() {
     const so_far = day.you.reduce((n, [a, b]) => n + Math.max(0, Math.min(t, b) - a), 0);
     $("big").textContent = dur(Math.floor(so_far));
-    $("sub").textContent = "counted on " + day.name + ", " + dur(day.alone) + " of AI alone left out";
+    $("sub").textContent = "counted on " + day.name + ". " + dur(day.alone) + " of the AI running alone is not.";
     $("clock").textContent = hm(t);
     $("seek").value = Math.round(t);
     $("play").textContent = playing ? "Pause" : t >= 1440 ? "Play the day" : "Play";

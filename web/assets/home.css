@@ -18,6 +18,7 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .h-in{max-width:1208px;margin:0 auto;padding-inline:24px}
 .h-sec{padding-top:clamp(56px,6vw,88px)}
 .h-top{display:flex;flex-wrap:wrap;gap:20px 48px;align-items:flex-end;justify-content:space-between;padding-top:clamp(24px,4vw,48px)}
+.h-top>div:first-child{flex:1 1 320px;max-width:34em}
 .h-lead{margin-top:8px!important}
 .h-cta{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin:20px 0 0!important;font-weight:700}
 .page-home a.h-btn{display:inline-block;background:var(--deep);color:var(--paper);text-decoration:none;border-radius:6px;padding:10px 26px}
@@ -52,6 +53,9 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 
 .h-rows li{display:grid;grid-template-columns:minmax(0,17em) 1fr;gap:4px 24px;padding:14px 0;border-top:2px solid var(--pale)}
 .h-rows b{font-family:var(--head);font-weight:800}
+.h-steps code{display:block;width:fit-content;max-width:100%;font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#fff;border-radius:4px;padding:4px 10px;margin-bottom:6px;overflow-wrap:anywhere}
+.h-after{margin-top:14px!important}
+.h-after a{margin-left:10px;white-space:nowrap;font-weight:700}
 .h-lists{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px;margin-top:22px}
 .h-lists li{padding:10px 0;border-top:2px solid var(--pale)}
 .h-tools{display:flex;flex-wrap:wrap;gap:4px 24px;font-weight:700}
