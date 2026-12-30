@@ -985,7 +985,7 @@ fn receipt_view(
         "{nav}{place}{notice}\
          <p class=muted>{crew} ({team}) · {when} (UTC) · sent {ago}</p>\
          <p class=tabs>{links}<a href='#decide' class=jump>Decide</a></p>\
-         <div class=split><div class=facts>\
+         <div class=split><div class=sum>\
          <p class=today>{verified}</p><p class=muted>verified of {claimed} claimed. The log supports {supported}. {marks}.</p>\
          {bars}{reasons}{release}{strip}{card}{work}{others}</div>\
          <aside id=decide>{decision}</aside></div>",
