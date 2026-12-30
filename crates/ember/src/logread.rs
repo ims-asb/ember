@@ -206,10 +206,14 @@ pub fn load_state<T: DeserializeOwned + Default>(name: &str) -> Result<T, String
         .unwrap_or_default())
 }
 
-pub fn save_state<T: Serialize>(name: &str, state: &T) -> Result<(), String> {
-    let path = store::data_dir()?.join(format!("{name}.json"));
+/// Add what was found to the log and save the tool's progress with it.
+pub fn append_and_save<T: Serialize>(
+    events: Vec<Event>,
+    name: &str,
+    state: &T,
+) -> Result<(), String> {
     let json = serde_json::to_string(state).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    store::append_and_remember(events, &format!("{name}.json"), &json)
 }
 
 /// Read what is new from every tool in this family. One tool's trouble never
