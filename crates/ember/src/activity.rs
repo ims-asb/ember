@@ -64,6 +64,9 @@ const BROWSER_TRIP: i64 = 120;
 /// ...and your own game or app, run from your project folder, for this long: playing
 /// it through takes longer than a look at a page, and it can't be somebody's video.
 const OWN_TRIP: i64 = 10 * 60;
+/// A glance at the terminal doesn't start those minutes again: that takes this much
+/// use of work apps, or something you did in the project (a prompt, an edit, a test).
+const BACK_AT_WORK: i64 = 60;
 /// Either way only while you touch something this often. Watching a video is quieter.
 const AWAY_BROWSER: i64 = 10;
 /// A stretch is logged once it is this long...
@@ -337,6 +340,12 @@ struct Trip {
     /// The last use of a work app.
     left: Option<i64>,
     browsing: bool,
+    /// When you first used your own program since you were last back at work, its last
+    /// use, and how long you used it and work apps since.
+    trying: Option<i64>,
+    tried: i64,
+    played: i64,
+    worked: i64,
 }
 
 impl Trip {
@@ -361,7 +370,10 @@ impl Trip {
                 self.left = None;
                 return (Some(t), AWAY);
             }
-            self.left = Some(seen.at);
+            let since = self.left.replace(seen.at).map_or(0, |t| seen.at - t);
+            if !was_browsing && (0..=AWAY).contains(&since) {
+                self.worked += since;
+            }
             let working = only_working(log, &t.project, seen.at);
             let mut away = if working { AWAY_WATCHING } else { AWAY };
             if c.activity_more && (seen.over)().is_some_and(|o| !counts(&o)) {
@@ -390,6 +402,7 @@ impl Trip {
                 .then(|| (seen.own)())
                 .flatten();
             self.browsing = own.is_some();
+            let own = own.filter(|project| self.still_trying(project, seen.at, log));
             let t = own.map(|project| Target {
                 project,
                 tool: ACTIVITY_TOOL.into(),
@@ -399,6 +412,27 @@ impl Trip {
         let t = project_target(c, log, seen.at).filter(|t| !only_working(log, &t.project, seen.at));
         self.browsing = t.is_some();
         (t, back(AWAY))
+    }
+
+    /// Whether your own program still counts at `now`: for [`OWN_TRIP`] of using it,
+    /// until you are back at work.
+    fn still_trying(&mut self, project: &str, now: i64, log: &[Event]) -> bool {
+        // Not only the last one in the log: an import adds older ones after it.
+        let did_something = |since| {
+            log.iter()
+                .any(|e| e.ts > since && e.project == project && e.kind.is_human())
+        };
+        let back = |since| self.worked >= BACK_AT_WORK || did_something(since);
+        // Also when the clock was set back.
+        if self.trying.is_none_or(|t| now < t || back(t)) {
+            self.trying = Some(now);
+            (self.played, self.worked) = (0, 0);
+        } else {
+            let last = self.left.map_or(self.tried, |left| left.max(self.tried));
+            self.played += Some(now - last).filter(|s| *s <= AWAY).unwrap_or(0).max(0);
+        }
+        self.tried = now;
+        self.played <= OWN_TRIP
     }
 }
 
@@ -1139,6 +1173,61 @@ mod tests {
             ..told()
         };
         assert!(!counted(&not_told, "mygame", 1020));
+    }
+
+    #[test]
+    fn a_glance_at_the_terminal_does_not_start_the_minutes_again() {
+        let c = told();
+        let mut log = vec![prompt(0, "game")];
+        let mut trip = Trip::default();
+        // Uses `app` every 10 seconds, and says for how many seconds it counted.
+        let mut now = 0;
+        let mut using = |log: &[Event], app, secs: i64| {
+            let uses = (0..secs / 10).filter(|_| {
+                now += 10;
+                see(&mut trip, &c, log, now, app, app).0.is_some()
+            });
+            uses.count() as i64 * 10
+        };
+        assert_eq!(using(&log, "xterm", 10), 10);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        assert_eq!(using(&log, "xterm", 20), 20);
+        // What was left of the ten minutes, however often you look away.
+        let left = using(&log, "mygame", 500);
+        assert!((90..=110).contains(&left), "{left}");
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 0);
+        // A minute of work in all starts them again, in pieces too.
+        assert_eq!(using(&log, "xterm", 50), 50);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // So does a prompt: you said what to change and try it again.
+        log.push(prompt(1_655, "game"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // Also when older ones were imported after it.
+        log.push(prompt(2_175, "game"));
+        log.push(prompt(5, "game"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 500);
+        // But not one in another project.
+        log.push(prompt(2_695, "site"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert!(using(&log, "mygame", 500) < 120);
+    }
+
+    #[test]
+    fn a_look_at_your_program_does_not_use_up_a_later_try() {
+        let c = told();
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut counted = |app, now| see(&mut trip, &c, &log, now, app, app).0.is_some();
+        assert!(counted("xterm", 10));
+        assert!(counted("mygame", 20));
+        // Then you read for a while, hardly touching anything.
+        for at in [100, 300, 500, 700, 900] {
+            assert!(counted("xterm", at));
+        }
+        assert!(counted("mygame", 910));
     }
 
     #[test]
