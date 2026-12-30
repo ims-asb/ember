@@ -175,12 +175,20 @@ pub(crate) const SOURCE_FOOTER: &str = concat!(
 );
 
 /// The home page is the marketing page from `site/index.html`, with a sign-in
-/// link in its nav (the static copy has no server to sign in to).
+/// link in its nav and the way in for organizers (the static copy has no server
+/// for either).
 async fn landing() -> Html<String> {
-    Html(include_str!("../../../site/index.html").replace(
-        "<!--signin-->",
-        "<a href=\"/auth/login\">Sign in with Hack Club</a>",
-    ))
+    Html(
+        include_str!("../../../site/index.html")
+            .replace(
+                "<!--signin-->",
+                "<a href=\"/auth/login\">Sign in with Hack Club</a>",
+            )
+            .replace(
+                "<!--programs-->",
+                "To review and approve hours here, <a href=\"/programs\">ask for a program</a>.",
+            ),
+    )
 }
 
 /// WakaTime plugins add `/users/current/heartbeats[.bulk]` to their `api_url`,
@@ -7305,6 +7313,9 @@ mod tests {
         // rename of the marker can't silently drop sign-in from the home page.
         assert!(body.contains("<a href=\"/auth/login\">Sign in with Hack Club</a>"));
         assert!(!body.contains("<!--signin-->"));
+        // Same for the only link that takes an organizer to their first page.
+        assert!(body.contains("<a href=\"/programs\">ask for a program</a>"));
+        assert!(!body.contains("<!--programs-->"));
         // Its relative asset paths resolve to routes this server has.
         assert!(body.contains("href=\"favicon.svg\""));
         assert!(body.contains("url(fonts/figtree-latin.woff2)"));
