@@ -37,7 +37,7 @@ use crate::{apps, control, desk, store, sync, wsl, wsl_link};
 
 /// The background process's lock, in the data folder.
 pub(crate) const LOCK: &str = "activity-watch";
-const POLL: i64 = 5;
+const POLL: i64 = 2;
 /// It ends this long after an AI tool was last used, and so does any claim that
 /// you are working on that project.
 const WORK_WINDOW: i64 = 30 * 60;
@@ -631,7 +631,7 @@ fn refused_lately(dir: &Path, now: i64) -> bool {
 }
 
 /// How often the watcher asks a desktop that isn't ready: two minutes' worth.
-const READY_TRIES: u32 = 24;
+const READY_TRIES: u32 = 60;
 
 /// The desktop app has the log at hand, so it only starts it when an AI tool is
 /// in use, none is needed or a WSL distro is linked. This is how it starts for tools
@@ -809,7 +809,7 @@ fn save(event: Option<Event>) {
 
 const WHAT: &str = "\
 Ember counts time you spend reading and coding by hand, not only prompts, whether or not
-you use an AI tool. While your computer is on, it checks every 5 seconds:
+you use an AI tool. While your computer is on, it checks every 2 seconds:
   - how long ago you last used the keyboard or mouse
   - which app is in front, and which one the mouse is over
   - where the program in front is stored and, for Python, Node and the like, which file it

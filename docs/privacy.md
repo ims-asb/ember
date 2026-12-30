@@ -66,7 +66,7 @@ Ember also edits the hook files of the tools you ask it to set up (for example
 
 ## Art apps (only the ones you choose)
 
-For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+For an app added with `ember apps add`, Ember checks every 2 seconds how long ago you
 last used the keyboard or mouse and whether that app is in front. It logs stretches of
 time with the app's name and your project for it. It never reads keys, window titles,
 file names or what is on screen, and it logs nothing while another app is in front.
@@ -275,7 +275,7 @@ Turn both off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
 ## Keyboard and mouse use (on by default)
 
 This is how reading and coding by hand count, with or without an AI tool in use. While your
-computer is on, a process on it asks the system these things every 5 seconds:
+computer is on, a process on it asks the system these things every 2 seconds:
 
 - **How many seconds ago the keyboard or mouse was last used.** Not which key.
 - **Which app is in front, and which one the mouse is over.** The second is how a video beside your
