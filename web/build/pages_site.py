@@ -8,7 +8,7 @@ import json
 import os
 
 import example_week
-from layout import REPO, cmd, esc, frame, os_tabs
+from layout import MARK, REPO, SITE_URL, cmd, esc, frame, os_tabs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALL_SH = "curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/scripts/install.sh | sh"
@@ -86,9 +86,7 @@ def home():
     rows = "".join(day_row(i, d, i == len(week) - 1) for i, d in enumerate(week))
     data = json.dumps(week, separators=(",", ":"))
     checks = "".join(f"<li><b>{what}</b><span>{then}</span></li>" for what, then in CHECKS)
-    steps = "".join(
-        f'<li><b>{what}</b><div>{f"<code>{command}</code>" if command else ""}<span>{note}</span></div></li>'
-        for what, command, note in STEPS)
+    steps = step_rows(STEPS)
     tools = "".join(f'<li><a href="docs/tools/{slug}.html">{name}</a></li>' for slug, name in TOOLS)
     sent, stays = ("".join(f"<li>{text}</li>" for text in rows_) for rows_ in (SENT, STAYS))
     content = f'''<main id="content" class="home" tabindex="-1">
@@ -96,7 +94,7 @@ def home():
  <div>
   <h1 id="h-title">Show you did it</h1>
   <p class="h-lead">Hour tracking for YSWS programs. Only a person's own time counts, and the server counts it again before you see it.</p>
-  <p class="h-cta"><a class="h-btn" href="docs/organizers.html">Use it in your program</a><a href="review-demo/index.html">Try the reviewer demo</a></p>
+  <p class="h-cta"><a class="h-btn" href="organizers.html">Use it in your program</a><a href="review-demo/index.html">Try the reviewer demo</a></p>
  </div>
  <div class="h-total">
   <p class="h-tag">Example hours</p>
@@ -146,7 +144,7 @@ def home():
 <section class="h-in h-sec h-end" aria-labelledby="end-title">
  <h2 id="end-title">Use Ember in your program</h2>
  <p>Free and open source. Members can be on Mac, Windows or Linux.</p>
- <p class="h-cta"><a class="h-btn" href="docs/organizers.html">Organizer guide</a><a href="download.html">Building something? Download Ember</a></p>
+ <p class="h-cta"><a class="h-btn" href="organizers.html">For organizers</a><a href="download.html">Building something? Download Ember</a></p>
 </section>
 <script type="application/json" id="week-data">{data}</script>
 </main>'''
@@ -154,6 +152,88 @@ def home():
                  "Hour tracking for YSWS programs. Ember counts a person's own time building with AI, leaves out the AI running alone, and gives reviewers a receipt the server has checked.",
                  content, share="home", css=("assets/home.css",), js=("assets/home.js",),
                  body_class="page-home")
+
+
+# ---------- For organizers ----------
+
+ORGANIZER_STEPS = [
+    ("Members install it", "", 'One download for Mac, Windows or Linux, from <a href="download.html">the download page</a>.'),
+    (STEPS[0][0], STEPS[0][1], "Only time the server sees within 6 hours is verified."),
+    (STEPS[1][0], STEPS[1][1], STEPS[1][2]),
+    ("You read it", "", "It opens in any browser. Look at the holds and notes, then check that the commits match their repository."),
+    ("You paste the justification", "",
+     "A receipt with no holds has text for the \u201cOptional - Override Hours Spent Justification\u201d field in your Airtable."),
+]
+
+# The two receipts in build/samples are the server's own pages, filled with
+# made-up work. The numbers below are the ones on them.
+SAMPLES = [
+    ("clean", "A clean receipt", "1 h 01 m verified. 1 h 16 m of the AI running alone is left out."),
+    ("held", "A held receipt", "0 m verified. Its prompts are all one length and arrive once a minute."),
+]
+
+
+def step_rows(steps):
+    return "".join(
+        f'<li><b>{what}</b><div>{f"<code>{command}</code>" if command else ""}<span>{note}</span></div></li>'
+        for what, command, note in steps)
+
+
+def organizers_page():
+    samples = "".join(
+        f'<li><b><a href="samples/{slug}.html">{name}</a></b><span>{what}</span></li>' for slug, name, what in SAMPLES)
+    content = f'''<main id="content" class="home" tabindex="-1">
+<section class="h-in h-top" aria-labelledby="h-title">
+ <div>
+  <h1 id="h-title">For organizers</h1>
+  <p class="h-lead">Set Ember up for a YSWS program, and see what you get back.</p>
+  <p class="h-cta"><a class="h-btn" href="samples/clean.html">Open a sample receipt</a><a href="review-demo/index.html">Try the reviewer demo</a></p>
+ </div>
+</section>
+
+<section class="h-in h-sec" id="setup" aria-labelledby="setup-title">
+ <h2 id="setup-title">Set it up</h2>
+ <ol class="h-rows h-steps">{step_rows(ORGANIZER_STEPS)}</ol>
+</section>
+
+<section class="h-in h-sec" id="samples" aria-labelledby="samples-title">
+ <h2 id="samples-title">Sample receipts</h2>
+ <ul class="h-rows">{samples}</ul>
+</section>
+
+<section class="h-in h-sec h-end" id="queue" aria-labelledby="queue-title">
+ <h2 id="queue-title">A review queue</h2>
+ <p>Add your program on the server and reviewers get pages to approve, reject, release a hold, add hardware hours and download a CSV. They work on a phone.</p>
+ <p class="h-after"><a href="docs/organizers.html#run">How to add a program</a> <a href="docs/organizers.html#holds">What gets held</a></p>
+</section>
+</main>'''
+    return frame("organizers.html", "Ember for organizers",
+                 "How to set Ember up for a YSWS program: what members run, what you check, two sample receipts and the review queue.",
+                 content, share="home", css=("assets/home.css",), body_class="page-home")
+
+
+def sample_receipt(slug):
+    """One of the sample receipts, styled as the server styles it."""
+    with open(os.path.join(HERE, "samples", f"{slug}.html"), encoding="utf-8") as f:
+        receipt = f.read()
+    name = next(n for s, n, _ in SAMPLES if s == slug)
+    other, other_name = next((s, n) for s, n, _ in SAMPLES if s != slug)
+    desc = f"{name} from Ember, filled with made-up work, as a program reviewer sees it."
+    return f'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sample: {name.lower()} · Ember</title>
+<meta name="description" content="{desc}">
+<meta name="claude:search" content="{desc}">
+<meta property="og:image" content="{SITE_URL}assets/share/home.png">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/receipt.css"></head><body>
+<header class="site"><a href="../index.html">{MARK}ember</a><nav><a href="../organizers.html">For organizers</a></nav></header>
+<main>
+<p class="sample-note">A sample with made-up work. <a href="{other}.html">See {other_name.lower()}</a></p>
+{receipt}</main>
+<footer><p class="muted"><a href="{REPO}">Source code</a> (AGPL-3.0)</p></footer>
+</body></html>
+'''
 
 
 # ---------- Download ----------

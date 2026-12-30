@@ -985,7 +985,7 @@ fn receipt_view(
         "{nav}{place}{notice}\
          <p class=muted>{crew} ({team}) · {when} (UTC) · sent {ago}</p>\
          <p class=tabs>{links}<a href='#decide' class=jump>Decide</a></p>\
-         <div class=split><div class=facts>\
+         <div class=split><div class=detail>\
          <p class=today>{verified}</p><p class=muted>verified of {claimed} claimed. The log supports {supported}. {marks}.</p>\
          {bars}{reasons}{release}{strip}{card}{work}{others}</div>\
          <aside id=decide>{decision}</aside></div>",
@@ -1490,6 +1490,20 @@ mod tests {
         let (code, _, html) = r.send("GET", uri, Some(sid), None).await;
         assert_eq!(code, StatusCode::OK, "{uri}: {html}");
         html
+    }
+
+    #[tokio::test]
+    async fn the_receipt_column_is_not_laid_out_as_a_row_of_figures() {
+        // `.facts` is the three-figure row on project and streak pages. On the
+        // review page it squeezed the whole receipt into three columns.
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let html = get(&r, &sid, "/p/afterglow/review/a1").await;
+        assert!(
+            html.contains("<div class=split><div class=detail>"),
+            "{html}"
+        );
+        assert!(!html.contains("class=facts"));
     }
 
     #[test]

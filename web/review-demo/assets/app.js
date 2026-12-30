@@ -352,9 +352,14 @@
     if (!t) return;
     const cur = SUBS.find((x) => x.id === state.open);
     if (t.id === "start") {
-      openReceipt(queueSubs[0].id, false);
-      $("demo").scrollIntoView({ block: "start" });
-      $("r-title").focus({ preventScroll: true });
+      // On a phone the receipt sits under the queue, so go to the receipt.
+      // Beside each other, show both from the top.
+      const narrow = window.matchMedia("(max-width:860px)").matches;
+      openReceipt(queueSubs[0].id, narrow);
+      if (!narrow) {
+        $("demo").scrollIntoView({ block: "start" });
+        $("r-title").focus({ preventScroll: true });
+      }
       return;
     }
     if (t.classList.contains("qi")) { openReceipt(t.dataset.id, true); return; }

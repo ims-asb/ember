@@ -55,7 +55,7 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .h-rows b{font-family:var(--head);font-weight:800}
 .h-steps code{display:block;width:fit-content;max-width:100%;font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#fff;border-radius:4px;padding:4px 10px;margin-bottom:6px;overflow-wrap:anywhere}
 .h-after{margin-top:14px!important}
-.h-after a{margin-left:10px;white-space:nowrap;font-weight:700}
+.h-after a{margin-right:14px;white-space:nowrap;font-weight:700}
 .h-lists{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px;margin-top:22px}
 .h-lists li{padding:10px 0;border-top:2px solid var(--pale)}
 .h-tools{display:flex;flex-wrap:wrap;gap:4px 24px;font-weight:700}

@@ -18,7 +18,7 @@ from pages_app import desktop_app  # noqa: E402
 from pages_tools import tool_pages  # noqa: E402
 from pages_cmds import commands  # noqa: E402
 from pages_time import time_page  # noqa: E402
-from pages_site import home, download, whats_new, not_found  # noqa: E402
+from pages_site import home, download, whats_new, not_found, organizers_page, sample_receipt, SAMPLES  # noqa: E402
 from layout import SITE_URL, head, top, foot, scripts  # noqa: E402
 
 
@@ -157,6 +157,9 @@ def main():
     pages["index.html"] = home()
     pages["download.html"] = download()
     pages["whats-new.html"] = whats_new()
+    pages["organizers.html"] = organizers_page()
+    for slug, _, _ in SAMPLES:
+        pages[f"samples/{slug}.html"] = sample_receipt(slug)
     pages["404.html"] = not_found()
     pages["docs/index.html"] = start()
     pages.update({"docs/" + k: v for k, v in tool_pages().items()})
@@ -172,7 +175,8 @@ def main():
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8") as f:
             f.write(html)
-        if path != "404.html":
+        # The samples are made-up work, so search leaves them out.
+        if path != "404.html" and not path.startswith("samples/"):
             index.extend(index_for(path, html))
     for path in HAND_MADE:
         index.extend(index_for(path, hand_made(path)))

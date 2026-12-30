@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember for organizers</title>
+<meta name="description" content="How to set Ember up for a YSWS program: what members run, what you check, two sample receipts and the review queue.">
+<meta name="claude:search" content="How to set Ember up for a YSWS program: what members run, what you check, two sample receipts and the review queue.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171d" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ember">
+<meta property="og:title" content="Ember for organizers">
+<meta property="og:description" content="How to set Ember up for a YSWS program: what members run, what you check, two sample receipts and the review queue.">
+<meta property="og:url" content="https://ims-asb.github.io/ember/organizers.html">
+<meta property="og:image" content="https://ims-asb.github.io/ember/assets/share/home.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ember for organizers">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/theme.js"></script>
+<link rel="stylesheet" href="assets/home.css">
+</head>
+<body class="page-home">
+<a class="site-skip" href="#content">Skip to content</a>
+<header class="site-head">
+ <div class="site-bar">
+  <a class="site-brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#f9761f"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#b23c08"/></svg>ember</a>
+  <nav class="site-nav" aria-label="Site"><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Wrapped</a><a href="organizers.html" aria-current=page>For organizers</a></nav>
+  <div class="site-find" role="search">
+   <label for="site-q" class="site-hide">Search the Ember website</label>
+   <input id="site-q" type="search" placeholder="Search Ember" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="site-hits" aria-autocomplete="list">
+   <kbd aria-hidden="true">/</kbd>
+   <div id="site-hits" class="site-hits" role="listbox" aria-label="Search results"></div>
+  </div>
+  <button class="site-theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Switch light and dark"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z"/></svg></button>
+ </div>
+</header>
+<main id="content" class="home" tabindex="-1">
+<section class="h-in h-top" aria-labelledby="h-title">
+ <div>
+  <h1 id="h-title">For organizers</h1>
+  <p class="h-lead">Set Ember up for a YSWS program, and see what you get back.</p>
+  <p class="h-cta"><a class="h-btn" href="samples/clean.html">Open a sample receipt</a><a href="review-demo/index.html">Try the reviewer demo</a></p>
+ </div>
+</section>
+
+<section class="h-in h-sec" id="setup" aria-labelledby="setup-title">
+ <h2 id="setup-title">Set it up</h2>
+ <ol class="h-rows h-steps"><li><b>Members install it</b><div><span>One download for Mac, Windows or Linux, from <a href="download.html">the download page</a>.</span></div></li><li><b>Members sign in before they build</b><div><code>ember login --browser --server https://ember.luke1i.hackclub.app</code><span>Only time the server sees within 6 hours is verified.</span></div></li><li><b>They send you a link</b><div><code>ember receipt --submit --hours 168</code><span>Run inside the project. This one covers the last week.</span></div></li><li><b>You read it</b><div><span>It opens in any browser. Look at the holds and notes, then check that the commits match their repository.</span></div></li><li><b>You paste the justification</b><div><span>A receipt with no holds has text for the “Optional - Override Hours Spent Justification” field in your Airtable.</span></div></li></ol>
+</section>
+
+<section class="h-in h-sec" id="samples" aria-labelledby="samples-title">
+ <h2 id="samples-title">Sample receipts</h2>
+ <ul class="h-rows"><li><b><a href="samples/clean.html">A clean receipt</a></b><span>1 h 01 m verified. 1 h 16 m of the AI running alone is left out.</span></li><li><b><a href="samples/held.html">A held receipt</a></b><span>0 m verified. Its prompts are all one length and arrive once a minute.</span></li></ul>
+</section>
+
+<section class="h-in h-sec h-end" id="queue" aria-labelledby="queue-title">
+ <h2 id="queue-title">A review queue</h2>
+ <p>Add your program on the server and reviewers get pages to approve, reject, release a hold, add hardware hours and download a CSV. They work on a phone.</p>
+ <p class="h-after"><a href="docs/organizers.html#run">How to add a program</a> <a href="docs/organizers.html#holds">What gets held</a></p>
+</section>
+</main>
+<footer class="site-foot">
+ <div class="site-in">
+  <a class="site-brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g fill="#f9761f"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#b23c08"/></svg>ember</a>
+  <nav aria-label="Footer"><a href="index.html">Home</a><a href="download.html">Download</a><a href="docs/index.html">Help</a><a href="docs/commands.html">Commands</a><a href="docs/privacy.html">Privacy</a><a href="whats-new.html">What's new</a><a href="wrapped/index.html">Ember Wrapped</a><a href="review-demo/index.html">Reviewer demo</a><a href="https://github.com/ims-asb/ember">Source on GitHub</a></nav>
+  <p>Ember is open source (AGPL-3.0). It was built for Hack Club's AI time tracking bounty but isn't run by Hack Club. This website has no cookies or tracking. It remembers light or dark and which computer you picked, in your own browser.</p>
+ </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
