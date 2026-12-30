@@ -232,6 +232,7 @@ pub fn run() -> ExitCode {
             let done = report(rest);
             if done.is_ok() {
                 tell_news();
+                activity::start_if_alone();
                 ssh_seen::tell();
                 update::report_notice();
                 update::auto_tick();
@@ -273,6 +274,7 @@ pub fn run() -> ExitCode {
         ["status"] => {
             let done = status();
             tell_news();
+            activity::start_if_alone();
             ssh_seen::tell();
             result(done)
         }

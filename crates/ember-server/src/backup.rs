@@ -98,6 +98,41 @@ fn make_room(dir: &Path, need: u64) -> Result<(), String> {
     }
 }
 
+/// The disk space the server needs left over to keep taking uploads
+/// (`EMBER_MIN_FREE_MB`), and some to grow into before the next backup.
+fn keep_free() -> u64 {
+    let min_free = std::env::var("EMBER_MIN_FREE_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(crate::storage::MIN_FREE, |mb| mb.saturating_mul(1 << 20));
+    min_free.saturating_add(100 << 20)
+}
+
+/// Delete the oldest backups until `keep` bytes are free, but never the newest
+/// two. Backups are copies of the whole database: left alone on a small disk
+/// they take the room the server needs, and it refuses every upload.
+fn leave_room(dir: &Path, keep: u64, free: impl Fn() -> Option<u64>) -> Result<String, String> {
+    let mut text = String::new();
+    while free().is_some_and(|f| f < keep) {
+        let all = list(dir).map_err(|e| format!("cannot tidy {}: {e}", dir.display()))?;
+        if all.len() <= KEEP_NEWEST {
+            text.push_str(&format!(
+                "\nWARNING: the disk is nearly full and only {KEEP_NEWEST} backups are left: \
+                 the server may refuse uploads"
+            ));
+            break;
+        }
+        let oldest = &all[all.len() - 1].path;
+        std::fs::remove_file(oldest)
+            .map_err(|e| format!("cannot delete {}: {e}", oldest.display()))?;
+        text.push_str(&format!(
+            "\nLow on disk space: deleted old backup {}",
+            oldest.display()
+        ));
+    }
+    Ok(text)
+}
+
 /// The timer's backup: a new file named by time, then delete outdated ones.
 /// Nothing old goes unless the new one passed its check (except to make room).
 fn into_dir(db_path: &str, dir: &Path) -> Result<String, String> {
@@ -123,6 +158,9 @@ fn into_dir(db_path: &str, dir: &Path) -> Result<String, String> {
         std::fs::remove_file(&old).map_err(|e| format!("cannot delete {}: {e}", old.display()))?;
         text.push_str(&format!("\nDeleted old backup {}", old.display()));
     }
+    text.push_str(&leave_room(dir, keep_free(), || {
+        crate::storage::free_bytes(dir)
+    })?);
     Ok(text)
 }
 
@@ -226,6 +264,8 @@ const AS_REPLACED: &[&str] = &[
     "leaderboard_optin",
     "program_board_optin",
     "program_sessions",
+    "organizer_sessions",
+    "program_requests",
     "crews",
     "crew_members",
     "hackatime_links",
@@ -647,6 +687,27 @@ mod tests {
             Path::new(&folder).join("notes.txt").exists(),
             "only backups are touched"
         );
+    }
+
+    #[test]
+    fn backups_leave_the_server_room_to_take_uploads() {
+        let dir = tmp("room");
+        for (name, days) in [("ember-a.db", 1), ("ember-b.db", 2), ("ember-c.db", 3)] {
+            let f = std::fs::File::create(format!("{dir}/{name}")).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+                .unwrap();
+        }
+        let dir = Path::new(&dir);
+        // A disk where each backup takes 100 of 1000.
+        let free = || Some(1_000 - 100 * list(dir).unwrap().len() as u64);
+        assert_eq!(leave_room(dir, 700, free).unwrap(), "", "enough already");
+        let text = leave_room(dir, 800, free).unwrap();
+        assert!(text.contains("ember-c.db"), "{text}");
+        assert_eq!(list(dir).unwrap().len(), 2);
+        // The newest two stay however little room there is.
+        let text = leave_room(dir, 900, free).unwrap();
+        assert!(text.contains("WARNING"), "{text}");
+        assert_eq!(list(dir).unwrap().len(), 2);
     }
 
     fn add_user(conn: &Connection, name: &str) {

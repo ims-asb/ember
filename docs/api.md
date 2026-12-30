@@ -25,6 +25,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
+| `EMBER_PROGRAM_APPROVERS` | Slack member ids, separated by commas, of who may approve a program asked for at `/programs` ([how it works](programs.md#getting-a-program-key)). Unset: no requests are taken |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -169,7 +170,8 @@ per tool, most first. `verified_secs` is the receipt's verified time now (it dro
 `human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
 `commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
 `active_secs` and `active_unbacked_secs` (credited only because the keyboard or mouse was in use, and
-the part of it with no edit, test or commit near it), `commit_sizes` (left out for a private project, or when no commit reports a size)
+the part of it with no edit, test or commit near it), `own_program_secs` (credited time in the project's own
+program, by the client's word; 0 from an older client), `commit_sizes` (left out for a private project, or when no commit reports a size)
 and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
 `null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
@@ -180,10 +182,11 @@ Per minute, per client address (and per token where noted):
 | Routes | Address | Token |
 | --- | --- | --- |
 | signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
-| Hack Club sign-in, `/api/me` | 120 | |
-| `/api/device/start` | 30 | |
+| Hack Club sign-in, `/api/me` | 600 | |
+| `/api/device/start` | 200 | |
+| `/api/device/poll` | 6000 | |
 | `/api/sync` | 300 | 30 |
-| `/api/submissions` | 30 | 10 |
+| `/api/submissions` | 120 | 10 |
 | `/api/external/*` | 300 | 10 |
 | `/api/timelapses` | 60 | 20 |
 | `/t/*` | 120 | |

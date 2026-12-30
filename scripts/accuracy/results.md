@@ -148,18 +148,18 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | opencode | v0.1.1 | 28% | 55% | -28% | 17% |
 | opencode | this version | 5% | 12% | +4% | 7% |
 | gemini | v0.1.1 | 46% | 75% | -49% | 16% |
-| gemini | this version | 8% | 23% | +8% | 10% |
+| gemini | this version | 9% | 24% | +8% | 10% |
 | qwen | v0.1.1 | 39% | 70% | -39% | 10% |
 | qwen | this version | 4% | 15% | +3% | 6% |
 | all | v0.1.1 | 38% | 76% | -39% | 17% |
-| all | this version | 6% | 23% | +5% | 8% |
+| all | this version | 6% | 24% | +5% | 8% |
 
 **AI alone**
 
 | Tool | Version | Average miss | Worst session | Total |
 | --- | --- | --- | --- | --- |
 | claude-code | v0.1.1 | 19% | 51% | +18% |
-| claude-code | this version | 0% | 1% | -0% |
+| claude-code | this version | 0% | 0% | +0% |
 | codex | v0.1.1 | 5% | 15% | -2% |
 | codex | this version | 0% | 0% | +0% |
 | copilot | v0.1.1 | 22% | 31% | -15% |

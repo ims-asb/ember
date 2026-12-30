@@ -71,10 +71,12 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 ## Reading and coding by hand
 
 AI tools don't tell Ember that you are reading a long change or fixing a bug by hand.
-So Ember checks every 5 seconds:
+So Ember checks every 2 seconds:
 
 - how long ago you last used the keyboard or mouse, and
-- which app is in front, and which one the mouse is over.
+- which app is in front, and which one the mouse is over, and
+- where the program in front is stored and, for Python, Node and the like, which file it was
+  told to run. Both are compared with your project folders, then dropped.
 
 Terminals, code editors and AI coding apps count. A web browser counts only for a short trip (see below).
 
@@ -82,7 +84,8 @@ Uses at most a minute apart make a stretch, which ends at the last one. While th
 nothing has finished since your last action, they have to be at most 20 seconds apart: a touch
 now and then is only watching it. That holds for a short AI run too, which is over before you
 touch anything again. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
-neither does a game, a chat or any app Ember doesn't know as a coding app.
+neither does a game, a chat or any app Ember doesn't know as a coding app, unless it is your
+own project (below).
 
 - **Shorts beside your terminal don't count.** Scrolling goes to the window under the mouse, even
   when another one is in front. So while the mouse is over an app that doesn't count, uses have to be at
@@ -94,6 +97,18 @@ neither does a game, a chat or any app Ember doesn't know as a coding app.
   app, is missed until the AI is done. Typing your next prompt meanwhile with the mouse left there
   isn't active time either. It still gets the usual 15 to 60 seconds for typing once you send it
   ([below](#typing-while-the-agent-runs)), so only a long prompt loses anything.
+- **Trying your own game or app counts.** For 10 minutes after you leave a coding app,
+  the program in front counts while you use it at least every 10 seconds, also while the AI
+  works, if it was run from a git repository where you used an AI tool in the last 30 minutes:
+  its own file is in that folder, or it is Python, Node, Java, Godot, LÖVE and the like and its
+  command names a file in it (only the first file it names). The 10 minutes start again once you did
+  something in the project (a prompt, an edit, a test, a commit) or used a coding app for a minute in all: a glance at the
+  terminal isn't enough. A program only started from that folder doesn't count, nor does anything
+  installed (in a game library such as Steam's, Program Files, Applications and the like), nor
+  anything if the repository is your whole home folder. This needs
+  hand edits on (that is where Ember notes your folders). It is logged as `own-program`, so a
+  receipt shows how much of its time it was. On Windows only the program's own
+  file is seen, and on Wayland nothing is.
 - **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
   minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
   page it is. A video you only watch is quieter than that; a chat in a tab can look the same.

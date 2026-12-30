@@ -62,5 +62,7 @@ echo "healthz: ok"
 if systemctl start ember-backup.service; then echo "backups: ok, every 6 hours"
 else echo "The backup failed. Look at: journalctl -u ember-backup -n 20" >&2; fi
 echo "running: $(git -C "$SRC" log -1 --format='%h %s')"
+grep -q '^EMBER_TRUSTED_PROXY=.' /etc/ember/ember.env ||
+  echo "IMPORTANT: EMBER_TRUSTED_PROXY is empty, so everyone shares one rate limit and a busy day gets 'Too many requests'. Set it: docs/hosting.md, step 9."
 grep -q '^EMBER_HC_CLIENT_ID=.' /etc/ember/ember.env ||
   echo "Next: set EMBER_HC_CLIENT_ID / EMBER_HC_CLIENT_SECRET in /etc/ember/ember.env, then: systemctl restart ember"

@@ -30,7 +30,7 @@ pub use day::{
 };
 pub use event::{
     base_tool, is_art_tool, is_chat_tool, is_known_tool, DiffStat, Event, EventKind, PromptStats,
-    ACTIVITY_TOOL, KNOWN_TOOLS, SSH_SUFFIX, WSL_SUFFIX,
+    ACTIVITY_TOOL, KNOWN_TOOLS, OWN_PROGRAM_TOOL, SSH_SUFFIX, WSL_SUFFIX,
 };
 pub use ledger::{verify, verify_segment, Entry, SegmentEntry, Verifier, VerifyError};
 pub use link::{encode, github_https, valid_repo_url};

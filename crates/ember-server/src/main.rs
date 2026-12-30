@@ -16,6 +16,9 @@
 //!                      With all three set, people sign in at `/auth/login`.
 //!   EMBER_REVIEWER_TOKEN
 //!                      secret that opens `GET /api/audit` for a reviewer. Unset: closed.
+//!   EMBER_PROGRAM_APPROVERS
+//!                      Slack ids, separated by commas, of who may approve a program
+//!                      asked for at `/programs`. Unset: no requests are taken.
 //!   EMBER_HACKATIME    `off` to never read Hackatime. Unset: people can add their
 //!                      Hackatime time to their total (see `hackatime.rs`).
 //!   EMBER_HACKATIME_SEND
@@ -53,6 +56,7 @@ mod live;
 mod mp4;
 mod program;
 mod program_board;
+mod program_requests;
 mod program_ui;
 mod programs;
 mod project_card;
@@ -198,6 +202,12 @@ async fn main() {
         _ => println!("Hack Club sign-in off (set EMBER_PUBLIC_URL, EMBER_HC_CLIENT_ID, EMBER_HC_CLIENT_SECRET)"),
     }
     state = state.with_reviewer_token(env("EMBER_REVIEWER_TOKEN"));
+    let approvers = program_requests::parse_approvers(env("EMBER_PROGRAM_APPROVERS").as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
+    if !approvers.is_empty() {
+        println!("Organizers can ask for a program at /programs");
+    }
+    state = state.with_program_approvers(approvers);
     if let Some(source) = hackatime {
         hackatime::start(state.clone(), source);
     }

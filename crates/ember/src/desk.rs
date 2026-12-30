@@ -2,12 +2,15 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 //! What Ember asks your computer about you, for `activity`: how long ago the
-//! keyboard or mouse was last used, which app is in front, and which one the mouse
-//! is over.
+//! keyboard or mouse was last used, which app is in front, which one the mouse is
+//! over, and where the program in front is stored (for Python, Node and the like,
+//! also which file it was told to run).
 //!
 //! This is the only file that asks. It can't see which key was pressed and doesn't
 //! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
 //! needs a permission from the system.
+
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 #[path = "desk_wayland.rs"]
@@ -83,6 +86,53 @@ pub fn front_app() -> Option<String> {
         .filter(|a| !a.is_empty())
 }
 
+/// What the program in front runs: its own file and, for a language runtime (Python,
+/// Node, Godot and so on), the file it was told to run, read from its command line.
+/// Empty where the desktop doesn't say (Wayland). Only compared with your project
+/// folders, never kept.
+pub fn front_program() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if set("WAYLAND_DISPLAY") {
+        return Vec::new();
+    }
+    system::front_program()
+        .map(program_paths)
+        .unwrap_or_default()
+}
+
+struct Running {
+    exe: PathBuf,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+}
+
+/// Programs that run other files, so their own path says nothing about the project.
+/// Only their command line is read.
+fn is_runtime(exe: &Path) -> bool {
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let name = name.to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    ["python", "godot"].iter().any(|p| name.starts_with(p))
+        || [
+            "node", "java", "javaw", "love", "ruby", "electron", "dotnet", "mono", "deno", "bun",
+        ]
+        .contains(&name)
+}
+
+/// The working folder alone says nothing: a video player started from your project
+/// has it too.
+fn program_paths(program: Running) -> Vec<PathBuf> {
+    let runtime = is_runtime(&program.exe);
+    let mut paths: Vec<PathBuf> = program.exe.canonicalize().into_iter().collect();
+    if let (true, Some(cwd)) = (runtime, program.cwd) {
+        // Only the first file it names: a later one, such as a folder of assets,
+        // may be in a project by chance.
+        let mut named = program.args.iter().filter(|a| !a.starts_with('-'));
+        paths.extend(named.find_map(|a| cwd.join(a).canonicalize().ok()));
+    }
+    paths
+}
+
 /// Call when done asking, so nothing is left behind in the desktop.
 pub fn close() {
     #[cfg(target_os = "linux")]
@@ -132,6 +182,13 @@ fn bundle_id(text: &str) -> Option<String> {
     let (_, id) = text.split_once('=')?;
     let id = id.trim().trim_matches('"');
     (!id.is_empty() && !id.contains(['[', ' '])).then(|| id.to_string())
+}
+
+/// The bundle id, or a stand-in for a program that has none, such as a game run
+/// straight from its file (`cargo run`). Without one it could never be in front.
+#[cfg(any(target_os = "macos", test))]
+fn app_name(text: &str) -> Option<String> {
+    bundle_id(text).or_else(|| text.contains("[ NULL ]").then(|| "no-bundle-id".into()))
 }
 
 #[cfg(target_os = "macos")]
@@ -198,7 +255,49 @@ mod system {
 
     pub fn front_app() -> Option<String> {
         let front = lsappinfo(&["front"]).filter(|a| !a.is_empty())?;
-        super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &front])?)
+        super::app_name(&lsappinfo(&["info", "-only", "bundleid", &front])?)
+    }
+
+    fn output(program: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    pub(super) fn front_program() -> Option<super::Running> {
+        let front = lsappinfo(&["front"]).filter(|a| !a.is_empty())?;
+        let info = lsappinfo(&["info", "-only", "pid", &front])?;
+        let pid = info
+            .split_once('=')?
+            .1
+            .trim()
+            .parse::<u32>()
+            .ok()?
+            .to_string();
+        // macOS gives the program's whole path here.
+        let exe = output("/bin/ps", &["-o", "comm=", "-p", &pid]).filter(|p| !p.is_empty())?;
+        let mut program = super::Running {
+            exe: exe.clone().into(),
+            args: Vec::new(),
+            cwd: None,
+        };
+        if super::is_runtime(&program.exe) {
+            // Words split at spaces, so a file with a space in its name is missed.
+            let args = output("/bin/ps", &["-o", "args=", "-p", &pid]).unwrap_or_default();
+            let args = args.strip_prefix(&exe).unwrap_or(&args);
+            program.args = args.split_whitespace().map(str::to_string).collect();
+            program.cwd = output("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"])
+                .and_then(|out| {
+                    out.lines()
+                        .find_map(|l| l.strip_prefix('n'))
+                        .map(Into::into)
+                });
+        }
+        Some(program)
     }
 
     /// The process whose window is under the mouse. The list names windows from front to
@@ -242,7 +341,7 @@ mod system {
     pub fn app_under_mouse() -> Option<String> {
         let app = lsappinfo(&["find", &format!("pid={}", pid_under_mouse()?)])?;
         let app = Some(app).filter(|a| !a.is_empty())?;
-        super::bundle_id(&lsappinfo(&["info", "-only", "bundleid", &app])?)
+        super::app_name(&lsappinfo(&["info", "-only", "bundleid", &app])?)
     }
 }
 
@@ -316,8 +415,24 @@ mod system {
         })
     }
 
+    pub(super) fn front_program() -> Option<super::Running> {
+        // SAFETY: takes nothing. Windows gives no easy way to another program's
+        // command line, so only its own file is known.
+        let path = program_path(unsafe { GetForegroundWindow() })?;
+        Some(super::Running {
+            exe: path.into(),
+            args: Vec::new(),
+            cwd: None,
+        })
+    }
+
     /// The program a window belongs to.
     fn program(window: *mut c_void) -> Option<String> {
+        let path = program_path(window)?;
+        path.rsplit('\\').next().map(str::to_string)
+    }
+
+    fn program_path(window: *mut c_void) -> Option<String> {
         let mut name = [0u16; 1_024];
         let mut len = name.len() as u32;
         // SAFETY: every pointer is to a local that outlives the call, `len` is the
@@ -336,8 +451,8 @@ mod system {
             CloseHandle(process);
             ok
         };
-        let path = String::from_utf16_lossy(name.get(..len as usize).filter(|_| ok != 0)?);
-        path.rsplit('\\').next().map(str::to_string)
+        let path = name.get(..len as usize).filter(|_| ok != 0)?;
+        Some(String::from_utf16_lossy(path))
     }
 }
 
@@ -361,12 +476,40 @@ mod system {
     }
 
     pub fn front_app() -> Option<String> {
+        let (x, front) = front_window()?;
+        class_of(&x, front)
+    }
+
+    fn front_window() -> Option<(RustConnection, Window)> {
         let (x, root) = display()?;
         let name = x.intern_atom(true, b"_NET_ACTIVE_WINDOW").ok()?;
         let name = name.reply().ok()?.atom;
         let front = x.get_property(false, root, name, AtomEnum::WINDOW, 0, 1);
         let front = front.ok()?.reply().ok()?.value32()?.next()?;
-        class_of(&x, front)
+        Some((x, front))
+    }
+
+    pub(super) fn front_program() -> Option<super::Running> {
+        let (x, front) = front_window()?;
+        let name = x.intern_atom(true, b"_NET_WM_PID").ok()?;
+        let name = name.reply().ok()?.atom;
+        let pid = x.get_property(false, front, name, AtomEnum::CARDINAL, 0, 1);
+        let pid = pid.ok()?.reply().ok()?.value32()?.next()?;
+        let of = |what: &str| format!("/proc/{pid}/{what}");
+        let mut program = super::Running {
+            exe: std::fs::read_link(of("exe")).ok()?,
+            args: Vec::new(),
+            cwd: None,
+        };
+        if super::is_runtime(&program.exe) {
+            let line = std::fs::read(of("cmdline")).unwrap_or_default();
+            let args = line.split(|b| *b == 0).skip(1).filter(|a| !a.is_empty());
+            program.args = args
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            program.cwd = std::fs::read_link(of("cwd")).ok();
+        }
+        Some(program)
     }
 
     /// The window manager puts windows inside its own, so this goes down from the
@@ -405,11 +548,37 @@ mod system {
     pub fn app_under_mouse() -> Option<String> {
         None
     }
+    pub(super) fn front_program() -> Option<super::Running> {
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runtimes_project_is_what_its_command_line_names() {
+        let dir = std::env::temp_dir().join(format!("ember-program-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["python3", "vlc", "main.py", "assets"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let paths = |exe: &str| {
+            program_paths(Running {
+                exe: dir.join(exe),
+                args: ["-u", "gone.py", "main.py", "assets"]
+                    .map(String::from)
+                    .into(),
+                cwd: Some(dir.clone()),
+            })
+        };
+        assert_eq!(paths("python3"), [dir.join("python3"), dir.join("main.py")]);
+        // Anything else is only its own file, wherever it was started and on what.
+        assert_eq!(paths("vlc"), [dir.join("vlc")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_macs_bundle_id_is_read() {
@@ -421,6 +590,9 @@ mod tests {
         for none in ["", "\"CFBundleIdentifier\"=[ NULL ] ", "x=\"\"", "nothing"] {
             assert_eq!(id(none), None, "{none:?}");
         }
+        let unbundled = app_name("\"CFBundleIdentifier\"=[ NULL ] ");
+        assert_eq!(unbundled.as_deref(), Some("no-bundle-id"));
+        assert_eq!(app_name("nothing"), None);
     }
 
     /// Asks the real system. A test machine may have no screen, so this only
