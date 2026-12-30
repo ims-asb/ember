@@ -131,7 +131,14 @@ struct Day {
     caps: BTreeMap<&'static str, (i64, usize)>,
 }
 
-fn day<E: Filing>(date: String, events: &[E], project: Option<&str>, rules: Rules) -> Day {
+/// `alone` is when the AI worked on its own that day.
+fn day<E: Filing>(
+    date: String,
+    events: &[E],
+    alone: Vec<Block>,
+    project: Option<&str>,
+    rules: Rules,
+) -> Day {
     let wanted = |p: &str| project.is_none_or(|want| want == p);
     // Credit the whole day, then pick the project: switching projects affects
     // what each one earns.
@@ -161,7 +168,6 @@ fn day<E: Filing>(date: String, events: &[E], project: Option<&str>, rules: Rule
             _ => stretches.push(next),
         }
     }
-    let alone = ember_core::blocks::agent_alone(events, rules);
     let mut ai = 0;
     for b in alone.into_iter().filter(|b| wanted(&b.project)) {
         ai += b.end - b.start;
@@ -397,9 +403,13 @@ pub fn render<E: Filing + Clone>(
             v.push(e.clone());
         }
     }
+    let mut alone = ember_core::agent_alone_by_day_at(events, rules, offset);
     let days: Vec<Day> = by_day
         .into_iter()
-        .map(|(date, ev)| day(date, &ev, project, rules))
+        .map(|(date, ev)| {
+            let alone = alone.remove(&date).unwrap_or_default();
+            day(date, &ev, alone, project, rules)
+        })
         .collect();
     let most = days.iter().map(|d| d.counted).max().unwrap_or(0).max(1);
     let mut nav = String::new();
@@ -472,6 +482,7 @@ pub fn open_week() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_core::blocks::agent_alone;
     use ember_core::{credit, DiffStat, Event, EventKind, Filed, PromptStats};
 
     /// 2026-12-09 00:00 UTC.
@@ -516,7 +527,8 @@ mod tests {
     #[test]
     fn stretches_add_up_to_the_credit() {
         let rules = Rules::default();
-        let d = day("2026-12-09".into(), &sample(), None, rules);
+        let alone = agent_alone(&sample(), rules);
+        let d = day("2026-12-09".into(), &sample(), alone, None, rules);
         let totals = credit(&sample(), rules);
         let earned: i64 = d.stretches.iter().map(|s| s.earned).sum();
         assert_eq!(earned, totals.values().map(|t| t.credited).sum::<i64>());
@@ -588,14 +600,32 @@ mod tests {
             })
             .collect();
         let date = || "2026-12-09".to_string();
-        let before = day(date(), &sample(), None, rules);
-        let after = day(date(), &filed, None, rules);
+        let before = day(
+            date(),
+            &sample(),
+            agent_alone(&sample(), rules),
+            None,
+            rules,
+        );
+        let after = day(date(), &filed, agent_alone(&filed, rules), None, rules);
         assert_eq!((after.counted, after.ai), (260, 600));
         assert_eq!((after.counted, after.ai), (before.counted, before.ai));
         assert_eq!(after.stretches.len(), before.stretches.len());
-        let jump = day(date(), &filed, Some("jump"), rules);
+        let jump = day(
+            date(),
+            &filed,
+            agent_alone(&filed, rules),
+            Some("jump"),
+            rules,
+        );
         assert_eq!((jump.counted, jump.ai), (260, 600));
-        let game = day(date(), &filed, Some("game"), rules);
+        let game = day(
+            date(),
+            &filed,
+            agent_alone(&filed, rules),
+            Some("game"),
+            rules,
+        );
         assert_eq!((game.counted, game.ai, game.stretches.len()), (0, 0, 1));
     }
 
