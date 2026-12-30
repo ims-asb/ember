@@ -71,7 +71,7 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
 ## Reading and coding by hand
 
 AI tools don't tell Ember that you are reading a long change or fixing a bug by hand.
-So Ember checks every 5 seconds:
+So Ember checks every 2 seconds:
 
 - how long ago you last used the keyboard or mouse, and
 - which app is in front, and which one the mouse is over, and
