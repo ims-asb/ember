@@ -37,8 +37,8 @@ const EXTRA_CSS: &str = "form{margin:.5rem 0}\
 
 /// Rules for the list and the receipt page, which use a wide screen's width.
 const WIDE_CSS: &str = "body{max-width:1040px}\
-    .find{display:flex;flex-wrap:wrap;gap:0 14px;align-items:flex-end;margin:1rem 0}.find>div{min-width:9rem}.find .grow{flex:1 1 14rem}.find input,.find select{height:46px}\
-    .find .go{display:flex;align-items:center;gap:14px;min-width:0}\
+    .find{display:flex;flex-wrap:wrap;gap:0 14px;align-items:flex-end;margin:1rem 0}.find .grow{flex:1 1 14rem;min-width:0}.find input,.find select{height:46px}\
+    .find .go{display:flex;align-items:center;gap:14px}.find details{flex-basis:100%;margin:.6rem 0 0}.find .fields{display:flex;flex-wrap:wrap;gap:0 14px}.find .fields>div{flex:1 1 9rem}\
     .queue{list-style:none;padding:0;margin:.6rem 0;border-top:2px solid var(--fg)}\
     .queue li{display:flex;gap:18px;align-items:flex-start;margin:0;padding:12px 0;border-bottom:1px solid var(--line)}\
     .queue p{margin:0}.queue .who{flex:1;min-width:0}.queue .num{width:9.5rem;text-align:right;font-variant-numeric:tabular-nums}.queue .num b,.queue .num span{display:block}\
@@ -46,15 +46,17 @@ const WIDE_CSS: &str = "body{max-width:1040px}\
     .why{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.9rem}\
     .heldmark{color:#b00020}\
     .many{max-width:34rem;margin-top:1.4rem}\
-    .split{display:grid;grid-template-columns:minmax(0,1fr) 19rem;gap:0 48px;align-items:start}\
-    .split h2{font-size:1.15rem;margin:1.5rem 0 .4rem}.split aside{position:sticky;top:12px;border-top:2px solid var(--fg)}.split aside h2{margin-top:.8rem}\
-    .acts{display:flex;gap:10px}.acts button{flex:1}.jump{display:none}\
+    .split{display:grid;grid-template-columns:minmax(0,1fr) 19rem;grid-template-rows:auto 1fr;gap:0 48px;align-items:start}\
+    .split>.sum{grid-area:1/1;min-width:0}.split>.rest{grid-area:2/1;min-width:0}\
+    .split h2{font-size:1.15rem;margin:1.5rem 0 .4rem}.split aside{grid-area:1/2/3/3;position:sticky;top:12px;border-top:2px solid var(--fg)}.split aside h2{margin-top:.8rem}\
+    .acts{display:flex;gap:10px}.acts button{flex:1 1 auto;padding-left:10px;padding-right:10px;white-space:nowrap}\
+    .decide:has(#hrs:not(:placeholder-shown)) .amt{display:none}\
     .bars{margin:1.2rem 0}.bars div{display:grid;grid-template-columns:12.5rem 1fr 4.5rem;gap:12px;align-items:center;margin:.35rem 0}.bars b{text-align:right;font-variant-numeric:tabular-nums}\
     .bars i{display:block;height:14px;background:var(--track)}.bars u{display:block;height:14px}.bars .own{background:var(--bar)}.bars .ai{background:#338eda}\
     .decided td:nth-child(6){white-space:normal;text-align:left;min-width:12rem}.decided th:nth-child(6){text-align:left}\
-    @media(max-width:760px){.split{grid-template-columns:minmax(0,1fr)}.split aside{position:static;margin-top:2rem}.jump{display:inline}\
-    .queue li{flex-wrap:wrap;gap:4px 14px}.queue .who{flex:1 1 70%}.queue .num,.queue .mark{width:auto;text-align:left}.queue .num b,.queue .num span{display:inline}\
-    .queue .num b::after{content:' '}.find>div{flex:1 1 40%}.find .grow,.find .go{flex-basis:100%}\
+    @media(max-width:760px){.split{display:block}.split aside{position:static;margin-top:1.5rem}\
+    .queue li{flex-wrap:wrap;gap:4px 14px}.queue .who{flex:1 1 55%}.queue .num,.queue .mark{width:auto;text-align:left}.queue .num b,.queue .num span{display:inline}\
+    .queue .num b::after{content:' '}.queue .mark:empty{display:none}.find .grow{flex:1 1 0}\
     .bars div{grid-template-columns:1fr auto;gap:2px 12px}.bars i{grid-row:2;grid-column:1/3}}\
     @media(prefers-color-scheme:dark){.heldmark{color:#ff8a80}}";
 
@@ -542,11 +544,15 @@ async fn hardware_post(
 
 // ---- totals ---------------------------------------------------------------------------------------
 
-fn totals_row(label: &str, v: &Value) -> String {
+fn totals_row(label: &str, link: Option<&str>, v: &Value) -> String {
     let h = |k: &str| hours(v[k].as_i64().unwrap_or(0));
+    let label = match link {
+        Some(to) => format!("<a href='{}'>{}</a>", escape(to), escape(label)),
+        None => escape(label),
+    };
     format!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-        escape(label),
+        label,
         h("credited_secs"),
         h("verified_secs"),
         h("approved_secs"),
@@ -601,7 +607,7 @@ async fn totals_page(
     body.push_str("<h2>Teams</h2>");
     body.push_str(TOTALS_HEAD);
     for t in data["teams"].as_array().into_iter().flatten() {
-        body.push_str(&totals_row(t["team"].as_str().unwrap_or(""), t));
+        body.push_str(&totals_row(t["team"].as_str().unwrap_or(""), None, t));
     }
     body.push_str("</table></div>");
     for t in data["teams"].as_array().into_iter().flatten() {
@@ -627,9 +633,11 @@ async fn totals_page(
             escape(c["team"].as_str().unwrap_or(""))
         ));
         body.push_str(TOTALS_HEAD);
-        body.push_str(&totals_row("Crew", c));
+        body.push_str(&totals_row("Crew", None, c));
         for m in c["members"].as_array().into_iter().flatten() {
-            body.push_str(&totals_row(m["username"].as_str().unwrap_or(""), m));
+            let name = m["username"].as_str().unwrap_or("");
+            let to = crate::review_queue::person_path(&slug, name);
+            body.push_str(&totals_row(name, Some(&to), m));
         }
         body.push_str("</table></div>");
         if c["excluded_suspended"].as_i64().unwrap_or(0) > 0 {
@@ -990,7 +998,7 @@ pub(crate) mod tests {
         assert_eq!(code, StatusCode::OK);
         assert!(html.contains("Manual (hardware)"));
         assert!(html.contains("&lt;b&gt;Owls&lt;/b&gt; &amp; co"));
-        assert!(html.contains("<td>ada</td>"));
+        assert!(html.contains("<td><a href='/p/afterglow/person/ada'>ada</a></td>"));
         assert!(html.contains("2h 30m"), "{html}");
         assert!(html.contains("<td>Moon</td>"));
         assert!(html.contains("Average per crew"));
