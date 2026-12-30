@@ -941,12 +941,13 @@ Ember starts with your computer for this.";
 /// long one.
 const BRIEF: &str = "\
 Ember also counts reading and coding by hand, with or without an AI tool.
-This is on by default. It checks when you last used the keyboard or mouse, which
-app is in front or under the mouse, and where that program is stored (for a
-script, which file it runs). It looks for lines you changed in repositories
-you've used Ember in. It never keeps what you type, your code, file names or your
-screen. Receipts you send show time in your own programs. It starts with your
-computer.
+This is on by default. Every 2 seconds it checks when you last used the
+keyboard or mouse, which app is in front or under the mouse, and where that
+program is stored (for a script, which file it runs). It looks for lines you
+changed in git repositories where you used an AI tool or committed with Ember
+in the last 30 days. It keeps how long you worked and how many lines you
+changed, never what you type, your code, file names or your screen. Receipts
+you send show time in your own programs. It starts with your computer.
   All it checks:      https://github.com/ims-asb/ember/blob/main/docs/privacy.md
   Only around AI use: ember auto off hand-coding
   Turn it all off:    ember auto off activity, and ember auto off hand-edits";
