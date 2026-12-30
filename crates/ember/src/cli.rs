@@ -719,11 +719,12 @@ fn remove_all(write: bool) -> Result<(), String> {
     let mut failed = Vec::new();
     for tool in setup::TOOLS {
         let path = setup::hook_file_under(&home, tool);
-        if matches!(
-            removal_for(tool, &path),
-            Ok(setup::Removal::Nothing) | Err(_)
-        ) {
-            continue;
+        match removal_for(tool, &path) {
+            Ok(setup::Removal::Nothing) => continue,
+            // A file Ember can't take its hook out of is only worth a word when
+            // the hook is in there.
+            Err(_) if !setup::mentions_ember(&path, tool) => continue,
+            _ => {}
         }
         any = true;
         println!("== {tool} ==");
@@ -827,7 +828,7 @@ fn remove_all(write: bool) -> Result<(), String> {
 
 /// What removing Ember from `tool`'s hook file would do.
 fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = setup::read_existing(path)? else {
         return Ok(setup::Removal::Nothing);
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -895,11 +896,10 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let mut backup = path.as_os_str().to_owned();
             backup.push(".ember-backup");
-            std::fs::write(&backup, old)
+            std::fs::write(&backup, &old)
                 .map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
             match action {
-                setup::Removal::Rewrite(new) => std::fs::write(&path, new)
-                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+                setup::Removal::Rewrite(new) => setup::write_or_put_back(&path, &new, Some(&old))?,
                 _ => std::fs::remove_file(&path)
                     .map_err(|e| format!("cannot delete {}: {e}", path.display()))?,
             }
@@ -985,7 +985,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         "claude-code" => {
             let home = setup::home()?;
             let path = home.join(".claude").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let newer = setup::claude_has_turn_hooks(&home);
             let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
             (
@@ -996,7 +996,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "cursor" => {
             let path = setup::home()?.join(".cursor").join("hooks.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Cursor to pick it up.")
         }
@@ -1006,7 +1006,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                 None => setup::home()?.join(".copilot"),
             };
             let path = dir.join("hooks").join("ember.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
             (
                 path,
@@ -1016,7 +1016,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "gemini" => {
             let path = setup::home()?.join(".gemini").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_gemini_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Gemini CLI to pick it up.")
         }
@@ -1026,31 +1026,31 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                 .join("opencode")
                 .join("plugins")
                 .join("ember.js");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
         }
         "kilo" => {
             let path = setup::hook_file_under(&setup::home()?, "kilo");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::kilo_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart Kilo Code to pick it up.")
         }
         "qwen" => {
             let path = setup::home()?.join(".qwen").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Qwen Code to pick it up.")
         }
         "antigravity" => {
             let path = setup::antigravity_hooks_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Antigravity to pick it up.")
         }
         "amp" => {
             let path = setup::amp_plugin_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::amp_plugin(old.as_deref(), &exe)?;
             (
                 path,
@@ -1060,19 +1060,19 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "droid" => {
             let path = setup::home()?.join(".factory").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_droid_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Droid to pick it up.")
         }
         "windsurf" => {
             let path = setup::windsurf_hooks_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_windsurf_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Windsurf to pick it up.")
         }
         "junie" => {
             let path = setup::junie_home(&setup::home()?).join("config.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_junie_config(old.as_deref(), &exe)?;
             (path, new, "Restart Junie CLI to pick it up.")
         }
@@ -1107,7 +1107,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                     by_hand()
                 ));
             }
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             if old.as_deref().is_some_and(|t| !setup::is_shell_hook(t)) {
                 return Err(format!(
                     "Ember won't add itself to {}: that hook isn't a shell script, and \
@@ -1126,7 +1126,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         other => return Err(unknown_target(other)),
     };
     if target == "claude-code" {
-        let old = std::fs::read_to_string(&path).ok();
+        let old = setup::read_existing(&path)?;
         if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
             println!("{note}");
         }
