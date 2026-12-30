@@ -101,8 +101,13 @@ fn set_on_ember_entries(v: &mut Value, tool: &str, key: &str, value: &str) {
     }
 }
 
+/// `text` without the byte-order mark some Windows programs put in front.
+fn no_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>, String> {
-    match existing.map(str::trim) {
+    match existing.map(|t| no_bom(t).trim()) {
         None | Some("") => Ok(Map::new()),
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(m)) => Ok(m),
@@ -715,7 +720,7 @@ fn collect_commands(v: &Value, out: &mut Vec<String>) {
 
 /// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
 pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
+    let Ok(v) = serde_json::from_str::<Value>(no_bom(text)) else {
         return Install::No;
     };
     let mut commands = Vec::new();
@@ -734,7 +739,7 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
 /// every one of them is there: a second copy, such as the desktop app beside the
 /// command.
 pub fn hook_programs(text: &str, tool: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(text).ok()?;
+    let v: Value = serde_json::from_str(no_bom(text)).ok()?;
     let mut commands = Vec::new();
     collect_commands(&v, &mut commands);
     let suffix = format!("\" hook {tool}");
@@ -903,8 +908,8 @@ fn strip_ember(v: &mut Value) -> bool {
 /// Take Ember's hooks out of a JSON hooks file (Claude Code, Cursor, Copilot,
 /// Gemini, Qwen, Antigravity), keeping everything else in it.
 pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String> {
-    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
-        return Err("it is not valid JSON; not touching it".into());
+    let Ok(mut v) = serde_json::from_str::<Value>(no_bom(text)) else {
+        return Err("is not valid JSON; not touching it".into());
     };
     if !strip_ember(&mut v) {
         return Ok(Removal::Nothing);
@@ -958,10 +963,37 @@ pub fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not find your home folder".to_string())
 }
 
+/// The settings already at `path`; `None` only when there is no file. A file
+/// that is there but can't be read as text (another encoding, no permission) is
+/// an error: taking it for a missing one would write over the person's settings.
+pub fn read_existing(path: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(format!(
+            "{} is not saved as UTF-8 text; not touching it. Save it as UTF-8 and try again.",
+            path.display()
+        )),
+        Err(e) => Err(format!(
+            "cannot read {}: {e}; not touching it",
+            path.display()
+        )),
+    }
+}
+
+/// Whether `tool`'s hook file seems to hold Ember's hook, however it is saved.
+pub fn mentions_ember(path: &Path, tool: &str) -> bool {
+    fs::read(path).is_ok_and(|b| {
+        let text: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
+        String::from_utf8_lossy(&text).contains(&format!(" hook {tool}"))
+    })
+}
+
 /// Write `new` to `path`, saving the old file next to it as `<name>.ember-backup`.
 /// Returns false when nothing needed to change.
 pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
-    let old = fs::read_to_string(path).ok();
+    let old = read_existing(path)?;
     if old.as_deref() == Some(new) {
         return Ok(false);
     }
@@ -974,8 +1006,22 @@ pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
         backup.push(".ember-backup");
         fs::write(&backup, old).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
     }
-    fs::write(path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    write_or_put_back(path, new, old.as_deref())?;
     Ok(true)
+}
+
+/// Write `new` to `path`. When that fails half way (a full disk), `old` goes
+/// back, so the tool isn't left with half of its settings. The file itself is
+/// kept, with its permissions and any link to it (dotfiles in a repository).
+pub fn write_or_put_back(path: &Path, new: &str, old: Option<&str>) -> Result<(), String> {
+    fs::write(path, new).map_err(|e| {
+        let kept = match old {
+            Some(old) => fs::write(path, old).is_ok(),
+            None => fs::remove_file(path).is_ok(),
+        };
+        let note = if kept { "; nothing was changed" } else { "" };
+        format!("cannot write {}: {e}{note}", path.display())
+    })
 }
 
 /// Find the `.git` folder for `dir`, walking up.

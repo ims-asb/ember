@@ -142,8 +142,13 @@ pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
         .append(true)
         .open(&path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let line = serde_json::to_string(seal).expect("seals serialize");
-    writeln!(file, "{line}").map_err(|e| e.to_string())
+    let line = serde_json::to_string(seal).expect("seals serialize") + "\n";
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.write_all(line.as_bytes()).map_err(|e| {
+        // The disk is full: half a line would spoil the next seal too.
+        let _ = store::shorten(&path, len);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 /// Every seal saved so far. Damaged lines are skipped.
