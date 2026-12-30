@@ -618,11 +618,11 @@ impl Stretch {
         ended
     }
 
-    /// The last use, when more than [`AWAY_WATCHING`] before `at` and for `target`: the
-    /// AI may have worked since.
+    /// The last use, when more than [`AWAY_WATCHING`] before `at` and `target` goes on
+    /// from it: the AI may have worked since.
     fn pause(&self, target: &Option<Target>, at: i64) -> Option<i64> {
         let (of, _, last) = self.open.as_ref()?;
-        (Some(of) == target.as_ref() && at - last > AWAY_WATCHING).then_some(*last)
+        (of.goes_on_as(target.as_ref()?) && at - last > AWAY_WATCHING).then_some(*last)
     }
 
     /// Leave out the time until `at`. Returns what ended before it.
@@ -1710,6 +1710,12 @@ mod tests {
         }
         assert_eq!(s.pause(&game(), 115), None);
         assert_eq!(s.pause(&None, 150), None);
+        // Also when you open your own program to try what it made.
+        let own = game().map(|t| Target {
+            tool: OWN_PROGRAM_TOOL.into(),
+            ..t
+        });
+        assert_eq!(s.pause(&own, 150), Some(100));
         assert_eq!(s.pause(&game(), 150), Some(100));
         let typed = s.skip_to(140).unwrap();
         assert_eq!(
