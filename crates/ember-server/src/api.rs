@@ -64,6 +64,8 @@ pub struct AppState {
     pub(crate) min_free: u64,
     /// Secret that lets a reviewer read the audit log. Unset: the log is closed.
     pub(crate) reviewer_token: Option<String>,
+    /// Slack ids of who may approve a program. Empty: no requests are taken.
+    pub(crate) approvers: Arc<Vec<String>>,
     /// Videos behind `ember kindle share` links. Off unless given room.
     pub(crate) timelapses: Arc<crate::timelapse::Store>,
 }
@@ -97,7 +99,13 @@ impl AppState {
             project_cards: Arc::default(),
             totals: Arc::default(),
             reviewer_token: None,
+            approvers: Arc::default(),
         }
+    }
+
+    pub fn with_program_approvers(mut self, slack_ids: Vec<String>) -> Self {
+        self.approvers = Arc::new(slack_ids);
+        self
     }
 
     pub fn with_reviewer_token(mut self, token: Option<String>) -> Self {
@@ -246,6 +254,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
         .merge(crate::program_ui::routes())
+        .merge(crate::program_requests::routes())
         .merge(crate::review_queue::routes())
         .merge(crate::live::routes())
         .merge(crate::leaderboard::routes())
@@ -322,6 +331,8 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
         p if p.starts_with("/p/") && p.ends_with("/login") => {
             ("signin", Rate::per_minute(10), None)
         }
+        // Every one of these needs a sign-in; the page itself is a plain read.
+        p if p.starts_with("/programs/") => ("program-setup", Rate::per_minute(30), None),
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
@@ -3280,6 +3291,9 @@ struct LoginQuery {
     device: Option<String>,
     /// Set on the redirect from another address of this server.
     moved: Option<String>,
+    /// `programs` when the sign-in is for `/programs`, not for a token.
+    #[serde(rename = "for")]
+    purpose: Option<String>,
 }
 
 /// Where to send a sign-in that started on another address of this server (an
@@ -3296,12 +3310,15 @@ fn sign_in_elsewhere(s: &AppState, headers: &HeaderMap, q: &LoginQuery) -> Optio
     if let Some(code) = &q.device {
         to = format!("{to}&device={}", ember_core::encode(code));
     }
+    if let Some(purpose) = &q.purpose {
+        to = format!("{to}&for={}", ember_core::encode(purpose));
+    }
     Some(to)
 }
 
 const DEVICE_COOKIE: &str = "ember_device";
 
-fn cookie_flags(s: &AppState) -> &'static str {
+pub(crate) fn cookie_flags(s: &AppState) -> &'static str {
     if s.public_url.starts_with("https://") {
         "; Secure"
     } else {
@@ -3321,7 +3338,11 @@ async fn login(
         return Ok((StatusCode::FOUND, [(header::LOCATION, to)]).into_response());
     }
     let Some(code) = q.device.as_deref() else {
-        return begin_signin(&s, None);
+        let prefix = match q.purpose.as_deref() {
+            Some("programs") => crate::program_requests::STATE_PREFIX,
+            _ => "",
+        };
+        return begin_signin(&s, None, prefix);
     };
     if !s.devices.is_waiting(code, now()) {
         return Err(err(
@@ -3378,7 +3399,7 @@ async fn login_device(
             "Open the sign-in link from your terminal again.",
         ));
     }
-    Ok(move_on_by_page(begin_signin(&s, Some(&f.code))?))
+    Ok(move_on_by_page(begin_signin(&s, Some(&f.code), "")?))
 }
 
 /// Turn a redirect into a page that goes there by itself. Our `form-action
@@ -3406,9 +3427,11 @@ fn move_on_by_page(mut res: Response) -> Response {
     res
 }
 
-fn begin_signin(s: &AppState, device: Option<&str>) -> ApiResult {
+/// `prefix` marks what the sign-in is for. It is part of the state, which only
+/// this server makes and takes once, so nobody can add or drop it.
+fn begin_signin(s: &AppState, device: Option<&str>, prefix: &str) -> ApiResult {
     let hc = s.hackclub.as_ref().ok_or_else(not_set_up)?;
-    let state = random_hex(16)?;
+    let state = format!("{prefix}{}", random_hex(16)?);
     s.states.add(state.clone(), now());
     if let Some(code) = device {
         if !s.devices.bind(&state, code, now()) {
@@ -3440,7 +3463,7 @@ struct CallbackQuery {
     error: Option<String>,
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -3449,6 +3472,11 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter_map(|kv| kv.trim().split_once('='))
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v)
+}
+
+/// The sign-in is over: forget its state.
+pub(crate) fn clear_state_cookie() -> String {
+    format!("{STATE_COOKIE}=; Path=/auth; Max-Age=0")
 }
 
 /// Hack Club sends the browser back here with a code.
@@ -3480,6 +3508,9 @@ async fn callback(
             StatusCode::BAD_GATEWAY,
             "Hack Club sent no identity id",
         ));
+    }
+    if state.starts_with(crate::program_requests::STATE_PREFIX) {
+        return Ok(crate::program_requests::signed_in(&s, &identity));
     }
 
     let token = random_hex(32)?;
@@ -3515,10 +3546,7 @@ async fn callback(
         return Ok((
             [
                 (header::CACHE_CONTROL, "no-store".to_string()),
-                (
-                    header::SET_COOKIE,
-                    format!("{STATE_COOKIE}=; Path=/auth; Max-Age=0"),
-                ),
+                (header::SET_COOKIE, clear_state_cookie()),
             ],
             Html(page),
         )
@@ -3549,10 +3577,7 @@ async fn callback(
     Ok((
         [
             (header::CACHE_CONTROL, "no-store".to_string()),
-            (
-                header::SET_COOKIE,
-                format!("{STATE_COOKIE}=; Path=/auth; Max-Age=0"),
-            ),
+            (header::SET_COOKIE, clear_state_cookie()),
         ],
         Html(page),
     )

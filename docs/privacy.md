@@ -171,7 +171,8 @@ available as JSON.
   at the top of a receipt also shows counts of hand edits, test runs, commit
   events, days with activity and non-interactive prompts, for private projects
   too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
-  can read per-user totals and project names (private ones hidden).
+  can read per-user totals, the exact times you worked and project names (private ones hidden).
+  Whoever runs the server decides which programs get one.
 - Someone with the link to a timelapse you shared sees the video and your username.
 - Nobody can read prompts, code or files, because the server never gets them. (A
   timelapse you share shows whatever was on your screen.)
@@ -207,6 +208,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |
 | Private-project flags, linked repo URLs | until you delete the account | |
+| A program you asked for at `/programs` (`program_requests`: what you wrote, your Hack Club and Slack ids, the decision) | until you delete the account, unless it was approved | an approved program stays, since its reviewers and members still use it |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 | Hashes of the log entries a program approved time for (`paid_entries`; not your other projects' entries) | kept after you delete the account | only the hashes, with no account id, name, project or time, for the same reason |

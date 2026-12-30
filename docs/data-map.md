@@ -96,6 +96,8 @@ Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.r
 | `hackatime_send`, `hackatime_sent` | only if you send hours to Hackatime: the projects you chose and since when; start, end, day and project of each stretch sent, or left out for good (Hackatime had it, or an earlier day had too much there). Kept until the account is deleted. Never public |
 | `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
+| `program_requests` | only if you asked for a program at `/programs`: its name, short name, link and what you wrote, your Hack Club id and Slack id, what was decided, when, and the Slack id of who decided |
+| `organizer_sessions` | only while you are signed in at `/programs` (an hour at most): a hash of the cookie, your Hack Club id and Slack id |
 | `settings` | server settings, including the seal key |
 
 Never stored from heartbeats: file path or URL, line number, branch.
@@ -109,7 +111,7 @@ a username made from the first name are kept; the name is not.
 | Anyone on the internet | Profile (and Hackatime hours, labelled, unless the person turned that off; names of projects only Hackatime has show as "Private project" until the person chooses to show them), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | Anyone with a timelapse's link | That video, your username, and when it was shared and will be deleted |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
-| A program with a key | Per-user stats, project names (private ones show "Private project") |
+| A program with a key | For anyone on the server: per-user stats, the exact start and end of work blocks, project names (private ones show "Private project"). Keys are made by the server operator, or by an organizer the operator approved |
 | The server operator | The database above, and shared timelapses while they exist |
 | Nobody | Prompt text, code, files (never sent; a timelapse you share shows what was on your screen) |
 
