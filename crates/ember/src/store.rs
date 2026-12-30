@@ -724,6 +724,7 @@ pub fn lock_is_stale(path: &std::path::Path) -> bool {
 
 impl Lock {
     fn take(path: PathBuf) -> Result<Lock, String> {
+        let mut denied = None;
         for _ in 0..200 {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
@@ -746,14 +747,23 @@ impl Lock {
                     }
                 }
                 // Windows answers "access denied" while a just-deleted file is
-                // still held open by another program: try again shortly.
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.exists() => {
+                // still held open by another program: try again shortly. By the time
+                // we look, that file can be gone, so its absence proves nothing.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        && (cfg!(windows) || path.exists()) =>
+                {
+                    denied = Some(e);
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
         }
-        Err("timed out waiting for the log lock".into())
+        Err(match denied {
+            // Never got as far as seeing a lock: the folder can't be written to.
+            Some(e) if !path.exists() => format!("cannot lock {}: {e}", path.display()),
+            _ => "timed out waiting for the log lock".into(),
+        })
     }
 }
 
