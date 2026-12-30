@@ -291,6 +291,34 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
     repos
 }
 
+/// Folders that programs are installed in, by a name anywhere in the path or by where
+/// the path starts. Nobody's own project runs from there, also not when someone made
+/// the folder a git repository.
+const INSTALLED_IN: &[&str] = &[
+    "steamapps",
+    "epic games",
+    "gog games",
+    "heroic",
+    "xboxgames",
+    "riot games",
+    "ubisoft game launcher",
+    ".minecraft",
+    "program files",
+    "program files (x86)",
+    "windowsapps",
+    "drive_c",
+    "flatpak",
+];
+const INSTALLED_UNDER: &[&str] = &["/usr", "/opt", "/snap", "/Applications", "/System"];
+
+fn is_installed(program: &Path) -> bool {
+    INSTALLED_UNDER.iter().any(|d| program.starts_with(d))
+        || program.components().any(|c| {
+            let name = c.as_os_str().to_string_lossy().to_lowercase();
+            INSTALLED_IN.contains(&name.as_str())
+        })
+}
+
 /// The project whose folder one of these files is in, among those an AI tool was
 /// used in lately.
 pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> Option<String> {
@@ -306,8 +334,8 @@ pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> O
         let nothing = probe(&r.project, now, DiffStat::default());
         c.blocks(&nothing, Some(&r.root))
     };
-    let holds =
-        |r: &Repo| !whole(r) && program.iter().any(|p| p.starts_with(&r.root)) && !blocked(r);
+    let inside = |r: &Repo, p: &PathBuf| p.starts_with(&r.root) && !is_installed(p);
+    let holds = |r: &Repo| !whole(r) && program.iter().any(|p| inside(r, p)) && !blocked(r);
     let repos = active_repos(dir, now);
     repos.into_iter().find(holds).map(|r| r.project)
 }
@@ -846,6 +874,32 @@ mod tests {
     }
 
     #[test]
+    fn installed_programs_are_told_from_your_own() {
+        for path in [
+            "/usr/games/supertux2",
+            "/opt/game/game",
+            "/Applications/Chess.app/Contents/MacOS/Chess",
+            "/home/a/.local/share/Steam/steamapps/common/Game/game",
+            "/home/a/.wine/drive_c/Game/game.exe",
+            "/home/a/code/lib/SteamApps/common/Game/game",
+        ] {
+            assert!(is_installed(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/home/a/code/game/target/debug/game",
+            "/home/a/code/steamapps-viewer/main.py",
+            "/Users/a/game/dist/Game.app/Contents/MacOS/Game",
+            "/home/a/optical/usr/game",
+        ] {
+            assert!(!is_installed(Path::new(path)), "{path}");
+        }
+        #[cfg(windows)]
+        assert!(is_installed(Path::new(
+            r"C:\Program Files (x86)\Game\game.exe"
+        )));
+    }
+
+    #[test]
     fn a_program_in_an_excluded_folder_names_no_project() {
         let t = Temp::repo("program-excluded");
         let data = t.0.with_extension("data");
@@ -859,6 +913,9 @@ mod tests {
         let program = [t.0.join("mygame")];
         let asked = || project_of_program(&data, &program, store::now());
         assert_eq!(asked(), project);
+        // A game library doesn't become a project by being made a repository.
+        let library = [t.0.join("steamapps/common/Big Game/game")];
+        assert_eq!(project_of_program(&data, &library, store::now()), None);
         // Noted before, then a folder above it was excluded.
         control::exclude(&data, t.0.parent().unwrap()).unwrap();
         assert_eq!(asked(), None);
