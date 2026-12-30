@@ -1653,7 +1653,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         eprintln!("{hint}\n");
     }
     if submit {
-        confirm_submit(&receipt, yes)?;
+        confirm_submit(&receipt, yes, project != here)?;
         let cfg = sync::load_config()?;
         let reply = sync::submit(&cfg, &receipt)?;
         let url = reply["url"].as_str().unwrap_or("");
@@ -1695,7 +1695,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         // A person is reading: the file itself is pages of hashes.
         print!(
             "{}",
-            preview::text(&receipt, &duration(receipt.claimed_secs)).replacen(
+            preview::text(&receipt, &duration(receipt.claimed_secs), project != here).replacen(
                 "This will be sent to your server and shown on a public page:",
                 "Nothing has been sent. Submitted, this goes on a public page:",
                 1,
@@ -1834,11 +1834,15 @@ fn check_can_confirm(yes: bool, stdin_is_terminal: bool) -> Result<(), String> {
 }
 
 /// Show what will become public, then ask. `--yes` skips the question.
-fn confirm_submit(receipt: &ember_core::receipt::Receipt, yes: bool) -> Result<(), String> {
+fn confirm_submit(
+    receipt: &ember_core::receipt::Receipt,
+    yes: bool,
+    away: bool,
+) -> Result<(), String> {
     use std::io::{BufRead, Write};
     println!(
         "{}",
-        preview::text(receipt, &duration(receipt.claimed_secs))
+        preview::text(receipt, &duration(receipt.claimed_secs), away)
     );
     if yes {
         return Ok(());
