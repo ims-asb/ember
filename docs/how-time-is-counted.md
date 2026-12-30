@@ -105,7 +105,8 @@ own project (below).
   terminal isn't enough. A program only started from that folder doesn't count, nor does anything
   installed (in a game library such as Steam's, Program Files, Applications and the like), nor
   anything if the repository is your whole home folder. This needs
-  hand edits on (that is where Ember notes your folders). On Windows only the program's own
+  hand edits on (that is where Ember notes your folders). It is logged as `own-program`, so a
+  receipt shows how much of its time it was. On Windows only the program's own
   file is seen, and on Wayland nothing is.
 - **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
   minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
