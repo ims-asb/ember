@@ -61,7 +61,10 @@ const AWAY_BESIDE: i64 = 10;
 /// Once the AI is done, trying your project or looking something up in a browser
 /// counts for this long after you leave a work app...
 const BROWSER_TRIP: i64 = 120;
-/// ...while you touch something this often. Watching a video is quieter.
+/// ...and your own game or app, run from your project folder, for this long: playing
+/// it through takes longer than a look at a page, and it can't be somebody's video.
+const OWN_TRIP: i64 = 10 * 60;
+/// Either way only while you touch something this often. Watching a video is quieter.
 const AWAY_BROWSER: i64 = 10;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
@@ -369,7 +372,12 @@ impl Trip {
             }
             return (Some(t), back(away));
         }
-        let near = self.left.is_some_and(|t| seen.at - t <= BROWSER_TRIP);
+        let trip = if is_in(BROWSERS, front) {
+            BROWSER_TRIP
+        } else {
+            OWN_TRIP
+        };
+        let near = self.left.is_some_and(|t| seen.at - t <= trip);
         if !(c.activity_more && near) {
             return (None, AWAY);
         }
@@ -736,9 +744,8 @@ you use an AI tool. While your computer is on, it checks every 5 seconds:
     was told to run. It compares that with your project folders, then drops it
 While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
-Terminals, code editors and AI apps count, and a web browser or your own program for up
-to 2 minutes. A video
-beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
+Terminals, code editors and AI apps count, a web browser for up to 2 minutes and your own
+program for up to 10. A video beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
 what you type, your code, file names, what's on your screen, or which app it was.
 Ember starts with your computer for this.";
 
@@ -1119,17 +1126,19 @@ mod tests {
         assert!(!counted(&c, "mygame", 10));
         assert!(counted(&c, "xterm", 20));
         assert!(counted(&c, "mygame", 30));
-        assert!(counted(&c, "mygame", 20 + BROWSER_TRIP));
-        assert!(!counted(&c, "mygame", 21 + BROWSER_TRIP));
+        // Longer than a browser does.
+        assert!(counted(&c, "mygame", 21 + BROWSER_TRIP));
+        assert!(counted(&c, "mygame", 20 + OWN_TRIP));
+        assert!(!counted(&c, "mygame", 21 + OWN_TRIP));
         // Another program isn't yours.
-        assert!(counted(&c, "xterm", 500));
-        assert!(!counted(&c, "othergame", 510));
+        assert!(counted(&c, "xterm", 1000));
+        assert!(!counted(&c, "othergame", 1010));
         // And nothing is looked at before you were told about it.
         let not_told = Control {
             activity_programs: false,
             ..told()
         };
-        assert!(!counted(&not_told, "mygame", 520));
+        assert!(!counted(&not_told, "mygame", 1020));
     }
 
     #[test]
