@@ -25,6 +25,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
+| `EMBER_PROGRAM_APPROVERS` | Slack member ids, separated by commas, of who may approve a program asked for at `/programs` ([how it works](programs.md#getting-a-program-key)). Unset: no requests are taken |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the

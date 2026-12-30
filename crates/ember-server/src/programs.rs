@@ -1489,12 +1489,39 @@ const USAGE: &str = "usage:
   ember-server programs cap <slug> <hours|none>  per-person weekly cap on approved time
   ember-server programs approved [--db <file>]   approved projects as CSV, checked against a Unified DB copy";
 
-fn valid_slug(slug: &str) -> bool {
+pub(crate) fn valid_slug(slug: &str) -> bool {
     (2..=40).contains(&slug.len())
         && slug
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !slug.starts_with('-')
+}
+
+/// Make a key for a program that exists. Returns the key's name and the key,
+/// which is stored only as a hash.
+pub(crate) fn new_program_key(
+    conn: &Connection,
+    slug: &str,
+    now: i64,
+) -> Result<(String, String), String> {
+    let sql = |e: rusqlite::Error| format!("database error: {e}");
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM program_keys WHERE program_slug = ?1",
+            params![slug],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    let name = format!("{slug}-key-{}", n + 1);
+    let key = crate::keys::new_key()?;
+    db::create_program_key(conn, &name, &key, now).map_err(sql)?;
+    conn.execute(
+        "UPDATE program_keys SET program_slug = ?1 WHERE name = ?2",
+        params![slug, name],
+    )
+    .map_err(sql)?;
+    db::log_admin(conn, now, "program-key", slug, &name).map_err(sql)?;
+    Ok((name, key))
 }
 
 /// Run one `programs` command (`args` follows the word `programs`).
@@ -1567,22 +1594,7 @@ pub fn run(conn: &Connection, args: &[String], now: i64) -> Result<String, Strin
                     "no program `{slug}` (make it with `programs create`)"
                 ));
             }
-            let n: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM program_keys WHERE program_slug = ?1",
-                    params![slug],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            let name = format!("{slug}-key-{}", n + 1);
-            let key = crate::keys::new_key()?;
-            db::create_program_key(conn, &name, &key, now).map_err(sql)?;
-            conn.execute(
-                "UPDATE program_keys SET program_slug = ?1 WHERE name = ?2",
-                params![slug, name],
-            )
-            .map_err(sql)?;
-            db::log_admin(conn, now, "program-key", slug, &name).map_err(sql)?;
+            let (name, key) = new_program_key(conn, slug, now)?;
             Ok(format!(
                 "Key for program {slug} (shown once, store it now):\n{key}\n\nSend it as: Authorization: Bearer {key}\nRevoke it with: ember-server keys revoke {name}"
             ))

@@ -107,7 +107,7 @@ pub(crate) struct Session {
     pub(crate) csrf: String,
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("the system has a random number source");
     buf.iter().map(|b| format!("{b:02x}")).collect()
@@ -213,7 +213,8 @@ fn login_html(slug: &str, error: Option<&str>) -> String {
          <input id=key name=key type=password autocomplete=off required>\
          <label for=reviewer>Your name (shown on what you decide)</label>\
          <input id=reviewer name=reviewer type=text maxlength=60 required>\
-         <p><button type=submit>Sign in</button></p></form>",
+         <p><button type=submit>Sign in</button></p></form>\
+         <p>No key yet? <a href='/programs'>Get one for your program</a>.</p>",
         slug = escape(slug),
         notice = notice_html(&notice),
     )

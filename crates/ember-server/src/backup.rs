@@ -226,6 +226,8 @@ const AS_REPLACED: &[&str] = &[
     "leaderboard_optin",
     "program_board_optin",
     "program_sessions",
+    "organizer_sessions",
+    "program_requests",
     "crews",
     "crew_members",
     "hackatime_links",

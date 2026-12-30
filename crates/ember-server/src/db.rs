@@ -387,6 +387,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     crate::release::init(&conn)?;
     crate::review_queue::init(&conn)?;
     crate::timelapse::init(&conn)?;
+    crate::program_requests::init(&conn)?;
     Ok(conn)
 }
 
@@ -1498,6 +1499,10 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             }))
         },
     )?;
+    let program_requests = match account["hack_club_id"].as_str() {
+        Some(hc_id) => crate::program_requests::export(conn, hc_id)?,
+        None => Vec::new(),
+    };
     let mut out = json!({
         "account": account,
         "days": days,
@@ -1510,6 +1515,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         "private_projects": private_projects,
         "project_repos": project_repos,
         "hold_releases": hold_releases,
+        "program_requests": program_requests,
         // The server stores no seals; it signs them on the fly and keeps nothing.
         "seals": [],
     });
@@ -1635,6 +1641,11 @@ fn keep_paid_entries(conn: &Connection, user: i64) -> rusqlite::Result<()> {
 pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
     let tables = user_tables(&tx)?;
+    let hc_id: Option<String> = tx.query_row(
+        "SELECT hc_id FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )?;
     scrub_admin_log(&tx, user)?;
     keep_paid_entries(&tx, user)?;
     let mut gone = 0;
@@ -1646,6 +1657,9 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
             &format!("DELETE FROM \"{table}\" WHERE user_id = ?1"),
             params![user],
         )?;
+    }
+    if let Some(hc_id) = hc_id {
+        gone += crate::program_requests::forget(&tx, &hc_id)?;
     }
     gone += tx.execute("DELETE FROM users WHERE id = ?1", params![user])?;
     tx.commit()?;
