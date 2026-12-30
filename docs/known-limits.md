@@ -213,3 +213,5 @@ that made it, can be undone, and is logged both times.
   Only a receipt (with its checks) adds *verified* time.
 - Receipts include commit subjects. Receipt pages hide your other projects.
 - Reviewer sign-in uses a shared program key, not a login per reviewer.
+- A program key reads the exact times of everyone on the server, not only of its roster, and
+  people aren't asked before a program adds them. So a person approves each program.
