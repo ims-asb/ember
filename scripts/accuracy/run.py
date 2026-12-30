@@ -83,7 +83,7 @@ def build(version):
         for path, patches in desk.PATCHES.items():
             text = (src / path).read_text(encoding="utf-8")
             for old, new in patches.items():
-                if "app_under_mouse" in old and old not in text:
+                if ("app_under_mouse" in old or "let own = " in old) and old not in text:
                     continue  # older versions don't look at that
                 assert text.count(old) == 1, f"{version}: {path} changed; update desk.py"
                 text = text.replace(old, old + new)
