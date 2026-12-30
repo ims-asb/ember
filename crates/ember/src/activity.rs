@@ -62,8 +62,11 @@ const AWAY_BESIDE: i64 = 10;
 /// counts for this long after you leave a work app...
 const BROWSER_TRIP: i64 = 120;
 /// While the AI works, a browser only counts for looking something up: this long
-/// after you leave a work app. Longer is as likely to be waiting it out.
+/// after you leave a work app, and this much in all until you have worked again.
 const LOOK_TRIP: i64 = 30;
+/// Each second of using a work app gives back this many of those, so a tap on your
+/// editor doesn't start them again. A prompt, edit or commit gives all of them back.
+const LOOK_REFILL: i64 = 1;
 /// ...and your own game or app, run from your project folder, for this long: playing
 /// it through takes longer than a look at a page, and it can't be somebody's video.
 const OWN_TRIP: i64 = 10 * 60;
@@ -396,6 +399,12 @@ struct Trip {
     tried: i64,
     played: i64,
     worked: i64,
+    /// The last use of anything, and whether it counted in a work app.
+    last: i64,
+    at_work: bool,
+    /// Browser time counted while the AI worked and not yet given back, and when.
+    looked: i64,
+    looked_at: i64,
 }
 
 impl Trip {
@@ -403,6 +412,8 @@ impl Trip {
     /// were gone.
     fn target(&mut self, c: &Control, seen: &Seen, log: &[Event]) -> (Option<Target>, i64) {
         let was_browsing = std::mem::take(&mut self.browsing);
+        let was_at_work = std::mem::take(&mut self.at_work);
+        let gap = seen.at - std::mem::replace(&mut self.last, seen.at);
         let Some(front) = seen.front else {
             return (None, AWAY);
         };
@@ -432,6 +443,10 @@ impl Trip {
                 }
                 away = AWAY_BESIDE;
             }
+            self.at_work = true;
+            if was_at_work && (0..=away).contains(&gap) {
+                self.looked = (self.looked - gap * LOOK_REFILL).max(0);
+            }
             return (Some(t), back(away));
         }
         let trip = if is_in(BROWSERS, front) {
@@ -459,14 +474,37 @@ impl Trip {
             });
             return (t, back(AWAY));
         }
-        // The second screen rule holds here too: with the mouse over another app that doesn't
-        // count, that's what you use.
-        let looking = self.left.is_some_and(|t| seen.at - t <= LOOK_TRIP)
-            && !(seen.over)().is_some_and(|o| o != front && !counts(&o));
-        let t = project_target(c, log, seen.at)
-            .filter(|t| looking || !only_working(log, &t.project, seen.at));
+        let step = Some(gap)
+            .filter(|gap| (0..=back(AWAY)).contains(gap))
+            .unwrap_or(0);
+        let t = project_target(c, log, seen.at).filter(|t| {
+            !only_working(log, &t.project, seen.at) || self.look_up(&t.project, seen, step, log)
+        });
         self.browsing = t.is_some();
         (t, back(AWAY))
+    }
+
+    /// Whether this use of a browser is still looking something up while the AI works
+    /// in `project`, with `step` seconds since the use before it.
+    fn look_up(&mut self, project: &str, seen: &Seen, step: i64, log: &[Event]) -> bool {
+        // The second screen rule holds here too: with the mouse over another app that
+        // doesn't count, that's what you use.
+        if self.left.is_none_or(|t| seen.at - t > LOOK_TRIP)
+            || (seen.over)().is_some_and(|o| Some(o.as_str()) != seen.front && !counts(&o))
+        {
+            return false;
+        }
+        if log
+            .iter()
+            .any(|e| e.ts > self.looked_at && e.project == project && e.kind.is_human())
+        {
+            self.looked = 0;
+        }
+        if self.looked + step > LOOK_TRIP {
+            return false;
+        }
+        (self.looked, self.looked_at) = (self.looked + step, seen.at);
+        true
     }
 
     /// Whether your own program still counts at `now`: for [`OWN_TRIP`] of using it,
@@ -1417,6 +1455,46 @@ mod tests {
         log.push(prompt(2_695, "site"));
         assert_eq!(using(&log, "xterm", 20), 20);
         assert!(using(&log, "mygame", 500) < 120);
+    }
+
+    #[test]
+    fn a_tap_on_the_editor_does_not_start_the_look_up_again() {
+        let c = told();
+        // One long AI run: 20 minutes of shorts, with the editor touched now and then.
+        let log = [prompt(0, "game")];
+        let earned = |shorts: i64, editor: i64| {
+            let (mut trip, mut stretch) = (Trip::default(), Stretch::default());
+            let mut events = Vec::new();
+            for at in 0..1_200 {
+                let app = if at % (editor + shorts) < editor {
+                    "code"
+                } else {
+                    "firefox"
+                };
+                let seen = Seen {
+                    at,
+                    front: Some(app),
+                    over: &|| Some(app.to_string()),
+                    own: &|| None,
+                };
+                let (target, away) = trip.target(&c, &seen, &log);
+                events.extend(stretch.input(at, target, away));
+            }
+            events.extend(stretch.close());
+            events
+                .iter()
+                .map(|e| match e.kind {
+                    EventKind::Active { secs } => i64::from(secs),
+                    _ => unreachable!(),
+                })
+                .sum::<i64>()
+        };
+        for (shorts, editor) in [(28, 2), (58, 2), (25, 5)] {
+            let secs = earned(shorts, editor);
+            assert!(secs <= 600, "{shorts} + {editor}: {secs}");
+        }
+        // Looking something up between stretches of work still counts.
+        assert!(earned(20, 60) > 1_100);
     }
 
     #[test]
