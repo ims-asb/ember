@@ -175,8 +175,14 @@ def main():
         time.sleep(4)
         ember("wsl", "read")
         got = [e["ts"] for e in events("late")]
-        check("the clock was off", behind > 1100 and raw and time.time() - raw[0] > 1100, f"{round(behind)} s")
-        check("Windows has the right time", len(got) == 1 and abs(got[0] - raw[0] - behind) <= 3, got)
+        off = behind > 1100 and bool(raw) and time.time() - raw[0] > 1100
+        right = len(got) == 1 and bool(raw) and abs(got[0] - raw[0] - behind) <= 3
+        check("the clock was off", off, f"{round(behind)} s")
+        check("Windows has the right time", right, got)
+        if not (off and right):
+            # The prompt has been lost here before: say what the hook and the distro saw.
+            print(f"  the hook's run printed:\n{out}")
+            print(inside(A, "echo '  the last lines of its log:'; tail -n 5 ~/.ember/ledger.jsonl; ls -la ~/.ember"))
 
     print("== Codex's log: inside the distro, and in the Windows home")
     name, text = codex_log("eft", time.time() - 90)
