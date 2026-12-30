@@ -152,11 +152,19 @@ if "$dir/ember" setup --check >/dev/null 2>&1; then guided=1; fi
 # before each step, from your terminal (this script itself may be on stdin).
 if [ -n "$guided" ] && [ -z "${EMBER_NO_SETUP:-}" ] && (exec </dev/tty) 2>/dev/null; then
   echo
-  "$dir/ember" setup </dev/tty || echo "Setup didn't finish. To try again: $run setup"
+  EMBER_INSTALLER=1 "$dir/ember" setup </dev/tty || echo "Setup didn't finish. To try again: $run setup"
   cat <<NEXT
 
 Ember updates itself about once a day. To stop that: $run update --auto off
 NEXT
+  # The PATH line added above only reaches terminals opened from now on.
+  if [ "$run" != ember ]; then
+    cat <<NEXT
+
+This terminal can't find \`ember\` yet. Open a new one, or type $run here:
+  $run report
+NEXT
+  fi
   exit 0
 fi
 

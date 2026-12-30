@@ -937,6 +937,20 @@ what you type, your code, file names, what's on your screen, or which app it was
 except that it was your own program: receipts you send show how long you used that.
 Ember starts with your computer for this.";
 
+/// What the first notice says: the short form of [`WHAT`], with a link to the
+/// long one.
+const BRIEF: &str = "\
+Ember also counts reading and coding by hand, with or without an AI tool.
+This is on by default. It checks when you last used the keyboard or mouse, which
+app is in front or under the mouse, and where that program is stored (for a
+script, which file it runs). It looks for lines you changed in repositories
+you've used Ember in. It never keeps what you type, your code, file names or your
+screen. Receipts you send show time in your own programs. It starts with your
+computer.
+  All it checks:      https://github.com/ims-asb/ember/blob/main/docs/privacy.md
+  Only around AI use: ember auto off hand-coding
+  Turn it all off:    ember auto off activity, and ember auto off hand-edits";
+
 const HOW_TO_STOP: &str = "\
 To turn off coding without AI (Ember then runs only around AI use): ember auto off hand-coding
 To turn off all of it: ember auto off activity, and ember auto off hand-edits";
@@ -1061,7 +1075,7 @@ pub fn tell() {
     if !control::load(&dir).is_ok_and(|c| must_tell(&c)) {
         return;
     }
-    println!("\nNew: {WHAT}\n{HOW_TO_STOP}");
+    println!("\n{BRIEF}");
     if let Some(less) = less_here(wsl_link::inside(), desk::support()) {
         println!("{less}");
     }

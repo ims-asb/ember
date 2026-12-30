@@ -89,18 +89,20 @@ function render(s) {
   }));
 
   const sum = (k) => s.week.reduce((a, d) => a + d[k], 0);
-  const empty = sum("you") + sum("ai") === 0 && s.tools.length === 0;
-  $("empty").hidden = !empty;
-  if (empty) {
-    // Say what happens next: a blank screen after setup looks broken.
+  // Until a first minute counts, say what happens next: 0m looks broken.
+  const waiting = sum("you") < 60;
+  $("empty").hidden = !waiting;
+  if (waiting) {
     const on = s.connected || [];
     let msg = "Connect your AI tools to start.";
-    if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
+    if (sum("ai")) msg = "It's tracking. Blue is your AI working alone, which never counts. Your time shows after your next prompt.";
+    else if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
     else if (on.length) msg = `Ready. Use ${listed(on)} like you normally do and your time shows here. Restart any that were already open.`;
     $("empty-msg").textContent = msg;
-    $("empty-setup").hidden = s.actions > 0 || on.length > 0;
+    $("empty-tools").hidden = sum("ai") > 0 || s.actions > 0 || on.length > 0;
+    $("empty-account").hidden = s.signed_in || !$("empty-tools").hidden;
   }
-  $("week-sec").hidden = empty;
+  $("week-sec").hidden = waiting;
   $("week-total").textContent = dur(sum("you"));
   const max = Math.max(1, ...s.week.map((d) => d.you + d.ai));
   $("week").replaceChildren(...s.week.map((d, i) => {
@@ -169,8 +171,8 @@ function show(next) {
   $("app").hidden = view !== "main" || !lastOk;
   $("setup").hidden = view !== "setup";
   $("lapse").hidden = view !== "lapse";
-  if (view === "setup") loadSettings();
   if (view === "lapse") { loadLapses(); checkAuto(); }
+  if (view === "setup") return loadSettings();
 }
 let lastOk = false;
 
@@ -180,12 +182,14 @@ async function loadSettings() {
   const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
   const auto = s.auto || [];
   $("tool-rows").replaceChildren(
-    ...found.map((t) => row(t.label || name(t.tool), TOOL_STATE[t.state], t.state)),
+    // On the welcome screen nothing is on yet, and "off" reads like a fault.
+    ...found.map((t) => row(t.label || name(t.tool), first && t.state === "off" ? "found" : TOOL_STATE[t.state], t.state)),
     ...auto.map((t) => row(name(t), "on, nothing to set up", "on")));
   if (!found.length && !auto.length) {
     $("tool-rows").replaceChildren(el("p", "msg", "No AI tools found on this computer yet. Install one, then come back."));
   }
-  $("missing-d").hidden = missing.length === 0;
+  $("plugin-note").hidden = first || !found.some((t) => t.label);
+  $("missing-d").hidden = first || missing.length === 0;
   $("missing-n").textContent = missing.length + " not found on this computer";
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
   const off = found.filter((t) => t.state !== "on");
@@ -272,6 +276,7 @@ $("ht-ok").onclick = () => setHackatime(true);
 $("ht-off").onclick = () => setHackatime(false);
 $("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
+$("empty-sign-in").onclick = async () => { await show("setup"); $("account").scrollIntoView(); };
 $("back").onclick = () => { first = false; show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
   const starting = first;
@@ -282,6 +287,9 @@ $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up"
   catch (e) { await loadSettings(); throw e; }
   if (starting) { first = false; welcome(); $("back").textContent = "done"; }
   await loadSettings();
+  // Something is counting now: go and show what happens next. With nothing
+  // found, stay where the tools are listed.
+  if (starting && $("tool-rows").querySelector(".row.on")) { show("main"); refresh(); return ""; }
   if (done.length) return `now restart ${listed(done)} to start tracking`;
   return starting ? "ready" : "nothing to do";
 });

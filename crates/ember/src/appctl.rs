@@ -229,7 +229,7 @@ pub fn setup_all() -> Result<Vec<String>, String> {
     let mut failed = Vec::new();
     for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
-            match cli::run_setup(&t.tool, true, false) {
+            match cli::run_setup(&t.tool, true, cli::Say::Change) {
                 Ok(()) => done.push(t.tool),
                 Err(e) => failed.push(format!("{}: {e}", t.tool)),
             }
