@@ -683,6 +683,10 @@ pub struct CardFacts {
     pub active_secs: i64,
     #[serde(default)]
     pub active_unbacked_secs: i64,
+    /// Credited seconds in the project's own program, by the client's word. 0 from a
+    /// client that doesn't tell them apart.
+    #[serde(default)]
+    pub own_program_secs: i64,
     /// Seconds in art apps (rule 14): keyboard and mouse use is all there is.
     #[serde(default)]
     pub art_secs: i64,
@@ -747,6 +751,7 @@ pub fn card_facts(r: &Receipt) -> CardFacts {
     let (active, unbacked) = active_time(r);
     f.active_secs = intervals::total(&active);
     f.active_unbacked_secs = intervals::total(&unbacked);
+    f.own_program_secs = own_program_secs(r);
     f.art_secs = intervals::total(&art_time(r));
     let stats: Vec<CommitStat> = r.commits.iter().filter_map(|c| c.stat).collect();
     if !stats.is_empty() {
@@ -1411,6 +1416,41 @@ fn active_note(r: &Receipt, credited: i64) -> Option<String> {
     })
 }
 
+/// Credited time in the project's own program, whichever rule counted it.
+fn own_program_secs(r: &Receipt) -> i64 {
+    use crate::moves::Filing;
+    let longest = Rules::default().active_span;
+    let (events, _) = credit_input(r, false);
+    let used = events
+        .iter()
+        .map(Filed::event)
+        .filter_map(|e| match e.kind {
+            EventKind::Active { secs } if e.tool == crate::event::OWN_PROGRAM_TOOL => {
+                Some((e.ts.saturating_sub(i64::from(secs).min(longest)), e.ts))
+            }
+            _ => None,
+        });
+    let used = intervals::merge(used.collect());
+    if used.is_empty() {
+        return 0;
+    }
+    intervals::overlap(&used, &credited_intervals(r))
+}
+
+/// Own program time this long, and over half of the credit, is noted.
+const OWN_PROGRAM_NOTE_SECS: i64 = 3_600;
+
+fn own_program_note(r: &Receipt, credited: i64) -> Option<String> {
+    let own = own_program_secs(r);
+    (own > OWN_PROGRAM_NOTE_SECS && own > credited / 2).then(|| {
+        format!(
+            "{} min of {} were spent in the project's own program, a game or app run from its folder. Testing looks like this, and so does playing. Reviewers should try the project and compare.",
+            own / 60,
+            credited / 60
+        )
+    })
+}
+
 /// Art app time (rule 14) on this receipt, for it and for another receipt's
 /// [`Nearby`].
 pub fn art_time(r: &Receipt) -> Vec<(i64, i64)> {
@@ -1734,6 +1774,7 @@ fn notes(r: &Receipt) -> Vec<String> {
         .into_iter()
         .chain(browser_tick_note(r, credited))
         .chain(active_note(r, credited))
+        .chain(own_program_note(r, credited))
         .chain(art_note(art, credited))
         .collect()
 }
@@ -2068,6 +2109,52 @@ mod tests {
             events.push(e);
         }
         events
+    }
+
+    #[test]
+    fn time_in_the_projects_own_program_is_shown_to_the_reviewer() {
+        let day = 86_400 * 100;
+        // Two hours at the keyboard, with a commit every 20 minutes. The first `own`
+        // minutes were spent in the game itself.
+        let receipt = |own: i64| {
+            let mut events = jiggled("game", day, 120);
+            events.extend((1..6).map(|i| ev(day + i * 1_200 + i, "game", EventKind::Commit)));
+            for e in &mut events {
+                if matches!(e.kind, EventKind::Active { .. }) && e.ts <= day + own * 60 {
+                    e.tool = crate::event::OWN_PROGRAM_TOOL.into();
+                }
+            }
+            events.sort_by_key(|e| e.ts);
+            build(&ledger(events), "game", day, day + 86_399, vec![])
+        };
+        let noted = |r: &Receipt| {
+            let notes = review(r).notes;
+            notes.iter().any(|n| n.contains("project's own program"))
+        };
+        let (none, some, most) = (receipt(0), receipt(30), receipt(90));
+        assert_eq!(card_facts(&none).own_program_secs, 0);
+        assert!((29 * 60..=30 * 60).contains(&card_facts(&some).own_program_secs));
+        assert!((89 * 60..=90 * 60).contains(&card_facts(&most).own_program_secs));
+        assert!(!noted(&none) && !noted(&some) && noted(&most));
+        // It is only told apart: the same seconds count, and nothing more is held.
+        assert_eq!(none.claimed_secs, most.claimed_secs);
+        assert_eq!(review(&none).flags, review(&most).flags);
+        assert_eq!(card_facts(&none).active_secs, card_facts(&most).active_secs);
+        // Made-up entries can't show more than was credited.
+        let mut log: Vec<Event> = (0..60)
+            .map(|i| {
+                ev(
+                    day + 40_000 + i * 60,
+                    "game",
+                    EventKind::Active { secs: 60 },
+                )
+            })
+            .collect();
+        log.iter_mut()
+            .for_each(|e| e.tool = crate::event::OWN_PROGRAM_TOOL.into());
+        log.insert(0, prompt(day, "game", false));
+        let r = build(&ledger(log), "game", day, day + 86_399, vec![]);
+        assert_eq!(card_facts(&r).own_program_secs, 0);
     }
 
     #[test]

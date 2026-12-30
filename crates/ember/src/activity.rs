@@ -29,7 +29,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL};
+use ember_core::{is_art_tool, Event, EventKind, ACTIVITY_TOOL, OWN_PROGRAM_TOOL};
 
 use crate::control::Control;
 use crate::desk::Support;
@@ -287,6 +287,15 @@ struct Target {
     tool: String,
 }
 
+impl Target {
+    /// Whether going from this to `next` is no break: the same, or from your editor to
+    /// your own program and back. The time in between is this one's.
+    fn goes_on_as(&self, next: &Target) -> bool {
+        let work = |t: &Target| t.tool == ACTIVITY_TOOL || t.tool == OWN_PROGRAM_TOOL;
+        self == next || (self.project == next.project && work(self) && work(next))
+    }
+}
+
 /// `log` is the newest part of the log, in order. The time goes to the project
 /// you last did something in: Ember doesn't look at which one a window shows.
 fn target(c: &Control, app: &str, log: &[Event], now: i64) -> Option<Target> {
@@ -443,7 +452,7 @@ impl Trip {
             let own = own.filter(|project| self.still_trying(project, seen.at, log));
             let t = own.map(|project| Target {
                 project,
-                tool: ACTIVITY_TOOL.into(),
+                tool: OWN_PROGRAM_TOOL.into(),
             });
             return (t, back(AWAY));
         }
@@ -569,9 +578,11 @@ impl Stretch {
     /// Returns what ended there.
     fn input(&mut self, at: i64, target: Option<Target>, away: i64) -> Option<Event> {
         if let (Some((of, _, last)), Some(t)) = (&mut self.open, &target) {
-            if of == t && at - *last <= away {
+            if of.goes_on_as(t) && at - *last <= away {
                 *last = at;
-                return None;
+                if of == t {
+                    return None;
+                }
             }
         }
         let ended = self.close();
@@ -818,7 +829,8 @@ While you work, it looks every 20 to 50 seconds for code you changed yourself, i
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
 Terminals, code editors and AI apps count, a web browser for up to 2 minutes and your own
 program for up to 10. A video beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
-what you type, your code, file names, what's on your screen, or which app it was.
+what you type, your code, file names, what's on your screen, or which app it was,
+except that it was your own program: receipts you send show how long you used that.
 Ember starts with your computer for this.";
 
 const HOW_TO_STOP: &str = "\
@@ -1339,6 +1351,57 @@ mod tests {
         log.push(prompt(2_695, "site"));
         assert_eq!(using(&log, "xterm", 20), 20);
         assert!(using(&log, "mygame", 500) < 120);
+    }
+
+    #[test]
+    fn time_in_your_own_program_has_its_own_label_and_no_second_is_lost() {
+        let c = told();
+        let log = [prompt(0, "game")];
+        let mut trip = Trip::default();
+        let mut stretch = Stretch::default();
+        let mut events = Vec::new();
+        for (at, app) in [
+            (10, "xterm"),
+            (20, "xterm"),
+            (28, "mygame"),
+            (36, "mygame"),
+            (44, "mygame"),
+            (52, "xterm"),
+            (60, "xterm"),
+        ] {
+            let seen = Seen {
+                at,
+                front: Some(app),
+                over: &|| None,
+                own: &|| (app == "mygame").then(|| "game".to_string()),
+            };
+            let (target, away) = trip.target(&c, &seen, &log);
+            events.extend(stretch.input(at, target, away));
+        }
+        events.extend(stretch.close());
+        let logged: Vec<_> = events
+            .iter()
+            .map(|e| match e.kind {
+                EventKind::Active { secs } => (e.tool.as_str(), e.ts - i64::from(secs), e.ts),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (ACTIVITY_TOOL, 10, 28),
+                (OWN_PROGRAM_TOOL, 28, 52),
+                (ACTIVITY_TOOL, 52, 60)
+            ]
+        );
+        // Another project or an art app is a break, as before.
+        let to = |project: &str, tool: &str| Target {
+            project: project.into(),
+            tool: tool.into(),
+        };
+        let own = to("game", OWN_PROGRAM_TOOL);
+        assert!(!own.goes_on_as(&to("site", ACTIVITY_TOOL)));
+        assert!(!own.goes_on_as(&to("game", "blender")));
     }
 
     #[test]

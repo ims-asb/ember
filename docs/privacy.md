@@ -294,8 +294,10 @@ computer is on, a process on it asks the system these things every 5 seconds:
   session, others can ask the GNOME extension too. Wayland tells no program where
   the mouse is, so that isn't looked up there.
 
-Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
-(art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was,
+with two exceptions: art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are named, and time in
+your project's own program is labelled `own-program` (not its name or where it is). A receipt you send
+shows how long that was, so a reviewer can tell testing from coding.
 They go where your other events go: into your daily totals when you sync, and into a receipt you
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
 
