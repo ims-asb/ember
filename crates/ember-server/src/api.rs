@@ -309,19 +309,21 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             ("signin", Rate::per_minute(10), None)
         }
         // One person signing in asks for about five of these. A club or a
-        // classroom signs up at the same moment from one address, and nothing
+        // whole event signs up at the same moment from one address, and nothing
         // here can be guessed: Hack Club does the signing in.
         "/auth/login" | "/auth/login/device" | "/auth/callback" | "/api/me" => {
-            ("browser-signin", Rate::per_minute(120), None)
+            ("browser-signin", Rate::per_minute(600), None)
         }
-        "/api/device/start" => ("device-start", Rate::per_minute(30), None),
-        // Hooks sync every 5 minutes at most. A school network can put many
-        // people behind one address, so the address limit is generous.
-        // The terminal polls every 2 seconds for up to 10 minutes.
-        "/api/device/poll" => ("device-poll", Rate::per_minute(60), None),
+        "/api/device/start" => ("device-start", Rate::per_minute(200), None),
+        // Each waiting terminal polls every 2 seconds for up to 10 minutes, so
+        // this allows 200 people on one address to be signing in at once. A
+        // poll only looks up a 64-character secret in memory.
+        "/api/device/poll" => ("device-poll", Rate::per_minute(6_000), None),
         p if p.starts_with("/p/") && p.ends_with("/login") => {
             ("signin", Rate::per_minute(10), None)
         }
+        // Hooks sync every 5 minutes at most. A school network can put many
+        // people behind one address, so the address limit is generous.
         "/api/sync" => ("sync", Rate::per_minute(300), Some(Rate::per_minute(30))),
         // Totals another tracker reports. An address limit like sync's, since a
         // school network puts many people behind one address.
@@ -347,7 +349,9 @@ pub(crate) fn rates_for(path: &str) -> (&'static str, Rate, Option<Rate>) {
             Some(Rate::per_minute(20)),
         ),
         "/api/goals" => ("goals", Rate::per_minute(30), Some(Rate::per_minute(10))),
-        "/api/submissions" => ("submit", Rate::per_minute(30), Some(Rate::per_minute(10))),
+        // A club submits together at a deadline; each account is still held
+        // to 10 a minute.
+        "/api/submissions" => ("submit", Rate::per_minute(120), Some(Rate::per_minute(10))),
         // Plugins send a heartbeat every time you type after a pause, and
         // queue them up when offline, so this is looser than sync. One
         // account is still held to 120 requests a minute.
@@ -3451,6 +3455,29 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
+/// `base`, else `base-2` to `base-99`, else `base` with random letters. Many
+/// people share a first name, and everyone whose name isn't in Latin letters
+/// is "hacker", so the numbers can run out in a big program.
+fn free_username(conn: &rusqlite::Connection, base: &str) -> Result<String, (StatusCode, String)> {
+    let free = |u: &str| db::user_id(conn, u).map(|id| id.is_none());
+    for n in 1..100 {
+        let name = match n {
+            1 => base.to_string(),
+            _ => format!("{base}-{n}"),
+        };
+        if free(&name).map_err(internal)? {
+            return Ok(name);
+        }
+    }
+    for _ in 0..10 {
+        let name = format!("{base}-{}", random_hex(3)?);
+        if free(&name).map_err(internal)? {
+            return Ok(name);
+        }
+    }
+    Err(internal("no free username"))
+}
+
 /// Hack Club sends the browser back here with a code.
 async fn callback(
     State(s): State<AppState>,
@@ -3492,10 +3519,7 @@ async fn callback(
         }
         None => {
             let base = auth::base_username(&identity);
-            let username = std::iter::once(base.clone())
-                .chain((2..1000).map(|n| format!("{base}-{n}")))
-                .find(|u| matches!(db::user_id(&conn, u), Ok(None)))
-                .ok_or_else(|| internal("no free username"))?;
+            let username = free_username(&conn, &base)?;
             let slack = identity.slack_id.as_deref();
             db::create_hc_user(&conn, &username, &identity.id, slack, &token, now())
                 .map_err(internal)?;
@@ -5430,6 +5454,21 @@ mod tests {
             AppState::new(db::open(":memory:").unwrap(), false)
                 .with_hackclub(Arc::new(FakeHackClub), "https://ember.example/"),
         )
+    }
+
+    #[test]
+    fn usernames_do_not_run_out() {
+        let conn = db::open(":memory:").unwrap();
+        for n in 1..=150 {
+            let name = free_username(&conn, "hacker").unwrap();
+            match n {
+                1 => assert_eq!(name, "hacker"),
+                99 => assert_eq!(name, "hacker-99"),
+                100.. => assert_eq!(name.len(), "hacker-".len() + 6, "{name}"),
+                _ => {}
+            }
+            db::create_user(&conn, &name, &format!("t{n}"), 1).unwrap();
+        }
     }
 
     #[tokio::test]

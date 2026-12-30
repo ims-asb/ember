@@ -116,6 +116,15 @@ allowance.
 4. `systemctl restart ember`. The start-up line in `journalctl -u ember` now says
    `X-Forwarded-For from trusted proxies`.
 
+## Before a program starts
+
+- Do step 9. Without it a whole program shares one person's rate limit.
+- Set up the outside uptime monitor ([When something is wrong](#when-something-is-wrong)).
+- Copy a backup to another computer now and then ([Backups](#backups)).
+- Disk: a receipt takes about 30 KB of database for each hour of work in it, so 1,000
+  people with 50 hours each is about 1.5 GB. Backups are full copies; the oldest go
+  early when the disk gets short, and the newest two always stay.
+
 ## The website (optional)
 
 `web/` can run beside the server, on its own address and port, without touching
@@ -159,8 +168,8 @@ systemctl restart ember
 `ember-backup.timer` runs every 6 hours. Each time it writes a copy of the database to
 `/var/lib/ember/backups/` (`ember-YYYY-MM-DD-HHMMSS.db`, times in UTC), checks it, and
 tidies: it keeps everything from the last two days, then one a day, and nothing older
-than 14 days. When the disk is nearly full it deletes the oldest ones first, but
-never the newest two. Ember's database is in WAL mode, so never copy the live file
+than 14 days. When the disk is nearly full it deletes the oldest ones first, so that
+the server keeps `EMBER_MIN_FREE_MB` to take uploads in, but never the newest two. Ember's database is in WAL mode, so never copy the live file
 with `cp`: you would get a broken copy.
 
 Check it:
@@ -186,6 +195,10 @@ one to your own computer, and keep it as private as the server:
 ```
 ssh USERNAME@hackclub.app 'cat "$(ls -t /var/lib/ember/backups/ember-*.db | head -1)"' > ember-backup.db
 ```
+
+The settings in `/etc/ember/ember.env` (the Hack Club client secret among them) are not
+in a backup. Keep a copy of that file too. To bring a lost server back: run the fast
+path, put `ember.env` back, upload the backup and restore it (below).
 
 ## Restore a backup
 

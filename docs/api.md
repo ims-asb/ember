@@ -181,10 +181,11 @@ Per minute, per client address (and per token where noted):
 | Routes | Address | Token |
 | --- | --- | --- |
 | signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
-| Hack Club sign-in, `/api/me` | 120 | |
-| `/api/device/start` | 30 | |
+| Hack Club sign-in, `/api/me` | 600 | |
+| `/api/device/start` | 200 | |
+| `/api/device/poll` | 6000 | |
 | `/api/sync` | 300 | 30 |
-| `/api/submissions` | 30 | 10 |
+| `/api/submissions` | 120 | 10 |
 | `/api/external/*` | 300 | 10 |
 | `/api/timelapses` | 60 | 20 |
 | `/t/*` | 120 | |
