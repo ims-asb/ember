@@ -112,6 +112,9 @@ own project (below).
 - **Trying your project in a browser counts, briefly.** Once the AI is done, a browser counts for 2
   minutes after you leave a coding app, while you use it at least every 10 seconds. Ember can't see which
   page it is. A video you only watch is quieter than that; a chat in a tab can look the same.
+- **A quick look-up counts while the AI works too.** A browser counts for the first 30 seconds
+  after you leave a coding app. A video or a chat there counts for that long as well, if you keep
+  touching the keyboard or mouse.
 
 - **With no AI tool in use** (none in the last 30 minutes) time counts from your first saved change or
   commit until **10 minutes** after the last one, in a repository Ember knows. Nothing else says that you are

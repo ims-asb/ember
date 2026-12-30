@@ -60,8 +60,8 @@ the receipt with the project's repository and with what was actually made.
   (`ember setup git --write`) or run `ember auto on hand-coding` in it.
 - **Where active time doesn't work.** On some Wayland desktops (older KDE and Sway, COSMIC, GNOME
   without Ember's extension; see [the table](how-time-is-counted.md)), over SSH, and for Codex and other tools without hooks
-  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
-  AI is done, so a long read of documentation is missed.
+  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app, and for 30 seconds
+  while the AI works, so a long read of documentation is missed.
 - **Inside WSL.** Ember in WSL alone can't see the keyboard. With Ember on Windows too, `ember wsl add`
   fixes that ([wsl.md](wsl.md#what-it-doesnt-do) lists what is left).
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,

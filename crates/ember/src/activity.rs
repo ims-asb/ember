@@ -61,6 +61,9 @@ const AWAY_BESIDE: i64 = 10;
 /// Once the AI is done, trying your project or looking something up in a browser
 /// counts for this long after you leave a work app...
 const BROWSER_TRIP: i64 = 120;
+/// While the AI works, a browser only counts for looking something up: this long
+/// after you leave a work app. Longer is as likely to be waiting it out.
+const LOOK_TRIP: i64 = 30;
 /// ...and your own game or app, run from your project folder, for this long: playing
 /// it through takes longer than a look at a page, and it can't be somebody's video.
 const OWN_TRIP: i64 = 10 * 60;
@@ -456,7 +459,12 @@ impl Trip {
             });
             return (t, back(AWAY));
         }
-        let t = project_target(c, log, seen.at).filter(|t| !only_working(log, &t.project, seen.at));
+        // The second screen rule holds here too: with the mouse over another app that doesn't
+        // count, that's what you use.
+        let looking = self.left.is_some_and(|t| seen.at - t <= LOOK_TRIP)
+            && !(seen.over)().is_some_and(|o| o != front && !counts(&o));
+        let t = project_target(c, log, seen.at)
+            .filter(|t| looking || !only_working(log, &t.project, seen.at));
         self.browsing = t.is_some();
         (t, back(AWAY))
     }
@@ -885,7 +893,7 @@ you use an AI tool. While your computer is on, it checks every 2 seconds:
     was told to run. It compares that with your project folders, then drops it
 While you work, it looks every 20 to 50 seconds for code you changed yourself, in git
 repositories where you used an AI tool or committed with Ember's git hook in the last 30 days.
-Terminals, code editors and AI apps count, a web browser for up to 2 minutes and your own
+Terminals, code editors and AI apps count, a web browser for up to 2 minutes (30 seconds while the AI works) and your own
 program for up to 10. A video beside your terminal doesn't. It logs stretches of time and how many lines you changed. Never
 what you type, your code, file names, what's on your screen, or which app it was,
 except that it was your own program: receipts you send show how long you used that.
@@ -1601,10 +1609,16 @@ mod tests {
         see(&mut trip, &c, &log, 300, "code", "code");
         assert_eq!(see(&mut trip, &c, &log, 305, "steam", "").0, None);
         assert_eq!(see(&mut trip, &c, &log, 310, "firefox", "").0, work);
-        // Not while the AI works, nor before you were told.
+        // While the AI works, only long enough to look something up.
         let busy = [prompt(0, "game")];
         see(&mut trip, &c, &busy, 400, "code", "code");
-        assert_eq!(see(&mut trip, &c, &busy, 405, "firefox", "").0, None);
+        let last = 400 + LOOK_TRIP;
+        assert_eq!(see(&mut trip, &c, &busy, last, "firefox", "").0, work);
+        assert_eq!(see(&mut trip, &c, &busy, last + 1, "firefox", "").0, None);
+        // Nor with the mouse over a video on the other screen.
+        see(&mut trip, &c, &busy, 500, "code", "code");
+        assert_eq!(see(&mut trip, &c, &busy, 505, "firefox", "vlc").0, None);
+        // Not before you were told.
         let old = Control {
             activity_more: false,
             ..told()
