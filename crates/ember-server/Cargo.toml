@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 axum = "0.8.9"
-ember-core = { version = "0.1.0", path = "../ember-core" }
+ember-core = { version = "0.2.0", path = "../ember-core" }
 getrandom = "0.4.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
