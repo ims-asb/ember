@@ -52,6 +52,7 @@ const WIDE_CSS: &str = "body{max-width:1040px}\
     .bars{margin:1.2rem 0}.bars div{display:grid;grid-template-columns:12.5rem 1fr 4.5rem;gap:12px;align-items:center;margin:.35rem 0}.bars b{text-align:right;font-variant-numeric:tabular-nums}\
     .bars i{display:block;height:14px;background:var(--track)}.bars u{display:block;height:14px}.bars .own{background:var(--bar)}.bars .ai{background:#338eda}\
     .decided td:nth-child(6){white-space:normal;text-align:left;min-width:12rem}.decided th:nth-child(6){text-align:left}\
+    .roster td:nth-child(2),.roster th:nth-child(2),.roster td:nth-child(3),.roster th:nth-child(3){text-align:left;overflow-wrap:anywhere}\
     @media(max-width:760px){.split{grid-template-columns:minmax(0,1fr)}.split aside{position:static;margin-top:2rem}.jump{display:inline}\
     .queue li{flex-wrap:wrap;gap:4px 14px}.queue .who{flex:1 1 70%}.queue .num,.queue .mark{width:auto;text-align:left}.queue .num b,.queue .num span{display:inline}\
     .queue .num b::after{content:' '}.find>div{flex:1 1 40%}.find .grow,.find .go{flex-basis:100%}\
@@ -348,6 +349,7 @@ pub(crate) fn nav(slug: &str, sess: &Session, here: &str, title: &str) -> String
     let links: String = [
         ("waiting", "", "Waiting"),
         ("decided", "/decided", "Decided"),
+        ("members", "/members", "Members"),
         ("totals", "/totals", "Totals"),
         ("hardware", "/hardware", "Hardware hours"),
     ]

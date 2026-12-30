@@ -177,11 +177,11 @@ fn shown(subs: Vec<Value>, show: &str) -> Vec<Value> {
     }
 }
 
-fn secs(v: &Value, key: &str) -> i64 {
+pub(crate) fn secs(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap_or(0)
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
 
@@ -189,7 +189,7 @@ fn count(v: &Value) -> usize {
     v.as_array().map_or(0, Vec::len)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -203,11 +203,11 @@ fn root(slug: &str) -> String {
     format!("/p/{}", ember_core::encode(slug))
 }
 
-fn receipt_path(slug: &str, id: &str) -> String {
+pub(crate) fn receipt_path(slug: &str, id: &str) -> String {
     format!("{}/review/{}", root(slug), ember_core::encode(id))
 }
 
-fn dates(from: i64, to: i64) -> String {
+pub(crate) fn dates(from: i64, to: i64) -> String {
     let (a, b) = (
         brand::short_date(&ember_core::utc_date(from)),
         brand::short_date(&ember_core::utc_date(to)),
@@ -491,7 +491,7 @@ fn waiting_view(
 }
 
 /// Escaped text with `quoted` names as code.
-fn code_spans(raw: &str) -> String {
+pub(crate) fn code_spans(raw: &str) -> String {
     let mut out = String::new();
     for (i, part) in raw.split('`').enumerate() {
         out += &match i % 2 {
@@ -1353,8 +1353,22 @@ struct WeekParam {
 }
 
 /// The week's decided receipts, latest decision first.
-fn decided(conn: &Connection, slug: &str, week: &Week) -> Result<Vec<Value>, Response> {
-    let mut subs = programs::queue(conn, slug, Span::Week(week), None, None).map_err(|e| {
+/// A week's first day, or `all`: for links and file names.
+fn span_name(week: Option<&Week>) -> String {
+    week.map_or("all".into(), Week::start_date)
+}
+
+/// `?week=all` is every week of the program.
+fn week_or_all(raw: Option<&str>) -> Result<Option<Week>, Response> {
+    match raw {
+        Some("all") => Ok(None),
+        raw => week_or_400(raw).map(Some),
+    }
+}
+
+fn decided(conn: &Connection, slug: &str, week: Option<&Week>) -> Result<Vec<Value>, Response> {
+    let span = week.map_or(Span::All, Span::Week);
+    let mut subs = programs::queue(conn, slug, span, None, None).map_err(|e| {
         page(
             "Decided",
             e.0,
@@ -1377,20 +1391,37 @@ async fn decided_page(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let week = match week_or_400(q.week.as_deref()) {
+    let week = match week_or_all(q.week.as_deref()) {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let subs = match decided(&conn, &slug, &week) {
+    let subs = match decided(&conn, &slug, week.as_ref()) {
         Ok(v) => v,
         Err(r) => return r,
     };
     let path = format!("{}/decided", root(&slug));
     let mut body = nav(&slug, &sess, "decided", "Decided");
-    body += &week_links(&path, &week);
-    body += "<p class=muted>A receipt belongs to the week its dates end in.</p>";
+    match &week {
+        Some(w) => {
+            body += &week_links(&path, w);
+            body += &format!(
+                "<p class=muted>A receipt belongs to the week its dates end in. \
+                 <a href='{}?week=all'>Show every week</a></p>",
+                escape(&path)
+            );
+        }
+        None => {
+            body += &format!(
+                "<p class=muted>Every week. <a href='{}'>Show one week</a></p>",
+                escape(&path)
+            );
+        }
+    }
     if subs.is_empty() {
-        body += "<p>Nothing decided for this week.</p>";
+        body += match week {
+            Some(_) => "<p>Nothing decided for this week.</p>",
+            None => "<p>Nothing decided yet.</p>",
+        };
         return wide_page("Decided", StatusCode::OK, &body);
     }
     let approved: Vec<&Value> = subs.iter().filter(|s| s["state"] == "approved").collect();
@@ -1408,7 +1439,7 @@ async fn decided_page(
         body += &format!(
             "<p><a class='btn quiet' href='{}/approved.csv?week={}'>Download approved (CSV)</a></p>",
             escape(&root(&slug)),
-            week.start_date()
+            span_name(week.as_ref())
         );
     }
     body += "<div class=scroll><table class=decided><tr><th>Who</th><th>Crew</th><th>Decision</th>\
@@ -1454,11 +1485,11 @@ async fn approved_csv(
     if let Err(r) = guard(&conn, &headers, &slug) {
         return r;
     }
-    let week = match week_or_400(q.week.as_deref()) {
+    let week = match week_or_all(q.week.as_deref()) {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let subs = match decided(&conn, &slug, &week) {
+    let subs = match decided(&conn, &slug, week.as_ref()) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1517,7 +1548,7 @@ async fn approved_csv(
         .join(",");
         out += "\r\n";
     }
-    let name = format!("{slug}-approved-{}.csv", week.start_date());
+    let name = format!("{slug}-approved-{}.csv", span_name(week.as_ref()));
     // Program slugs are plain, but a header must never carry anything else.
     let name: String = name
         .chars()
@@ -1873,6 +1904,47 @@ mod tests {
             "{csv}"
         );
         assert!(!csv.contains("grace"), "rejected");
+    }
+
+    #[tokio::test]
+    async fn every_week_can_be_seen_and_downloaded_at_once() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        // Ada's receipt is from three weeks before grace's.
+        db::lock(&r.conn)
+            .execute(
+                "UPDATE submissions SET win_from = win_from - 1814400, win_to = win_to - 1814400
+                 WHERE id = 'a1'",
+                [],
+            )
+            .unwrap();
+        let empty = get(&r, &sid, "/p/afterglow/decided?week=all").await;
+        assert!(empty.contains("Nothing decided yet."), "{empty}");
+        let csrf = csrf_for(&r, &sid).await;
+        for id in ["a1", "g1"] {
+            let form = format!("csrf={csrf}&decision=approve&note=ok");
+            let uri = format!("/p/afterglow/review/{id}");
+            let (code, _, _) = r.send("POST", &uri, Some(&sid), Some(&form)).await;
+            assert_eq!(code, StatusCode::SEE_OTHER);
+        }
+        let week = get(&r, &sid, &format!("/p/afterglow/decided?week={WEEK}")).await;
+        assert!(week.contains("grace") && !week.contains("review/a1"));
+        assert!(week.contains("/p/afterglow/decided?week=all"));
+        let all = get(&r, &sid, "/p/afterglow/decided?week=all").await;
+        assert!(all.contains("2 approved, 3h 00m in all."), "{all}");
+        assert!(all.contains("review/a1") && all.contains("review/g1"));
+        assert!(all.contains("/p/afterglow/approved.csv?week=all"));
+        let uri = "/p/afterglow/approved.csv?week=all";
+        let (code, headers, csv) = r.send("GET", uri, Some(&sid), None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(
+            headers[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"afterglow-approved-all.csv\""
+        );
+        assert!(
+            csv.contains("\"ada\"") && csv.contains("\"grace\""),
+            "{csv}"
+        );
     }
 
     #[tokio::test]

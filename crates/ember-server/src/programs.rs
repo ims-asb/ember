@@ -51,6 +51,7 @@ pub fn routes() -> Router<AppState> {
             "/api/programs/{slug}/crews/{crew}/members/{username}",
             put(put_member).delete(remove_member),
         )
+        .route("/api/programs/{slug}/members", get(list_members))
         .route("/api/programs/{slug}/submissions", get(list_submissions))
         .route(
             "/api/programs/{slug}/submissions/{id}/review",
@@ -176,6 +177,9 @@ pub(crate) fn authorize_key(
         .ok_or(fail(StatusCode::NOT_FOUND, "no such program"))
 }
 
+/// A status and a JSON error, as every route here answers when it refuses.
+type Refusal = (StatusCode, Json<Value>);
+
 /// `Some(Some(slug))`: a live key tied to a program. `Some(None)`: a live key
 /// tied to none. `None`: no such live key.
 fn key_program(conn: &Connection, key: &str) -> rusqlite::Result<Option<Option<String>>> {
@@ -269,7 +273,22 @@ async fn create_crew(
 ) -> Reply {
     let conn = db::lock(&s.conn);
     authorize(&conn, &headers, &slug)?;
-    let (name, team) = (body.name.trim(), body.team.trim());
+    let id = make_crew(&conn, &slug, &body.name, &body.team)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "name": body.name.trim(), "team": body.team.trim() })),
+    )
+        .into_response())
+}
+
+/// Make a crew and return its id.
+pub(crate) fn make_crew(
+    conn: &Connection,
+    slug: &str,
+    name: &str,
+    team: &str,
+) -> Result<i64, (StatusCode, Json<Value>)> {
+    let (name, team) = (name.trim(), team.trim());
     if name.is_empty() || name.chars().count() > 60 {
         return Err(fail(StatusCode::BAD_REQUEST, "crew name: 1-60 characters"));
     }
@@ -284,11 +303,7 @@ async fn create_crew(
         params![slug, name, team, now()],
     );
     match made {
-        Ok(_) => Ok((
-            StatusCode::CREATED,
-            Json(json!({ "id": conn.last_insert_rowid(), "name": name, "team": team })),
-        )
-            .into_response()),
+        Ok(_) => Ok(conn.last_insert_rowid()),
         Err(rusqlite::Error::SqliteFailure(f, _))
             if f.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
@@ -340,11 +355,40 @@ struct MemberBody {
     project: Option<String>,
 }
 
+/// Does this look like a Slack id (`U0123ABCDEF`)? Usernames are lowercase, so
+/// the two can't be mixed up.
+fn slack_shaped(who: &str) -> bool {
+    who.len() >= 9
+        && who.starts_with(['U', 'W'])
+        && who.bytes().any(|b| b.is_ascii_digit())
+        && who
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// The account an organizer means: an Ember username, or a Slack id. Something
+/// that looks like a Slack id is never tried as a username, because anyone can
+/// pick a username that spells someone else's id.
+fn find_account(conn: &Connection, who: &str) -> Result<(i64, String), (StatusCode, Json<Value>)> {
+    let who = who.trim();
+    if slack_shaped(who) {
+        return db::user_for_slack(conn, who).map_err(internal)?.ok_or(fail(
+            StatusCode::NOT_FOUND,
+            "no Ember account has that Slack id (they may have signed up without Hack Club sign-in)",
+        ));
+    }
+    let name = who.to_lowercase();
+    let user = db::user_id(conn, &name)
+        .map_err(internal)?
+        .ok_or(fail(StatusCode::NOT_FOUND, "no such Ember username"))?;
+    Ok((user, name))
+}
+
 /// Add a member, or change their linked project if they are in the crew already.
 async fn put_member(
     State(s): State<AppState>,
     headers: HeaderMap,
-    Path((slug, crew, username)): Path<(String, i64, String)>,
+    Path((slug, crew, who)): Path<(String, i64, String)>,
     Json(body): Json<MemberBody>,
 ) -> Reply {
     let conn = db::lock(&s.conn);
@@ -352,14 +396,29 @@ async fn put_member(
     if !crew_belongs(&conn, &slug, crew).map_err(internal)? {
         return Err(fail(StatusCode::NOT_FOUND, "no such crew"));
     }
-    let user = db::user_id(&conn, &username.to_lowercase())
-        .map_err(internal)?
-        .ok_or(fail(StatusCode::NOT_FOUND, "no such Ember username"))?;
-    let project = body
-        .project
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty());
-    if project.as_ref().is_some_and(|p| p.len() > 100) {
+    let v = set_member(
+        &conn,
+        &slug,
+        crew,
+        &who,
+        body.project.as_deref().unwrap_or(""),
+    )?;
+    Ok(Json(v).into_response())
+}
+
+/// Put someone in a crew of this program with a linked project (empty for
+/// none), or change the project if they are in that crew already. The caller
+/// has checked that the crew belongs to the program.
+pub(crate) fn set_member(
+    conn: &Connection,
+    slug: &str,
+    crew: i64,
+    who: &str,
+    project: &str,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let (user, username) = find_account(conn, who)?;
+    let project = Some(project.trim()).filter(|p| !p.is_empty());
+    if project.is_some_and(|p| p.len() > 100) {
         return Err(fail(
             StatusCode::BAD_REQUEST,
             "project names must be 1-100 bytes",
@@ -387,11 +446,27 @@ async fn put_member(
         params![crew, user, project, now()],
     )
     .map_err(internal)?;
-    let mut v = json!({ "crew": crew, "username": username.to_lowercase(), "project": project });
-    if let Some(why) = nothing_to_show(&conn, user, project.as_deref()).map_err(internal)? {
+    let mut v = json!({ "crew": crew, "username": username, "project": project });
+    if let Some(why) = nothing_to_show(conn, user, project).map_err(internal)? {
         v["warning"] = json!(why);
     }
-    Ok(Json(v).into_response())
+    Ok(v)
+}
+
+/// The username `who` stands for and the crew they are in, if they are on the
+/// program's roster.
+pub(crate) fn on_roster(
+    conn: &Connection,
+    slug: &str,
+    who: &str,
+) -> Result<Option<(String, i64)>, Refusal> {
+    let (user, username) = find_account(conn, who)?;
+    let crew = members(conn, slug)
+        .map_err(internal)?
+        .into_iter()
+        .find(|m| m.user == user)
+        .map(|m| m.crew_id);
+    Ok(crew.map(|c| (username, c)))
 }
 
 /// Why none of a member's work can show up in the program yet, if so: they have
@@ -455,6 +530,17 @@ async fn remove_member(
     if !crew_belongs(&conn, &slug, crew).map_err(internal)? {
         return Err(fail(StatusCode::NOT_FOUND, "no such crew"));
     }
+    take_out(&conn, crew, &username)?;
+    Ok(Json(json!({ "removed": username.to_lowercase() })).into_response())
+}
+
+/// Take someone out of a crew. Decisions on their receipts stay in the table,
+/// so putting them back brings their approved hours back too.
+pub(crate) fn take_out(
+    conn: &Connection,
+    crew: i64,
+    username: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let removed = conn
         .execute(
             "DELETE FROM crew_members WHERE crew_id = ?1
@@ -468,7 +554,7 @@ async fn remove_member(
             "that person is not in the crew",
         ));
     }
-    Ok(Json(json!({ "removed": username.to_lowercase() })).into_response())
+    Ok(())
 }
 
 // ---- numbers for one person and week -------------------------------------------
@@ -632,6 +718,82 @@ fn member_nums(conn: &Connection, slug: &str, m: &Member, week: &Week) -> rusqli
     })
 }
 
+/// Everyone on the roster with their hours over the whole program, not one
+/// week. Suspended accounts are listed with no numbers. `only`: one username.
+pub(crate) fn roster(
+    conn: &Connection,
+    slug: &str,
+    only: Option<&str>,
+) -> rusqlite::Result<Vec<Value>> {
+    let _read = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction()?),
+        false => None,
+    };
+    let mut out = Vec::new();
+    for m in members(conn, slug)? {
+        if only.is_some_and(|o| o != m.username) {
+            continue;
+        }
+        let mut v = json!({
+            "username": m.username,
+            "crew_id": m.crew_id,
+            "crew": m.crew,
+            "team": m.team,
+            "project": m.project,
+            "suspended": m.suspended,
+        });
+        if !m.suspended {
+            let waiting = receipts_of(conn, slug, &m, Span::Waiting)?;
+            let ready: i64 = waiting
+                .iter()
+                .map(|s| s["verified_secs"].as_i64().unwrap_or(0))
+                .sum();
+            let credited: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(credited_secs), 0) FROM days
+                 WHERE user_id = ?1 AND project = ?2",
+                params![m.user, m.project],
+                |r| r.get(0),
+            )?;
+            let approved: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(a.approved_secs), 0) FROM approvals a
+                 WHERE a.program = ?1 AND a.user_id = ?2 AND a.decision = 'approved'
+                   AND a.id = (SELECT MAX(b.id) FROM approvals b
+                               WHERE b.program = a.program AND b.submission_id = a.submission_id)",
+                params![slug, m.user],
+                |r| r.get(0),
+            )?;
+            let manual: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(secs), 0) FROM manual_hours
+                 WHERE program = ?1 AND user_id = ?2 AND voided_at IS NULL",
+                params![slug, m.user],
+                |r| r.get(0),
+            )?;
+            v["credited_secs"] = json!(credited);
+            v["waiting_receipts"] = json!(waiting.len());
+            v["waiting_secs"] = json!(ready);
+            v["approved_secs"] = json!(approved);
+            v["manual_secs"] = json!(manual);
+            v["approved_total_secs"] = json!(approved + manual);
+            if let Some(why) = nothing_to_show(conn, m.user, m.project.as_deref())? {
+                v["warning"] = json!(why);
+            }
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+async fn list_members(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> Reply {
+    let conn = db::lock(&s.conn);
+    authorize(&conn, &headers, &slug)?;
+    let list = roster(&conn, &slug, None).map_err(internal)?;
+    Ok(Json(json!({ "program": slug, "members": list })).into_response())
+}
+
 // ---- submissions to review -------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -652,11 +814,12 @@ struct Sub {
     project: String,
 }
 
-/// Which submissions to list: those whose window ends in a week, or every one
-/// the program hasn't decided yet.
+/// Which submissions to list: those whose window ends in a week, every one,
+/// or every one the program hasn't decided yet.
 #[derive(Clone, Copy)]
 pub(crate) enum Span<'a> {
     Week(&'a Week),
+    All,
     Waiting,
 }
 
@@ -674,7 +837,8 @@ fn sub_row(r: &rusqlite::Row) -> rusqlite::Result<Sub> {
     })
 }
 
-/// A person's receipts for their linked project. A week also has the ones this
+/// A person's receipts for their linked project. Unless only the waiting ones
+/// are asked for, the list also has the ones this
 /// program already decided for a project they were linked to before, so linking
 /// someone's next project never drops hours that were approved.
 fn submissions_for(
@@ -684,8 +848,12 @@ fn submissions_for(
     project: Option<&str>,
     span: Span,
 ) -> rusqlite::Result<Vec<Sub>> {
+    let (from, to) = match span {
+        Span::Week(week) => (week.start_ts(), week.end_ts()),
+        Span::All | Span::Waiting => (i64::MIN, i64::MAX),
+    };
     match span {
-        Span::Week(week) => conn
+        Span::Week(_) | Span::All => conn
             .prepare_cached(&format!(
                 "SELECT {SUB_COLUMNS} FROM submissions s
                  WHERE user_id = ?1 AND win_to >= ?3 AND win_to <= ?4
@@ -693,10 +861,7 @@ fn submissions_for(
                      SELECT 1 FROM approvals WHERE program = ?5 AND submission_id = s.id))
                  ORDER BY created_at, id"
             ))?
-            .query_map(
-                params![user, project, week.start_ts(), week.end_ts(), slug],
-                sub_row,
-            )?
+            .query_map(params![user, project, from, to, slug], sub_row)?
             .collect(),
         Span::Waiting => conn
             .prepare_cached(&format!(
@@ -786,20 +951,46 @@ pub(crate) fn queue(
         if crew.is_some_and(|c| c != m.crew_id) {
             continue;
         }
-        let subs =
-            submissions_for(conn, slug, m.user, m.project.as_deref(), span).map_err(internal)?;
-        if subs.is_empty() {
-            continue;
-        }
-        let releases = Releases::load(conn, slug, m.user).map_err(internal)?;
-        for sub in subs {
-            let v = sub_json(conn, slug, &m, &releases, &sub).map_err(internal)?;
-            if status.is_none_or(|st| v["state"] == st) {
-                out.push(v);
-            }
-        }
+        let subs = receipts_of(conn, slug, &m, span).map_err(internal)?;
+        out.extend(
+            subs.into_iter()
+                .filter(|v| status.is_none_or(|st| v["state"] == st)),
+        );
     }
     Ok(out)
+}
+
+fn receipts_of(
+    conn: &Connection,
+    slug: &str,
+    m: &Member,
+    span: Span,
+) -> rusqlite::Result<Vec<Value>> {
+    let subs = submissions_for(conn, slug, m.user, m.project.as_deref(), span)?;
+    if subs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let releases = Releases::load(conn, slug, m.user)?;
+    subs.iter()
+        .map(|sub| sub_json(conn, slug, m, &releases, sub))
+        .collect()
+}
+
+/// Every receipt one member has in the program, waiting and decided, newest first.
+pub(crate) fn member_receipts(
+    conn: &Connection,
+    slug: &str,
+    username: &str,
+) -> rusqlite::Result<Vec<Value>> {
+    let Some(m) = members(conn, slug)?
+        .into_iter()
+        .find(|m| m.username == username && !m.suspended)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut list = receipts_of(conn, slug, &m, Span::All)?;
+    list.sort_by_key(|s| std::cmp::Reverse(s["window_to"].as_i64().unwrap_or(0)));
+    Ok(list)
 }
 
 /// A receipt loaded for its card as one program sees it: with that program's
@@ -1696,7 +1887,10 @@ pub fn run(conn: &Connection, args: &[String], now: i64) -> Result<String, Strin
             .map_err(sql)?;
             db::log_admin(conn, now, "program-key", slug, &name).map_err(sql)?;
             Ok(format!(
-                "Key for program {slug} (shown once, store it now):\n{key}\n\nSend it as: Authorization: Bearer {key}\nRevoke it with: ember-server keys revoke {name}"
+                "Key for program {slug} (shown once, store it now):\n{key}\n\nSend it as: Authorization: Bearer {key}\nRevoke it with: ember-server keys revoke {name}\n\n\
+                 Reviewers and organizers can use it in a browser, on this server's address:\n  \
+                 /p/{slug}/login     sign in\n  \
+                 /p/{slug}/members   add people and see their hours"
             ))
         }
         ["cap", slug, hours] => {
@@ -2647,6 +2841,40 @@ mod tests {
         let (code, v) = r.go("POST", a2, big).await;
         eprintln!("huge approval: {code} {v}");
         assert_eq!(code, StatusCode::CONFLICT, "the 2 h cap let {v} through");
+    }
+
+    #[tokio::test]
+    async fn members_can_be_added_by_slack_id_and_listed_with_their_hours() {
+        let r = rig();
+        let ada = r.user("ada");
+        db::set_slack_id(&db::lock(&r.conn), ada, Some("U0ADA12345")).unwrap();
+        r.day(ada, "tui", "2026-11-02", 5_000);
+        r.day(ada, "tui", "2026-12-02", 1_000);
+        let crew = r.crew("Everyone", SUN).await;
+        let uri = format!("/api/programs/afterglow/crews/{crew}/members");
+        let (code, v) = r
+            .go(
+                "PUT",
+                &format!("{uri}/U0ADA12345"),
+                json!({"project": "tui"}),
+            )
+            .await;
+        assert_eq!((code, &v["username"]), (StatusCode::OK, &json!("ada")));
+        let (code, v) = r.go("PUT", &format!("{uri}/U0NOBODY99"), json!({})).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert!(v["error"].as_str().unwrap().contains("Slack id"), "{v}");
+
+        let list = "/api/programs/afterglow/members";
+        let (code, v) = r.go("GET", list, Value::Null).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["members"].as_array().unwrap().len(), 1);
+        assert_eq!(v["members"][0]["username"], "ada");
+        assert_eq!(v["members"][0]["credited_secs"], 6_000);
+        assert_eq!(v["members"][0]["approved_total_secs"], 0);
+        for key in [None, Some("token-ada")] {
+            let (code, _) = call(&r.app, "GET", list, key, Value::Null).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED);
+        }
     }
 
     #[tokio::test]
