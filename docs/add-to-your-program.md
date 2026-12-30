@@ -13,8 +13,8 @@ with Hack Club sign-in. No program has used Ember yet.
 ## Try it, smallest step first
 
 **1. No code.** Ask someone to add an Ember receipt link to a ship. They run
-`ember receipt --project NAME --hours N --submit`, and the link shows their
-hours, the AI's time alone, and anything that looks faked.
+`ember receipt --hours N --submit` in the project's folder, so their commits are on it
+too, and the link shows their hours, the AI's time alone, and anything that looks faked.
 
 **2. Show reviewers both numbers.** One request next to the one you already make
 to Hackatime, with the same Slack id:

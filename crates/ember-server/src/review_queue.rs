@@ -177,11 +177,11 @@ fn shown(subs: Vec<Value>, show: &str) -> Vec<Value> {
     }
 }
 
-fn secs(v: &Value, key: &str) -> i64 {
+pub(crate) fn secs(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap_or(0)
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
 
@@ -189,7 +189,7 @@ fn count(v: &Value) -> usize {
     v.as_array().map_or(0, Vec::len)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -203,11 +203,11 @@ fn root(slug: &str) -> String {
     format!("/p/{}", ember_core::encode(slug))
 }
 
-fn receipt_path(slug: &str, id: &str) -> String {
+pub(crate) fn receipt_path(slug: &str, id: &str) -> String {
     format!("{}/review/{}", root(slug), ember_core::encode(id))
 }
 
-fn dates(from: i64, to: i64) -> String {
+pub(crate) fn dates(from: i64, to: i64) -> String {
     let (a, b) = (
         brand::short_date(&ember_core::utc_date(from)),
         brand::short_date(&ember_core::utc_date(to)),
@@ -467,6 +467,9 @@ fn waiting_view(
     } else {
         body += &format!("<ol class=queue>{rows}</ol>");
     }
+    if !f.narrowed() && f.show.is_empty() && at == 1 {
+        body += &nothing_html(conn, slug);
+    }
     if pages > 1 {
         let link = |p: usize, label: &str| {
             format!(
@@ -485,6 +488,35 @@ fn waiting_view(
         body += "</p>";
     }
     wide_page("Waiting for review", status, &body)
+}
+
+/// Escaped text with `quoted` names as code.
+pub(crate) fn code_spans(raw: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in raw.split('`').enumerate() {
+        out += &match i % 2 {
+            0 => escape(part),
+            _ => format!("<code>{}</code>", escape(part)),
+        };
+    }
+    out
+}
+
+/// Members whose work can't show up yet. Without this, a project name typed
+/// wrong looks the same as nobody having sent anything.
+fn nothing_html(conn: &Connection, slug: &str) -> String {
+    let list = programs::members_with_nothing(conn, slug).unwrap_or_default();
+    if list.is_empty() {
+        return String::new();
+    }
+    let rows: String = list
+        .iter()
+        .map(|(user, why)| format!("<li><b>{}</b>: {}.</li>", escape(user), code_spans(why)))
+        .collect();
+    format!(
+        "<details><summary>{} with nothing to show yet</summary><ul>{rows}</ul></details>",
+        plural(list.len(), "member", "members")
+    )
 }
 
 /// This reviewer's last notes, offered while typing a new one.
@@ -759,6 +791,50 @@ fn bars_html(stored: &Value) -> String {
     )
 }
 
+/// Where the rest of this receipt's time counts, so that approving only the
+/// newer receipt doesn't lose the time an earlier one has.
+fn elsewhere_html(conn: &Connection, slug: &str, f: &Filter, sub: &Value) -> String {
+    let list = programs::counted_elsewhere(conn, slug, text(sub, "id")).unwrap_or_default();
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut open = false;
+    let rows: String = list
+        .iter()
+        .filter_map(|(id, secs)| {
+            let o = programs::queue_item(conn, slug, id).ok()?;
+            let state = text(&o, "state");
+            open |= state != "approved";
+            Some(format!(
+                "<li>{} on <a href='{}'>{}</a>, {}</li>",
+                hours(*secs),
+                escape(&f.link(&receipt_path(slug, id), "")),
+                escape(&dates(
+                    self::secs(&o, "window_from"),
+                    self::secs(&o, "window_to")
+                )),
+                match state {
+                    "approved" => "approved",
+                    "rejected" => "rejected",
+                    _ => "waiting",
+                }
+            ))
+        })
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let hint = if open {
+        "<p class=muted>To count that time, approve that receipt too.</p>"
+    } else {
+        ""
+    };
+    format!(
+        "<h2>Time on another receipt</h2>\
+         <p>Some of this receipt's time counts on another one, not here:</p><ul>{rows}</ul>{hint}"
+    )
+}
+
 fn others_html(conn: &Connection, slug: &str, f: &Filter, sub: &Value) -> String {
     let list = programs::other_receipts(conn, slug, text(sub, "id"), 8).unwrap_or_default();
     if list.is_empty() {
@@ -773,10 +849,16 @@ fn others_html(conn: &Connection, slug: &str, f: &Filter, sub: &Value) -> String
                 "approved" => ("Approved", hours(secs(d, "approved_secs"))),
                 _ => ("Rejected", String::new()),
             };
+            let when = escape(&dates(secs(o, "window_from"), secs(o, "window_to")));
+            // After the linked project changes, only decided ones can be opened.
+            let when = if programs::queue_item(conn, slug, text(o, "id")).is_ok() {
+                let to = escape(&f.link(&receipt_path(slug, text(o, "id")), ""));
+                format!("<a href='{to}'>{when}</a>")
+            } else {
+                when
+            };
             format!(
-                "<tr><td><a href='{}'>{}</a></td><td>{word}</td><td>{time}</td><td>{}</td></tr>",
-                escape(&f.link(&receipt_path(slug, text(o, "id")), "")),
-                escape(&dates(secs(o, "window_from"), secs(o, "window_to"))),
+                "<tr><td>{when}</td><td>{word}</td><td>{time}</td><td>{}</td></tr>",
                 escape(text(d, "reviewer"))
             )
         })
@@ -987,7 +1069,7 @@ fn receipt_view(
          <p class=tabs>{links}<a href='#decide' class=jump>Decide</a></p>\
          <div class=split><div class=facts>\
          <p class=today>{verified}</p><p class=muted>verified of {claimed} claimed. The log supports {supported}. {marks}.</p>\
-         {bars}{reasons}{release}{strip}{card}{work}{others}</div>\
+         {bars}{elsewhere}{reasons}{release}{strip}{card}{work}{others}</div>\
          <aside id=decide>{decision}</aside></div>",
         nav = nav(slug, sess, "", &title),
         place = place_html(conn, slug, f, id),
@@ -1003,6 +1085,7 @@ fn receipt_view(
         claimed = hours(secs(&sub, "claimed_secs")),
         supported = hours(secs(&sub, "supported_secs")),
         marks = marks(&sub),
+        elsewhere = elsewhere_html(conn, slug, f, &sub),
         reasons = reasons_html(&sub),
         release = release_html(slug, f, &sess.csrf, &sub, typed.release),
         others = others_html(conn, slug, f, &sub),
@@ -1270,8 +1353,22 @@ struct WeekParam {
 }
 
 /// The week's decided receipts, latest decision first.
-fn decided(conn: &Connection, slug: &str, week: &Week) -> Result<Vec<Value>, Response> {
-    let mut subs = programs::queue(conn, slug, Span::Week(week), None, None).map_err(|e| {
+/// A week's first day, or `all`: for links and file names.
+fn span_name(week: Option<&Week>) -> String {
+    week.map_or("all".into(), Week::start_date)
+}
+
+/// `?week=all` is every week of the program.
+fn week_or_all(raw: Option<&str>) -> Result<Option<Week>, Response> {
+    match raw {
+        Some("all") => Ok(None),
+        raw => week_or_400(raw).map(Some),
+    }
+}
+
+fn decided(conn: &Connection, slug: &str, week: Option<&Week>) -> Result<Vec<Value>, Response> {
+    let span = week.map_or(Span::All, Span::Week);
+    let mut subs = programs::queue(conn, slug, span, None, None).map_err(|e| {
         page(
             "Decided",
             e.0,
@@ -1294,20 +1391,37 @@ async fn decided_page(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let week = match week_or_400(q.week.as_deref()) {
+    let week = match week_or_all(q.week.as_deref()) {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let subs = match decided(&conn, &slug, &week) {
+    let subs = match decided(&conn, &slug, week.as_ref()) {
         Ok(v) => v,
         Err(r) => return r,
     };
     let path = format!("{}/decided", root(&slug));
     let mut body = nav(&slug, &sess, "decided", "Decided");
-    body += &week_links(&path, &week);
-    body += "<p class=muted>A receipt belongs to the week its dates end in.</p>";
+    match &week {
+        Some(w) => {
+            body += &week_links(&path, w);
+            body += &format!(
+                "<p class=muted>A receipt belongs to the week its dates end in. \
+                 <a href='{}?week=all'>Show every week</a></p>",
+                escape(&path)
+            );
+        }
+        None => {
+            body += &format!(
+                "<p class=muted>Every week. <a href='{}'>Show one week</a></p>",
+                escape(&path)
+            );
+        }
+    }
     if subs.is_empty() {
-        body += "<p>Nothing decided for this week.</p>";
+        body += match week {
+            Some(_) => "<p>Nothing decided for this week.</p>",
+            None => "<p>Nothing decided yet.</p>",
+        };
         return wide_page("Decided", StatusCode::OK, &body);
     }
     let approved: Vec<&Value> = subs.iter().filter(|s| s["state"] == "approved").collect();
@@ -1325,7 +1439,7 @@ async fn decided_page(
         body += &format!(
             "<p><a class='btn quiet' href='{}/approved.csv?week={}'>Download approved (CSV)</a></p>",
             escape(&root(&slug)),
-            week.start_date()
+            span_name(week.as_ref())
         );
     }
     body += "<div class=scroll><table class=decided><tr><th>Who</th><th>Crew</th><th>Decision</th>\
@@ -1371,11 +1485,11 @@ async fn approved_csv(
     if let Err(r) = guard(&conn, &headers, &slug) {
         return r;
     }
-    let week = match week_or_400(q.week.as_deref()) {
+    let week = match week_or_all(q.week.as_deref()) {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let subs = match decided(&conn, &slug, &week) {
+    let subs = match decided(&conn, &slug, week.as_ref()) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1434,7 +1548,7 @@ async fn approved_csv(
         .join(",");
         out += "\r\n";
     }
-    let name = format!("{slug}-approved-{}.csv", week.start_date());
+    let name = format!("{slug}-approved-{}.csv", span_name(week.as_ref()));
     // Program slugs are plain, but a header must never carry anything else.
     let name: String = name
         .chars()
@@ -1457,7 +1571,7 @@ async fn approved_csv(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program_ui::tests::{args, csrf_for, enc, rig, Rig, WEEK};
+    use crate::program_ui::tests::{args, csrf_for, enc, rig, Rig, WED, WEEK};
     use rusqlite::params;
 
     const FORM: &str = "note=looked+at+the+repo";
@@ -1793,6 +1907,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_week_can_be_seen_and_downloaded_at_once() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        // Ada's receipt is from three weeks before grace's.
+        db::lock(&r.conn)
+            .execute(
+                "UPDATE submissions SET win_from = win_from - 1814400, win_to = win_to - 1814400
+                 WHERE id = 'a1'",
+                [],
+            )
+            .unwrap();
+        let empty = get(&r, &sid, "/p/afterglow/decided?week=all").await;
+        assert!(empty.contains("Nothing decided yet."), "{empty}");
+        let csrf = csrf_for(&r, &sid).await;
+        for id in ["a1", "g1"] {
+            let form = format!("csrf={csrf}&decision=approve&note=ok");
+            let uri = format!("/p/afterglow/review/{id}");
+            let (code, _, _) = r.send("POST", &uri, Some(&sid), Some(&form)).await;
+            assert_eq!(code, StatusCode::SEE_OTHER);
+        }
+        let week = get(&r, &sid, &format!("/p/afterglow/decided?week={WEEK}")).await;
+        assert!(week.contains("grace") && !week.contains("review/a1"));
+        assert!(week.contains("/p/afterglow/decided?week=all"));
+        let all = get(&r, &sid, "/p/afterglow/decided?week=all").await;
+        assert!(all.contains("2 approved, 3h 00m in all."), "{all}");
+        assert!(all.contains("review/a1") && all.contains("review/g1"));
+        assert!(all.contains("/p/afterglow/approved.csv?week=all"));
+        let uri = "/p/afterglow/approved.csv?week=all";
+        let (code, headers, csv) = r.send("GET", uri, Some(&sid), None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(
+            headers[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"afterglow-approved-all.csv\""
+        );
+        assert!(
+            csv.contains("\"ada\"") && csv.contains("\"grace\""),
+            "{csv}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_receipt_from_outside_the_program_does_not_open() {
         let r = rig();
         let sid = r.login("Mara").await;
@@ -1807,5 +1962,96 @@ mod tests {
             assert_eq!(code, StatusCode::NOT_FOUND);
             assert!(!html.contains("zed"));
         }
+    }
+
+    #[tokio::test]
+    async fn the_list_names_members_whose_work_cannot_show() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let html = get(&r, &sid, "/p/afterglow").await;
+        assert!(!html.contains("nothing to show yet"), "both sent a receipt");
+        db::lock(&r.conn)
+            .execute_batch(
+                "UPDATE crew_members SET project = '<i>Robot</i>' WHERE user_id = 1;
+                 INSERT INTO days VALUES (1, 'robot', '2026-12-01', 60, 0, 0, 1, 0);",
+            )
+            .unwrap();
+        let html = get(&r, &sid, "/p/afterglow").await;
+        assert!(html.contains("1 member with nothing to show yet"), "{html}");
+        assert!(html.contains("<b>ada</b>") && html.contains("<code>robot</code>"));
+        assert!(html.contains("&lt;i&gt;Robot") && !html.contains("<i>Robot"));
+        let found = get(&r, &sid, "/p/afterglow?q=grace").await;
+        assert!(
+            !found.contains("nothing to show yet"),
+            "only on the full list"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receipt_says_where_the_rest_of_its_time_counts() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        r.submission("later", "ada", 3_600, 600);
+        let t = |a: i64, b: i64| format!("[[{},{}]]", WED - 3_600 + a, WED - 3_600 + b);
+        {
+            let c = db::lock(&r.conn);
+            let set =
+                "UPDATE submissions SET intervals = ?2, verified_intervals = ?3 WHERE id = ?1";
+            c.execute(set, params!["a1", t(0, 3_000), t(0, 3_000)])
+                .unwrap();
+            c.execute(set, params!["later", t(0, 3_600), t(3_000, 3_600)])
+                .unwrap();
+        }
+        let html = get(&r, &sid, "/p/afterglow/review/later").await;
+        assert!(
+            html.contains("<li>50m on <a href='/p/afterglow/review/a1'>"),
+            "{html}"
+        );
+        assert!(html.contains(", waiting</li>") && html.contains("approve that receipt too"));
+        // The earlier one has all of its own time.
+        let html = get(&r, &sid, "/p/afterglow/review/a1").await;
+        assert!(!html.contains("Time on another receipt"), "{html}");
+
+        let form = format!("csrf={csrf}&seen=0&decision=reject&{FORM}");
+        r.send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        let html = get(&r, &sid, "/p/afterglow/review/later").await;
+        assert!(html.contains(", rejected</li>") && html.contains("approve that receipt too"));
+        let form = format!("csrf={csrf}&seen=1&decision=approve&approved_hours=0.8&{FORM}");
+        r.send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        let html = get(&r, &sid, "/p/afterglow/review/later").await;
+        assert!(html.contains(", approved</li>") && !html.contains("approve that receipt too"));
+    }
+
+    #[tokio::test]
+    async fn approved_receipts_stay_listed_after_the_linked_project_changes() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        r.submission("undecided", "ada", 600, 600);
+        let form = format!("csrf={csrf}&seen=0&decision=approve&approved_hours=1&{FORM}");
+        r.send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        db::lock(&r.conn)
+            .execute(
+                "UPDATE crew_members SET project = 'next' WHERE user_id = 1",
+                [],
+            )
+            .unwrap();
+        let html = get(&r, &sid, &format!("/p/afterglow/decided?week={WEEK}")).await;
+        assert!(html.contains("<b>ada</b> robot"), "{html}");
+        let csv = get(&r, &sid, &format!("/p/afterglow/approved.csv?week={WEEK}")).await;
+        assert!(
+            csv.contains("\"ada\"") && csv.contains("\"robot\""),
+            "{csv}"
+        );
+        let html = get(&r, &sid, "/p/afterglow/review/a1").await;
+        assert!(html.contains("<b>Approved 1h 00m</b>"));
+        assert!(
+            !html.contains("review/undecided"),
+            "no link that can't open"
+        );
     }
 }

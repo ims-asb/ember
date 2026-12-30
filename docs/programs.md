@@ -2,8 +2,8 @@
 
 This page is for the person who organises a program (a YSWS, for example) and
 wants Ember to hold the roster, take reviewer decisions and add up hours.
-Everything here is JSON over HTTP. Reviewers who prefer a browser can use the
-pages at `/p/<slug>` (see the end of this page).
+You can do all of it in a browser at `/p/<slug>` (see the end of this page), or from
+your own system with JSON over HTTP.
 
 ## The idea in one minute
 
@@ -51,6 +51,10 @@ A program key only works for its own program. Revoke one with
 Older keys made with `ember-server keys create` can still read hours but are not
 tied to a program, so they cannot use anything on this page.
 
+Then open `/p/afterglow/login` on your Ember server, sign in with the key, and add
+people under **Members**. You don't need crews: leave them empty and everyone goes in
+one crew called "Everyone".
+
 Every call sends the key as `Authorization: Bearer <key>`. Below, `$P` is
 `/api/programs/afterglow`.
 
@@ -59,15 +63,26 @@ Every call sends the key as `Authorization: Bearer <key>`. Below, `$P` is
 ```
 POST   $P/crews                                  {"name": "Night Owls", "team": "Moon"}
 GET    $P/crews
-PUT    $P/crews/<crew id>/members/<username>     {"project": "robot-arm"}
+PUT    $P/crews/<crew id>/members/<username or Slack ID>   {"project": "robot-arm"}
 DELETE $P/crews/<crew id>/members/<username>
+GET    $P/members
 ```
 
 - `team` is free text (Sun, Moon, anything up to 30 characters).
 - `PUT` adds the person, or changes their linked project if they are in the crew.
-  Use their Ember username. A person can be in one crew per program.
+  Use their Ember username, or their Slack ID (`U0123ABCDEF`) if they signed in with
+  Hack Club. The reply has their username. A person can be in one crew per program.
+- The project must be spelled exactly as Ember has it, which is usually the folder's
+  name: `Tui Todo` isn't `tui-todo`. If none of the person's work can show up yet (no
+  linked project, or no time under that name), the reply has a `warning` that says why
+  and lists their other projects, apart from private ones. The person is still added,
+  because they may not have started. The waiting list shows the same thing.
 - `GET $P/crews` lists every crew with its members, their linked project and a
   `suspended` flag.
+- `GET $P/members` lists everyone with their hours over the whole program instead of one
+  week: `credited_secs`, `waiting_receipts` and `waiting_secs` (verified time nobody has
+  decided yet), `approved_secs`, `manual_secs`, `approved_total_secs`, and the same
+  `warning` if none of their work can show up. Suspended people have no numbers.
 
 **Privacy:** the roster is visible to the program key only. Public profiles and
 receipt pages do not say who is in a crew.
@@ -80,7 +95,8 @@ POST $P/submissions/<submission id>/review
 ```
 
 The list shows submissions (receipts) from roster members for their **linked
-project**, for the week the receipt's window ends in. `week` is any date in the
+project**, for the week the receipt's window ends in. Receipts you decided before you
+changed someone's linked project stay in the list, in the CSV and on their own pages. `week` is any date in the
 week (default: this week). `status` is `pending`, `approved` or `rejected`.
 Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
 seconds, its holds and notes (`flags`, `notes`, `held`, `can_release`, `released_at`), the reviewer `card`
@@ -239,6 +255,15 @@ cap, suspended accounts, and the audit table.
   (`/p/<slug>/approved.csv?week=YYYY-MM-DD`) with the hours as a decimal and the
   text for "Optional - Override Hours Spent Justification". A receipt that is
   still held has no text, and a private project's name and repo are left out.
+  `?week=all` shows every week, and its CSV has every approved receipt.
+- `/p/<slug>/members`: everyone in the program with their hours over the whole program:
+  counted, waiting for review, approved and hardware. Add people here, up to 200 at a time,
+  one per line: `username or Slack ID, project`. Lines that didn't work say why and stay
+  in the box. Someone who is in the program already is left as they were.
+- `/p/<slug>/members/<username>`: one person's hours and all their receipts. Change their
+  project or crew, or remove them. Decide their waiting receipts before you change the
+  project. Removing someone keeps the decisions, so adding them back restores their
+  approved hours.
 - `/p/<slug>/hardware`: add hardware hours: member, week, hours, evidence link, note.
 - `/p/<slug>/totals`: the week by crew and team. `?week=YYYY-MM-DD` picks a week.
 - `/p/<slug>/logout` ends the session.

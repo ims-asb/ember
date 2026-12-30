@@ -60,6 +60,7 @@ mod proxy;
 mod recap;
 mod release;
 mod review_queue;
+mod roster_ui;
 mod seal;
 mod share;
 mod storage;

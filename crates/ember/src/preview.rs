@@ -7,8 +7,9 @@ use ember_core::receipt::Receipt;
 use ember_core::utc_minute;
 
 /// Exactly what a submission will make public, in plain words. Every commit
-/// subject is listed in full, because the receipt page shows them.
-pub fn text(r: &Receipt, claimed: &str) -> String {
+/// subject is listed in full, because the receipt page shows them. `away`: the
+/// command ran outside the project's folder, so its commits were never read.
+pub fn text(r: &Receipt, claimed: &str, away: bool) -> String {
     let mut out = String::from("This will be sent to your server and shown on a public page:\n\n");
     out.push_str(&format!("  Project:  {}\n", r.project));
     out.push_str(&format!(
@@ -30,7 +31,12 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
             )),
         }
     }
-    if r.commits.is_empty() {
+    if r.commits.is_empty() && away {
+        out.push_str(
+            "  Commits:  left out, because this isn't the project's folder.\n            \
+             To add them, run this in that folder instead.\n",
+        );
+    } else if r.commits.is_empty() {
         out.push_str("  Commits:  none in this window\n");
     } else {
         out.push_str(&format!("  Commits:  {}\n", r.commits.len()));
@@ -104,7 +110,7 @@ mod tests {
                 stat: None,
             },
         ];
-        let t = text(&receipt(commits), "29m");
+        let t = text(&receipt(commits), "29m", false);
         assert!(t.contains("Project:  my-game"));
         assert!(t.contains("2026-12-04 04:01 UTC to 2026-12-04 05:01 UTC"));
         assert!(t.contains("Claimed:  29m"));
@@ -115,7 +121,14 @@ mod tests {
 
     #[test]
     fn the_preview_says_when_there_are_no_commits() {
-        assert!(text(&receipt(vec![]), "1m").contains("none in this window"));
+        assert!(text(&receipt(vec![]), "1m", false).contains("none in this window"));
+    }
+
+    #[test]
+    fn the_preview_says_when_commits_were_never_read() {
+        let t = text(&receipt(vec![]), "1m", true);
+        assert!(t.contains("left out, because this isn't the project's folder"));
+        assert!(!t.contains("none in this window"), "{t}");
     }
 
     #[test]
@@ -136,11 +149,11 @@ mod tests {
             let next = Entry::next(log.last(), e);
             log.push(next);
         }
-        let to = text(&receipt::build(&log, "game", t, at, vec![]), "4m");
+        let to = text(&receipt::build(&log, "game", t, at, vec![]), "4m", false);
         assert!(to.contains("Moved in: 4m logged under `secret`"), "{to}");
         assert!(to.contains("names `secret`"), "{to}");
         assert!(!to.contains("other projects are hidden."), "{to}");
-        let left = text(&receipt::build(&log, "secret", t, at, vec![]), "0m");
+        let left = text(&receipt::build(&log, "secret", t, at, vec![]), "0m", false);
         assert!(left.contains("Moved out: 4m") && !left.contains("game"));
     }
 
