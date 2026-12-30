@@ -96,7 +96,7 @@ own project (below).
   app, is missed until the AI is done. Typing your next prompt meanwhile with the mouse left there
   isn't active time either. It still gets the usual 15 to 60 seconds for typing once you send it
   ([below](#typing-while-the-agent-runs)), so only a long prompt loses anything.
-- **Trying your own game or app counts, briefly.** For 2 minutes after you leave a coding app,
+- **Trying your own game or app counts.** For 10 minutes after you leave a coding app,
   the program in front counts while you use it at least every 10 seconds, also while the AI
   works, if it was run from a git repository where you used an AI tool in the last 30 minutes:
   its own file is in that folder, or it is Python, Node, Java, Godot, LÖVE and the like and its
