@@ -1609,6 +1609,12 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+    if submit && project.len() > MAX_PROJECT_BYTES {
+        return Err(format!(
+            "`{project}` is longer than a receipt can carry ({MAX_PROJECT_BYTES} bytes). Give its time a shorter name first: \
+             `ember move --from OLD --to NEW`, then `ember receipt --project NEW --submit`"
+        ));
+    }
     let to = store::now();
     let from = to - hours * 3_600;
     let ledger = store::load()?;
@@ -1896,7 +1902,8 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let count = entries.len();
     let reader = remote::Reader::load()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
-    let since = window_start(store::now(), days, offset);
+    let now = store::now();
+    let since = window_start(now, days, offset);
     // `filed` gives every entry but the moves, in log order.
     let logged = entries.iter().filter(|e| !e.event.kind.is_move());
     let own = ember_core::moves::filed(&entries)
@@ -1905,11 +1912,11 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
         .map(|(f, _)| f);
-    let events = sendable_events(own, since);
+    let events = sendable_events(own, since, now);
     let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
-    for (date, project) in emptied_by_moves(&entries, since, offset) {
+    for (date, project) in emptied_by_moves(&entries, since..=now, offset) {
         emptied.push((date, sendable_project(&project)));
     }
     let (blocks_from, blocks) = block_window(&events, since);
@@ -1927,17 +1934,17 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     }))
 }
 
-/// The days and projects any move touched since `since`, undone ones too.
+/// The days and projects any move touched in `window`, undone ones too.
 fn emptied_by_moves(
     entries: &[ember_core::Entry],
-    since: i64,
+    window: std::ops::RangeInclusive<i64>,
     offset: i64,
 ) -> std::collections::BTreeSet<(String, String)> {
     let moves = ember_core::moves::list(entries);
     let mut out = std::collections::BTreeSet::new();
     for m in &moves {
         for e in entries.iter().map(|e| &e.event) {
-            if e.ts >= since
+            if window.contains(&e.ts)
                 && (m.start..=m.end).contains(&e.ts)
                 && e.project == m.from
                 && !e.kind.is_move()
@@ -1954,25 +1961,40 @@ fn emptied_by_moves(
 /// The longest project name the server takes, in bytes.
 const MAX_PROJECT_BYTES: usize = 100;
 
+/// The longest tool name the server takes, in bytes.
+const MAX_TOOL_BYTES: usize = 40;
+
 /// A project name cut to what the server takes, on a character boundary. A
 /// project is named after its folder, and a long folder name (35 Japanese
 /// characters is already 105 bytes) would otherwise get every sync refused.
 /// Names are cut before crediting, so two that end up the same become one row.
 fn sendable_project(name: &str) -> String {
-    let mut end = name.len().min(MAX_PROJECT_BYTES);
+    sendable_name(name, MAX_PROJECT_BYTES, "unknown")
+}
+
+/// `name` cut to `most` bytes, or `none` for no name at all (`--project ""`),
+/// which the server doesn't take either.
+fn sendable_name(name: &str, most: usize, none: &str) -> String {
+    if name.is_empty() {
+        return none.to_string();
+    }
+    let mut end = name.len().min(most);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
     name[..end].to_string()
 }
 
-/// The events a sync covers, from `since` on, with names the server takes.
-fn sendable_events(events: impl Iterator<Item = Filed>, since: i64) -> Vec<Filed> {
+/// The events a sync covers, from `since` to `now`, with names the server takes.
+/// Something logged while the clock was ahead waits for its time to come: the
+/// server refuses a whole sync over one time in the future.
+fn sendable_events(events: impl Iterator<Item = Filed>, since: i64, now: i64) -> Vec<Filed> {
     events
-        .filter(|e| e.ts >= since)
+        .filter(|e| (since..=now).contains(&e.ts))
         .map(|mut e| {
             e.event.project = sendable_project(&e.event.project);
             e.project = sendable_project(&e.project);
+            e.event.tool = sendable_name(&e.event.tool, MAX_TOOL_BYTES, "other");
             e
         })
         .collect()
@@ -2191,7 +2213,8 @@ fn link(rest: &[&str]) -> Result<(), String> {
         None => origin_repo(&cwd)?,
     };
     let cfg = sync::load_config()?;
-    sync::link_repo(&cfg, &project, &repo)?;
+    // The name the server knows it by.
+    sync::link_repo(&cfg, &sendable_project(&project), &repo)?;
     println!("Linked `{project}` to {repo}.");
     Ok(())
 }
@@ -2468,7 +2491,8 @@ fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
         Some(p) => p.to_string(),
         None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
     };
-    sync::set_private(&cfg, &project, private)?;
+    // The name the server knows it by.
+    sync::set_private(&cfg, &sendable_project(&project), private)?;
     if private {
         println!("`{project}` now shows as \"Private project\" on your public profile.");
     } else {
@@ -2835,6 +2859,7 @@ mod tests {
                     budget: None,
                 }),
             500,
+            2_000,
         );
         assert_eq!(events.len(), 2);
         let (_, blocks) = block_window(&events, 500);
