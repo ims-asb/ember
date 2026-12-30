@@ -104,6 +104,11 @@ jobs:
           "$HOME/.local/bin/ember" verify
           echo "$HOME" > "$RUNNER_TEMP/home.txt"
 
+      - name: Install on a full disk, and with fish's settings elsewhere
+        if: runner.os == 'Linux'
+        shell: bash
+        run: scripts/ci/install-safely.sh
+
       - name: End-to-end
         if: runner.os != 'Windows'
         shell: bash

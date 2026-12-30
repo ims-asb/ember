@@ -26,7 +26,7 @@ never part of an event.
 | `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | `diff` (from the git hook) | Yes |
-| `active` | You used the keyboard or mouse with a coding app in front (or a browser, for a moment), for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
+| `active` | You used the keyboard or mouse with a coding app in front (or a browser, for a moment), for the `secs` seconds before `ts`. Tool `activity`, or `own-program` when it was the project's own program (a game or app run from its folder) | `secs` | Only seconds no other rule counted (rule 13) |
 
 `generic` is true for low-effort prompts: 4 words or fewer, with no path,
 `snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
@@ -267,7 +267,8 @@ follows on its own. The server keeps the last one on the account.
 
 - **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
   `date` is a local date. The window it sends starts at the person's midnight
-  too (`window_from`).
+  too (`window_from`). Your time is counted for each day on its own. AI alone time is
+  cut at midnight, so an AI that works all night shows on both days.
 - **Pages and JSON:** "today", the chart's last bar and the status bar use the
   stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
   pages say which zone "today" is in, like "today (UTC+14)".
@@ -401,7 +402,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`activity`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`activity`, `own-program`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and

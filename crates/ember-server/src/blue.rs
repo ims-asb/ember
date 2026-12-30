@@ -42,6 +42,22 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
              prev    TEXT NOT NULL,
              hash    TEXT NOT NULL
          );",
+    )?;
+    // Every new receipt reads the newest small ones. Without this index SQLite
+    // reads every stored receipt to find them, inside the one database lock: at
+    // a program's deadline submissions queue up and the whole server stalls.
+    conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS submissions_small ON submissions(created_at)
+         WHERE length(receipt) <= {PRIOR_MAX_BYTES};"
+    ))
+}
+
+/// The newest small receipts. The size is written out, not bound: SQLite only
+/// uses a partial index when the query names the same number.
+fn recent_sql() -> String {
+    format!(
+        "SELECT id, user_id, receipt FROM submissions WHERE length(receipt) <= {PRIOR_MAX_BYTES}
+         ORDER BY created_at DESC LIMIT ?1"
     )
 }
 
@@ -50,14 +66,9 @@ type PriorRow = (String, i64, String);
 /// The newest submissions (id, account id, receipt JSON), for copy detection.
 pub fn recent_receipts(s: &AppState) -> Result<Vec<PriorRow>, (StatusCode, String)> {
     let conn = db::lock(&s.conn);
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, user_id, receipt FROM submissions WHERE length(receipt) <= ?2
-             ORDER BY created_at DESC LIMIT ?1",
-        )
-        .map_err(internal)?;
+    let mut stmt = conn.prepare(&recent_sql()).map_err(internal)?;
     let rows = stmt
-        .query_map(params![PRIOR_LIMIT, PRIOR_MAX_BYTES], |r| {
+        .query_map(params![PRIOR_LIMIT], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(internal)?;
@@ -254,4 +265,23 @@ async fn audit_json(State(s): State<AppState>, headers: HeaderMap) -> ApiResult 
         "entries": entries,
     }))
     .into_response())
+}
+
+#[cfg(test)]
+mod speed_tests {
+    #[test]
+    fn finding_recent_receipts_does_not_read_them_all() {
+        let conn = crate::db::open(":memory:").unwrap();
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::recent_sql()))
+            .unwrap()
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("submissions_small")),
+            "{plan:?}"
+        );
+    }
 }

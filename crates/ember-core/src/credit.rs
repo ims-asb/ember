@@ -168,6 +168,26 @@ impl Run {
             .max(self.alone_from.unwrap_or(start))
     }
 
+    /// Save what is known of a turn that never said it stopped: it worked until
+    /// the last thing it did.
+    fn leave(&mut self, worked: &mut Vec<Worked>) {
+        let Some(start) = self.started.or(self.resumed) else {
+            return;
+        };
+        self.alone.push((self.alone_since(start, None), self.seen));
+        for (from, to) in self.alone.drain(..) {
+            let from = from.max(to.saturating_sub(crate::blocks::MAX_BLOCK_SECS));
+            if to > from {
+                worked.push(Worked {
+                    start: from,
+                    end: to,
+                    owner: self.whose.0.clone(),
+                    tool: self.whose.1.clone(),
+                });
+            }
+        }
+    }
+
     /// Forget the turn that was running.
     fn forget_turn(&mut self) {
         self.resumed = None;
@@ -521,6 +541,8 @@ struct Run {
     alone_from: Option<i64>,
     /// The last sign of it.
     seen: i64,
+    /// The owner of its time, and the tool.
+    whose: (String, String),
 }
 
 /// A session with no sign of life for this long no longer makes the agent look
@@ -901,6 +923,11 @@ pub(crate) fn credit_spans<E: Filing>(
                 let Some(run) = state.runs.get_mut(&session) else {
                     continue;
                 };
+                if run.started.is_none() && e.ts.saturating_sub(run.seen) > RUN_STALE {
+                    // It went on by itself, was done at some point, and goes on again.
+                    run.leave(&mut worked);
+                    run.forget_turn();
+                }
                 run.seen = e.ts;
                 match run.started.or(run.resumed) {
                     Some(start) if waited > 0 => {
@@ -909,7 +936,10 @@ pub(crate) fn credit_spans<E: Filing>(
                         run.alone_from = Some(e.ts);
                     }
                     Some(_) => {}
-                    None if run.stopped.is_some() => run.resumed = Some(e.ts),
+                    None if run.stopped.is_some() => {
+                        run.resumed = Some(e.ts);
+                        run.whose = (owner.to_string(), e.tool.clone());
+                    }
                     None => {}
                 }
                 continue;
@@ -1110,10 +1140,12 @@ pub(crate) fn credit_spans<E: Filing>(
                 spent = false;
             }
             // A new prompt while the agent still "runs" means its stop was never seen
-            // (for example you interrupted it). We don't know how long it really ran,
-            // so that run adds no agent-alone time rather than a guess.
+            // (you interrupted it, say, or typed ahead). It was working until the last
+            // thing it did. How long after that isn't known, so nothing is added for it.
             let run = state.run(session);
+            run.leave(&mut worked);
             run.started = Some(e.ts);
+            run.whose = (owner.to_string(), e.tool.clone());
             run.seen = e.ts;
             run.forget_turn();
         }
@@ -1200,6 +1232,11 @@ pub(crate) fn credit_spans<E: Filing>(
         state.last_human = Some(e.ts);
         state.last_was_prompt = matches!(e.kind, EventKind::Prompt(_));
         last_human_anywhere = Some(e.ts);
+    }
+
+    // Turns that still run, or that were killed and nobody told Ember.
+    for run in states.values_mut().flat_map(|s| s.runs.values_mut()) {
+        run.leave(&mut worked);
     }
 
     let had_active = !active.is_empty() || !art.is_empty();
@@ -1663,6 +1700,41 @@ mod tests {
             of(2, prompt(5_150, "a")),
         ];
         assert_eq!(credit(&events, Rules::default())["a"].credited, 50);
+    }
+
+    #[test]
+    fn a_turn_that_never_said_it_stopped_ran_until_the_last_thing_it_did() {
+        let worked = |ts| of(1, ev(ts, "a", EventKind::AgentTool));
+        let alone = |events: &[Event]| credit(events, Rules::default())["a"].agent_alone;
+        // You type the next prompt while it works. The rest of that turn counts too.
+        let mut day = vec![of(1, prompt(0, "a")), worked(100), of(1, prompt(130, "a"))];
+        assert_eq!(alone(&day), 100);
+        day.extend([worked(200), of(1, stop(330, "a"))]);
+        assert_eq!(alone(&day), 100 + 200);
+        // Nothing was seen of it, so nothing is known.
+        assert_eq!(alone(&[of(1, prompt(0, "a")), of(1, prompt(900, "a"))]), 0);
+        // Killed, or still at it. The wait for your yes is left out as ever.
+        let mut asked = worked(500);
+        asked.diff.get_or_insert_default().secs = 300;
+        assert_eq!(
+            alone(&[of(1, prompt(0, "a")), asked, worked(600)]),
+            200 + 100
+        );
+        // Background work after it answered: two bursts, hours apart.
+        let after = [
+            of(1, prompt(0, "a")),
+            of(1, stop(50, "a")),
+            worked(60),
+            worked(160),
+            worked(9_000),
+            worked(9_030),
+        ];
+        assert_eq!(alone(&after), 50 + 100 + 30);
+        for events in [&day[..], &after[..]] {
+            let pieces = crate::blocks::agent_alone(events, Rules::default());
+            let total: i64 = pieces.iter().map(|b| b.end - b.start).sum();
+            assert_eq!(total, alone(events));
+        }
     }
 
     /// Random days with up to four sessions, honest or not: stops nobody

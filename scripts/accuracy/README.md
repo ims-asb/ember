@@ -51,6 +51,15 @@ prompts said out loud or written in a notes app, and trying the project on anoth
 `--chaos` does the same with [chaos.py](chaos.py): a new window every 5 to 10 seconds, mid-prompt too, two
 screens for most people (where they can look or scroll without bringing anything to the front), and games.
 
+Average miss, 2026-12-29, on days no rule was chosen on (seed 90210), before and after the fixes that came out of
+the [real tools lab](../real-lab/README.md):
+
+| Days | Your time | Counted, but not your time | AI alone |
+| --- | --- | --- | --- |
+| messy | 9% → 8% | 16% → 14% | 6% → 5% |
+| messier | 15% → 15% | 24% → 23% | 7% → 6% |
+| chaos | 9% → 9% | 21% → 20% | 8% → 8% |
+
 Average miss on your time, 2026-12-27, on days no rule was chosen on (seed 52000):
 
 | Days | Before | With "a use over another app while the AI works doesn't count" |

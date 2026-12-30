@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::blocks::Block;
 use crate::credit::{credit, ProjectTotals, Rules};
 use crate::moves::Filing;
 
@@ -100,8 +101,9 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 
 /// Credit events day by day (UTC). Keys are `(date, project)`.
 ///
-/// Each day is credited on its own, so a stretch running past midnight is split
-/// at the first event after midnight. That loses at most a couple of minutes.
+/// Your time is credited for each day on its own, so a stretch running past midnight
+/// is split at the first event after midnight. That loses at most a couple of
+/// minutes. An AI can work alone all night, so that time is cut at midnight instead.
 pub fn credit_by_day<E: Filing + Clone>(
     events: &[E],
     rules: Rules,
@@ -125,10 +127,46 @@ pub fn credit_by_day_at<E: Filing + Clone>(
     let mut out = BTreeMap::new();
     for (date, evs) in days {
         for (project, totals) in credit(&evs, rules) {
-            out.insert((date.clone(), project), totals);
+            let agent_alone = 0;
+            out.insert(
+                (date.clone(), project),
+                ProjectTotals {
+                    agent_alone,
+                    ..totals
+                },
+            );
+        }
+    }
+    for (date, stretches) in agent_alone_by_day_at(events, rules, offset_secs) {
+        for b in stretches {
+            let day = out.entry((date.clone(), b.project)).or_default();
+            day.agent_alone += b.end - b.start;
         }
     }
     out
+}
+
+/// The time the AI ran on its own, cut at each midnight, by date.
+pub fn agent_alone_by_day_at<E: Filing>(
+    events: &[E],
+    rules: Rules,
+    offset_secs: i64,
+) -> BTreeMap<String, Vec<Block>> {
+    let mut days: BTreeMap<String, Vec<Block>> = BTreeMap::new();
+    for mut b in crate::blocks::agent_alone(events, rules) {
+        while b.start < b.end {
+            let day = (b.start + offset_secs).div_euclid(86_400);
+            let cut = b.end.min((day + 1) * 86_400 - offset_secs);
+            days.entry(utc_date(b.start + offset_secs))
+                .or_default()
+                .push(Block {
+                    end: cut,
+                    ..b.clone()
+                });
+            b.start = cut;
+        }
+    }
+    days
 }
 
 #[cfg(test)]
@@ -207,6 +245,34 @@ mod tests {
         let west = credit_by_day_at(&events, Rules::default(), -12 * 3600);
         assert!(west.contains_key(&key("2026-12-03")));
         assert!(!west.contains_key(&key("2026-12-04")));
+    }
+
+    #[test]
+    fn an_ai_that_works_past_midnight_is_split_there() {
+        let midnight = 1_796_342_400; // 2026-12-04 00:00 UTC
+        let ev = |ts: i64, kind| Event {
+            ts: midnight + ts,
+            project: "p".into(),
+            tool: "t".into(),
+            kind,
+            diff: None,
+            session: None,
+        };
+        let prompt = EventKind::Prompt(crate::event::PromptStats::from_text(
+            "write the whole level editor please",
+        ));
+        let events = [ev(-3_600, prompt), ev(7_200, EventKind::AgentStop)];
+        let alone = |offset| -> Vec<(String, i64)> {
+            credit_by_day_at(&events, Rules::default(), offset)
+                .into_iter()
+                .map(|((date, _), t)| (date, t.agent_alone))
+                .collect()
+        };
+        let days = |a, b| vec![("2026-12-03".into(), a), ("2026-12-04".into(), b)];
+        assert_eq!(alone(0), days(3_600, 7_200));
+        assert_eq!(alone(-1_800), days(5_400, 5_400));
+        // The whole run on one day.
+        assert_eq!(alone(-7_200), vec![("2026-12-03".into(), 10_800)]);
     }
 
     #[test]

@@ -451,7 +451,8 @@ fn pi_a_huge_session_is_read_once() {
     let path = tmp.put("s.jsonl", s.as_bytes());
     let mut st = pi::FileState::default();
     let events = pi_read(&path, &mut st);
-    assert_eq!(events.len(), 10_000);
+    // Each round is a prompt, a tool result and an answer.
+    assert_eq!(events.len(), 15_000);
     assert!(events.iter().all(|e| e.project == "game"));
     assert_eq!(st.offset, s.len() as u64);
     assert!(pi_read(&path, &mut st).is_empty());
