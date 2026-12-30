@@ -1921,7 +1921,7 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         .map(|(f, _)| f);
     // From two days earlier: an AI can work past the window's first midnight, and one
     // turn counts for a day at most.
-    let mut events = sendable_events(own, since - 2 * 86_400, now);
+    let events = sendable_events(own, since - 2 * 86_400, now);
     let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
@@ -1929,8 +1929,7 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         emptied.push((date, sendable_project(&project)));
     }
     let rows = day_rows(&events, since, offset, emptied);
-    events.retain(|e| e.ts >= since);
-    let (blocks_from, blocks) = block_window(&events, since);
+    let (blocks_from, blocks) = block_window(&events, since, offset);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -2046,8 +2045,26 @@ const MAX_BLOCKS: usize = 5000;
 /// The blocks to send and the time they cover. The server replaces its own
 /// blocks from that time on. Past the cap the oldest blocks are left out and
 /// the window starts later, so what is sent still matches what is replaced.
-fn block_window<E: ember_core::Filing>(events: &[E], since: i64) -> (i64, Vec<ember_core::Block>) {
-    let mut blocks = ember_core::blocks(events, Rules::default());
+///
+/// Blocks are cut at midnight, like the rows. The server drops every block that ends
+/// after the window starts, so one across that midnight would be lost, and its AI alone
+/// time would look like time the blocks don't show.
+fn block_window<E: ember_core::Filing>(
+    events: &[E],
+    since: i64,
+    offset: i64,
+) -> (i64, Vec<ember_core::Block>) {
+    let mut blocks = Vec::new();
+    for mut b in ember_core::blocks(events, Rules::default()) {
+        while b.start < b.end {
+            let next = ((b.start + offset).div_euclid(86_400) + 1) * 86_400 - offset;
+            let end = b.end.min(next);
+            if b.start >= since {
+                blocks.push(ember_core::Block { end, ..b.clone() });
+            }
+            b.start = end;
+        }
+    }
     let mut from = since;
     if blocks.len() > MAX_BLOCKS {
         blocks.drain(..blocks.len() - MAX_BLOCKS);
@@ -2875,7 +2892,7 @@ mod tests {
             2_000,
         );
         assert_eq!(events.len(), 2);
-        let (_, blocks) = block_window(&events, 500);
+        let (_, blocks) = block_window(&events, 500, 0);
         assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
         let rows = day_rows(
             &events,
@@ -2910,9 +2927,27 @@ mod tests {
     }
 
     #[test]
+    fn a_block_across_the_first_midnight_keeps_the_part_after_it() {
+        let since = 86_400 * 20_000;
+        let mut events = [edit_at(since - 3_600, "a"), edit_at(since + 7_200, "a")];
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        events[0].kind = EventKind::Prompt(prompt);
+        events[1].kind = EventKind::AgentStop;
+        let sent = |from| -> Vec<(i64, i64)> {
+            let (_, blocks) = block_window(&events, from, 0);
+            blocks
+                .iter()
+                .map(|b| (b.start - since, b.end - since))
+                .collect()
+        };
+        assert_eq!(sent(since), [(0, 7_200)]);
+        assert_eq!(sent(since - 86_400), [(-3_600, 0), (0, 7_200)]);
+    }
+
+    #[test]
     fn blocks_are_sent_with_the_window_they_cover() {
         let events = [edit_at(1000, "a"), edit_at(1060, "a")];
-        let (from, blocks) = block_window(&events, 500);
+        let (from, blocks) = block_window(&events, 500, 0);
         assert_eq!(from, 500);
         assert_eq!(blocks.len(), 1);
         assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
@@ -2932,7 +2967,7 @@ mod tests {
             events.push(edit_at(i * 1200, "a"));
             events.push(edit_at(i * 1200 + 60, "a"));
         }
-        let (from, blocks) = block_window(&events, 0);
+        let (from, blocks) = block_window(&events, 0, 0);
         assert_eq!(blocks.len(), MAX_BLOCKS);
         assert_eq!(from, blocks[0].start);
         assert!(from > 0);
