@@ -282,6 +282,10 @@ computer is on, a process on it asks the system these things every 5 seconds:
   terminal is told from work. To find it, Ember looks up where the mouse is and drops that at once. Each name is
   compared with lists of terminals, editors, AI coding apps and web browsers built into Ember, then dropped.
   Not which page a browser shows. It is never written down, and neither is a window title.
+- **Where the program in front is stored** and, for Python, Node and the like, which file it was told
+  to run, read from its command line. This is how trying your own game or app counts. Both are
+  compared with the folders of your projects, then dropped. On Windows only where the program is
+  stored is read, and on Wayland nothing.
 - **On Wayland** each desktop says it its own way. Sway, Hyprland and similar send every
   window's app and title to any program that asks for the list; Ember throws the titles
   away unread. On KDE it loads a small script into KWin while it watches, and on GNOME

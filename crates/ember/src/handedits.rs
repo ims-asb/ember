@@ -291,6 +291,27 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
     repos
 }
 
+/// The project whose folder one of these files is in, among those an AI tool was
+/// used in lately.
+pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> Option<String> {
+    // Not a repository that is your whole home folder (dotfiles kept in git): every
+    // game installed there would count.
+    let home = crate::setup::home()
+        .ok()
+        .and_then(|h| h.canonicalize().ok());
+    let whole = |r: &Repo| home.as_ref().is_some_and(|h| h.starts_with(&r.root));
+    let c = control::load(dir).ok()?;
+    // Excluding a folder above the repository has to stop it too.
+    let blocked = |r: &Repo| {
+        let nothing = probe(&r.project, now, DiffStat::default());
+        c.blocks(&nothing, Some(&r.root))
+    };
+    let holds =
+        |r: &Repo| !whole(r) && program.iter().any(|p| p.starts_with(&r.root)) && !blocked(r);
+    let repos = active_repos(dir, now);
+    repos.into_iter().find(holds).map(|r| r.project)
+}
+
 /// Every repository noted, most recently used first. Notes that are no longer
 /// needed are deleted.
 fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {
@@ -821,6 +842,28 @@ mod tests {
         assert!(!looked("excluded"));
         control::include(&data, &t.0).unwrap();
         assert!(looked("included"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_program_in_an_excluded_folder_names_no_project() {
+        let t = Temp::repo("program-excluded");
+        let data = t.0.with_extension("data");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        control::set_hand_coding(&data, true).unwrap();
+        control::set_hand_edits(&data, true).unwrap();
+        // An AI tool was just used there.
+        write_note(&data, t.0.clone(), |r| r.last_ai = store::now()).unwrap();
+        let project = Some(hooks::project_name(&t.0));
+        let program = [t.0.join("mygame")];
+        let asked = || project_of_program(&data, &program, store::now());
+        assert_eq!(asked(), project);
+        // Noted before, then a folder above it was excluded.
+        control::exclude(&data, t.0.parent().unwrap()).unwrap();
+        assert_eq!(asked(), None);
+        control::include(&data, t.0.parent().unwrap()).unwrap();
+        assert_eq!(asked(), project);
         let _ = std::fs::remove_dir_all(&data);
     }
 

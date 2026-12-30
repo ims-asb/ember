@@ -68,6 +68,9 @@ pub struct Control {
     /// then only what you were told about at first is looked at.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity_more: bool,
+    /// The same again: whether the program in front was started from your project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_programs: bool,
     /// Art apps whose active time is counted (`ember apps`): id to project,
     /// empty for the app's own name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -140,6 +143,7 @@ pub fn set_hand_coding(dir: &Path, on: bool) -> Result<(), String> {
         c.activity = Some(true);
         c.activity_told = true;
         c.activity_more = true;
+        c.activity_programs = true;
         c.hand_told = true;
     }
     save(dir, &c)
@@ -182,6 +186,7 @@ pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
     c.activity = Some(on);
     c.activity_told = true;
     c.activity_more = true;
+    c.activity_programs = true;
     // On says what all of it does. Off says nothing about hand edits.
     c.hand_told |= on;
     save(dir, &c)
@@ -206,6 +211,7 @@ pub fn set_activity_told(dir: &Path) -> Result<(), String> {
     let mut c = load(dir)?;
     c.activity_told = true;
     c.activity_more = true;
+    c.activity_programs = true;
     c.hand_told = true;
     save(dir, &c)
 }

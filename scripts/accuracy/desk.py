@@ -29,6 +29,12 @@ PATCHES = {
             "    if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n        return std::env::var(\"EMBER_BENCH_OVER\").ok();\n    }\n",
     },
     "crates/ember/src/activity.rs": {
+        # "my-game" is the project's own program, run from its folder.
+        "                    let own = || {\n":
+            "                        if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n"
+            "                            let front = std::env::var(\"EMBER_BENCH_FRONT\").unwrap_or_default();\n"
+            "                            return (front == \"my-game\").then(|| \"game\".to_string());\n"
+            "                        }\n",
         # Only the one this file starts, not one a hook starts.
         "\npub fn watch() -> Result<(), String> {\n":
             "    if std::env::var_os(\"EMBER_BENCH_DESK\").is_none() {\n        return Ok(());\n    }\n",
