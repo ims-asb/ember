@@ -268,7 +268,8 @@ pub fn copilot_reply() -> &'static str {
 
 /// Map one event from Ember's opencode plugin. The plugin sends
 /// `{"event":"prompt"|"answer"|"stop"|"tool","cwd":...,"prompt":...}`. An
-/// `answer` is what you replied to a question the agent asked.
+/// `answer` is what you replied to a question the agent asked. `waited` on a
+/// `tool` is how many seconds it waited for you to allow a command.
 pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
     let v: Value = crate::logread::parse_json(input).map_err(|e| format!("bad hook input: {e}"))?;
     let kind = match v.get("event").and_then(Value::as_str).unwrap_or("") {
@@ -281,12 +282,18 @@ pub fn from_opencode(input: &str, now: i64) -> Result<Option<Event>, String> {
         "tool" => EventKind::AgentTool,
         _ => return Ok(None),
     };
+    let waited = (kind == EventKind::AgentTool)
+        .then(|| crate::session_notes::waiting(v.get("waited")?.as_i64()?))
+        .flatten();
     Ok(Some(Event {
         ts: now,
         project: project_from_cwd(&v),
         tool: "opencode".into(),
         kind,
-        diff: None,
+        diff: waited.map(|secs| ember_core::DiffStat {
+            secs,
+            ..Default::default()
+        }),
         session: None,
     }))
 }
@@ -844,6 +851,12 @@ mod tests {
             EventKind::AgentTool
         );
         assert!(from_opencode(r#"{"event":"other"}"#, 1).unwrap().is_none());
+        let waited = |event: &str| {
+            let input = format!(r#"{{"event":"{event}","cwd":"/x","waited":40}}"#);
+            let diff = from_opencode(&input, 1).unwrap().unwrap().diff;
+            diff.map_or(0, |d| d.secs)
+        };
+        assert_eq!((waited("tool"), waited("stop")), (40, 0));
     }
 
     #[test]

@@ -558,6 +558,26 @@ fn only_working(log: &[Event], project: &str, now: i64) -> bool {
     you > finished && running.values().any(|seen| now - seen <= WORK_WINDOW)
 }
 
+/// When you could go on, if the time from `last` to `now` was mostly the AI working
+/// with nothing new to read: more than [`AWAY_WATCHING`] of it. [`Trip::target`] only
+/// knows how things are at a use. The first one after a run that took under a minute
+/// finds the AI done, and would make all of the run a short pause of yours.
+fn only_watched(log: &[Event], project: &str, last: i64, now: i64) -> Option<i64> {
+    let mut marks: Vec<i64> = log.iter().map(|e| e.ts).collect();
+    marks.retain(|ts| (last + 1..now).contains(ts));
+    marks.extend([last, now]);
+    marks.sort_unstable();
+    let (mut watched, mut done) = (0, last);
+    for pair in marks.windows(2) {
+        let known = log.partition_point(|e| e.ts <= pair[0]);
+        if only_working(&log[..known], project, pair[0]) {
+            watched += pair[1] - pair[0];
+            done = pair[1];
+        }
+    }
+    (watched > AWAY_WATCHING).then_some(done)
+}
+
 /// On unless you turned it off, but only once you were told about it.
 pub fn is_on(c: &Control) -> bool {
     c.activity.unwrap_or(c.activity_told)
@@ -585,6 +605,21 @@ impl Stretch {
                 }
             }
         }
+        let ended = self.close();
+        self.open = target.map(|t| (t, at, at));
+        ended
+    }
+
+    /// The last use, when more than [`AWAY_WATCHING`] before `at` and for `target`: the
+    /// AI may have worked since.
+    fn pause(&self, target: &Option<Target>, at: i64) -> Option<i64> {
+        let (of, _, last) = self.open.as_ref()?;
+        (Some(of) == target.as_ref() && at - last > AWAY_WATCHING).then_some(*last)
+    }
+
+    /// Leave out the time until `at`. Returns what ended before it.
+    fn skip_to(&mut self, at: i64) -> Option<Event> {
+        let target = self.open.as_ref().map(|(t, ..)| t.clone());
         let ended = self.close();
         self.open = target.map(|t| (t, at, at));
         ended
@@ -749,11 +784,7 @@ pub fn watch() -> Result<(), String> {
             }
             if !resting && (now - read_at).abs() >= READ_EVERY {
                 read_at = now;
-                let size = std::fs::metadata(dir.join("ledger.jsonl")).map_or(0, |m| m.len());
-                if size != read_size {
-                    log = store::recent(LOG_TAIL_BYTES)?;
-                    read_size = size;
-                }
+                read_log(&dir, &mut log, &mut read_size)?;
             }
             waiting = !desktop || !allowed(&c) || !wanted(&c, &log, now);
             if waiting {
@@ -792,6 +823,21 @@ pub fn watch() -> Result<(), String> {
                     let excluded = in_excluded(&dir, &log, now);
                     let (target, away) = trip.target(&c, &seen, &log);
                     let target = target.filter(|t| counts_after(t, excluded));
+                    let pause = stretch.pause(&target, at).filter(|last| at - last <= away);
+                    if let (Some(last), Some(t)) = (pause, &target) {
+                        if !is_art_tool(&t.tool) {
+                            // What the AI did meanwhile may not be read yet.
+                            if (now - imported_at).abs() >= READ_EVERY {
+                                imported_at = now;
+                                crate::cli::import_local();
+                            }
+                            read_at = now;
+                            read_log(&dir, &mut log, &mut read_size)?;
+                            if let Some(done) = only_watched(&log, &t.project, last, at) {
+                                save(stretch.skip_to(done));
+                            }
+                        }
+                    }
                     save(stretch.input(at, target, away));
                 }
             }
@@ -805,6 +851,18 @@ pub fn watch() -> Result<(), String> {
         desk::close();
         Ok(())
     })
+}
+
+/// Read the newest part of the log again if it grew, in the order things happened:
+/// a tool without hooks is read late, so its events come after newer ones.
+fn read_log(dir: &Path, log: &mut Vec<Event>, size: &mut u64) -> Result<(), String> {
+    let now = std::fs::metadata(dir.join("ledger.jsonl")).map_or(0, |m| m.len());
+    if now != *size {
+        *log = store::recent(LOG_TAIL_BYTES)?;
+        log.sort_by_key(|e| e.ts);
+        *size = now;
+    }
+    Ok(())
 }
 
 fn save(event: Option<Event>) {
@@ -1612,6 +1670,35 @@ mod tests {
         let coding: Vec<_> = (0..=10).map(|i| (i * 10, true)).collect();
         let got = play_with(&coding, 200, AWAY_WATCHING);
         assert_eq!((got[0].0, got[got.len() - 1].1), (0, 100));
+    }
+
+    #[test]
+    fn a_short_run_you_only_watched_is_not_a_pause() {
+        // You press Enter at 100. The AI works from then until 140.
+        let log = [prompt(100, "game"), ev(140, "game", EventKind::AgentStop)];
+        assert_eq!(only_watched(&log, "game", 100, 150), Some(140));
+        assert_eq!(only_watched(&log, "game", 98, 141), Some(140));
+        // Reading for as long once it is done, or a run too short to matter.
+        assert_eq!(only_watched(&log, "game", 141, 190), None);
+        assert_eq!(only_watched(&log, "game", 125, 170), None);
+        assert_eq!(only_watched(&log, "site", 100, 150), None);
+
+        // What is logged: typing until Enter, and what comes after the answer.
+        let mut s = Stretch::default();
+        for at in [80, 90, 100] {
+            assert_eq!(s.input(at, game(), AWAY), None);
+        }
+        assert_eq!(s.pause(&game(), 115), None);
+        assert_eq!(s.pause(&None, 150), None);
+        assert_eq!(s.pause(&game(), 150), Some(100));
+        let typed = s.skip_to(140).unwrap();
+        assert_eq!(
+            (typed.ts, typed.kind),
+            (100, EventKind::Active { secs: 20 })
+        );
+        assert_eq!(s.input(150, game(), AWAY), None);
+        let read = s.close().unwrap();
+        assert_eq!((read.ts, read.kind), (150, EventKind::Active { secs: 10 }));
     }
 
     #[test]

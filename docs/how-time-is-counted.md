@@ -46,7 +46,7 @@ Agent events (`agent_stop`, `agent_tool`) never earn credit. Full list:
    further prompt can claim at most **15 seconds**, or its typing time if you sent
    it while the agent was running (rule 6). A person steering an AI still
    works by hand now and then; a script that only sends prompts does not. A test or
-   commit starts the count again, and so does an edit of 3 lines or more, unless its
+   commit starts the count again, and so does an edit of 2 lines or more, unless its
    diffstat is exactly the previous edit's.
 9. A hand edit whose diffstat says no lines changed earns nothing and is ignored
    completely: it is not a sign of presence. (A cron job that logs an edit every
@@ -82,7 +82,8 @@ Terminals, code editors and AI coding apps count. A web browser counts only for 
 
 Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
 nothing has finished since your last action, they have to be at most 20 seconds apart: a touch
-now and then is only watching it. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
+now and then is only watching it. That holds for a short AI run too, which is over before you
+touch anything again. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
 neither does a game, a chat or any app Ember doesn't know as a coding app, unless it is your
 own project (below).
 
@@ -353,12 +354,14 @@ writes it somewhere else without opening it (some Linux browsers can't read
 ## Missing stop events
 
 If you send a new prompt and the previous run never reported a stop (you
-interrupted it, for example), Ember adds no AI alone time for that run. It does not
-guess.
+interrupted it, or typed the next prompt while it worked), the AI alone time of that run
+goes up to the last thing the AI was seen doing, such as running a command. Ember does not
+guess what came after that. If it saw nothing, it adds nothing.
 
 A tool that is killed or crashes says nothing. On macOS and Linux, Ember notices at your
 next prompt that the program is gone (Claude Code, Copilot, Gemini, Qwen and opencode), and
-ends its run when its session file was last written, or at your last prompt if there is none.
+ends its run at the last line of its session file. If there is none, it ends at the last
+tool it used, or at your last prompt.
 
 ## Two AIs in one project
 
@@ -371,7 +374,8 @@ however many agents ran. Tools that don't name their session (or that Ember hasn
 tested with) share one.
 
 How close all of this gets to the truth is measured, misses included, in
-[scripts/accuracy](../scripts/accuracy/README.md). Anyone can rerun it.
+[scripts/accuracy](../scripts/accuracy/README.md) with made-up days, and in
+[scripts/real-lab](../scripts/real-lab/README.md) with the real AI tools. Anyone can rerun both.
 
 ## Claude Code: what is you and what is not
 
@@ -410,11 +414,16 @@ running the real program with a fake model.
 | Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
 | Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
 
-Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. The
-wait for "allow this?" is left out of AI alone time in Qwen only. In the other tools
-it still counts as the AI working.
+Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. If the
+tool goes on working after its window is gone, as Claude Code, Copilot and Gemini can, that
+is still AI alone time.
 
-Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks for this: run
+The wait for "allow this?" is left out of AI alone time in Codex, Copilot, Gemini, Qwen, opencode
+and Kilo, as in Claude Code. Gemini doesn't say when you allowed a command, so there the time the
+command ran is left out too. Codex says how long a command took, and Ember takes the rest as the wait.
+Cline and Hermes don't say that they waited, so in those it still counts as the AI working.
+
+Copilot, Gemini, Qwen, opencode and Kilo need the newest hooks or plugin for this: run
 `ember setup <tool> --write` once after updating. `ember doctor` says when that is
 needed.
 
