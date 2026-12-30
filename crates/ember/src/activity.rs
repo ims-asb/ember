@@ -1613,8 +1613,14 @@ mod tests {
         let busy = [prompt(0, "game")];
         see(&mut trip, &c, &busy, 400, "code", "code");
         let last = 400 + LOOK_TRIP;
-        assert_eq!(see(&mut trip, &c, &busy, last, "firefox", "").0, work);
-        assert_eq!(see(&mut trip, &c, &busy, last + 1, "firefox", "").0, None);
+        assert_eq!(
+            see(&mut trip, &c, &busy, last, "firefox", "firefox").0,
+            work
+        );
+        assert_eq!(
+            see(&mut trip, &c, &busy, last + 1, "firefox", "firefox").0,
+            None
+        );
         // Nor with the mouse over a video on the other screen.
         see(&mut trip, &c, &busy, 500, "code", "code");
         assert_eq!(see(&mut trip, &c, &busy, 505, "firefox", "vlc").0, None);
