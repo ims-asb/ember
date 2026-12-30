@@ -1501,7 +1501,7 @@ fn import_codex() -> Result<usize, String> {
         for file in codex::rollout_files(&dir) {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match codex::read_new(&file, fp, &hooks::project_name) {
+            match codex::read_new(&file, fp, &control::logged_project) {
                 Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
@@ -1531,7 +1531,7 @@ fn import_taskui() -> Result<usize, String> {
         for file in &files {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match taskui::read_new(file, fp, &hooks::project_name) {
+            match taskui::read_new(file, fp, &control::logged_project) {
                 Ok(found) => {
                     events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
                 }

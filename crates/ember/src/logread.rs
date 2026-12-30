@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{cline_cli, freebuff, hermes, hooks, pi, store};
+use crate::{cline_cli, control, freebuff, hermes, pi, store};
 
 /// Events more than this far in the future are clock errors or fakes.
 pub const FUTURE_SLACK: i64 = 300;
@@ -49,7 +49,7 @@ pub fn env_dir(var: &str) -> Option<PathBuf> {
 pub fn event(ts: i64, tool: &str, cwd: Option<&str>, kind: EventKind) -> Event {
     let project = cwd
         .filter(|c| !c.is_empty())
-        .map(|c| hooks::project_name(Path::new(c)))
+        .map(|c| control::logged_project(Path::new(c)))
         .unwrap_or_else(|| "unknown".into());
     Event {
         ts,
