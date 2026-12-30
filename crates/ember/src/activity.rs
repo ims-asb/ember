@@ -417,9 +417,10 @@ impl Trip {
     /// Whether your own program still counts at `now`: for [`OWN_TRIP`] of using it,
     /// until you are back at work.
     fn still_trying(&mut self, project: &str, now: i64, log: &[Event]) -> bool {
+        // Not only the last one in the log: an import adds older ones after it.
         let did_something = |since| {
-            let yours = |e: &&Event| e.project == project && e.kind.is_human();
-            log.iter().rev().find(yours).is_some_and(|e| e.ts > since)
+            log.iter()
+                .any(|e| e.ts > since && e.project == project && e.kind.is_human())
         };
         let back = |since| self.worked >= BACK_AT_WORK || did_something(since);
         // Also when the clock was set back.
@@ -1203,8 +1204,13 @@ mod tests {
         log.push(prompt(1_655, "game"));
         assert_eq!(using(&log, "xterm", 20), 20);
         assert_eq!(using(&log, "mygame", 500), 500);
+        // Also when older ones were imported after it.
+        log.push(prompt(2_175, "game"));
+        log.push(prompt(5, "game"));
+        assert_eq!(using(&log, "xterm", 20), 20);
+        assert_eq!(using(&log, "mygame", 500), 500);
         // But not one in another project.
-        log.push(prompt(2_175, "site"));
+        log.push(prompt(2_695, "site"));
         assert_eq!(using(&log, "xterm", 20), 20);
         assert!(using(&log, "mygame", 500) < 120);
     }

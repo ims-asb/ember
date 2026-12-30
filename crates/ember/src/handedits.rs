@@ -291,14 +291,14 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
     repos
 }
 
-/// Folders that programs are installed in, by a name anywhere in the path or by where
-/// the path starts. Nobody's own project runs from there, also not when someone made
-/// the folder a git repository.
+/// Folders that programs are installed in, anywhere in the path or where it starts.
+/// Nobody's own project runs from there, also not when someone made the folder a git
+/// repository. A name that a project could have needs the folder it is in as well.
 const INSTALLED_IN: &[&str] = &[
     "steamapps",
     "epic games",
     "gog games",
-    "heroic",
+    "games/heroic",
     "xboxgames",
     "riot games",
     "ubisoft game launcher",
@@ -307,16 +307,32 @@ const INSTALLED_IN: &[&str] = &[
     "program files (x86)",
     "windowsapps",
     "drive_c",
-    "flatpak",
+    ".local/share/flatpak",
+    ".var/app",
 ];
-const INSTALLED_UNDER: &[&str] = &["/usr", "/opt", "/snap", "/Applications", "/System"];
+const INSTALLED_UNDER: &[&str] = &[
+    "/usr",
+    "/opt",
+    "/snap",
+    "/var/lib/flatpak",
+    "/Applications",
+    "/System",
+];
 
 fn is_installed(program: &Path) -> bool {
-    INSTALLED_UNDER.iter().any(|d| program.starts_with(d))
-        || program.components().any(|c| {
-            let name = c.as_os_str().to_string_lossy().to_lowercase();
-            INSTALLED_IN.contains(&name.as_str())
-        })
+    let folders: Vec<String> = program
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    // A Mac also has one for each person.
+    let personal =
+        program.starts_with("/Users") && folders.get(3).is_some_and(|f| f == "applications");
+    let path = format!("/{}/", folders.join("/"));
+    personal
+        || INSTALLED_UNDER.iter().any(|d| program.starts_with(d))
+        || INSTALLED_IN
+            .iter()
+            .any(|d| path.contains(&format!("/{d}/")))
 }
 
 /// The project whose folder one of these files is in, among those an AI tool was
@@ -882,6 +898,11 @@ mod tests {
             "/home/a/.local/share/Steam/steamapps/common/Game/game",
             "/home/a/.wine/drive_c/Game/game.exe",
             "/home/a/code/lib/SteamApps/common/Game/game",
+            "/home/a/Games/Heroic/Game/game",
+            "/var/lib/flatpak/app/org.game.Game/files/bin/game",
+            "/home/a/.local/share/flatpak/app/org.game.Game/files/bin/game",
+            "/home/a/.var/app/org.game.Game/data/game",
+            "/Users/a/Applications/Chess.app/Contents/MacOS/Chess",
         ] {
             assert!(is_installed(Path::new(path)), "{path}");
         }
@@ -890,6 +911,10 @@ mod tests {
             "/home/a/code/steamapps-viewer/main.py",
             "/Users/a/game/dist/Game.app/Contents/MacOS/Game",
             "/home/a/optical/usr/game",
+            // Projects that are called what a launcher is.
+            "/home/a/code/heroic/target/debug/heroic",
+            "/home/a/code/flatpak/main.py",
+            "/Users/a/code/applications/main.py",
         ] {
             assert!(!is_installed(Path::new(path)), "{path}");
         }
