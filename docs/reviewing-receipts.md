@@ -154,7 +154,10 @@ well as together, so moving honest time in doesn't hide a script.
 Verified time counts each real minute once across all of the account's receipts and
 projects. A note like "N min overlap an earlier receipt for another project" means
 those minutes are already counted on the earlier receipt and are not counted again
-here. It is a note: the totals are right. Receipts submitted in a different
+here. It is a note: the totals are right. A decision doesn't change which receipt has
+the minutes. If you reject a receipt and the person sends the same work again, the first
+hours are still on the rejected one. A program's review page says how much is where, with
+a link, so you can approve that one too. Receipts submitted in a different
 order, or the same hours under new project names, cannot add up to more than the
 clock had.
 

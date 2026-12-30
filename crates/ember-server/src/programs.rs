@@ -387,10 +387,62 @@ async fn put_member(
         params![crew, user, project, now()],
     )
     .map_err(internal)?;
-    Ok(
-        Json(json!({ "crew": crew, "username": username.to_lowercase(), "project": project }))
-            .into_response(),
-    )
+    let mut v = json!({ "crew": crew, "username": username.to_lowercase(), "project": project });
+    if let Some(why) = nothing_to_show(&conn, user, project.as_deref()).map_err(internal)? {
+        v["warning"] = json!(why);
+    }
+    Ok(Json(v).into_response())
+}
+
+/// Why none of a member's work can show up in the program yet, if so: they have
+/// no linked project, or Ember has no time from them under that exact name.
+/// Names their other projects, but never a private one.
+fn nothing_to_show(
+    conn: &Connection,
+    user: i64,
+    project: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(project) = project else {
+        return Ok(Some(
+            "no linked project, so none of their receipts show here".into(),
+        ));
+    };
+    let mut names = db::project_names(conn, user)?;
+    let sent: bool = conn
+        .prepare_cached("SELECT 1 FROM submissions WHERE user_id = ?1 AND project = ?2")?
+        .exists(params![user, project])?;
+    if sent || names.iter().any(|n| n == project) {
+        return Ok(None);
+    }
+    let private = db::private_projects(conn, user)?;
+    names.retain(|n| !private.contains(n));
+    let mut why = format!(
+        "Ember has no time from them for a project named exactly `{project}` yet, so nothing shows here"
+    );
+    if !names.is_empty() {
+        let more = names.len().saturating_sub(5);
+        let list: Vec<String> = names.iter().take(5).map(|n| format!("`{n}`")).collect();
+        why += &format!("; their projects: {}", list.join(", "));
+        if more > 0 {
+            why += &format!(" and {more} more");
+        }
+    }
+    Ok(Some(why))
+}
+
+/// Everyone on the roster whose work can't show up yet, as (username, why).
+/// Suspended accounts are left out: they are out of the program anyway.
+pub(crate) fn members_with_nothing(
+    conn: &Connection,
+    slug: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for m in members(conn, slug)?.into_iter().filter(|m| !m.suspended) {
+        if let Some(why) = nothing_to_show(conn, m.user, m.project.as_deref())? {
+            out.push((m.username, why));
+        }
+    }
+    Ok(out)
 }
 
 async fn remove_member(
@@ -597,6 +649,7 @@ struct Sub {
     win_from: i64,
     win_to: i64,
     review: String,
+    project: String,
 }
 
 /// Which submissions to list: those whose window ends in a week, or every one
@@ -607,7 +660,7 @@ pub(crate) enum Span<'a> {
     Waiting,
 }
 
-const SUB_COLUMNS: &str = "id, created_at, claimed_secs, win_from, win_to, review";
+const SUB_COLUMNS: &str = "id, created_at, claimed_secs, win_from, win_to, review, project";
 
 fn sub_row(r: &rusqlite::Row) -> rusqlite::Result<Sub> {
     Ok(Sub {
@@ -617,25 +670,31 @@ fn sub_row(r: &rusqlite::Row) -> rusqlite::Result<Sub> {
         win_from: r.get(3)?,
         win_to: r.get(4)?,
         review: r.get(5)?,
+        project: r.get(6)?,
     })
 }
 
+/// A person's receipts for their linked project. A week also has the ones this
+/// program already decided for a project they were linked to before, so linking
+/// someone's next project never drops hours that were approved.
 fn submissions_for(
     conn: &Connection,
     slug: &str,
     user: i64,
-    project: &str,
+    project: Option<&str>,
     span: Span,
 ) -> rusqlite::Result<Vec<Sub>> {
     match span {
         Span::Week(week) => conn
             .prepare_cached(&format!(
-                "SELECT {SUB_COLUMNS} FROM submissions
-                 WHERE user_id = ?1 AND project = ?2 AND win_to >= ?3 AND win_to <= ?4
+                "SELECT {SUB_COLUMNS} FROM submissions s
+                 WHERE user_id = ?1 AND win_to >= ?3 AND win_to <= ?4
+                   AND (project = ?2 OR EXISTS (
+                     SELECT 1 FROM approvals WHERE program = ?5 AND submission_id = s.id))
                  ORDER BY created_at, id"
             ))?
             .query_map(
-                params![user, project, week.start_ts(), week.end_ts()],
+                params![user, project, week.start_ts(), week.end_ts(), slug],
                 sub_row,
             )?
             .collect(),
@@ -697,7 +756,8 @@ async fn list_submissions(
     .into_response())
 }
 
-/// Submissions from roster members for their linked projects.
+/// Submissions from roster members for their linked projects, and in a week
+/// also those decided before a member's link was changed.
 pub(crate) fn queue(
     conn: &Connection,
     slug: &str,
@@ -720,14 +780,14 @@ pub(crate) fn queue(
     };
     let mut out = Vec::new();
     for m in members(conn, slug).map_err(internal)? {
-        // Suspended people are out, and so is anyone with no linked project.
-        let Some(project) = m.project.as_deref().filter(|_| !m.suspended) else {
+        if m.suspended {
             continue;
-        };
+        }
         if crew.is_some_and(|c| c != m.crew_id) {
             continue;
         }
-        let subs = submissions_for(conn, slug, m.user, project, span).map_err(internal)?;
+        let subs =
+            submissions_for(conn, slug, m.user, m.project.as_deref(), span).map_err(internal)?;
         if subs.is_empty() {
             continue;
         }
@@ -779,7 +839,7 @@ fn sub_json(
     releases: &Releases,
     sub: &Sub,
 ) -> rusqlite::Result<Value> {
-    let project = m.project.as_deref().unwrap_or("");
+    let project = sub.project.as_str();
     let dec = decision(conn, slug, &sub.id)?;
     let state = match dec.as_ref().and_then(|d| d["decision"].as_str()) {
         Some("approved") => "approved",
@@ -892,6 +952,56 @@ pub(crate) fn other_receipts(
             }))
         })
         .collect()
+}
+
+/// The part of a receipt's own time that counts on other receipts for the same
+/// project instead of on it: (id, seconds), oldest first. Each minute counts on
+/// one receipt only, whatever was decided about that one.
+pub(crate) fn counted_elsewhere(
+    conn: &Connection,
+    slug: &str,
+    id: &str,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let Some((user, project, own)) = conn
+        .query_row(
+            "SELECT user_id, project, intervals FROM submissions WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(Vec::new());
+    };
+    let own: Vec<(i64, i64)> = own
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if own.is_empty() {
+        return Ok(Vec::new());
+    }
+    let releases = Releases::load(conn, slug, user)?;
+    let others: Vec<String> = conn
+        .prepare(
+            "SELECT o.id FROM submissions o, submissions s
+             WHERE s.id = ?1 AND o.id != s.id AND o.user_id = ?2 AND o.project = ?3
+               AND o.win_from <= s.win_to AND o.win_to >= s.win_from
+             ORDER BY o.created_at, o.id",
+        )?
+        .query_map(params![id, user, project], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for other in others {
+        let secs = ember_core::intervals::overlap(&own, &releases.counted(conn, &other)?);
+        if secs > 0 {
+            out.push((other, secs));
+        }
+    }
+    Ok(out)
 }
 
 /// The repository linked to a receipt's project, unless the project is private.
@@ -1082,8 +1192,8 @@ pub(crate) fn decide(
     }))
 }
 
-/// A submission this program may act on: one from a roster member, for their
-/// linked project, whose account is not suspended. Returns the member, the end
+/// A submission this program may act on: one from a roster member whose account
+/// is not suspended, for their linked project or already decided here. Returns the member, the end
 /// of the receipt's window and its verified seconds in this program.
 fn roster_submission(
     conn: &Connection,
@@ -1106,10 +1216,12 @@ fn roster_submission(
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "no such submission"))?;
     let (user, project, win_to) = sub;
+    let decided = last_decision(conn, slug, id).map_err(internal)? > 0;
     let member = members(conn, slug)
         .map_err(internal)?
         .into_iter()
-        .find(|m| m.user == user && m.project.as_deref() == Some(project.as_str()))
+        .find(|m| m.user == user)
+        .filter(|m| m.project.as_deref() == Some(project.as_str()) || decided)
         .ok_or(fail(
             StatusCode::NOT_FOUND,
             "that submission is not for a roster member's linked project",
@@ -2535,5 +2647,91 @@ mod tests {
         let (code, v) = r.go("POST", a2, big).await;
         eprintln!("huge approval: {code} {v}");
         assert_eq!(code, StatusCode::CONFLICT, "the 2 h cap let {v} through");
+    }
+
+    #[tokio::test]
+    async fn a_project_ember_does_not_know_gets_a_warning() {
+        let r = rig();
+        let ada = r.user("ada");
+        let crew = r.crew("Owls", SUN).await;
+        let uri = format!("/api/programs/afterglow/crews/{crew}/members/ada");
+        // Nobody has worked yet: allowed, and it says so.
+        let (code, v) = r.go("PUT", &uri, json!({"project": "Tui Todo"})).await;
+        assert_eq!(code, StatusCode::OK);
+        let why = v["warning"].as_str().unwrap();
+        assert!(why.contains("exactly `Tui Todo`") && !why.contains("their projects"));
+
+        r.day(ada, "tui-todo", "2026-12-01", 600);
+        r.day(ada, "diary", "2026-12-01", 600);
+        db::set_private(&db::lock(&r.conn), ada, "diary", true).unwrap();
+        let (_, v) = r.go("PUT", &uri, json!({"project": "Tui Todo"})).await;
+        let why = v["warning"].as_str().unwrap();
+        assert!(why.ends_with("their projects: `tui-todo`"), "{why}");
+
+        let (_, v) = r.go("PUT", &uri, json!({"project": "tui-todo"})).await;
+        assert!(v.get("warning").is_none(), "{v}");
+        // A receipt is enough, even with no day synced.
+        r.submission("s1", ada, "solo", WED, 600, 600);
+        let (_, v) = r.go("PUT", &uri, json!({"project": "solo"})).await;
+        assert!(v.get("warning").is_none(), "{v}");
+        let (_, v) = r.go("PUT", &uri, json!({})).await;
+        assert!(v["warning"].as_str().unwrap().contains("no linked project"));
+    }
+
+    #[tokio::test]
+    async fn decided_receipts_stay_when_the_linked_project_changes() {
+        let r = rig();
+        let ada = r.user("ada");
+        let crew = r.crew("Owls", SUN).await;
+        r.join(crew, "ada", "first").await;
+        r.submission("done", ada, "first", WED, 3_600, 3_600);
+        r.submission("open", ada, "first", WED, 3_600, 3_600);
+        r.submission("next", ada, "second", WED, 600, 600);
+        let body = json!({"decision": "approve", "note": "ok", "reviewer": "Mara"});
+        let review = |id: &str| format!("/api/programs/afterglow/submissions/{id}/review");
+        let (code, _) = r.go("POST", &review("done"), body.clone()).await;
+        assert_eq!(code, StatusCode::CREATED);
+
+        for project in [json!("second"), json!(null)] {
+            let uri = format!("/api/programs/afterglow/crews/{crew}/members/ada");
+            r.go("PUT", &uri, json!({ "project": project })).await;
+            let uri = format!("/api/programs/afterglow/submissions?week={WEEK}");
+            let (_, v) = r
+                .go("GET", &format!("{uri}&status=approved"), json!(null))
+                .await;
+            let list = v["submissions"].as_array().unwrap();
+            assert_eq!(list.len(), 1, "{v}");
+            assert_eq!(list[0]["id"], "done");
+            // It keeps its own project's name, not the new link's.
+            assert_eq!(list[0]["project"], "first");
+            let (_, v) = r
+                .go("GET", &format!("{uri}&status=pending"), json!(null))
+                .await;
+            let ids: Vec<&str> = v["submissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                ids,
+                if project.is_null() {
+                    vec![]
+                } else {
+                    vec!["next"]
+                }
+            );
+            // A decision can still be changed; a project never linked here is
+            // still out of reach.
+            let (code, _) = r.go("POST", &review("done"), body.clone()).await;
+            assert_eq!(code, StatusCode::CREATED);
+            let (code, _) = r.go("POST", &review("open"), body.clone()).await;
+            assert_eq!(code, StatusCode::NOT_FOUND);
+        }
+        // Leaving the roster still takes everything out.
+        let uri = format!("/api/programs/afterglow/crews/{crew}/members/ada");
+        r.go("DELETE", &uri, json!(null)).await;
+        let (code, _) = r.go("POST", &review("done"), body).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
     }
 }

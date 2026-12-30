@@ -66,6 +66,11 @@ DELETE $P/crews/<crew id>/members/<username>
 - `team` is free text (Sun, Moon, anything up to 30 characters).
 - `PUT` adds the person, or changes their linked project if they are in the crew.
   Use their Ember username. A person can be in one crew per program.
+- The project must be spelled exactly as Ember has it, which is usually the folder's
+  name: `Tui Todo` isn't `tui-todo`. If none of the person's work can show up yet (no
+  linked project, or no time under that name), the reply has a `warning` that says why
+  and lists their other projects, apart from private ones. The person is still added,
+  because they may not have started. The waiting list shows the same thing.
 - `GET $P/crews` lists every crew with its members, their linked project and a
   `suspended` flag.
 
@@ -80,7 +85,8 @@ POST $P/submissions/<submission id>/review
 ```
 
 The list shows submissions (receipts) from roster members for their **linked
-project**, for the week the receipt's window ends in. `week` is any date in the
+project**, for the week the receipt's window ends in. Receipts you decided before you
+changed someone's linked project stay in the list, in the CSV and on their own pages. `week` is any date in the
 week (default: this week). `status` is `pending`, `approved` or `rejected`.
 Each entry has the receipt link (`/s/<id>`), claimed, supported and verified
 seconds, its holds and notes (`flags`, `notes`, `held`, `can_release`, `released_at`), the reviewer `card`
