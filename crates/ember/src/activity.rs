@@ -90,6 +90,8 @@ const APPS: &[&str] = &[
     "com.github.wez.wezterm",
     "co.zeit.hyper",
     "org.tabby",
+    "com.raphaelamorim.rio",
+    "dev.commandline.waveterm",
     "com.microsoft.vscode*",
     "com.vscodium*",
     "com.todesktop.230313mzl4w4u92", // Cursor
@@ -117,6 +119,18 @@ const APPS: &[&str] = &[
     "conhost.exe",
     "openconsole.exe",
     "mintty.exe",
+    // A shell or distro opened straight from the Start menu owns its console window.
+    "wsl.exe",
+    "ubuntu.exe",
+    "ubuntu2204.exe",
+    "ubuntu2404.exe",
+    "debian.exe",
+    "bash.exe",
+    "nu.exe",
+    "nvim.exe",
+    "nvim-qt.exe",
+    "rio.exe",
+    "wave.exe",
     "alacritty.exe",
     "wezterm-gui.exe",
     "warp.exe",
@@ -175,12 +189,35 @@ const APPS: &[&str] = &[
     "terminator",
     "tilix",
     "guake",
+    "com.gexperts.tilix",
+    "org.kde.yakuake",
+    "qterminal",
+    "org.lxqt.qterminal",
+    "sakura",
+    "tilda",
+    "terminology",
+    "cool-retro-term",
+    "deepin-terminal",
+    "blackbox-terminal",
+    "com.raggesilver.blackbox",
+    "com.system76.cosmicterm",
+    "io.elementary.terminal",
+    "rxvt",
+    "st",
+    "termite",
+    "rio",
+    "contour",
+    "org.contourterminal.contour",
+    "hyper",
+    "tabby",
+    "waveterm",
     "code",
     "code-insiders",
     "code-oss",
     "code-url-handler", // VS Code on some Wayland desktops
     "vscodium",
     "codium",
+    "com.visualstudio.code*", // Flatpak
     "cursor",
     "windsurf",
     "zed",
@@ -191,6 +228,7 @@ const APPS: &[&str] = &[
     "emacs",
     "gvim",
     "neovide",
+    "nvim-qt",
     "claude",
 ];
 
@@ -816,6 +854,52 @@ fn less_here(in_wsl: bool, support: Support) -> Option<String> {
     }
 }
 
+/// Window managers that often don't run startup entries (`autostart.rs`), and the
+/// start of the line that runs a program from their own config.
+const OWN_STARTUP: &[(&str, &str, &str)] = &[
+    ("i3", "i3 config", "exec --no-startup-id "),
+    ("sway", "sway config", "exec "),
+    ("hyprland", "hyprland.conf", "exec-once = "),
+    ("river", "river init file", ""),
+    ("bspwm", "bspwmrc", ""),
+];
+
+/// What to say when coding with no AI needs Ember running and `desktop`
+/// (`XDG_CURRENT_DESKTOP`) may not start it after a restart.
+pub(crate) fn startup_hint(c: &Control, desktop: &str, exe: &str) -> Option<String> {
+    let (name, file, start) = desktop.split(':').find_map(|d| {
+        OWN_STARTUP
+            .iter()
+            .find(|(name, ..)| d.eq_ignore_ascii_case(name))
+    })?;
+    // `&` in the two that are shell scripts.
+    let end = if start.is_empty() { " &" } else { "" };
+    needs_no_ai(c).then(|| {
+        format!(
+            "{name} may not start Ember after a restart. If coding with no AI stops counting, add this\n\
+             to your {file}: {start}{exe} apps start{end}"
+        )
+    })
+}
+
+/// [`startup_hint`] for this computer.
+pub(crate) fn startup_hint_here(c: &Control) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
+    startup_hint(c, &desktop, &store::self_path())
+}
+
+/// Run by `status` and `report`, so that on a desktop with no startup entries
+/// looking at your time also starts the watcher again after a restart.
+pub(crate) fn start_if_alone() {
+    let alone = store::data_dir().is_ok_and(|d| control::load(&d).is_ok_and(|c| needs_no_ai(&c)));
+    if alone {
+        start().map(sync::reap);
+    }
+}
+
 /// Say once what this does, before it starts. Only at a terminal, where a person
 /// reads it: until then nothing is watched.
 pub fn tell() {
@@ -836,6 +920,9 @@ pub fn tell() {
         return;
     }
     switched(&dir);
+    if let Some(hint) = control::load(&dir).ok().and_then(|c| startup_hint_here(&c)) {
+        println!("{hint}");
+    }
 }
 
 /// `ember auto on|off activity`.
@@ -1019,6 +1106,36 @@ mod tests {
     }
 
     #[test]
+    fn some_window_managers_need_their_own_startup_line() {
+        let c = Control {
+            activity_told: true,
+            hand_told: true,
+            ..Control::default()
+        };
+        assert!(needs_no_ai(&c));
+        let hint = |desktop| startup_hint(&c, desktop, "/bin/ember");
+        let sway = hint("sway").unwrap();
+        assert!(
+            sway.ends_with("your sway config: exec /bin/ember apps start"),
+            "{sway}"
+        );
+        let hypr = hint("Hyprland").unwrap();
+        assert!(
+            hypr.ends_with("exec-once = /bin/ember apps start"),
+            "{hypr}"
+        );
+        assert!(hint("bspwm").unwrap().ends_with("apps start &"));
+        for runs_them in ["GNOME", "ubuntu:GNOME", "KDE", "XFCE", ""] {
+            assert_eq!(hint(runs_them), None, "{runs_them}");
+        }
+        // Nothing has to run all the time, so nothing to say.
+        assert_eq!(
+            startup_hint(&Control::default(), "sway", "/bin/ember"),
+            None
+        );
+    }
+
+    #[test]
     fn only_work_apps_count() {
         for app in [
             "com.apple.terminal",
@@ -1026,6 +1143,13 @@ mod tests {
             "code.exe",
             "jetbrains-idea",
             "com.google.antigravity-ide",
+            "sakura",
+            "com.system76.cosmicterm",
+            "com.gexperts.tilix",
+            "org.kde.yakuake",
+            "nvim-qt",
+            "nvim.exe",
+            "ubuntu2404.exe",
         ] {
             assert!(counts(app), "{app}");
         }
@@ -1034,6 +1158,8 @@ mod tests {
             "steam.exe",
             "com.apple.terminal.evil",
             "codex-game",
+            "stremio",
+            "rio-de-janeiro",
             "",
         ] {
             assert!(!counts(app), "{app}");
