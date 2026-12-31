@@ -316,7 +316,9 @@ pub fn run() -> ExitCode {
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
             result(remove_setup(target, rest.contains(&"--write")))
         }
-        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"), true)),
+        ["setup", target, rest @ ..] => {
+            result(run_setup(target, rest.contains(&"--write"), Say::Next))
+        }
         [name, ..] if !args::is_command(name) && !name.starts_with('-') => {
             eprintln!("ember: `{name}` isn't a command. Run `ember help` for the short list.");
             ExitCode::from(2)
@@ -511,7 +513,7 @@ fn setup_all(write: bool) -> Result<(), String> {
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
-    let failed = set_up_each(&found, write);
+    let failed = set_up_each(&found, write, Say::Change);
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
         tell_news();
@@ -528,13 +530,26 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
 }
 
+/// How much [`run_setup`] says about what it did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Say {
+    /// One ticked line: plain `ember setup` has already said what it will do.
+    Tick,
+    /// The file it changed.
+    Change,
+    /// The file, and what to do next: one tool was asked for by name.
+    Next,
+}
+
 /// [`run_setup`] for each target. One that fails doesn't stop the others;
 /// returns the ones that did.
-fn set_up_each<'a>(targets: &[&'a str], write: bool) -> Vec<&'a str> {
+fn set_up_each<'a>(targets: &[&'a str], write: bool, say: Say) -> Vec<&'a str> {
     let mut failed = Vec::new();
     for target in targets {
-        println!("\n== {target} ==");
-        if let Err(e) = run_setup(target, write, false) {
+        if say != Say::Tick {
+            println!("\n== {target} ==");
+        }
+        if let Err(e) = run_setup(target, write, say) {
             eprintln!("{target}: {e}");
             failed.push(*target);
         }
@@ -604,16 +619,13 @@ fn setup_guided(yes: bool) -> Result<(), String> {
                 return Ok(());
             }
         }
-        failed = set_up_each(&targets, true);
+        println!();
+        failed = set_up_each(&targets, true, Say::Tick);
     }
     let read = appctl::read_without_setup();
-    if !read.is_empty() {
-        println!(
-            "\n{}: nothing to set up, Ember reads the session files.",
-            read.join(", ")
-        );
+    for tool in &read {
+        println!("  ✓ {tool} (nothing to set up: Ember reads its session files)");
     }
-    println!();
     tell_news();
     offer_sign_in(terminal);
     println!(
@@ -652,12 +664,13 @@ fn offer_sign_in(terminal: bool) {
         return;
     }
     if !terminal {
-        println!("To sign in (optional): ember login --browser");
+        println!("\nTo sign in (optional): ember login --browser");
         return;
     }
     eprintln!(
-        "Signing in is optional. It sends your hours, project names and when you worked\n\
-         (never prompts or code) to {}, where your profile page is public.\n\
+        "\nSigning in is optional. It sends your hours, project names and when you\n\
+         worked (never prompts or code) to the server below, where your profile page\n\
+         is public: {}\n\
          {SIGN_IN_SOON}",
         sync::DEFAULT_SERVER
     );
@@ -669,7 +682,7 @@ fn offer_sign_in(terminal: bool) {
 }
 
 /// `ember setup vscode|jetbrains`.
-fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
+fn set_up_plugin(target: &str, write: bool, say: Say) -> Result<(), String> {
     let places = plugins::Places::here(&setup::home()?);
     let Some(found) = plugins::found(&places)
         .into_iter()
@@ -689,13 +702,15 @@ fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
     let done = plugins::install(target, &places)?;
     if done.is_empty() {
         println!("The plugin you added by hand is left as it is.");
+    } else if say == Say::Tick {
+        println!("  ✓ plugin for {}", done.join(", "));
     } else {
         println!(
             "Added Ember to {}. Restart the editor to start counting.",
             done.join(", ")
         );
     }
-    if hint {
+    if say == Say::Next {
         println!("{}", after_setup_hint());
     }
     Ok(())
@@ -973,12 +988,12 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
+pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }
     if plugins::is_target(target) {
-        return set_up_plugin(target, write, hint);
+        return set_up_plugin(target, write, say);
     }
     let exe = store::self_path();
     let (path, new, after) = match target {
@@ -1125,7 +1140,8 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         other => return Err(unknown_target(other)),
     };
-    if target == "claude-code" {
+    // The guided setup listed this with its plan, before asking.
+    if target == "claude-code" && say != Say::Tick {
         let old = setup::read_existing(&path)?;
         if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
             println!("{note}");
@@ -1140,11 +1156,17 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         if target == "git" {
             setup::make_executable(&path)?;
         }
+        if say == Say::Tick {
+            println!("  ✓ {target}");
+            return Ok(());
+        }
         println!("Installed Ember into {}. {after}", path.display());
-        if hint && target != "git" {
+        if say == Say::Next && target != "git" {
             tell_news();
             println!("{}", after_setup_hint());
         }
+    } else if say == Say::Tick {
+        println!("  ✓ {target}");
     } else {
         println!("Ember is already installed in {}.", path.display());
     }
