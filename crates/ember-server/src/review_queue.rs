@@ -34,11 +34,15 @@ use ember_core::receipt::{Receipt, MANY_HOURS_NOTE};
 
 /// Receipts on one page of the list.
 const PER_PAGE: usize = 50;
+/// The note stored when a receipt with nothing to read is approved as offered
+/// and the reviewer typed none.
+const PLAIN_NOTE: &str = "No holds or notes.";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/p/{slug}", get(waiting_page))
         .route("/p/{slug}/decided", get(decided_page))
+        .route("/p/{slug}/person/{username}", get(person_page))
         .route("/p/{slug}/approved.csv", get(approved_csv))
         .route("/p/{slug}/approve", post(approve_many))
         .route("/p/{slug}/review/{id}", get(receipt_page).post(review_post))
@@ -203,6 +207,11 @@ fn root(slug: &str) -> String {
     format!("/p/{}", ember_core::encode(slug))
 }
 
+/// The page with everything about one member.
+pub(crate) fn person_path(slug: &str, username: &str) -> String {
+    format!("{}/person/{}", root(slug), ember_core::encode(username))
+}
+
 fn receipt_path(slug: &str, id: &str) -> String {
     format!("{}/review/{}", root(slug), ember_core::encode(id))
 }
@@ -219,7 +228,7 @@ fn dates(from: i64, to: i64) -> String {
     }
 }
 
-/// "1 held", "2 notes", or what else there is to say about a receipt.
+/// "1 held", "2 notes", or nothing: a receipt with nothing to read has no mark.
 fn marks(sub: &Value) -> String {
     let (flags, notes) = (count(&sub["flags"]), count(&sub["notes"]));
     let mut out = Vec::new();
@@ -233,9 +242,6 @@ fn marks(sub: &Value) -> String {
     }
     if out.is_empty() && secs(sub, "verified_secs") <= 0 {
         out.push("Nothing verified".into());
-    }
-    if out.is_empty() {
-        out.push("No holds or notes".into());
     }
     out.join(", ")
 }
@@ -302,15 +308,21 @@ fn filter_form(conn: &Connection, slug: &str, f: &Filter) -> String {
     } else {
         String::new()
     };
+    let used = [&f.crew, &f.week, &f.sort]
+        .iter()
+        .any(|v| !v.trim().is_empty());
     format!(
         "<form method=get action='{action}' class=find role=search>\
          <input type=hidden name=show value='{show}'>\
          <div class=grow><label for=f-q>Search</label>\
          <input id=f-q name=q type=search placeholder='Name, project or crew' value='{q}'></div>\
+         <div class=go><button type=submit class=quiet>Apply</button>{clear}</div>\
+         <details{open}><summary>Crew, week and sort</summary><div class=fields>\
          <div><label for=f-c>Crew</label><select id=f-c name=crew>{all}{crew_options}</select></div>\
          <div><label for=f-w>Week of</label><input id=f-w name=week type=date value='{week}'></div>\
          <div><label for=f-s>Sort</label><select id=f-s name=sort>{sorts}</select></div>\
-         <div class=go><button type=submit class=quiet>Apply</button>{clear}</div></form>",
+         </div></details></form>",
+        open = if used { " open" } else { "" },
         action = escape(&root(slug)),
         show = escape(&f.show),
         q = escape(&f.q),
@@ -368,10 +380,20 @@ fn row(conn: &Connection, slug: &str, f: &Filter, sub: &Value, ticks: bool) -> S
     } else {
         format!("<p class=why>{}</p>", escape(reason))
     };
+    let (verified, claimed) = (
+        hours(secs(sub, "verified_secs")),
+        hours(secs(sub, "claimed_secs")),
+    );
+    // Only say what was claimed when it isn't what counts.
+    let claimed = if claimed == verified {
+        String::new()
+    } else {
+        format!("<span class=muted>of {claimed} claimed</span>")
+    };
     format!(
         "<li>{tick}<div class=who><a href='{href}'><b>{user}</b> {project}</a>\
          <p class=muted>{crew} · {when} · sent {ago}{repo}</p>{reason}</div>\
-         <div class=num><b>{verified}</b><span class=muted>of {claimed} claimed</span></div>\
+         <div class=num><b>{verified}</b>{claimed}</div>\
          <div class=mark>{marks}</div></li>",
         href = escape(&f.link(&receipt_path(slug, id), "")),
         user = escape(text(sub, "username")),
@@ -379,8 +401,6 @@ fn row(conn: &Connection, slug: &str, f: &Filter, sub: &Value, ticks: bool) -> S
         crew = escape(text(sub, "crew")),
         when = escape(&dates(secs(sub, "window_from"), secs(sub, "window_to"))),
         ago = ago(now() - secs(sub, "created_at")),
-        verified = hours(secs(sub, "verified_secs")),
-        claimed = hours(secs(sub, "claimed_secs")),
         marks = marks(sub),
     )
 }
@@ -419,6 +439,7 @@ fn waiting_view(
     })
     .collect();
     let total = all.len();
+    let ready = n("ready");
     let list = shown(all, &f.show);
     let pages = list.len().div_ceil(PER_PAGE).max(1);
     let at = f.page.trim().parse::<usize>().unwrap_or(1).clamp(1, pages);
@@ -433,6 +454,17 @@ fn waiting_view(
     body += notice;
     body += &filter_form(conn, slug, f);
     body += &format!("<p class=tabs>{tabs}</p>");
+    if f.show.is_empty() && ready > 1 {
+        body += &format!(
+            "<p><a class='btn quiet' href='{}'>Tick {} with no holds or notes</a></p>",
+            escape(&f.showing("ready").link(&base, "tick=all")),
+            if ready > PER_PAGE {
+                format!("the first {PER_PAGE}")
+            } else {
+                format!("all {ready}")
+            },
+        );
+    }
     if list.is_empty() {
         body += if total == 0 && !f.narrowed() {
             "<p>Nothing is waiting.</p>"
@@ -452,17 +484,25 @@ fn waiting_view(
                 escape(&f.link(&base, &format!("{page_arg}&tick=all")))
             )
         };
+        let approve = format!(
+            "<div class=many><label for=n-all>Note (optional)</label>\
+             <input id=n-all name=note type=text maxlength=1000 list=notes value='{}'>{}\
+             <p><button type=submit>Approve ticked at verified hours</button></p></div>",
+            escape(note),
+            notes_list(conn, slug, sess),
+        );
+        // With everything already ticked, the button comes first: no scrolling.
+        let (above, below) = if f.tick == "all" {
+            (approve, String::new())
+        } else {
+            (String::new(), approve)
+        };
         body += &format!(
             "<form method=post action='{action}'>\
              <input type=hidden name=csrf value='{csrf}'>\
-             <p>{tick_link}</p><ol class=queue>{rows}</ol>\
-             <div class=many><label for=n-all>Note for the ticked receipts</label>\
-             <input id=n-all name=note type=text maxlength=1000 list=notes value='{note}' required>{notes}\
-             <p><button type=submit>Approve ticked at verified hours</button></p></div></form>",
+             {above}<p>{tick_link}</p><ol class=queue>{rows}</ol>{below}</form>",
             action = escape(&f.link(&format!("{base}/approve"), &page_arg)),
             csrf = escape(&sess.csrf),
-            note = escape(note),
-            notes = notes_list(conn, slug, sess),
         );
     } else {
         body += &format!("<ol class=queue>{rows}</ol>");
@@ -544,9 +584,6 @@ async fn approve_many(
     if ticked.len() > PER_PAGE {
         return refuse(StatusCode::BAD_REQUEST, "Too many receipts at once.");
     }
-    if note.is_empty() {
-        return refuse(StatusCode::BAD_REQUEST, "Write a note.");
-    }
     let Some(prog) = program_of(&conn, &slug) else {
         return refuse(StatusCode::NOT_FOUND, "No such program.");
     };
@@ -575,7 +612,7 @@ async fn approve_many(
         let body = ReviewBody {
             decision: "approve".into(),
             approved_secs: Some(*seen),
-            note: note.into(),
+            note: if note.is_empty() { PLAIN_NOTE } else { note }.into(),
             reviewer: sess.reviewer.clone(),
             override_reason: None,
         };
@@ -648,6 +685,8 @@ struct ReviewForm {
     approved_hours: Option<String>,
     note: String,
     override_reason: String,
+    /// The seconds the Approve button named.
+    offer: String,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -742,7 +781,7 @@ fn bars_html(stored: &Value) -> String {
         secs(&stored["review"], "agent_alone_secs").max(0),
     );
     let most = own.max(alone);
-    if most == 0 {
+    if alone == 0 {
         return String::new();
     }
     let bar = |label: &str, value: i64, class: &str| {
@@ -817,6 +856,9 @@ fn decision_html(
         }
     }
     let cap = program_of(conn, slug).and_then(|p| p.weekly_cap_secs);
+    // What Approve records unless other hours are typed: the verified time, or
+    // as much of it as the weekly cap still allows.
+    let mut offer = verified.max(0);
     if let Ok((already, week)) = programs::approved_beside(conn, slug, id) {
         let week = format!(
             "{} to {}",
@@ -824,9 +866,11 @@ fn decision_html(
             brand::short_date(&week.end_date())
         );
         if let Some(cap) = cap {
+            let left = (cap - already).max(0);
+            offer = offer.min(left);
             out += &format!(
                 "<p class=muted>{} left of the {} weekly cap for {user}, {week}.</p>",
-                hours((cap - already).max(0)),
+                hours(left),
                 hours(cap),
             );
         } else if already > 0 {
@@ -836,34 +880,65 @@ fn decision_html(
             );
         }
     }
-    let field = typed
-        .and_then(|t| t.approved_hours.clone())
-        .unwrap_or_else(|| {
-            if verified > 0 {
-                hours_field(verified)
-            } else {
-                String::new()
-            }
-        });
+    if verified <= 0 {
+        out += "<p class=muted>Nothing is verified, so type the hours you accept, or reject.</p>";
+    }
+    let typed_hours = typed
+        .and_then(|t| t.approved_hours.as_deref())
+        .unwrap_or("");
+    let over = typed.map_or("", |t| &t.override_reason);
+    // Nothing to read and nothing decided yet: approving needs no typing.
+    let plain = kind(sub) == "ready" && sub["state"] == "pending";
+    let (name_amount, hidden_offer) = if offer > 0 {
+        (
+            format!("<span class=amt> {}</span>", hours(offer)),
+            format!("<input type=hidden name=offer value='{offer}'>"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     out += &format!(
-        "<form method=post action='{action}'>\
+        "<form method=post action='{action}' class=decide>\
          <input type=hidden name=csrf value='{csrf}'>\
-         <input type=hidden name=seen value='{seen}'>\
-         <label for=hrs>Approved hours</label>\
-         <input id=hrs name=approved_hours type=number step=any min=0 inputmode=decimal value='{field}'>\
+         <input type=hidden name=seen value='{seen}'>{hidden_offer}\
+         <label for=note>{note_label}</label>\
+         <input id=note name=note type=text maxlength=1000 list=notes autocomplete=off value='{note}'{required}>{notes}\
+         <details{open}><summary>{summary}</summary>\
+         <label for=hrs>Hours to approve</label>\
+         <input id=hrs name=approved_hours type=number step=any min=0 inputmode=decimal placeholder='{placeholder}' value='{typed_hours}'>\
          <label for=over>Reason, if more than the {verified} verified</label>\
-         <input id=over name=override_reason type=text maxlength=500 value='{over}'>\
-         <label for=note>Note</label>\
-         <input id=note name=note type=text maxlength=1000 list=notes autocomplete=off value='{note}' required>{notes}\
-         <p class=acts><button type=submit name=decision value=approve>Approve</button>\
+         <input id=over name=override_reason type=text maxlength=500 value='{over}'></details>\
+         <p class=acts><button type=submit name=decision value=approve>Approve{name_amount}</button>\
          <button type=submit name=decision value=reject class=quiet>Reject</button></p></form>\
          <p class=muted><a href='{hardware}'>Add hardware hours for {user}</a></p>",
         action = escape(&f.link(&receipt_path(slug, id), "")),
         csrf = escape(&sess.csrf),
         seen = programs::last_decision(conn, slug, id).unwrap_or(0),
-        field = escape(&field),
+        note_label = if plain {
+            "Note (needed to reject or change the hours)"
+        } else {
+            "Note"
+        },
+        required = if plain { "" } else { " required" },
+        open = if offer <= 0 || !typed_hours.is_empty() || !over.is_empty() {
+            " open"
+        } else {
+            ""
+        },
+        summary = if offer > 0 {
+            "Approve different hours"
+        } else {
+            "Hours to accept"
+        },
+        // Never empty: the style sheet tells a typed number from this.
+        placeholder = if offer > 0 {
+            hours_field(offer)
+        } else {
+            " ".into()
+        },
+        typed_hours = escape(typed_hours),
         verified = hours(verified),
-        over = escape(typed.map_or("", |t| &t.override_reason)),
+        over = escape(over),
         note = escape(typed.map_or("", |t| &t.note)),
         notes = notes_list(conn, slug, sess),
         hardware = escape(&format!(
@@ -981,28 +1056,45 @@ fn receipt_view(
         escape(&ember_core::encode(user))
     ));
     let title = format!("{user}: {}", text(&sub, "project"));
+    links.push(format!(
+        "<a href='{}'>All of {}'s hours</a>",
+        escape(&person_path(slug, user)),
+        escape(user)
+    ));
+    let (verified, claimed, supported) = (
+        hours(secs(&sub, "verified_secs")),
+        hours(secs(&sub, "claimed_secs")),
+        hours(secs(&sub, "supported_secs")),
+    );
+    let mut counts = String::from("verified");
+    if claimed != verified {
+        counts += &format!(" of {claimed} claimed");
+    }
+    if supported != claimed {
+        counts += &format!(". The log supports {supported}");
+    }
+    let marks = marks(&sub);
+    if !marks.is_empty() {
+        counts += &format!(". {marks}");
+    }
+    // On a phone the three parts stack in this order, so the decision comes
+    // before the long evidence.
     let body = format!(
         "{nav}{place}{notice}\
          <p class=muted>{crew} ({team}) · {when} (UTC) · sent {ago}</p>\
-         <p class=tabs>{links}<a href='#decide' class=jump>Decide</a></p>\
+         <p class=tabs>{links}</p>\
          <div class=split><div class=sum>\
-         <p class=today>{verified}</p><p class=muted>verified of {claimed} claimed. The log supports {supported}. {marks}.</p>\
-         {bars}{reasons}{release}{strip}{card}{work}{others}</div>\
-         <aside id=decide>{decision}</aside></div>",
+         <p class=today>{verified}</p><p class=muted>{counts}</p>\
+         {bars}{reasons}{release}</div>\
+         <aside>{decision}</aside>\
+         <div class=rest>{strip}{card}{work}{others}</div></div>",
         nav = nav(slug, sess, "", &title),
         place = place_html(conn, slug, f, id),
         crew = escape(text(&sub, "crew")),
         team = escape(text(&sub, "team")),
-        when = escape(&dates(
-            secs(&sub, "window_from"),
-            secs(&sub, "window_to")
-        )),
+        when = escape(&dates(secs(&sub, "window_from"), secs(&sub, "window_to"))),
         ago = ago(now() - secs(&sub, "created_at")),
         links = links.join(""),
-        verified = hours(secs(&sub, "verified_secs")),
-        claimed = hours(secs(&sub, "claimed_secs")),
-        supported = hours(secs(&sub, "supported_secs")),
-        marks = marks(&sub),
         reasons = reasons_html(&sub),
         release = release_html(slug, f, &sess.csrf, &sub, typed.release),
         others = others_html(conn, slug, f, &sub),
@@ -1070,7 +1162,12 @@ fn wanted_secs(f: &ReviewForm, sub: &Value) -> Result<i64, String> {
     let verified = secs(sub, "verified_secs");
     let raw = f.approved_hours.as_deref().unwrap_or("").trim();
     let wanted = if raw.is_empty() {
-        verified
+        // The button's amount is lower than verified when the weekly cap is.
+        f.offer
+            .parse::<i64>()
+            .ok()
+            .filter(|o| (1..=verified).contains(o))
+            .unwrap_or(verified)
     } else {
         match raw.parse::<f64>() {
             Ok(h) if h.is_finite() && (0.0..=200.0).contains(&h) => {
@@ -1163,8 +1260,21 @@ async fn review_post(
     } else {
         None
     };
-    if form.note.trim().is_empty() {
-        return refuse(StatusCode::BAD_REQUEST, "Write a note.".into());
+    let mut note = form.note.clone();
+    if note.trim().is_empty() {
+        let as_offered = form.decision == "approve"
+            && form
+                .approved_hours
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            && sub["state"] == "pending"
+            && kind(&sub) == "ready";
+        if !as_offered {
+            return refuse(StatusCode::BAD_REQUEST, "Write a note.".into());
+        }
+        note = PLAIN_NOTE.into();
     }
     // The one after this in the list, found while this one is still in it.
     let was_waiting = sub["state"] == "pending";
@@ -1182,7 +1292,7 @@ async fn review_post(
     let body = ReviewBody {
         decision: form.decision.clone(),
         approved_secs,
-        note: form.note.clone(),
+        note,
         reviewer: sess.reviewer.clone(),
         override_reason: Some(form.override_reason.clone()).filter(|r| !r.trim().is_empty()),
     };
@@ -1294,14 +1404,27 @@ async fn decided_page(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let week = match week_or_400(q.week.as_deref()) {
+    let mut week = match week_or_400(q.week.as_deref()) {
         Ok(w) => w,
         Err(r) => return r,
     };
-    let subs = match decided(&conn, &slug, &week) {
+    let mut subs = match decided(&conn, &slug, &week) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    // Reviewing is mostly of earlier weeks, so with none asked for, don't open
+    // on an empty one.
+    if subs.is_empty() && q.week.is_none() {
+        if let Ok(Some(last)) = programs::last_decided_week(&conn, &slug) {
+            if let Ok(w) = week_or_400(Some(&last)) {
+                week = w;
+                subs = match decided(&conn, &slug, &week) {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                };
+            }
+        }
+    }
     let path = format!("{}/decided", root(&slug));
     let mut body = nav(&slug, &sess, "decided", "Decided");
     body += &week_links(&path, &week);
@@ -1347,6 +1470,105 @@ async fn decided_page(
     }
     body += "</table></div>";
     wide_page("Decided", StatusCode::OK, &body)
+}
+
+// ---- one person ----------------------------------------------------------------------
+
+async fn person_page(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((slug, username)): Path<(String, String)>,
+) -> Response {
+    let conn = db::lock(&s.conn);
+    let sess = match guard(&conn, &headers, &slug) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let refuse = |status: StatusCode, msg: &str| {
+        let body = format!(
+            "{}<p class=err role=alert>{}</p>",
+            nav(&slug, &sess, "", "Member"),
+            escape(msg)
+        );
+        page("Member", status, &body)
+    };
+    let p = match programs::person(&conn, &slug, &username) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                "Nobody by that name is in this program.",
+            )
+        }
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "Could not load."),
+    };
+    let mut body = nav(&slug, &sess, "", &p.username);
+    body += &format!(
+        "<p class=muted>{} ({}) · {}</p><p class=tabs><a href='/u/{}' target=_blank>Profile</a>\
+         <a href='{}'>Add hardware hours</a></p>",
+        escape(&p.crew),
+        escape(&p.team),
+        match &p.project {
+            Some(project) => format!("project {}", escape(project)),
+            None => "no project linked, so no Ember time counts".to_string(),
+        },
+        escape(&ember_core::encode(&p.username)),
+        escape(&format!(
+            "{}/hardware?who={}",
+            root(&slug),
+            ember_core::encode(&p.username)
+        )),
+    );
+    if p.suspended {
+        body += "<p class=err>This account is suspended, so it is left out of every number.</p>";
+        return wide_page(&p.username, StatusCode::OK, &body);
+    }
+    body += "<h2>By week</h2><p class=muted>Counted by Ember, then backed by a receipt, then \
+             approved by a reviewer. Hardware hours are added by hand.</p>\
+             <div class=scroll><table><tr><th>Week of</th><th>Counted</th><th>Verified</th>\
+             <th>Approved</th><th>Hardware</th></tr>";
+    for (week, n) in &p.weeks {
+        body += &format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            brand::short_date(&week.start_date()),
+            hours(secs(n, "credited_secs")),
+            hours(secs(n, "verified_secs")),
+            hours(secs(n, "approved_secs")),
+            hours(secs(n, "manual_secs")),
+        );
+    }
+    body += "</table></div><h2>Receipts</h2>";
+    if p.receipts.is_empty() {
+        body += "<p>None sent yet.</p>";
+    } else {
+        body += "<ol class=queue>";
+        for r in &p.receipts {
+            let d = &r["decision"];
+            let state = match text(r, "state") {
+                "approved" => format!(
+                    "Approved {} by {}",
+                    hours(secs(d, "approved_secs")),
+                    text(d, "reviewer")
+                ),
+                "rejected" => format!("Rejected by {}", text(d, "reviewer")),
+                _ => "Waiting".to_string(),
+            };
+            let marks = marks(r);
+            body += &format!(
+                "<li><div class=who><a href='{}'><b>{}</b></a><p class=muted>sent {}</p></div>\
+                 <div class=num><b>{}</b><span class=muted>verified</span></div>\
+                 <div class=mark>{}{}{marks}</div></li>",
+                escape(&receipt_path(&slug, text(r, "id"))),
+                escape(&dates(secs(r, "window_from"), secs(r, "window_to"))),
+                ago(now() - secs(r, "created_at")),
+                hours(secs(r, "verified_secs")),
+                escape(&state),
+                if marks.is_empty() { "" } else { "<br>" },
+            );
+        }
+        body += "</ol>";
+    }
+    wide_page(&p.username, StatusCode::OK, &body)
 }
 
 /// One CSV cell. Text a spreadsheet would run as a formula gets a leading
@@ -1563,7 +1785,10 @@ mod tests {
         let sid = r.login("Mara").await;
         let csrf = csrf_for(&r, &sid).await;
         let html = get(&r, &sid, "/p/afterglow/review/a1?sort=most").await;
-        assert!(html.contains("value='1'"), "ada's 3600 s verified");
+        assert!(
+            html.contains("Approve<span class=amt> 1h 00m</span>"),
+            "ada's 3600 s verified"
+        );
         assert!(html.contains("2 of 2"), "{html}");
         let form = format!("csrf={csrf}&seen=0&decision=approve&approved_hours=1&{FORM}");
         let (code, headers, _) = r
@@ -1707,7 +1932,6 @@ mod tests {
         for (form, code) in [
             (format!("{all}&{FORM}"), StatusCode::FORBIDDEN),
             (format!("csrf={csrf}&{FORM}"), StatusCode::BAD_REQUEST),
-            (format!("csrf={csrf}&{all}&note=+"), StatusCode::BAD_REQUEST),
         ] {
             let (got, _, _) = r.send("POST", uri, Some(&sid), Some(&form)).await;
             assert_eq!(got, code, "{form}");
@@ -1732,6 +1956,131 @@ mod tests {
         let (code, _, _) = r.send("POST", uri, Some(&sid), Some(&form)).await;
         assert_eq!(code, StatusCode::CONFLICT);
         assert_eq!(approvals(&r), 1);
+    }
+
+    #[tokio::test]
+    async fn a_clean_receipt_is_approved_without_typing() {
+        let r = rig();
+        mark(&r, "a1", &[], &[]);
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        let send = |id: &str, rest: &str| {
+            let uri = format!("/p/afterglow/review/{id}");
+            let form = format!("csrf={csrf}&seen=0&note=&approved_hours=&{rest}");
+            let (r, sid) = (&r, &sid);
+            async move { r.send("POST", &uri, Some(sid), Some(&form)).await.0 }
+        };
+        // A rejection, other hours, or anything to read still needs a note.
+        for (id, rest) in [
+            ("a1", "decision=reject"),
+            ("a1", "decision=approve&approved_hours=0.5"),
+            ("g1", "decision=approve"),
+        ] {
+            let uri = format!("/p/afterglow/review/{id}");
+            let form = format!("csrf={csrf}&seen=0&note=&{rest}");
+            let (code, _, _) = r.send("POST", &uri, Some(&sid), Some(&form)).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{id} {rest}");
+        }
+        assert_eq!(approvals(&r), 0);
+        assert_eq!(
+            send("a1", "decision=approve&offer=3600").await,
+            StatusCode::SEE_OTHER
+        );
+        let row: (i64, String) = db::lock(&r.conn)
+            .query_row("SELECT approved_secs, note FROM approvals", [], |x| {
+                Ok((x.get(0)?, x.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (3_600, PLAIN_NOTE.into()));
+        // Changing a decision is not the plain case any more.
+        let form = format!("csrf={csrf}&note=&decision=approve");
+        let (code, _, _) = r
+            .send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_button_offers_what_the_weekly_cap_still_allows() {
+        let r = rig();
+        programs::run(&db::lock(&r.conn), &args(&["cap", "afterglow", "1.5"]), 0).unwrap();
+        r.submission("a2", "ada", 3_600, 3_600);
+        mark(&r, "a1", &[], &[]);
+        mark(&r, "a2", &[], &[]);
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        let form = format!("csrf={csrf}&note=&offer=3600&decision=approve");
+        let (code, _, _) = r
+            .send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        assert_eq!(code, StatusCode::SEE_OTHER);
+        let html = get(&r, &sid, "/p/afterglow/review/a2").await;
+        assert!(html.contains("name=offer value='1800'"), "{html}");
+        assert!(html.contains("Approve<span class=amt> 30m</span>"));
+        let form = format!("csrf={csrf}&note=&offer=1800&decision=approve");
+        let (code, _, _) = r
+            .send("POST", "/p/afterglow/review/a2", Some(&sid), Some(&form))
+            .await;
+        assert_eq!(code, StatusCode::SEE_OTHER);
+        let total: i64 = db::lock(&r.conn)
+            .query_row("SELECT SUM(approved_secs) FROM approvals", [], |x| x.get(0))
+            .unwrap();
+        assert_eq!(total, 5_400);
+    }
+
+    #[tokio::test]
+    async fn one_members_weeks_and_receipts_are_on_one_page() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        let form = format!("csrf={csrf}&decision=approve&{FORM}");
+        r.send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        let html = get(&r, &sid, "/p/afterglow/person/ada").await;
+        assert!(html.contains("project robot"), "{html}");
+        assert!(html.contains("Approved 1h 00m by Mara"), "{html}");
+        assert!(html.contains("/p/afterglow/review/a1'"));
+        assert!(!html.contains("/p/afterglow/review/g1"), "grace's");
+        assert!(!html.contains("<b>Owls"));
+        // Only people on this program's roster have a page.
+        db::create_user(&db::lock(&r.conn), "zed", "token-zed", 0).unwrap();
+        for who in ["zed", "nobody"] {
+            let uri = format!("/p/afterglow/person/{who}");
+            let (code, _, _) = r.send("GET", &uri, Some(&sid), None).await;
+            assert_eq!(code, StatusCode::NOT_FOUND, "{who}");
+        }
+        let (code, _, _) = r.send("GET", "/p/afterglow/person/ada", None, None).await;
+        assert_eq!(code, StatusCode::SEE_OTHER);
+        db::lock(&r.conn)
+            .execute(
+                "UPDATE users SET suspended_at = 1 WHERE username = 'ada'",
+                [],
+            )
+            .unwrap();
+        let html = get(&r, &sid, "/p/afterglow/person/ada").await;
+        assert!(html.contains("suspended") && !html.contains("review/a1"));
+    }
+
+    #[tokio::test]
+    async fn decided_opens_on_the_week_of_the_latest_decision() {
+        let r = rig();
+        let sid = r.login("Mara").await;
+        let csrf = csrf_for(&r, &sid).await;
+        assert!(get(&r, &sid, "/p/afterglow/decided")
+            .await
+            .contains("Nothing decided"));
+        // The receipts end in a week that isn't this one.
+        db::lock(&r.conn)
+            .execute("UPDATE submissions SET win_to = win_to - 6000000", [])
+            .unwrap();
+        let form = format!("csrf={csrf}&decision=approve&{FORM}");
+        r.send("POST", "/p/afterglow/review/a1", Some(&sid), Some(&form))
+            .await;
+        let html = get(&r, &sid, "/p/afterglow/decided").await;
+        assert!(html.contains("1 approved, 1h 00m in all."), "{html}");
+        // A week that was asked for is shown as it is.
+        let html = get(&r, &sid, &format!("/p/afterglow/decided?week={WEEK}")).await;
+        assert!(html.contains("Nothing decided"), "{html}");
     }
 
     #[tokio::test]

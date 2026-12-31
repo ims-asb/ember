@@ -245,22 +245,31 @@ cap, suspended accounts, and the audit table.
   sign-ins.
 - `/p/<slug>`: every receipt waiting for a decision, from any week, oldest first.
   Show all, only those with no holds or notes, with notes, or held; search by
-  name, project or crew; pick a crew or a week; sort by age, hours or crew. Each
-  row has the verified and claimed hours, the first hold or note, and the repo.
-- `/p/<slug>/review/<id>`: one receipt. Its holds and notes, the person's time
-  next to the time the AI ran alone, the reviewer card, the commits, their other
-  receipts, and what is left of the weekly cap. Approve or reject with a note
-  (hours start at the verified time; your last notes are offered as you type).
-  Approving above the verified time needs a reason, as in the API. Deciding opens
-  the next receipt in the same list. If another reviewer decided it after you
-  opened it, yours is not saved and the page shows theirs.
+  name, project or crew; under "Crew, week and sort", narrow or reorder the list.
+  Each row has the verified hours (and the claimed ones when they differ), the
+  first hold or note, and the repo.
+- `/p/<slug>/review/<id>`: one receipt. The verified time, holds and notes, then
+  the decision, then the reviewer card, the commits and their other receipts.
+  A receipt with no holds or notes is approved in one press. A note is needed to
+  reject, to approve other hours, to change a decision, and for any receipt with a
+  hold or note (your last notes are offered as you type). The Approve button names
+  the hours it records: the verified time, or what is left of the weekly cap if
+  that is less. "Approve different hours" takes another number; above the verified
+  time it needs a reason, as in the API. Deciding opens the next receipt in the
+  same list. If another reviewer decided it after you opened it, yours is not
+  saved and the page shows theirs.
   A held receipt has a "Release hold" form with a reason, or says why it can't be released.
   A released one has an "Undo release" form, also after it was decided.
-- "No holds or notes" also has tick boxes: tick receipts, write one note, and
-  approve them together at their verified hours. Each one still goes through the
-  weekly cap and is saved as its own decision. One that was held, decided or
-  changed since the page loaded is left out, and the page says which.
-- `/p/<slug>/decided`: the week's decisions, and a CSV of the approved ones
+- "No holds or notes" also has tick boxes: tick receipts and approve them together
+  at their verified hours. The note is optional there, and "No holds or notes." is
+  saved if you write none. Each one still goes through the weekly cap and is saved
+  as its own decision. One that was held, decided or changed since the page loaded
+  is left out, and the page says which.
+- `/p/<slug>/person/<username>`: one member. Their counted, verified, approved and
+  hardware hours by week (the last 8 with anything in them), and every receipt for
+  their linked project with what was decided. Names on the totals page link here.
+- `/p/<slug>/decided`: a week's decisions (with no week picked, this week's, or the
+  week of the latest decision if this week has none), and a CSV of the approved ones
   (`/p/<slug>/approved.csv?week=YYYY-MM-DD`) with the hours as a decimal and the
   text for "Optional - Override Hours Spent Justification". A receipt that is
   still held has no text, and a private project's name and repo are left out.
