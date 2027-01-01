@@ -83,7 +83,8 @@ Terminals, code editors and AI coding apps count. A web browser counts only for 
 Uses at most a minute apart make a stretch, which ends at the last one. While the AI works and
 nothing has finished since your last action, they have to be at most 20 seconds apart: a touch
 now and then is only watching it. That holds for a short AI run too, which is over before you
-touch anything again. Nothing is added after a stretch. Waiting for the AI for over a minute with your hands off doesn't count, and
+touch anything again. Nothing is added after a stretch, except when your next use is in another app you switched to
+within 4 seconds: you were in the first one until then. Waiting for the AI for over a minute with your hands off doesn't count, and
 neither does a game, a chat or any app Ember doesn't know as a coding app, unless it is your
 own project (below).
 
