@@ -29,7 +29,7 @@ Windows.
 
 ## One-step setup
 
-From the release after v0.1.4, both scripts finish by running `ember setup`, which:
+From v0.2.0, both scripts finish by running `ember setup`, which:
 
 1. Lists what it found and, after you say yes, adds Ember's hooks to your AI
    tools. Each file it changes is backed up first.
