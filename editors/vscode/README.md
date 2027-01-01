@@ -108,7 +108,7 @@ installer puts it.
 
 ## Build and test
 
-`ember setup` adds the extension for you (from the release after v0.1.4). To
+`ember setup` adds the extension for you (from v0.2.0). To
 build it yourself:
 
 ```sh

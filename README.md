@@ -55,7 +55,7 @@ Details and status: [docs/install.md](docs/install.md). Update later with `ember
 (`ember update --check` just looks). The command-line `ember` also updates itself
 about once a day; `ember update --auto off` stops that.
 
-From the release after v0.1.4, the install script goes straight on to `ember setup`:
+From v0.2.0, the install script goes straight on to `ember setup`:
 it lists the AI tools and editors it found, asks before changing them, adds
 Ember's editor plugins and offers to sign you in. Set `EMBER_NO_SETUP=1` to only
 install.
