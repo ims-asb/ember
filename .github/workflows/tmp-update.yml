@@ -1,0 +1,32 @@
+name: tmp-update
+on:
+  push:
+    branches: [claude/project-thread-l9k2gd]
+permissions:
+  contents: read
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, file: ember-linux-x86_64 }
+          - { os: macos-latest, file: ember-macos-arm64 }
+          - { os: windows-latest, file: ember-windows-x86_64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - shell: bash
+        run: |
+          set -x
+          export HOME="$RUNNER_TEMP/h" USERPROFILE="$RUNNER_TEMP/h" EMBER_DIR="$RUNNER_TEMP/h/.ember"
+          mkdir -p "$HOME" "$RUNNER_TEMP/bin"; cd "$RUNNER_TEMP/bin"
+          exe=ember; [ "$RUNNER_OS" = Windows ] && exe=ember.exe
+          curl -fsSL -o $exe https://github.com/ims-asb/ember/releases/download/v0.1.4/${{ matrix.file }}
+          chmod +x $exe
+          ./$exe --version
+          ./$exe event human_edit --project before
+          ./$exe update
+          ./$exe --version | tee v.txt
+          grep -q '0\.2\.0' v.txt
+          ./$exe verify
+          ./$exe report
