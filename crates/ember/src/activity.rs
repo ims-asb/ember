@@ -75,6 +75,10 @@ const OWN_TRIP: i64 = 10 * 60;
 const BACK_AT_WORK: i64 = 60;
 /// Either way only while you touch something this often. Watching a video is quieter.
 const AWAY_BROWSER: i64 = 10;
+/// Your next use being in an app you switched to, this soon after the last one, you
+/// were in the app before it until then. A use is only noticed when it happens, so
+/// without this every quick switch lost the seconds before it.
+const LEAVING: i64 = 4;
 /// A stretch is logged once it is this long...
 const LOG_EVERY: i64 = 60;
 /// ...or when nothing happened for this long, so its time is never far behind
@@ -636,6 +640,8 @@ pub fn is_on(c: &Control) -> bool {
 struct Stretch {
     /// Where its time goes, from when it isn't logged yet, and the last input.
     open: Option<(Target, i64, i64)>,
+    /// The app in front at that input.
+    app: String,
 }
 
 impl Stretch {
@@ -654,6 +660,17 @@ impl Stretch {
         let ended = self.close();
         self.open = target.map(|t| (t, at, at));
         ended
+    }
+
+    /// A use of `front` at `at` that doesn't count. If it is another app than the one
+    /// counted until now, less than [`LEAVING`] after, that one counts until here.
+    /// Not a browser: its time while the AI works is rationed (see [`LOOK_TRIP`]).
+    fn leave(&mut self, at: i64, front: &str) {
+        if let Some((_, _, last)) = &mut self.open {
+            if front != self.app && !is_in(BROWSERS, &self.app) && at - *last <= LEAVING {
+                *last = at;
+            }
+        }
     }
 
     /// The last use, when more than [`AWAY_WATCHING`] before `at` and `target` goes on
@@ -883,6 +900,11 @@ pub fn watch() -> Result<(), String> {
                                 save(stretch.skip_to(done));
                             }
                         }
+                    }
+                    match (&target, front) {
+                        (Some(_), front) => stretch.app = front.unwrap_or_default(),
+                        (None, Some(front)) => stretch.leave(at, &front),
+                        (None, None) => {}
                     }
                     save(stretch.input(at, target, away));
                 }
@@ -1470,6 +1492,29 @@ mod tests {
         log.push(prompt(2_695, "site"));
         assert_eq!(using(&log, "xterm", 20), 20);
         assert!(using(&log, "mygame", 500) < 120);
+    }
+
+    #[test]
+    fn switching_apps_keeps_the_seconds_before_it() {
+        // Two uses of `app`, then one that doesn't count, of `front`, at `at`.
+        let ends = |app: &str, at: i64, front: &str| {
+            let mut s = Stretch {
+                app: app.into(),
+                ..Default::default()
+            };
+            s.input(10, game(), AWAY);
+            s.input(20, game(), AWAY);
+            s.leave(at, front);
+            let done = s.input(at, None, AWAY).unwrap();
+            done.ts
+        };
+        assert_eq!(ends("code", 20 + LEAVING, "discord"), 20 + LEAVING);
+        // Too long after: when you left isn't known.
+        assert_eq!(ends("code", 21 + LEAVING, "discord"), 20);
+        // Still in the app, with the mouse over a video on another screen.
+        assert_eq!(ends("code", 22, "code"), 20);
+        // A browser's time while the AI works is rationed.
+        assert_eq!(ends("firefox", 22, "discord"), 20);
     }
 
     #[test]
