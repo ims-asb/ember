@@ -16,8 +16,7 @@ function Reset { Get-Process ember*, 'ember-app' -ErrorAction SilentlyContinue |
 function RunApp($a) { $p = Start-Process $app -ArgumentList $a -PassThru; $p.WaitForExit(60000) | Out-Null }
 function RunCli($a) { $p = Start-Process $cli -ArgumentList $a -PassThru -WindowStyle Hidden; $p.WaitForExit(60000) | Out-Null }
 New-Item -ItemType Directory -Force (Split-Path $claude), (Split-Path $cursor) | Out-Null
-$control = (Get-ChildItem $env:USERPROFILE -Recurse -Force -Filter control.json -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-Write-Host "choices are in $control"
+$control = "$env:USERPROFILE\.ember\control.json"
 
 Write-Host '== 1: the command runs Claude Code, the app runs Cursor and starts with Windows'
 Reset; Msi '/i' '0.2.2.msi'
