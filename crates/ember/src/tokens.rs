@@ -35,10 +35,10 @@ pub struct Usage {
 
 impl Usage {
     fn add(&mut self, other: Usage) {
-        self.input += other.input;
-        self.cached += other.cached;
-        self.output += other.output;
-        self.cost += other.cost;
+        self.input = self.input.saturating_add(other.input);
+        self.cached = self.cached.saturating_add(other.cached);
+        self.output = self.output.saturating_add(other.output);
+        self.cost = self.cost.saturating_add(other.cost);
     }
 }
 
@@ -61,18 +61,25 @@ pub fn enabled() -> bool {
     flag_path().is_ok_and(|p| !p.exists())
 }
 
+/// No single reply has more tokens than this, so a bigger count is damage. It
+/// also keeps the sums on one reply far from the largest number that fits.
+const MOST_PER_REPLY: u64 = 1_000_000_000;
+
 fn num(v: &Value, key: &str) -> u64 {
-    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+    v.get(key)
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= MOST_PER_REPLY)
+        .unwrap_or(0)
 }
 
 /// Claude Code's replies by message id: the model, the time and the counts.
-type Replies = HashMap<String, (String, i64, Usage)>;
+pub(crate) type Replies = HashMap<String, (String, i64, Usage)>;
 
 /// Read Claude Code transcript lines. A reply is written several times as it
 /// streams, all with the same message id, so only the last copy is counted.
 /// Forking a session copies its replies into the new transcript, so `replies`
 /// is shared by all of them.
-fn read_claude(text: &str, replies: &mut Replies) {
+pub(crate) fn read_claude(text: &str, replies: &mut Replies) {
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -118,7 +125,7 @@ fn read_claude(text: &str, replies: &mut Replies) {
     }
 }
 
-fn add_replies(replies: Replies, since: i64, out: &mut BTreeMap<String, Usage>) {
+pub(crate) fn add_replies(replies: Replies, since: i64, out: &mut BTreeMap<String, Usage>) {
     for (model, ts, usage) in replies.into_values() {
         if ts >= since {
             out.entry(model).or_default().add(usage);
@@ -254,7 +261,7 @@ pub fn collect(since: i64) -> BTreeMap<String, Usage> {
 
 /// Nanodollars as dollars, to the cent.
 fn dollars(nanos: u64) -> String {
-    match (nanos + 5_000_000) / 10_000_000 {
+    match nanos.saturating_add(5_000_000) / 10_000_000 {
         0 if nanos > 0 => "<$0.01".into(),
         cents => format!("${}.{:02}", cents / 100, cents % 100),
     }
@@ -265,7 +272,9 @@ pub fn render(stats: &BTreeMap<String, Usage>, days: i64) -> String {
         return format!("No Claude Code or Codex token usage found in the last {days} days.\n");
     }
     let mut rows: Vec<_> = stats.iter().collect();
-    rows.sort_by_key(|(_, u)| std::cmp::Reverse(u.input + u.cached + u.output));
+    rows.sort_by_key(|(_, u)| {
+        std::cmp::Reverse(u.input.saturating_add(u.cached).saturating_add(u.output))
+    });
     let mut s =
         format!("Tokens in the last {days} days (read from your own logs, never uploaded)\n");
     let line = |name: &str, u: Usage, cost: &str| {
