@@ -66,6 +66,24 @@ pub struct FileProgress {
     /// Commands whose result isn't in the file yet: their ids and times.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub calls: BTreeMap<String, i64>,
+    /// When its AI began to work (true) and was done (false). Only the last one
+    /// is kept after a read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<(i64, bool)>,
+}
+
+impl FileProgress {
+    fn turn(&mut self, ts: i64, works: bool) {
+        if self.turns.last().map(|(_, w)| *w) != Some(works) {
+            self.turns.push((ts, works));
+        }
+    }
+
+    /// Whether its AI was at work at `ts`, if that is known.
+    fn works(&self, ts: i64) -> Option<bool> {
+        let turn = self.turns.iter().rev().find(|(t, _)| *t <= ts);
+        turn.map(|(_, works)| *works)
+    }
 }
 
 /// The file of the session that events read from `file` belong to.
@@ -147,16 +165,51 @@ fn read_all_at<'a>(
         let key = file.to_string_lossy().into_owned();
         let fp = progress.files.entry(key).or_default();
         match read_new_at(now, file, fp, project_of) {
-            Ok(found) => all.push((session_file(file, fp, files), found)),
+            Ok(found) => all.push((file.as_path(), found)),
             Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
         }
     }
-    all
+    for (file, found) in &mut all {
+        settle(file, found, files, progress);
+    }
+    for fp in progress.files.values_mut() {
+        let old = fp.turns.len().saturating_sub(1);
+        fp.turns.drain(..old);
+    }
+    all.into_iter()
+        .map(|(file, found)| {
+            let fp = &progress.files[&*file.to_string_lossy()];
+            (session_file(file, fp, files), found)
+        })
+        .collect()
+}
+
+/// A subagent that is done ends its session's work only if it was the last one
+/// at it. The main agent isn't woken by it, so nothing comes after that. While
+/// the main agent or another subagent works, it is one more sign of that work.
+fn settle(file: &Path, found: &mut [Event], files: &[PathBuf], progress: &Progress) {
+    let of = |f: &Path| progress.files.get(&*f.to_string_lossy());
+    let Some(fp) = of(file).filter(|fp| fp.parent.is_some()) else {
+        return;
+    };
+    let main = of(session_file(file, fp, files)).filter(|m| m.parent.is_none() && !m.skip);
+    for e in found {
+        if !matches!(e.kind, EventKind::AgentStop) {
+            continue;
+        }
+        let helpers = || progress.files.values().filter(|f| f.parent == fp.parent);
+        let last = main.is_some_and(|m| m.works(e.ts) == Some(false))
+            && !helpers().any(|f| f.works(e.ts) == Some(true));
+        if !last {
+            e.kind = EventKind::AgentTool;
+        }
+    }
 }
 
 /// Read the new, complete lines of one session file. Returns the events found
 /// and moves `fp` forward. A half-written last line is left for next time.
 /// Events with a time that isn't believable are dropped (and not retried).
+/// A subagent that is done gives a stop here, which is for [`settle`] to judge.
 pub(crate) fn read_new_at(
     now: i64,
     path: &Path,
@@ -191,15 +244,27 @@ pub(crate) fn read_new_at(
     // is still read and the place moves on past it.
     for line in buf[..complete].split(|b| *b == b'\n') {
         if let Ok(v) = serde_json::from_slice::<Value>(line) {
-            if let Some(e) = parse_line(&v, fp, project_of) {
-                if plausible(e.ts, now, mtime) {
-                    events.push(e);
-                }
+            let event = parse_line(&v, fp, project_of);
+            let began = || turn_began(&v).map(|ts| (ts, true));
+            let turn = event.as_ref().map_or_else(began, |e| {
+                Some((e.ts, !matches!(e.kind, EventKind::AgentStop)))
+            });
+            if let Some((ts, works)) = turn.filter(|(ts, _)| plausible(*ts, now, mtime)) {
+                fp.turn(ts, works);
+                events.extend(event);
             }
         }
     }
     fp.offset += complete as u64;
     Ok(events)
+}
+
+/// When the AI began a turn, if this line says so.
+fn turn_began(v: &Value) -> Option<i64> {
+    let sub = v.pointer("/payload/type")?.as_str()?;
+    matches!(sub, "task_started" | "turn_started")
+        .then(|| parse_rfc3339(v.get("timestamp")?.as_str()?))
+        .flatten()
 }
 
 fn parse_line(
@@ -234,11 +299,11 @@ fn parse_line(
             None
         }
         // A subagent at work, also after the main agent has answered.
-        ("response_item", "function_call" | "function_call_output")
-        | ("event_msg", "task_complete" | "turn_aborted")
-            if fp.parent.is_some() =>
-        {
+        ("response_item", "function_call" | "function_call_output") if fp.parent.is_some() => {
             Some(event(ts, EventKind::AgentTool, fp, project_of))
+        }
+        ("event_msg", "task_complete" | "turn_aborted") if fp.parent.is_some() => {
+            Some(event(ts, EventKind::AgentStop, fp, project_of))
         }
         _ if fp.skip => None,
         ("event_msg", "user_message") if !fp.items => prompt(
@@ -552,9 +617,10 @@ mod tests {
         let mut fp = FileProgress::default();
         let events = read_new_at(NOW, &sub, &mut fp, &name).unwrap();
         assert_eq!(events.len(), 3, "{events:?}");
-        assert!(events
-            .iter()
-            .all(|e| matches!(e.kind, EventKind::AgentTool)));
+        // Whether the last one is its session's end as well is for `settle`.
+        assert!(matches!(events[0].kind, EventKind::AgentTool));
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
         assert_eq!(session_file(&sub, &fp, &files), main);
         assert_eq!(session_file(&main, &FileProgress::default(), &files), main);
         assert_eq!(session_file(&sub, &fp, &[]), sub);

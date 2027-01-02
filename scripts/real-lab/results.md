@@ -70,6 +70,7 @@ reading and typing only count when a prompt follows.
 - **Two sessions, typing ahead** (two_sessions, type_ahead): while the AI works, typing counts for 15 to 60 seconds by the
   length of the prompt, and the time that counts as yours is never the AI alone too.
 - **Codex's subagents** work on after Codex has answered. What they do counts as the AI working, but the time you read still starts at the answer.
+  Changed after this round: it starts when the last subagent is done. That was not played again.
 - **Gemini doesn't say when you said yes**, so the command that ran after it is left out of the AI's time too.
 - **Hermes and Cline don't write down that they waited for a yes**, so that wait counts as the AI working.
 
