@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ember Replay demo</title>
+<meta name="claude:search" content="Ember Replay demo: watch a sample project get built in about a minute">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<style>
+@font-face { font-family: Figtree; src: url(data:font/woff2;base64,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) format("woff2"); font-weight: 300 900; }
+:root { --orange: #ff8c37; --yellow: #f1c40f; --blue: #338eda; --ink: #17171d; --row: #26262e; --line: #3a3a42; --paper: #fffdf9; --cream: #fff6eb; --muted: #c9c2b8; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--orange); color: var(--ink); font: 500 17px/1.5 "Phantom Sans", Figtree, system-ui, sans-serif; }
+.wrap { max-width: 1160px; margin: 0 auto; padding: 0 28px; }
+header { border-bottom: 2px solid var(--ink); }
+header .wrap { display: flex; align-items: center; gap: 10px; height: 56px; font-weight: 800; font-size: 21px; letter-spacing: -.03em; }
+header span { margin-left: auto; font-size: 15px; font-weight: 600; letter-spacing: 0; }
+h1 { font-size: clamp(46px, 7.4vw, 92px); font-weight: 800; letter-spacing: -.065em; line-height: .9; margin: 26px 0 10px -3px; }
+.lead { margin: 0 0 20px; font-size: 18px; max-width: 60ch; }
+.player { background: var(--ink); color: var(--cream); border-radius: 8px; overflow: hidden; position: relative; scroll-margin: 12px; }
+canvas { display: block; width: 100%; }
+#stage { cursor: pointer; }
+.track { position: relative; margin: 0 14px; }
+.track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; touch-action: pan-y; }
+.track:has(input:focus-visible) { outline: 3px solid var(--yellow); outline-offset: 3px; border-radius: 3px; }
+.start { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(23, 23, 29, .7); border: 0; width: 100%; cursor: pointer; color: var(--ink); font: inherit; }
+.start b { background: var(--orange); border-radius: 6px; padding: 17px 30px 18px 24px; font-size: 24px; font-weight: 800; letter-spacing: -.03em; display: flex; gap: 14px; align-items: center; }
+.start:hover b { background: #ffa05a; }
+.start:focus-visible { outline: 0; }
+.start:focus-visible b { outline: 3px solid var(--yellow); outline-offset: 4px; }
+[hidden] { display: none !important; }
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 14px 14px; }
+.bar button, dialog button { font: inherit; font-size: 15px; font-weight: 650; min-height: 44px; border-radius: 6px; border: 2px solid var(--line); background: var(--row); color: var(--cream); padding: 0 15px; cursor: pointer; }
+.bar button:hover { border-color: var(--muted); }
+.bar .go { background: var(--cream); border-color: var(--cream); color: var(--ink); min-width: 124px; display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
+.bar button[aria-pressed=true] { border-color: var(--yellow); color: var(--yellow); }
+button:focus-visible, summary:focus-visible, dialog a:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+.clock { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--muted); margin: 0 auto 0 6px; }
+.speed { display: flex; }
+.speed button { border-radius: 0; margin-left: -2px; padding: 0 12px; }
+.speed button:first-child { border-radius: 6px 0 0 6px; } .speed button:last-child { border-radius: 0 6px 6px 0; }
+.speed button[aria-pressed=true] { z-index: 1; }
+.fine { font-size: 15px; margin: 12px 0 0; }
+kbd { font: inherit; font-weight: 700; }
+.white { background: var(--paper); margin-top: 38px; padding: 6px 0 60px; border-top: 2px solid var(--ink); }
+h2 { font-size: clamp(30px, 4vw, 44px); font-weight: 800; letter-spacing: -.05em; line-height: 1; margin: 44px 0 18px; }
+.key { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 22px 28px; margin: 0; padding: 0; list-style: none; }
+.key i { display: block; height: 26px; border-radius: 4px; margin-bottom: 10px; }
+.key b { display: block; font-weight: 750; }
+.stripes { background: repeating-linear-gradient(-45deg, #8d8780 0 3px, var(--row) 3px 8px); }
+.words { background: var(--cream); border: 2px solid var(--ink); display: flex !important; gap: 5px; align-items: center; padding: 0 9px; }
+.words u { height: 8px; background: #cbbfae; }
+.days { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--ink); }
+.days li { border-bottom: 1px solid #e3ddd3; padding: 15px 0; display: grid; grid-template-columns: 128px 1fr auto; gap: 4px 22px; align-items: baseline; }
+.days button { font: inherit; font-weight: 750; text-align: left; background: none; border: 0; border-bottom: 2px solid var(--orange); padding: 2px 0; min-height: 30px; color: inherit; cursor: pointer; justify-self: start; }
+.days button:hover { background: var(--orange); }
+.days .time { font-weight: 800; font-size: 20px; letter-spacing: -.03em; text-align: right; }
+.days .time.held { font-size: 16px; letter-spacing: 0; font-weight: 700; padding: 1px 9px; border-radius: 3px; background: repeating-linear-gradient(-45deg, #d9cbb8 0 2px, #f6ecdf 2px 7px); }
+.days small { display: block; font-size: 15px; color: #5f5a54; }
+.days details { grid-column: 2 / -1; font-size: 15px; } .days summary { cursor: pointer; font-weight: 650; }
+.days details p { margin: 6px 0 0; border-left: 3px solid var(--ink); padding-left: 12px; max-width: 66ch; }
+.sum { display: flex; justify-content: space-between; font-weight: 800; font-size: 24px; letter-spacing: -.04em; margin: 14px 0 0; }
+.end { font-size: clamp(44px, 8vw, 92px); font-weight: 800; letter-spacing: -.065em; line-height: .9; margin: 64px 0 0; }
+dialog { border: 0; border-radius: 8px; background: var(--ink); color: var(--cream); padding: 18px; width: min(860px, 94vw); }
+dialog::backdrop { background: rgba(23, 23, 29, .75); }
+dialog img { width: 100%; display: block; border-radius: 4px; border: 1px solid var(--line); }
+dialog p { margin: 12px 0; } dialog a { color: var(--orange); font-weight: 700; margin-right: 16px; }
+@media (max-width: 640px) {
+  .wrap { padding: 0 16px; }
+  header .wrap { height: 50px; } h1 { margin-top: 18px; } .lead { font-size: 16px; margin-bottom: 14px; line-height: 1.4; }
+  .track { margin: 0; } .bar { padding: 10px; gap: 7px; } .bar button { padding: 0 11px; font-size: 14px; } .bar .go { min-width: 104px; }
+  .clock { margin-left: 2px; font-size: 14px; }
+  .keys { display: none; }
+  .days li { grid-template-columns: 1fr auto; } .days li > div { grid-column: 1 / -1; grid-row: 2; } .days details { grid-column: 1 / -1; }
+}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <svg width="30" height="30" viewBox="0 0 100 100" aria-hidden="true"><g fill="#17171d"><rect x="10" y="12" width="20" height="76"/><rect x="10" y="12" width="56" height="20"/><rect x="72" y="12" width="18" height="20"/><rect x="10" y="40" width="62" height="20"/><rect x="10" y="68" width="80" height="20"/></g></svg>
+  Ember <span>Replay demo</span>
+</div></header>
+<main>
+  <div class="wrap">
+    <h1>snail-mail</h1>
+    <p class="lead">A game about a snail who delivers letters, built over 7 days. Press play and watch all of it in a minute. <b>It's a sample: mika, the game and the hours are made up.</b></p>
+    <div class="player" id="player" role="group" aria-label="Replay of snail-mail, a sample project">
+      <div style="position:relative">
+        <canvas id="stage" aria-hidden="true"></canvas>
+        <button class="start" id="start" type="button"><b><svg width="20" height="24" viewBox="0 0 20 24" aria-hidden="true"><path d="M1 1l18 11L1 23z" fill="currentColor"/></svg>Watch it get built</b></button>
+      </div>
+      <div class="track"><canvas id="track" aria-hidden="true"></canvas><input id="seek" type="range" min="0" step="0.05" value="0" aria-label="Move through the replay"></div>
+      <div class="bar">
+        <button class="go" id="play" type="button">Play</button>
+        <span class="clock" id="clock">0:00</span>
+        <div class="speed" role="group" aria-label="Speed"><button type="button" data-speed="0.5" aria-pressed="false">½×</button><button type="button" data-speed="1" aria-pressed="true">1×</button><button type="button" data-speed="2" aria-pressed="false">2×</button></div>
+        <button id="sound" type="button" aria-pressed="false">Sound</button>
+        <button id="share" type="button">Get a picture</button>
+      </div>
+    </div>
+    <p class="fine"><span id="calm" hidden>Your device has animations off, so this steps from commit to commit. </span>One second is about 7 minutes of work. Time between sessions is skipped.<span class="keys"> Keys: <kbd>space</kbd> plays, <kbd>←</kbd> <kbd>→</kbd> jump 2 seconds, <kbd>M</kbd> is sound.</span></p>
+    <noscript><p>This demo needs JavaScript.</p></noscript>
+  </div>
+  <div class="white"><div class="wrap">
+    <h2>What you're looking at</h2>
+    <ul class="key">
+      <li><i style="background:var(--orange)"></i><b>Orange is mika</b>Lines they changed by hand, and the time that counts.</li>
+      <li><i style="background:var(--blue)"></i><b>Blue is the AI</b>Lines it changed, and time it ran alone. That time never counts.</li>
+      <li><i class="stripes"></i><b>Stripes are held</b>Something looked off, so a person has to check it. It's not in the total.</li>
+      <li><i class="words" id="words"></i><b>Blank blocks are a prompt</b>You see how long it was, never what it said.</li>
+    </ul>
+    <p>Each brick is about 4 changed lines. A commit presses them into one bar. A replay never shows prompts, code or file names.</p>
+    <h2>Day by day</h2>
+    <ol class="days" id="days"></ol>
+    <p class="sum"><span>Counted</span><span id="total"></span></p>
+    <p class="end">Show you did it.</p>
+  </div></div>
+</main>
+<dialog id="picture" aria-label="A picture to share"><img id="shot" alt=""><p id="how">Right-click it, or press and hold on a phone, to save it.</p><a id="save" download="ember-replay-sample.png" hidden>Download</a><button type="button" id="close">Close</button></dialog>
+<script type="application/json" id="data">{"person":"mika","project":"snail-mail","receipts":[{"agent_alone":1724,"alone":[[1794665137,1794665372],[1794665770,1794666061],[1794666488,1794666587],[1794667768,1794667959],[1794738729,1794738953],[1794739839,1794740363],[1794740637,1794740759],[1794741258,1794741296]],"claimed":4518,"commits":[[1794665671,"empty garden",170,18,4],[1794667333,"a snail!! it moves",204,29,5],[1794668328,"slow down, snail",89,17,7],[1794739548,"slime trail",114,16,2],[1794741258,"letters you can pick up",270,47,2],[1794741780,"fix: letter stuck on snail",45,2,3]],"credited":[[1794665372,1794665770],[1794666061,1794666488],[1794666587,1794667768],[1794667959,1794668328],[1794738953,1794739839],[1794740363,1794740637],[1794740759,1794741258],[1794741296,1794741780]],"events":[[1794665137,"prompt",58],[1794665183,"ai",57],[1794665223,"ai",57],[1794665270,"ai",35],[1794665320,"ai",61],[1794665372,"stop",0],[1794665451,"edit",3],[1794665529,"edit",6],[1794665573,"edit",5],[1794665597,"test",0],[1794665671,"commit",188],[1794665770,"prompt",41],[1794665846,"ai",59],[1794665908,"ai",31],[1794665978,"ai",60],[1794666061,"stop",0],[1794666116,"edit",4],[1794666182,"edit",8],[1794666282,"edit",8],[1794666380,"edit",9],[1794666424,"edit",11],[1794666488,"edit",11],[1794666488,"prompt",19],[1794666528,"ai",38],[1794666587,"stop",0],[1794666688,"edit",3],[1794666741,"edit",5],[1794666843,"edit",5],[1794666939,"edit",5],[1794666997,"edit",4],[1794667028,"test",0],[1794667099,"edit",6],[1794667203,"edit",6],[1794667293,"edit",7],[1794667333,"commit",233],[1794667436,"edit",4],[1794667526,"edit",6],[1794667564,"edit",10],[1794667603,"edit",6],[1794667668,"edit",6],[1794667768,"edit",7],[1794667768,"prompt",23],[1794667859,"ai",60],[1794667959,"stop",0],[1794668053,"edit",8],[1794668135,"edit",9],[1794668206,"edit",6],[1794668294,"edit",7],[1794668328,"commit",106],[1794738729,"prompt",36],[1794738807,"ai",65],[1794738883,"ai",30],[1794738953,"stop",0],[1794739021,"edit",6],[1794739096,"edit",10],[1794739143,"edit",13],[1794739181,"edit",6],[1794739239,"edit",9],[1794739333,"edit",7],[1794739428,"edit",11],[1794739499,"test",0],[1794739548,"commit",130],[1794739613,"edit",9],[1794739699,"edit",4],[1794739737,"edit",7],[1794739839,"edit",5],[1794739839,"prompt",64],[1794739928,"ai",34],[1794740023,"ai",40],[1794740105,"ai",59],[1794740174,"ai",48],[1794740283,"ai",49],[1794740363,"stop",0],[1794740410,"edit",6],[1794740463,"edit",7],[1794740545,"edit",5],[1794740590,"edit",6],[1794740637,"edit",9],[1794740637,"prompt",12],[1794740703,"ai",24],[1794740759,"stop",0],[1794740842,"edit",11],[1794740937,"edit",14],[1794741019,"edit",13],[1794741089,"edit",6],[1794741139,"edit",13],[1794741187,"edit",13],[1794741214,"test",0],[1794741258,"commit",317],[1794741258,"prompt",3],[1794741280,"ai",9],[1794741296,"stop",0],[1794741350,"edit",9],[1794741405,"edit",9],[1794741494,"edit",5],[1794741536,"edit",4],[1794741603,"edit",9],[1794741659,"edit",11],[1794741701,"test",0],[1794741780,"commit",47]],"from":1794614400,"holds":[],"timelapse":[1794665137,1794668328],"to":1794787199,"verified":4518},{"agent_alone":2185,"alone":[[1794858456,1794858829],[1795032495,1795034074],[1795034585,1795034818]],"claimed":2002,"commits":[[1794859574,"mailboxes",202,25,7],[1795035290,"snails can climb walls now",385,59,6]],"credited":[[1794858182,1794858456],[1794858829,1794859574],[1795034074,1795034585],[1795034818,1795035290]],"events":[[1794858182,"edit",6],[1794858256,"edit",4],[1794858309,"edit",11],[1794858393,"edit",7],[1794858456,"edit",9],[1794858456,"prompt",47],[1794858548,"ai",55],[1794858650,"ai",58],[1794858752,"ai",57],[1794858829,"stop",0],[1794858877,"edit",7],[1794858932,"edit",10],[1794859010,"edit",12],[1794859100,"edit",8],[1794859204,"edit",8],[1794859293,"edit",12],[1794859360,"test",0],[1794859430,"edit",5],[1794859525,"edit",4],[1794859574,"commit",227],[1795032495,"prompt",83],[1795032667,"ai",30],[1795032801,"ai",60],[1795032985,"ai",67],[1795033186,"ai",44],[1795033350,"ai",47],[1795033572,"ai",42],[1795033780,"ai",47],[1795033948,"ai",53],[1795034074,"stop",0],[1795034336,"edit",5],[1795034400,"edit",9],[1795034439,"edit",12],[1795034484,"edit",7],[1795034561,"edit",5],[1795034585,"test",0],[1795034585,"prompt",28],[1795034677,"ai",70],[1795034818,"stop",0],[1795034894,"edit",7],[1795034957,"edit",5],[1795035038,"edit",11],[1795035139,"edit",5],[1795035182,"edit",7],[1795035234,"test",0],[1795035290,"commit",444]],"from":1794787200,"holds":[],"timelapse":[1795032495,1795035290],"to":1795046399,"verified":2002},{"agent_alone":133,"alone":[[1795118665,1795118798]],"claimed":2712,"commits":[[1795118125,"level editor, kind of",31,4,6],[1795119187,"delete the level editor, bad idea",21,34,5]],"credited":[[1795116342,1795118665],[1795118798,1795119187]],"events":[[1795116342,"edit",45],[1795116436,"edit",22],[1795116521,"edit",47],[1795116620,"edit",42],[1795116669,"edit",36],[1795116744,"edit",37],[1795116842,"edit",43],[1795116902,"edit",36],[1795116979,"edit",36],[1795117082,"edit",28],[1795117134,"edit",43],[1795117205,"edit",32],[1795117286,"edit",20],[1795117361,"edit",32],[1795117457,"edit",27],[1795117519,"test",0],[1795117607,"edit",36],[1795117684,"edit",16],[1795117784,"edit",37],[1795117853,"edit",14],[1795117946,"edit",16],[1795118009,"edit",18],[1795118074,"edit",20],[1795118125,"commit",35],[1795118166,"edit",20],[1795118230,"edit",33],[1795118301,"edit",26],[1795118346,"edit",21],[1795118440,"edit",24],[1795118544,"edit",31],[1795118619,"edit",15],[1795118665,"edit",20],[1795118665,"prompt",17],[1795118746,"ai",16],[1795118798,"stop",0],[1795118836,"edit",18],[1795118892,"edit",22],[1795118958,"edit",17],[1795119014,"edit",19],[1795119053,"edit",18],[1795119137,"edit",12],[1795119187,"commit",55]],"from":1795046400,"holds":["Edits reported by the submitter: 979 changed lines. The 2 commits show 90 changed lines in 11 files (from the submitter's git). The edits claim over 8 times as many. Held out of verified time."],"timelapse":null,"to":1795132799,"verified":0},{"agent_alone":2347,"alone":[[1795266133,1795266551],[1795267570,1795267799],[1795268235,1795268993],[1795269717,1795269794],[1795345594,1795345905],[1795346880,1795347052],[1795347503,1795347885]],"claimed":5332,"commits":[[1795267158,"rain. snail likes rain",164,31,5],[1795268235,"a beetle who wants a tip",136,16,2],[1795270054,"night deliveries",259,42,3],[1795270585,"fix: snail fell out of the world",22,4,4],[1795346446,"title screen",146,18,3],[1795347503,"tiny hats",113,9,6],[1795348821,"it's done. i think",120,25,3]],"credited":[[1795266551,1795267570],[1795267799,1795268235],[1795268993,1795269717],[1795269794,1795270585],[1795345905,1795346880],[1795347052,1795347503],[1795347885,1795348821]],"events":[[1795266133,"prompt",52],[1795266212,"ai",63],[1795266283,"ai",33],[1795266392,"ai",55],[1795266456,"ai",34],[1795266551,"stop",0],[1795266644,"edit",7],[1795266704,"edit",10],[1795266802,"edit",9],[1795266880,"edit",4],[1795266964,"edit",12],[1795267025,"edit",9],[1795267082,"test",0],[1795267158,"commit",195],[1795267230,"edit",12],[1795267324,"edit",13],[1795267394,"edit",10],[1795267484,"edit",10],[1795267570,"edit",5],[1795267570,"prompt",31],[1795267636,"ai",27],[1795267713,"ai",65],[1795267799,"stop",0],[1795267882,"edit",9],[1795267959,"edit",7],[1795268001,"edit",8],[1795268048,"edit",4],[1795268117,"edit",5],[1795268163,"edit",8],[1795268235,"commit",152],[1795268235,"prompt",71],[1795268391,"ai",50],[1795268509,"ai",32],[1795268637,"ai",56],[1795268744,"ai",51],[1795268850,"ai",71],[1795268993,"stop",0],[1795269216,"edit",9],[1795269305,"edit",6],[1795269382,"edit",12],[1795269441,"edit",12],[1795269515,"edit",11],[1795269575,"edit",10],[1795269675,"edit",9],[1795269717,"test",0],[1795269717,"prompt",9],[1795269754,"ai",14],[1795269794,"stop",0],[1795269838,"edit",4],[1795269913,"edit",7],[1795269958,"edit",5],[1795270022,"edit",3],[1795270054,"commit",301],[1795270155,"edit",7],[1795270249,"edit",7],[1795270347,"edit",7],[1795270434,"edit",6],[1795270477,"edit",6],[1795270505,"test",0],[1795270585,"commit",26],[1795345594,"prompt",44],[1795345674,"ai",55],[1795345742,"ai",44],[1795345841,"ai",41],[1795345905,"stop",0],[1795345958,"edit",4],[1795346060,"edit",5],[1795346138,"edit",14],[1795346208,"edit",9],[1795346257,"edit",5],[1795346325,"edit",9],[1795346372,"edit",10],[1795346446,"commit",164],[1795346501,"edit",11],[1795346588,"edit",6],[1795346657,"edit",12],[1795346737,"edit",8],[1795346804,"edit",11],[1795346880,"edit",8],[1795346880,"prompt",26],[1795346970,"ai",66],[1795347052,"stop",0],[1795347121,"edit",7],[1795347211,"edit",7],[1795347284,"edit",6],[1795347368,"edit",3],[1795347432,"test",0],[1795347503,"commit",122],[1795347503,"prompt",38],[1795347633,"ai",74],[1795347762,"ai",46],[1795347885,"stop",0],[1795347957,"edit",5],[1795348025,"edit",7],[1795348068,"edit",7],[1795348111,"edit",4],[1795348215,"edit",5],[1795348256,"edit",9],[1795348357,"edit",5],[1795348423,"edit",5],[1795348478,"test",0],[1795348555,"edit",2],[1795348640,"edit",3],[1795348715,"edit",4],[1795348783,"test",0],[1795348821,"commit",145]],"from":1795132800,"holds":[],"timelapse":[1795345594,1795348821],"to":1795391999,"verified":5332}]}</script>
+<script>
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+//
+// Ember Replay: draws one moment of a project as a function of time.
+// `Replay(data)` works out the timeline, `draw` paints a stage of any size and
+// `drawTrack` paints the scrubber. Nothing here keeps state between frames, so
+// jumping to a moment gives the same picture as playing up to it.
+"use strict";
+
+function Replay(data) {
+  const MIN = 60, DAY = 86400;
+  const RATE = 6.7 * MIN; // real seconds shown in one second
+  const LEAD = 0.5, GAP = 0.7, END = 4.2;
+  const LONG_ALONE = 10 * MIN;
+
+  const C = {
+    ink: "#17171d", row: "#26262e", line: "#3a3a42", paper: "#fffdf9", cream: "#fff6eb",
+    muted: "#c9c2b8", dim: "#8d8780", orange: "#ff8c37", red: "#ec3750", yellow: "#f1c40f", blue: "#338eda",
+  };
+  const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const out = (k) => 1 - Math.pow(1 - clamp(k), 3);
+  const back = (k) => { k = clamp(k) - 1; return 1 + 2.4 * k * k * k + 1.4 * k * k; };
+  // A fixed "random" number for a whole number, so every frame agrees.
+  const rnd = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  // ---- the timeline -------------------------------------------------------
+  const events = [], commits = [], sessions = [];
+  data.receipts.forEach((r, ri) => {
+    r.held = r.holds.length > 0;
+    let k = 0;
+    r.events.forEach(([ts, kind, n]) => {
+      const e = { ts, kind, n, held: r.held, receipt: ri };
+      if (kind === "commit") {
+        const [, title, added, removed, files] = r.commits[k++];
+        Object.assign(e, { title, added, removed, files, lines: added + removed, index: commits.length });
+        commits.push(e);
+      }
+      const last = sessions[sessions.length - 1];
+      if (!last || ts - last.b > 45 * MIN) sessions.push({ a: ts, b: ts, held: r.held, receipt: ri });
+      else last.b = ts;
+      events.push(e);
+    });
+  });
+  let cursor = LEAD;
+  sessions.forEach((s, i) => {
+    s.a -= 40; s.b += 40; s.index = i;
+    s.t0 = cursor; s.t1 = cursor + (s.b - s.a) / RATE;
+    cursor = s.t1 + GAP;
+    const d = new Date(s.a * 1000);
+    s.day = Math.floor(s.a / DAY);
+    s.name = DAYS[d.getUTCDay()]; s.short = s.name.slice(0, 3);
+    s.date = d.getUTCDate() + " " + MONTHS[d.getUTCMonth()];
+  });
+  const last = sessions[sessions.length - 1];
+  const length = last.t1 + END;
+  const trackEnd = last.t1 + 0.3; // the closing hold isn't on the scrubber
+
+  const at = (ts) => {
+    for (const s of sessions) if (ts <= s.b) return s.t0 + (Math.max(ts, s.a) - s.a) / RATE;
+    return last.t1;
+  };
+  const sessionAt = (t) => {
+    let s = sessions[0];
+    for (const x of sessions) if (t >= x.t0 - GAP * 0.75) s = x;
+    return s;
+  };
+  const real = (t) => { const s = sessionAt(t); return s.a + clamp((t - s.t0) * RATE, 0, s.b - s.a); };
+  events.forEach((e) => { e.t = at(e.ts); });
+
+  const spans = { counted: [], held: [], alone: [] };
+  data.receipts.forEach((r) => {
+    r.credited.forEach(([a, b]) => spans[r.held ? "held" : "counted"].push({ a, b, t0: at(a), t1: at(b) }));
+    r.alone.forEach(([a, b]) => spans.alone.push({ a, b, t0: at(a), t1: at(b) }));
+  });
+  const sum = (list, ts, from = 0) =>
+    list.reduce((n, x) => n + Math.max(0, Math.min(ts, x.b) - Math.max(from, x.a)), 0);
+  const totals = (t) => {
+    const ts = real(t);
+    return { counted: sum(spans.counted, ts), held: sum(spans.held, ts), alone: sum(spans.alone, ts) };
+  };
+  sessions.forEach((s) => {
+    for (const k in spans) s[k] = sum(spans[k], s.b, s.a);
+    s.commits = commits.filter((c) => c.ts >= s.a && c.ts <= s.b);
+    const lapse = data.receipts[s.receipt].timelapse;
+    s.lapse = !!lapse && lapse[0] <= s.b && lapse[1] >= s.a;
+  });
+  const final = totals(length);
+
+  // ---- bricks: one for about every 4 changed lines -------------------------
+  const COLS = 16;
+  const piles = commits.map((c) => ({ commit: c, bricks: [], mine: 0, ai: 0 }));
+  let open = 0;
+  events.forEach((e) => {
+    if (e.kind === "commit") { open = e.index + 1; return; }
+    if (e.kind !== "edit" && e.kind !== "ai") return;
+    const pile = piles[open];
+    if (!pile) return;
+    pile[e.kind === "ai" ? "ai" : "mine"] += e.n;
+    const n = clamp(Math.ceil(e.n / 4), 1, 34);
+    for (let i = 0; i < n; i++) {
+      const id = pile.bricks.length;
+      const row = Math.floor(id / COLS);
+      const step = [5, 7, 11, 3][row % 4];
+      pile.bricks.push({
+        ai: e.kind === "ai", t: e.t + i * 0.016, row, col: ((id % COLS) * step + row * 3) % COLS,
+        seed: open * 997 + id,
+      });
+    }
+  });
+  const totalRoot = commits.reduce((n, c) => n + Math.pow(c.lines, 0.62), 0);
+  const SQUASH = 0.42;
+
+  // ---- the chat ------------------------------------------------------------
+  const chat = [];
+  events.forEach((e, i) => {
+    if (e.kind === "prompt") chat.push({ t: e.t, words: e.n, id: i });
+    if (e.kind === "prompt") {
+      const stop = events.slice(i).find((x) => x.kind === "stop");
+      chat.push({ t: e.t + 0.12, ai: true, a: e.ts, b: stop.ts, t1: stop.t, id: i });
+    }
+  });
+
+  const time = (secs) => {
+    const m = Math.round(secs / 60), h = Math.floor(m / 60);
+    return h ? h + "h " + String(m % 60).padStart(2, "0") + "m" : m + "m";
+  };
+
+  // ---- drawing helpers -----------------------------------------------------
+  const FONT = '"Figtree", system-ui, sans-serif';
+  function text(x, str, px, py, size, color, weight = 500, align = "left", spacing = 0) {
+    x.font = weight + " " + size + "px " + FONT;
+    x.textAlign = align; x.textBaseline = "alphabetic"; x.fillStyle = color;
+    if ("letterSpacing" in x) x.letterSpacing = spacing * size + "px";
+    x.fillText(str, px, py);
+    const w = x.measureText(str).width;
+    if ("letterSpacing" in x) x.letterSpacing = "0px";
+    return w;
+  }
+  function fit(x, str, width) {
+    if (x.measureText(str).width <= width) return str;
+    while (str.length > 1 && x.measureText(str + "…").width > width) str = str.slice(0, -1);
+    return str.trimEnd() + "…";
+  }
+  function box(x, a, b, w, h, r, color) {
+    x.beginPath(); x.roundRect(a, b, Math.max(0, w), Math.max(0, h), Math.min(r, w / 2, h / 2));
+    if (color) { x.fillStyle = color; x.fill(); }
+  }
+  // Time held for review always looks like this: stripes, never a solid colour.
+  function stripes(x, a, b, w, h, r, color = C.muted, gap = 7, thick = 2, under = C.row) {
+    if (w <= 0 || h <= 0) return;
+    x.save();
+    box(x, a, b, w, h, r, under); x.clip();
+    x.strokeStyle = color; x.lineWidth = thick; x.beginPath();
+    for (let i = -h; i < w + h; i += gap) { x.moveTo(a + i, b + h + 1); x.lineTo(a + i + h + 2, b - 1); }
+    x.stroke(); x.restore();
+  }
+
+  // ---- the stage -----------------------------------------------------------
+  function draw(x, W, H, t, opts = {}) {
+    const phone = W < 620;
+    const u = phone ? 1 : clamp(H / 540, 0.8, 1.35);
+    const pad = phone ? 16 : 30 * u;
+    const s = sessionAt(t), now = real(t), sums = totals(t);
+    const ended = clamp((t - last.t1 - 0.5) / 0.6);
+    const leave = clamp(1 - ended * 2), arrive = clamp(ended * 2 - 1); // the chat goes before the slogan comes
+    const running = t >= s.t0 && t <= s.t1 && !ended;
+    const alone = running && spans.alone.find((z) => z.b - z.a >= LONG_ALONE && t >= z.t0 && t <= z.t1);
+    const held = s.held && !ended && t < s.t1 + GAP * 0.3;
+
+    x.fillStyle = C.ink; x.fillRect(0, 0, W, H);
+
+    const tower = phone
+      ? { x: pad, w: W - pad * 2, h: H * 0.42 }
+      : { x: W * 0.355, w: W * 0.36, h: H * 0.72 };
+    const base = H - (phone ? 14 : 26 * u);
+    const sky = phone ? 176 : 0; // bricks fall from here, clear of the words on a phone
+    if (held) {
+      x.save(); x.globalAlpha = 0.16;
+      stripes(x, phone ? 0 : tower.x, sky, phone ? W : tower.w, base - sky, 0, C.muted, 26, 9, C.ink);
+      x.restore();
+    }
+    x.fillStyle = C.line; x.fillRect(phone ? 0 : tower.x - 14, base, phone ? W : tower.w + 28, 2);
+    x.save(); x.beginPath(); x.rect(0, sky, W, H - sky); x.clip();
+    drawTower(x, tower, base, t, phone, u, ended);
+    x.restore();
+    if (phone) phoneSide(); else laptopSide();
+    return;
+
+    function dayLine(px, py, size) {
+      const slide = out((t - s.t0 + GAP * 0.75) / 0.35);
+      x.save(); x.globalAlpha = slide;
+      const w = text(x, s.name, px, py, size, C.paper, 750, "left", -0.02);
+      const d = new Date(now * 1000);
+      const clock = String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+      text(x, s.date + ", " + clock, px + w + size * 0.45, py, size * 0.82, C.muted, 500);
+      x.restore();
+    }
+
+    function bigClock(px, py, size) {
+      const stopped = alone || held;
+      x.save(); x.globalAlpha = stopped ? 0.34 : 1;
+      text(x, time(sums.counted), px - size * 0.05, py, size, C.paper, 800, "left", -0.055);
+      x.restore();
+    }
+
+    function stateLine(px, py, size) {
+      const r = size * 0.36, cy = py - size * 0.34;
+      if (held) {
+        stripes(x, px, cy - r, r * 2, r * 2, 2, C.paper, 4, 1.6);
+        text(x, "Held for review. Not added.", px + r * 2 + 8, py, size, C.paper, 650);
+      } else if (alone) {
+        box(x, px, cy - r, r * 2, r * 2, 2, C.blue);
+        text(x, phone ? "AI alone. Clock stopped." : "AI working alone. Clock stopped.", px + r * 2 + 8, py, size, "#7dbcf0", 650);
+      } else {
+        box(x, px, cy - r, r * 2, r * 2, r, C.orange);
+        text(x, ended ? "counted, start to finish" : "counted", px + r * 2 + 8, py, size, C.orange, 650);
+      }
+    }
+
+    function smallClocks(px, py, size, gap) {
+      const r = size * 0.36, cy = py - size * 0.34;
+      box(x, px, cy - r, r * 2, r * 2, 2, C.blue);
+      let w = text(x, "AI alone " + time(sums.alone), px + r * 2 + 6, py, size, C.muted, 550);
+      if (sums.held < 30) return;
+      px += w + r * 2 + 6 + gap;
+      stripes(x, px, cy - r, r * 2, r * 2, 2, C.muted, 4, 1.6);
+      text(x, "Held " + time(sums.held), px + r * 2 + 6, py, size, C.muted, 550);
+    }
+
+    function laptopSide() {
+      const left = tower.x - pad * 2 - 6;
+      sampleTag(x, pad, 22 * u, 13 * u);
+      dayLine(pad, 84 * u, 21 * u);
+      const size = Math.min(92 * u, left / 3.55);
+      bigClock(pad, 84 * u + size * 0.98, size);
+      const y = 84 * u + size * 0.98;
+      stateLine(pad, y + 30 * u, 16 * u);
+      smallClocks(pad, y + 56 * u, 14.5 * u, 16 * u);
+      const top = y + 78 * u;
+      if (leave) {
+        x.save(); x.globalAlpha = leave;
+        if (alone) sandwich(x, pad + left * 0.5, top + (base - top) * 0.5, Math.min(left * 0.62, (base - top) * 0.8), alone, t);
+        else drawChat(x, pad, top, left, base - top, t, 1 * u);
+        x.restore();
+      }
+      if (arrive) {
+        x.save(); x.globalAlpha = arrive;
+        const big = Math.min(54 * u, left / 5.6), yy = base - 6 * u + (1 - arrive) * 14;
+        text(x, "Show you", pad - 2, yy - big * 0.94, big, C.orange, 800, "left", -0.055);
+        text(x, "did it.", pad - 2, yy, big, C.orange, 800, "left", -0.055);
+        x.restore();
+      }
+      const rx = tower.x + tower.w + pad * 1.35, rw = W - rx - pad;
+      drawTicket(x, rx, 0, rw, u, t, ended);
+      if (s.lapse && !(t > s.t1 + GAP * 0.6 && s !== last)) {
+        const h = rw * 0.66, k = back((t - s.t0 + 0.3) / 0.45);
+        lapse(x, rx, base + 2 - h + (1 - k) * (h + 60), rw, h, s, t, alone, 12 * u);
+      }
+    }
+
+    function phoneSide() {
+      sampleTag(x, pad, 14, 11.5);
+      dayLine(pad, 62, 16);
+      const size = Math.min(62, W * 0.16);
+      bigClock(pad, 62 + size * 0.95, size);
+      const y = 62 + size * 0.95;
+      stateLine(pad, y + 23, 13.5);
+      smallClocks(pad, y + 43, 12.5, 12);
+      const cx = W * 0.62, cw = W - cx - pad;
+      if (ended) {
+        x.save(); x.globalAlpha = arrive;
+        text(x, "Show you", W - pad, 44, 27, C.orange, 800, "right", -0.05);
+        text(x, "did it.", W - pad, 70, 27, C.orange, 800, "right", -0.05);
+        x.restore();
+      } else if (alone) sandwich(x, cx + cw * 0.5, 74, cw * 0.86, alone, t);
+      else drawChat(x, cx, 12, cw, 92, t, 0.62);
+      if (s.lapse && !(t > s.t1 + GAP * 0.6 && s !== last)) {
+        const k = back((t - s.t0 + 0.3) / 0.45), w = cw;
+        lapse(x, W - pad - w + (1 - k) * (w + 40), sky + 6, w, w * 0.64, s, t, alone, 9.5);
+      }
+    }
+  }
+
+  function sampleTag(x, px, py, size) {
+    x.font = "700 " + size + "px " + FONT;
+    const label = "Sample project, all made up", w = x.measureText(label).width + size * 1.3;
+    box(x, px, py, w, size * 1.85, 4, C.yellow);
+    text(x, label, px + size * 0.65, py + size * 1.29, size, C.ink, 700);
+  }
+
+  // ---- the tower: edits fall as bricks, a commit presses them into one bar ---
+  function drawTower(x, box_, base, t, phone, u, ended) {
+    const { x: X, w } = box_;
+    const cw = w / COLS, bh = phone ? 6 : 8 * u, gap = phone ? 1 : 1.5;
+    const floor = phone ? 11 : 14 * u;
+    const scale = Math.max(0, box_.h - commits.length * floor) / totalRoot;
+    let y = base;
+    for (const pile of piles) {
+      const c = pile.commit, k = clamp((t - c.t - 0.06) / SQUASH);
+      if (pile.bricks.length && t < pile.bricks[0].t && k <= 0) break;
+      const barH = floor + Math.pow(c.lines, 0.62) * scale;
+      const landed = pile.bricks.filter((b) => t >= b.t + 0.3).length;
+      const loose = Math.ceil(landed / COLS) * bh;
+      const press = k >= 1 ? 1 : k * k * (3 - 2 * k);
+      const h = lerp(loose, barH, press);
+      if (k < 1) {
+        x.save();
+        x.globalAlpha = 1 - press * 0.4;
+        for (const b of pile.bricks) {
+          const f = (t - b.t) / 0.42;
+          if (f <= 0) continue;
+          const squeeze = loose > 0 ? h / loose : 1;
+          const row = bh * lerp(1, squeeze, press);
+          const rest = y - (b.row + 1) * row;
+          const from = Math.min(rest - 120, y - box_.h * 0.5 - 150 - rnd(b.seed) * 60);
+          const by = f >= 1 ? rest : lerp(from, rest, f * f);
+          const bx = X + b.col * cw + (f < 1 ? (rnd(b.seed + 5) - 0.5) * 60 * (1 - f) : 0);
+          if (c.held) stripes(x, bx + gap / 2, by + gap / 2, cw - gap, row - gap, 1.5, C.muted, 5, 1.4);
+          else box(x, bx + gap / 2, by + gap / 2, cw - gap, row - gap, 1.5, b.ai ? C.blue : C.orange);
+        }
+        x.restore();
+      }
+      if (k > 0) {
+        const a = clamp(k * 1.6 - 0.4), top = y - h;
+        const mine = pile.mine / Math.max(1, pile.mine + pile.ai);
+        x.save(); x.globalAlpha = a;
+        if (c.held) stripes(x, X, top + gap / 2, w, h - gap, 3, "#77727a", 9, 3);
+        else {
+          box(x, X, top + gap / 2, w, h - gap, 3, C.blue);
+          x.save(); box(x, X, top + gap / 2, w, h - gap, 3); x.clip();
+          x.fillStyle = C.orange; x.fillRect(X, top, Math.round(w * mine), h); x.restore();
+        }
+        const flash = clamp(1 - (t - c.t - 0.3) / 0.5);
+        if (flash > 0 && k >= 0.9) { x.globalAlpha = flash * 0.75; box(x, X, top + gap / 2, w, h - gap, 3, C.paper); }
+        // The title is typed in as the bar settles.
+        const size = phone ? 11 : 13.5 * u, typed = clamp((t - c.t - 0.3) / 0.4);
+        if (typed > 0) {
+          x.globalAlpha = 1;
+          x.font = "700 " + size + "px " + FONT;
+          let title = fit(x, c.title, w - 18 - (phone ? 0 : 54 * u));
+          title = title.slice(0, Math.ceil(title.length * typed));
+          const ty = top + h / 2 + size * 0.35;
+          if (c.held) box(x, X + 4, top + h / 2 - size * 0.66, x.measureText(title).width + 10, size * 1.32, 3, C.row);
+          text(x, title, X + 9, ty, size, c.held ? C.cream : C.ink, 700);
+          if (!phone && typed === 1) {
+            if (c.held) {
+              x.font = "600 " + size * 0.86 + "px " + FONT;
+              const nw = x.measureText("+" + c.added + " −" + c.removed).width + 10;
+              box(x, X + w - nw - 4, top + h / 2 - size * 0.66, nw, size * 1.32, 3, C.row);
+            }
+            text(x, "+" + c.added + " −" + c.removed, X + w - 9, ty, size * 0.86, c.held ? C.muted : C.ink, 600, "right");
+          }
+        }
+        x.restore();
+        sparks(x, X, w, top, t - c.t - 0.36, c);
+      }
+      y -= h;
+    }
+    // A test run: a yellow line sweeps across the top of the work.
+    for (const e of events) {
+      if (e.kind !== "test") continue;
+      const k = (t - e.t) / 0.45;
+      if (k <= 0 || k >= 1) continue;
+      x.save(); x.globalAlpha = 1 - k * k;
+      const sw = w * out(k);
+      x.fillStyle = C.yellow; x.fillRect(X, y - 7, sw, 3);
+      text(x, "test run", X + Math.min(sw, w - 48 * (phone ? 0.85 : u)), y - 13, phone ? 11 : 12.5 * u, C.yellow, 700);
+      x.restore();
+    }
+  }
+
+  function sparks(x, X, w, y, k, c) {
+    if (k <= 0 || k >= 0.9 || c.held) return;
+    for (let i = 0; i < 14; i++) {
+      const a = rnd(c.index * 31 + i), b = rnd(c.index * 57 + i * 3);
+      const px = X + w * a + (b - 0.5) * 60 * k;
+      const py = y - (30 + 95 * b) * out(k) + 40 * k * k;
+      x.save(); x.globalAlpha = 1 - k / 0.9;
+      const size = 2 + 3 * b;
+      x.fillStyle = i % 3 ? C.orange : C.yellow; x.fillRect(px, py, size, size); x.restore();
+    }
+  }
+
+  // ---- the chat: how long each prompt was, never what it said ---------------
+  function wordRows(item, width, z) {
+    const rows = [[]];
+    let px = 0;
+    for (let i = 0; i < item.words; i++) {
+      const w = (9 + 25 * rnd(item.id * 13 + i)) * z;
+      if (px + w > width && px > 0) { rows.push([]); px = 0; }
+      rows[rows.length - 1].push([px, w]);
+      px += w + 5 * z;
+    }
+    return rows;
+  }
+  function drawChat(x, X, Y, w, h, t, z) {
+    const line = 13 * z, padB = 10 * z, small = z < 0.8;
+    x.save(); x.beginPath(); x.rect(X - 1, Y, w + 2, h); x.clip();
+    let y = Y + h;
+    for (let i = chat.length - 1; i >= 0 && y > Y - 40; i--) {
+      const m = chat[i];
+      if (t < m.t) continue;
+      const k = back((t - m.t) / 0.3), grow = out((t - m.t) / 0.22);
+      let mh;
+      if (m.ai) {
+        const done = clamp((t - m.t) / Math.max(0.05, m.t1 - m.t));
+        const len = clamp(Math.sqrt((m.b - m.a) / 1600), 0.12, 1) * (w * 0.78);
+        mh = 15 * z;
+        const top = y - mh * grow;
+        box(x, X, top, len * done, mh, 3, C.blue);
+        if (!small) text(x, time(Math.max(60, (m.b - m.a) * done)), X + len * done + 8 * z, top + 12 * z, 12.5 * z, "#7dbcf0", 600);
+      } else {
+        const bw = Math.min(w, Math.max(70 * z, w * 0.86));
+        const rows = wordRows(m, bw - padB * 2, z);
+        const width = rows.length > 1 ? bw : rows[0].reduce((a, r) => Math.max(a, r[0] + r[1]), 0) + padB * 2;
+        mh = rows.length * line + padB * 2 - 5 * z;
+        const top = y - mh * grow;
+        x.save();
+        x.translate(X + w, top + mh); x.scale(k, k); x.translate(-X - w, -top - mh);
+        box(x, X + w - width, top, width, mh, 9 * z, C.cream);
+        x.fillStyle = "#cbbfae";
+        rows.forEach((r, ri) => r.forEach(([a, b]) => {
+          x.fillRect(X + w - width + padB + a, top + padB + ri * line, b, 8 * z);
+        }));
+        x.restore();
+      }
+      y -= mh * grow + 10 * z * grow;
+    }
+    const fade = x.createLinearGradient(0, Y, 0, Y + 34 * z);
+    fade.addColorStop(0, C.ink); fade.addColorStop(1, "rgba(23,23,29,0)");
+    x.fillStyle = fade; x.fillRect(X - 1, Y - 2, w + 2, 34 * z + 2);
+    x.restore();
+  }
+
+  // ---- the receipt, printed a day at a time ---------------------------------
+  function drawTicket(x, X, Y, w, u, t, ended) {
+    const size = 14 * u, row = 23 * u, inset = 15 * u, head = 48 * u;
+    const doneRows = sessions.reduce((n, s) => n + out((t - s.t1 - 0.02) / 0.3), 0);
+    const foot = 42 * u * ended;
+    const h = head + doneRows * row + foot + 12 * u;
+    x.save();
+    x.beginPath(); x.rect(X - 6, Y, w + 12, h + 12); x.clip();
+    x.fillStyle = C.cream; x.fillRect(X, Y, w, h);
+    // torn edge
+    x.beginPath(); x.moveTo(X, Y + h);
+    const teeth = Math.round(w / (9 * u));
+    for (let i = 0; i <= teeth; i++) x.lineTo(X + (w * i) / teeth, Y + h + (i % 2 ? 5 * u : 0));
+    x.lineTo(X + w, Y + h); x.fill();
+    text(x, data.project, X + inset, Y + 31 * u, 19 * u, C.ink, 800, "left", -0.03);
+    text(x, "hours", X + w - inset, Y + 31 * u, 13 * u, "#6e665c", 600, "right");
+    dash(Y + 42 * u);
+    let y = Y + head + 14 * u;
+    for (const s of sessions) {
+      if (t < s.t1) break;
+      if (s.held) {
+        text(x, s.short + " " + s.date, X + inset, y, size, "#6e665c", 600);
+        x.font = "600 " + size + "px " + FONT;
+        const label = "held " + time(s.held), lw = x.measureText(label).width + 12 * u;
+        stripes(x, X + w - inset - lw, y - size, lw, size * 1.36, 3, "#d9cbb8", 6, 2, "#f1e5d5");
+        text(x, label, X + w - inset - 6 * u, y, size, "#4a443d", 600, "right");
+      } else {
+        text(x, s.short + " " + s.date, X + inset, y, size, C.ink, 600);
+        text(x, time(s.counted), X + w - inset, y, size, C.ink, 700, "right");
+      }
+      y += row;
+    }
+    if (ended) {
+      dash(y - 10 * u);
+      text(x, "Counted", X + inset, y + 15 * u, 17 * u, C.ink, 800, "left", -0.02);
+      text(x, time(final.counted), X + w - inset, y + 15 * u, 17 * u, C.ink, 800, "right", -0.02);
+    }
+    x.restore();
+    function dash(yy) {
+      x.save(); x.strokeStyle = "#cdbfa9"; x.lineWidth = 1.5; x.setLineDash([4, 4]);
+      x.beginPath(); x.moveTo(X + inset, yy); x.lineTo(X + w - inset, yy); x.stroke(); x.restore();
+    }
+  }
+
+  // ---- the AI works alone: someone has a sandwich ----------------------------
+  function sandwich(x, cx, cy, w, span, t) {
+    const k = clamp((t - span.t0) / (span.t1 - span.t0)), in_ = back((t - span.t0) / 0.3);
+    const h = w * 0.52;
+    x.save(); x.translate(cx, cy); x.scale(in_, in_); x.translate(-w / 2, -h / 2);
+    const layer = (y, hh, r, color) => box(x, 0, y * h, w, hh * h, r * h, color);
+    x.fillStyle = "#c9b48f"; x.fillRect(w * 0.29, -h * 0.2, w * 0.016, h * 0.4);
+    x.beginPath(); x.arc(w * 0.298, -h * 0.14, w * 0.05, 0, 7); x.fillStyle = "#8aa84a"; x.fill();
+    layer(0.06, 0.3, 0.1, "#b9772f"); box(x, w * 0.018, h * 0.09, w * 0.964, h * 0.24, h * 0.08, "#f0cf9a");
+    x.fillStyle = "#7fb84e"; x.beginPath(); x.moveTo(-w * 0.03, h * 0.4);
+    for (let i = 0; i <= 8; i++) x.quadraticCurveTo(w * (i - 0.5) / 8, h * (i % 2 ? 0.56 : 0.44), w * i / 8 * 1.03, h * 0.42);
+    x.lineTo(w * 1.03, h * 0.34); x.lineTo(-w * 0.03, h * 0.34); x.fill();
+    layer(0.5, 0.1, 0.04, C.red); layer(0.6, 0.08, 0.02, C.yellow); layer(0.69, 0.27, 0.1, "#b9772f");
+    box(x, w * 0.018, h * 0.72, w * 0.964, h * 0.21, h * 0.08, "#f0cf9a");
+    // Bites come off the right side as the AI's time goes by.
+    x.fillStyle = C.ink;
+    const bites = Math.floor(k * 6.99);
+    for (let i = 0; i < bites; i++) {
+      const col = Math.floor(i / 2);
+      for (let j = 0; j < 3; j++) {
+        x.beginPath();
+        x.arc(w * (1.02 - col * 0.2 - (i % 2) * 0.06), h * ((i % 2 ? 0.68 : 0.22) + (j - 1) * 0.26), w * 0.13, 0, 7);
+        x.fill();
+      }
+    }
+    x.restore();
+  }
+
+  // ---- the timelapse window: a made-up recording of the game -----------------
+  function lapse(x, X, Y, w, h, s, t, alone, size) {
+    const bar = size * 1.9, f = Math.floor(t * 9), ts = real(t);
+    x.save();
+    box(x, X - 2, Y - 2, w + 4, h + 4, 8, C.paper);
+    text(x, "timelapse (made up)", X + 10, Y + size * 1.36, size, C.ink, 700);
+    x.beginPath(); x.roundRect(X + 2, Y + bar, w - 4, h - bar - 2, 5); x.clip();
+    const gx = X + 2, gy = Y + bar, gw = w - 4, gh = h - bar - 2;
+    const done = commits.filter((c) => c.t + 0.3 <= t).map((c) => c.title);
+    const has = (name) => done.some((d) => d.includes(name));
+    const fresh = events.filter((e) => e.t <= t && e.t > t - 0.9 && (e.kind === "ai" || e.kind === "edit")).length;
+    if (alone || (!has("garden")) || (fresh > 6 && t < last.t1)) editor(); else game();
+    x.restore();
+
+    // The code window is blank bars: a real recording belongs to its owner, and
+    // this one is drawn.
+    function editor() {
+      x.fillStyle = "#1f2430"; x.fillRect(gx, gy, gw, gh);
+      const lh = gh / 9;
+      for (let i = 0; i < 10; i++) {
+        const n = i + Math.floor(f / 2);
+        const ind = [0, 1, 2, 2, 3, 2, 1, 1, 2, 0][n % 10] * gw * 0.05;
+        let px = gx + gw * 0.07 + ind;
+        for (let j = 0; j < 1 + Math.floor(rnd(n) * 4); j++) {
+          const ww = gw * (0.05 + 0.13 * rnd(n * 7 + j));
+          box(x, px, gy + lh * (i + 0.3), ww, lh * 0.36, 2, ["#5a6b8c", "#4d8fc4", "#8b93a5", "#c98a4b"][Math.floor(rnd(n + j * 3) * 4)]);
+          px += ww + gw * 0.02;
+        }
+      }
+    }
+    function game() {
+      const night = has("night") && !(t > last.t1), P = gw / 200;
+      x.fillStyle = night ? "#27355c" : "#bfe3ee"; x.fillRect(gx, gy, gw, gh);
+      x.fillStyle = night ? "#f4ecd0" : "#ffd35c";
+      x.beginPath(); x.arc(gx + gw * 0.92, gy + gh * 0.14, 9 * P, 0, 7); x.fill();
+      const gyy = gy + gh * 0.76;
+      x.fillStyle = night ? "#3f6b4d" : "#8cc665"; x.fillRect(gx, gyy, gw, gh);
+      x.fillStyle = night ? "#335a40" : "#79b455";
+      for (let i = 0; i < 16; i++) x.fillRect(gx + ((i * 47) % 200) * P, gyy + (4 + (i * 13) % 26) * P, 5 * P, 1.6 * P);
+      if (has("mailboxes")) {
+        const mx = gx + gw * 0.8;
+        x.fillStyle = "#7a5a40"; x.fillRect(mx, gyy - 16 * P, 3 * P, 17 * P);
+        box(x, mx - 7 * P, gyy - 26 * P, 18 * P, 11 * P, 5 * P, C.red);
+        x.fillStyle = C.yellow; x.fillRect(mx + 9 * P, gyy - 31 * P, 2 * P, 8 * P);
+      }
+      const wall = has("climb");
+      if (wall) { x.fillStyle = "#b08d74"; x.fillRect(gx + gw * 0.44, gyy - 34 * P, 26 * P, 34 * P); }
+      if (has("a snail")) {
+        const speed = has("slow down") ? 5 : 17;
+        let p = ((f * speed) % 230) - 20, sy = gyy, rot = 0;
+        if (wall) {
+          // Along the ground, up the wall, over the top and down again.
+          const a = 0.44 * 200, q = (f * 6) % 330;
+          if (q < a) p = q; else if (q < a + 34) { p = a; sy = gyy - (q - a) * P; rot = -Math.PI / 2; }
+          else if (q < a + 60) { p = a + (q - a - 34); sy = gyy - 34 * P; }
+          else if (q < a + 94) { p = a + 26; sy = gyy - (34 - (q - a - 60)) * P; rot = Math.PI / 2; }
+          else p = a + 26 + (q - a - 94);
+        }
+        if (has("slime")) { x.fillStyle = "rgba(255,255,255,.55)"; x.fillRect(gx, gyy + 0.5 * P, Math.max(0, p * P), 2.2 * P); }
+        if (has("letters")) for (let i = 0; i < 3; i++) if (p < 40 + i * 55) letter(gx + (46 + i * 55) * P, gyy - 7 * P);
+        snail(gx + p * P, sy, P * 1.25, rot);
+      }
+      if (has("beetle")) {
+        const bx = gx + gw * 0.62 + Math.sin(f) * P;
+        x.fillStyle = "#3b2f4a"; x.beginPath(); x.ellipse(bx, gyy - 4 * P, 8 * P, 5 * P, 0, 0, 7); x.fill();
+        x.fillStyle = C.yellow; x.beginPath(); x.arc(bx + 1 * P, gyy - (16 + (f % 3)) * P, 3 * P, 0, 7); x.fill();
+      }
+      if (has("rain") && t < last.t1) {
+        x.strokeStyle = "rgba(255,255,255,.6)"; x.lineWidth = P; x.beginPath();
+        for (let i = 0; i < 26; i++) {
+          const rx = gx + ((i * 61 + f * 9) % 210) * P, ry = gy + ((i * 37 + f * 23) % 100) * P;
+          x.moveTo(rx, ry); x.lineTo(rx - 2 * P, ry + 7 * P);
+        }
+        x.stroke();
+      }
+      if (has("title") && t > last.t1 - 0.4) {
+        text(x, "SNAIL MAIL", gx + gw / 2, gy + gh * 0.34, 25 * P, night ? C.paper : C.ink, 800, "center", -0.03);
+        text(x, "slow, but it gets there", gx + gw / 2, gy + gh * 0.34 + 13 * P, 9.5 * P, night ? C.cream : C.ink, 600, "center");
+      }
+    }
+    function letter(a, b) {
+      const P = gw / 200;
+      x.fillStyle = C.paper; x.fillRect(a, b, 11 * P, 7 * P);
+      x.strokeStyle = C.red; x.lineWidth = 0.9 * P; x.beginPath();
+      x.moveTo(a, b); x.lineTo(a + 5.5 * P, b + 4 * P); x.lineTo(a + 11 * P, b); x.stroke();
+    }
+    function snail(a, b, P, rot) {
+      x.save(); x.translate(a, b); x.rotate(rot);
+      box(x, -13 * P, -5 * P, 27 * P, 5 * P, 2.5 * P, "#e8c08a");
+      box(x, 8 * P, -13 * P, 5.5 * P, 12 * P, 2.7 * P, "#e8c08a");
+      x.strokeStyle = "#e8c08a"; x.lineWidth = 1.2 * P; x.beginPath();
+      x.moveTo(9.5 * P, -12 * P); x.lineTo(8.5 * P, -18 * P); x.moveTo(12 * P, -12 * P); x.lineTo(13.5 * P, -18 * P); x.stroke();
+      x.fillStyle = C.ink; for (const e of [8.5, 13.5]) { x.beginPath(); x.arc(e * P, -18.5 * P, 1.3 * P, 0, 7); x.fill(); }
+      x.fillStyle = C.orange; x.beginPath(); x.arc(-1.5 * P, -11 * P, 9 * P, 0, 7); x.fill();
+      x.strokeStyle = "#a94a10"; x.lineWidth = 1.6 * P; x.beginPath();
+      for (let i = 0; i < 26; i++) { const r = 7.4 * (1 - i / 28), q = i * 0.42; x[i ? "lineTo" : "moveTo"]((-1.5 + r * Math.cos(q)) * P, (-11 + r * Math.sin(q)) * P); }
+      x.stroke();
+      if (has("tiny hats")) { x.fillStyle = C.ink; x.fillRect(6 * P, -15 * P, 9.5 * P, 1.6 * P); x.fillRect(8 * P, -20 * P, 5.5 * P, 5.5 * P); }
+      x.restore();
+    }
+  }
+
+  // ---- the track: every event, and what the time under it was ----------------
+  function drawTrack(x, W, H, t, opts = {}) {
+    const phone = W < 620, X = (v) => clamp(v / trackEnd) * W;
+    const band = phone ? 9 : 11, bandY = H - (phone ? 27 : 30), mid = bandY - 7, tall = mid - 6;
+    x.clearRect(0, 0, W, H);
+    x.fillStyle = C.ink; x.fillRect(0, 0, W, H);
+    for (const s of sessions) {
+      if (s.held) { x.save(); x.globalAlpha = 0.3; stripes(x, X(s.t0), 0, X(s.t1) - X(s.t0), bandY - 4, 0, C.muted, 9, 2.5, C.ink); x.restore(); }
+      x.fillStyle = C.line; x.fillRect(X(s.t0), bandY, X(s.t1) - X(s.t0), band);
+    }
+    for (const z of spans.alone) { x.fillStyle = C.blue; x.fillRect(X(z.t0), bandY, X(z.t1) - X(z.t0), band); }
+    for (const z of spans.counted) { x.fillStyle = C.orange; x.fillRect(X(z.t0), bandY, X(z.t1) - X(z.t0), band); }
+    for (const z of spans.held) stripes(x, X(z.t0), bandY, X(z.t1) - X(z.t0), band, 0, C.cream, 5, 1.8);
+    for (const e of events) {
+      const px = X(e.t), bw = phone ? 1.2 : 2;
+      if (e.kind === "prompt") { const h = tall * (0.25 + 0.6 * clamp(Math.sqrt(e.n / 80))); x.fillStyle = C.cream; x.fillRect(px - bw, mid - h, bw * 1.8, h); }
+      if (e.kind === "edit" || e.kind === "ai") {
+        const h = tall * (0.08 + 0.5 * clamp(Math.sqrt(e.n / 120)));
+        x.fillStyle = e.kind === "ai" ? C.blue : e.held ? C.muted : C.orange; x.fillRect(px - bw / 2, mid - h, bw, h);
+      }
+      if (e.kind === "test") { x.fillStyle = C.yellow; x.beginPath(); x.arc(px, mid - tall * 0.66, phone ? 1.7 : 2.6, 0, 7); x.fill(); }
+      if (e.kind === "commit") {
+        const size = phone ? 3.2 : 5;
+        x.fillStyle = e.held ? C.dim : C.paper;
+        x.fillRect(px - 0.5, mid - tall + size, 1, tall - size);
+        x.save(); x.translate(px, mid - tall + size); x.rotate(Math.PI / 4); x.fillRect(-size * 0.7, -size * 0.7, size * 1.4, size * 1.4); x.restore();
+      }
+    }
+    const px = X(t);
+    if (!opts.whole) { x.fillStyle = "rgba(23,23,29,.62)"; x.fillRect(px, 0, W - px, bandY + band); }
+    sessions.forEach((s) => {
+      const on = opts.whole || t >= s.t0 - 0.2;
+      text(x, phone ? s.short : s.short + " " + s.date, X(s.t0), H - 3, phone ? 11 : 12.5, on ? C.cream : C.dim, 600);
+    });
+    if (!opts.whole) {
+      x.fillStyle = C.paper; x.fillRect(px - 1, 0, 2, bandY + band + 1);
+      x.beginPath(); x.arc(clamp(px, 7, W - 7), bandY + band / 2, 7, 0, 7); x.fill();
+      x.lineWidth = 2.5; x.strokeStyle = C.ink; x.stroke();
+    }
+  }
+
+  // ---- the picture to share -------------------------------------------------
+  function drawShare(x) {
+    const W = 1200, H = 630;
+    x.fillStyle = C.ink; x.fillRect(0, 0, W, H);
+    draw(x, W, 520, length);
+    x.save(); x.translate(30, 536); drawTrack(x, W - 60, 82, length, { whole: true }); x.restore();
+  }
+
+  // Where to stop for someone who has animations off: each commit, and the
+  // middle of each stretch where the clock wasn't running.
+  const stops = commits.map((c) => c.t + 0.85)
+    .concat(spans.alone.filter((z) => z.b - z.a >= LONG_ALONE).map((z) => (z.t0 + z.t1) / 2))
+    .concat(sessions.filter((s) => s.held).map((s) => lerp(s.t0, s.t1, 0.35)))
+    .concat([length]).sort((a, b) => a - b);
+
+  return { data, length, trackEnd, sessions, commits, events, spans, final, totals, sessionAt, real, stops, time, draw, drawTrack, drawShare, minutesPerSecond: RATE / MIN };
+}
+
+if (typeof module !== "undefined") module.exports = { Replay };
+</script>
+<script>
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) Ember contributors. See LICENSE.
+//
+// The controls around replay.js: play, pause, scrub, keys, sound, the picture.
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const R = Replay(JSON.parse($("data").textContent));
+  const stage = $("stage"), track = $("track"), seek = $("seek"), player = $("player");
+  const calmly = matchMedia("(prefers-reduced-motion: reduce)");
+  let t = 0, playing = false, speed = 1, poster = true, before = 0, wait = 0, frame = 0;
+  seek.max = R.length.toFixed(2);
+
+  // ---- drawing -----------------------------------------------------------
+  function size() {
+    const w = player.clientWidth, phone = w < 620;
+    const room = innerHeight - (phone ? 200 : 178);
+    const h = Math.round(phone ? Math.max(470, Math.min(590, room)) : Math.max(400, Math.min(640, w * 0.5, room)));
+    fitCanvas(stage, w, h);
+    fitCanvas(track, track.parentElement.clientWidth, phone ? 78 : 92);
+    paint();
+  }
+  function fitCanvas(c, w, h) {
+    const d = Math.min(3, devicePixelRatio || 1);
+    c.width = Math.round(w * d); c.height = Math.round(h * d);
+    c.style.height = h + "px";
+    c.w = w; c.h = h; c.d = d;
+  }
+  function on(c, fn) { const x = c.getContext("2d"); x.setTransform(c.d, 0, 0, c.d, 0, 0); fn(x, c.w, c.h); }
+  const mmss = (v) => Math.floor(v / 60) + ":" + String(Math.floor(v % 60)).padStart(2, "0");
+  function paint() {
+    on(stage, (x, w, h) => R.draw(x, w, h, poster ? R.length : t));
+    on(track, (x, w, h) => R.drawTrack(x, w, h, t));
+    $("clock").textContent = mmss(t) + " / " + mmss(R.length);
+    seek.value = t;
+    const s = R.sessionAt(t), n = R.totals(t);
+    seek.setAttribute("aria-valuetext", s.name + " " + s.date + ", " + R.time(n.counted) + " counted" + (s.held ? ", this day is held for review" : ""));
+  }
+  function label() {
+    const done = t >= R.length - 0.01;
+    $("play").textContent = playing ? "Pause" : done ? "Watch again" : "Play";
+    $("start").hidden = !poster;
+  }
+
+  // ---- playing -----------------------------------------------------------
+  function play() {
+    if (t >= R.length - 0.01) t = 0;
+    const box = player.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > innerHeight) player.scrollIntoView({ block: box.height < innerHeight ? "center" : "start", behavior: calmly.matches ? "auto" : "smooth" });
+    poster = false; playing = true; before = 0; wait = 0;
+    label(); paint(); cancelAnimationFrame(frame); frame = requestAnimationFrame(tick);
+  }
+  function pause() { playing = false; cancelAnimationFrame(frame); label(); }
+  function tick(now) {
+    if (!playing) return;
+    const dt = before ? Math.min(0.1, (now - before) / 1000) : 0;
+    before = now;
+    if (calmly.matches) {
+      // No movement: show one finished step, wait, show the next.
+      wait -= dt * speed;
+      if (wait <= 0) { move(R.stops.find((s) => s > t + 0.01) ?? R.length); wait = 1.6; }
+    } else move(t + dt * speed);
+    if (t >= R.length - 0.001) pause(); else frame = requestAnimationFrame(tick);
+  }
+  function move(to) { const from = t; t = Math.max(0, Math.min(R.length, to)); sing(from, t); paint(); }
+  function jump(to) { poster = false; t = Math.max(0, Math.min(R.length, to)); wait = 1.6; label(); paint(); }
+  const toggle = () => (playing ? pause() : play());
+
+  $("play").onclick = toggle; stage.onclick = toggle;
+  $("start").onclick = () => { play(); $("play").focus({ preventScroll: true }); };
+  // The scrubber ends where the last day does; the closing picture is after it.
+  const fromTrack = (e) => { const b = seek.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * R.trackEnd; };
+  let dragging = false;
+  seek.addEventListener("pointerdown", (e) => { dragging = true; seek.setPointerCapture(e.pointerId); jump(fromTrack(e)); });
+  seek.addEventListener("pointermove", (e) => { if (dragging) jump(fromTrack(e)); });
+  for (const kind of ["pointerup", "pointercancel"]) seek.addEventListener(kind, () => { dragging = false; });
+  seek.addEventListener("input", () => { if (dragging) seek.value = t; else jump(+seek.value); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || $("picture").open) return;
+    const here = player.contains(e.target), free = e.target === document.body;
+    if (!here && !free) return;
+    const b = player.getBoundingClientRect();
+    if (free && (b.bottom < innerHeight * 0.4 || b.top > innerHeight * 0.6)) return;
+    const button = e.target.tagName === "BUTTON";
+    if (e.key === " " && !button) toggle();
+    else if (e.key === "ArrowRight") jump(t + 2);
+    else if (e.key === "ArrowLeft") jump(t - 2);
+    else if (e.key === "Home" && here) jump(0);
+    else if (e.key === "End" && here) jump(R.length);
+    else if (e.key.toLowerCase() === "m") $("sound").click();
+    else return;
+    e.preventDefault();
+  });
+  document.querySelectorAll("[data-speed]").forEach((b) => {
+    b.onclick = () => {
+      speed = +b.dataset.speed;
+      document.querySelectorAll("[data-speed]").forEach((o) => o.setAttribute("aria-pressed", o === b));
+    };
+  });
+
+  // ---- sound: a soft note for each thing that happens ----------------------
+  let audio = null, loud = false, lastNote = 0;
+  const NOTES = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22];
+  function note(step, secs, volume, shape = "triangle", delay = 0) {
+    const o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime + delay;
+    o.type = shape; o.frequency.value = 220 * 2 ** (NOTES[step % 10] / 12 + Math.floor(step / 10));
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(volume, at + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + secs);
+    o.connect(g).connect(audio.destination); o.start(at); o.stop(at + secs + 0.02);
+  }
+  function sing(from, to) {
+    if (!loud || !audio || to - from > 0.6) return;
+    for (const e of R.events) {
+      if (e.t <= from || e.t > to) continue;
+      if (e.kind === "commit") [0, 2, 4].forEach((n, i) => note(n + 3 + (e.index % 3), 0.55, 0.07, "triangle", 0.3 + i * 0.05));
+      else if (audio.currentTime - lastNote < 0.05) continue;
+      else if (e.kind === "prompt") note(1, 0.3, 0.09, "sine");
+      else if (e.kind === "test") note(12, 0.2, 0.04, "sine");
+      else if (e.kind !== "stop") note((e.kind === "ai" ? 0 : 5) + (e.n % 5), 0.12, e.held ? 0.015 : 0.05);
+      lastNote = audio.currentTime;
+    }
+  }
+  $("sound").onclick = () => {
+    loud = !loud;
+    if (loud) { audio = audio || new (window.AudioContext || webkitAudioContext)(); audio.resume(); note(5, 0.25, 0.06); }
+    $("sound").setAttribute("aria-pressed", loud);
+  };
+
+  // ---- the picture ---------------------------------------------------------
+  $("share").onclick = () => {
+    pause();
+    const c = document.createElement("canvas"); c.width = 1200; c.height = 630;
+    R.drawShare(c.getContext("2d"));
+    $("shot").src = c.toDataURL("image/png");
+    $("shot").alt = "snail-mail, a sample project: " + R.time(R.final.counted) + " counted over " + R.sessions.length + " days, " + R.commits.length + " commits. Show you did it.";
+    let framed = true; try { framed = window.top !== window; } catch { /* another site's frame */ }
+    $("save").hidden = framed; if (!framed) $("save").href = $("shot").src;
+    $("picture").showModal();
+  };
+  $("close").onclick = () => $("picture").close();
+  $("picture").onclick = (e) => { if (e.target === $("picture")) $("picture").close(); };
+
+  // ---- the same story in words ----------------------------------------------
+  const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; };
+  R.sessions.forEach((s) => {
+    const li = el("li"), go = el("button", "", s.short + " " + s.date), what = el("div");
+    go.type = "button"; go.title = "Watch this day";
+    go.onclick = () => { jump(s.t0); play(); $("play").focus({ preventScroll: true }); };
+    what.append(s.commits.map((c) => c.title).join(", "), el("small", "", "AI alone " + R.time(s.alone) + (s.lapse ? ". Has a timelapse." : ".")));
+    li.append(go, what, el("span", s.held ? "time held" : "time", s.held ? "held " + R.time(s.held) : R.time(s.counted)));
+    if (s.held) {
+      const d = el("details"); d.append(el("summary", "", "Why it's held"));
+      R.data.receipts[s.receipt].holds.forEach((h) => d.append(el("p", "", h)));
+      li.append(d);
+    }
+    $("days").append(li);
+  });
+  $("total").textContent = R.time(R.final.counted);
+  [26, 14, 32, 9, 21, 30, 17].forEach((w) => { const u = el("u"); u.style.width = w + "px"; $("words").append(u); });
+
+  const calm = () => { $("calm").hidden = !calmly.matches; };
+  calmly.addEventListener("change", calm); calm();
+  new ResizeObserver(size).observe(player); addEventListener("resize", size);
+  size(); label();
+  // Canvas text needs the font ready, then one more paint.
+  Promise.all([500, 700, 800].map((w) => document.fonts.load(w + ' 20px "Figtree"'))).then(paint, paint);
+})();
+</script>
+</body>
+</html>
