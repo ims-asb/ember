@@ -108,24 +108,27 @@ fn is_settings(line: &str) -> bool {
 /// ends at the first `=` or `:`.
 fn split(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start_matches('\u{feff}').trim();
-    if line.starts_with(['#', ';']) {
+    if is_comment(line) {
         return None;
     }
     let (name, value) = line.split_once(['=', ':'])?;
     Some((name.trim(), value.trim()))
 }
 
-/// A setting's value as wakatime-cli reads it: up to a comment on the same line, and
-/// without quotes around it.
+/// A setting's value as wakatime-cli reads it: what is between quotes, or else
+/// up to a comment on the same line.
 fn plain(value: &str) -> &str {
-    let value = value.split(['#', ';']).next().unwrap_or_default().trim();
-    ['"', '\'']
+    let quoted = ['"', '\'']
         .into_iter()
-        .find_map(|q| {
-            let inside = value.strip_prefix(q)?.strip_suffix(q)?;
-            (!inside.contains(q)).then_some(inside)
-        })
-        .unwrap_or(value)
+        .find_map(|q| value.strip_prefix(q)?.split_once(q));
+    match quoted {
+        Some((inside, after)) if after.trim().is_empty() || is_comment(after) => inside,
+        _ => value.split(['#', ';']).next().unwrap_or_default().trim(),
+    }
+}
+
+fn is_comment(line: &str) -> bool {
+    line.trim_start().starts_with(['#', ';'])
 }
 
 /// The value of `key` in the `[settings]` section, if set. The last one counts when
@@ -699,6 +702,11 @@ mod tests {
             (
                 "comments",
                 Some("[settings]\n# api_key = old\napi_url = https://h.example/v1 ; mine\napi_key = k # new\n"),
+                Some(("https://h.example/v1", "k")),
+            ),
+            (
+                "a # in quotes",
+                Some("[settings]\napi_url = 'https://h.example/v1' # mine\napi_key = \"k\"\n"),
                 Some(("https://h.example/v1", "k")),
             ),
             (

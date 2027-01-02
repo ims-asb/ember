@@ -44,11 +44,9 @@ if ($userPath) {
 $home_ = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 # Ember's own plugin files can simply be deleted, if the step above couldn't. A
 # plugin of yours that has the same name doesn't start with Ember's first line.
-foreach ($f in @(
-    (Join-Path $home_ '.config\opencode\plugins\ember.js'),
-    (Join-Path $home_ '.config\kilo\plugins\ember.js'),
-    (Join-Path $(if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $home_ '.config' }) 'amp\plugins\ember.js')
-)) {
+$config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $home_ '.config' }
+foreach ($tool in 'opencode', 'kilo', 'amp') {
+    $f = Join-Path $config "$tool\plugins\ember.js"
     if ((Test-Path $f) -and "$(Get-Content $f -TotalCount 1)".StartsWith('// Added by Ember')) {
         Remove-Item -Force $f
         Write-Host "Removed $f"

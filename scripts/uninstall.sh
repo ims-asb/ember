@@ -27,7 +27,8 @@ fi
 
 # Ember's own plugin files can simply be deleted, if the step above couldn't. A
 # plugin of yours that has the same name doesn't start with Ember's first line.
-for f in "$HOME/.config/opencode/plugins/ember.js" "$HOME/.config/kilo/plugins/ember.js" "${XDG_CONFIG_HOME:-$HOME/.config}/amp/plugins/ember.js"; do
+for tool in opencode kilo amp; do
+  f="${XDG_CONFIG_HOME:-$HOME/.config}/$tool/plugins/ember.js"
   if [ -f "$f" ] && head -n 1 "$f" | grep -q '^// Added by Ember'; then rm -f "$f"; echo "Removed $f"; fi
 done
 
