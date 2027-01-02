@@ -234,6 +234,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "lookback",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "leaderboard",
         positional: &["[join|leave|status]", "[PROGRAM]"],
         valued: &[],

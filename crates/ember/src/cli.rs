@@ -71,6 +71,8 @@
 //!                                 --submit shows what will be public and asks first
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
 //!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
+//!   ember lookback                hours with Claude Code from before you had Ember, read from
+//!                                 its own files: not verified, and never sent or in a receipt
 //!   ember token rotate            get a new token (the old one stops working)
 //!   ember logout [--revoke [--yes]]
 //!                                 forget the token here; --revoke also turns it off on the server
@@ -80,8 +82,8 @@ use std::io::{IsTerminal, Read};
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
-    journal, kindle, logread, moves, native_host, plugins, preview, remote, session_notes, setup,
-    ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
+    journal, kindle, logread, lookback, moves, native_host, plugins, preview, remote,
+    session_notes, setup, ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -115,6 +117,7 @@ const USAGE: &str = "usage:
   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
   ember tokens <on|off>
   ember tokens [--days N]
+  ember lookback
   ember token rotate
   ember logout [--revoke [--yes]]
   ember pause [--for 30m|2h|tomorrow] | resume
@@ -291,6 +294,7 @@ pub fn run() -> ExitCode {
         ["doctor"] => doctor::run_cli(),
         ["kindle", rest @ ..] => result(kindle::run(rest)),
         ["tokens", rest @ ..] => result(tokens::run(rest)),
+        ["lookback"] => result(lookback::run()),
         ["token", "rotate"] => result(rotate_cmd()),
         ["logout", rest @ ..] => result(logout(rest)),
         ["account", "export", rest @ ..] => result(account_export(rest)),
@@ -643,6 +647,9 @@ fn setup_guided(yes: bool) -> Result<(), String> {
         "\nRestart any AI tool or editor that is open, work as usual, then run `ember report`.\n\
          To count commits too, run `ember setup git --write` inside a project."
     );
+    if let Some(line) = lookback::hint() {
+        println!("\n{line}");
+    }
     if failed.is_empty() {
         Ok(())
     } else {

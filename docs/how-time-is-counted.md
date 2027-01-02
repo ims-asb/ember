@@ -356,6 +356,28 @@ read, because the server is never sent single actions. `--days N` (up to 31),
 writes it somewhere else without opening it (some Linux browsers can't read
 `~/.ember`). `ember explain` prints one day in the terminal.
 
+## Before you had Ember
+
+Claude Code keeps a file for each session in `~/.claude/projects`, with the time of
+every message. `ember lookback` reads them, turns them into the events the hooks would
+have logged, and counts those with the same rules. Your own commits in those folders
+count too, if git still has them. It stops where Ember's log starts, and leaves out time
+the log already has, so no hour shows twice.
+
+These hours are **never verified**. Anyone can edit those files, so Ember only shows
+them to you: nothing is written to the log, and reports, goals, syncs and receipts are
+all made from the log.
+
+It can come out lower than your real time:
+
+- Claude Code deletes sessions after 30 days, unless told to keep them. `ember setup
+  claude-code` asks it to keep a year.
+- Reading and coding by hand leave nothing in those files, so only prompts, answers
+  and commits count. Long rows of prompts run into rule 8.
+- Scripts (`claude -p`) don't count, because the files can't say who started them.
+- If your Claude Code didn't write down when you allowed a command, that wait shows as
+  AI alone. Your own time is the same.
+
 ## When time is missing
 
 `ember missing --start 14:00 --end 16:00` (or "time missing?" in the desktop app) says how much

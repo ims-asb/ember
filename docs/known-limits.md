@@ -157,6 +157,8 @@ that made it, can be undone, and is logged both times.
   Amp, Antigravity, Droid, Windsurf, Junie, Freebuff and the VS Code
   extensions need a sign-in or a screen, so they are
   only tested against fixtures.
+- `ember lookback` was checked against short sittings in Claude Code 2.1.358 on Linux, where your time
+  was within a second of what the hooks logged. Older versions are only tested against made-up files.
 - It has not been tried on a real Windows laptop or an old machine.
 - A server runs at <https://ember.luke1i.hackclub.app>, run by the author on Hack
   Club's Nest. Hack Club sign-in was switched on there on 2026-12-24 and only the
