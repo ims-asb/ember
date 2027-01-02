@@ -240,6 +240,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::badge::routes())
         .merge(crate::program::routes())
         .merge(crate::programs::routes())
+        .merge(crate::add_members::routes())
         .merge(crate::program_ui::routes())
         .merge(crate::program_requests::routes())
         .merge(crate::review_queue::routes())
