@@ -77,10 +77,43 @@ fn ci_env(value: Option<&str>) -> bool {
 }
 
 /// One line of `ps -o ppid= -o args= -p PID`: the parent's pid and the command.
-fn parse_ps(line: &str) -> Option<(u32, &str)> {
+#[cfg(unix)]
+fn parse_ps(line: &str) -> Option<(u32, String)> {
     let line = line.trim_start();
     let (pid, args) = line.split_once(char::is_whitespace)?;
-    Some((pid.parse().ok()?, args.trim()))
+    Some((pid.parse().ok()?, args.trim().to_string()))
+}
+
+/// The parent's pid and the command line of the process `pid`.
+#[cfg(unix)]
+fn ask_ps(pid: u32) -> Option<(u32, String)> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    parse_ps(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The same from `/proc`, without starting a program for each answer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_proc(pid: u32) -> Option<(u32, String)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // `PID (NAME) STATE PPID ...`, and the name can hold brackets and spaces.
+    let stat = String::from_utf8_lossy(&stat);
+    let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
+    let args = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args = String::from_utf8_lossy(&args).replace('\0', " ");
+    Some((parent.parse().ok()?, args.trim().to_string()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn look_up(pid: u32) -> Option<(u32, String)> {
+    read_proc(pid).or_else(|| ask_ps(pid))
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn look_up(pid: u32) -> Option<(u32, String)> {
+    ask_ps(pid)
 }
 
 /// The first of the processes above this one, up to six, whose command line
@@ -92,15 +125,8 @@ fn above(wanted: impl Fn(&str) -> bool) -> Option<u32> {
         if pid <= 1 {
             return None;
         }
-        let Ok(out) = std::process::Command::new("ps")
-            .args(["-o", "ppid=", "-o", "args=", "-p", &pid.to_string()])
-            .output()
-        else {
-            return None;
-        };
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let (parent, args) = parse_ps(&text)?;
-        if wanted(args) {
+        let (parent, args) = look_up(pid)?;
+        if wanted(&args) {
             return Some(pid);
         }
         pid = parent;
@@ -174,9 +200,36 @@ mod tests {
         assert!(!ci_env(None));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_says_what_ps_says() {
+        // An odd argument, and a name with a bracket and a space in it.
+        let dir = std::env::temp_dir().join(format!("ember-proc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("a) b");
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["-c", "read line", "x  y"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (proc, ps) = (read_proc(child.id()), ask_ps(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (parent, args) = proc.clone().unwrap();
+        assert_eq!(parent, std::process::id());
+        assert!(args.ends_with("a) b -c read line x  y"), "{args}");
+        assert_eq!(proc, ps);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn ps_lines_parse() {
-        assert_eq!(parse_ps("  412 claude -p hi"), Some((412, "claude -p hi")));
+        assert_eq!(
+            parse_ps("  412 claude -p hi"),
+            Some((412, "claude -p hi".into()))
+        );
         assert_eq!(parse_ps(""), None);
     }
 }
