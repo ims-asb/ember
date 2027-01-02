@@ -66,6 +66,8 @@ CMDS = [
      [("--days N", "How many days. Default 30.")]),
     ("live", "Your time", ["ember live"],
      "Prints today's time, the day strip, the week, time per tool and agents running now, as JSON. Made for apps that show Ember's numbers.", []),
+    ("lookback", "Your time", ["ember lookback"],
+     "Shows the hours you worked with Claude Code before you had Ember, worked out from the files it keeps on your computer. Anyone can edit those files, so these hours are never verified. They aren't in your reports, syncs or receipts, and nothing is saved or sent. Claude Code deletes old files after 30 days unless told otherwise, so it may not go back far.", []),
     ("tokens", "Your time", ["ember tokens <on|off>", "ember tokens [--days N]"],
      "Adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Off until you turn it on. Saves and sends nothing.",
      [("on / off", "Turn token stats on or off. It also shows an estimated cost per model at API list prices, which is not what a subscription bills you."),

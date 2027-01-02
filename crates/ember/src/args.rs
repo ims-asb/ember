@@ -141,7 +141,7 @@ const COMMANDS: &[Command] = &[
         name: "setup",
         positional: &["[tool|all]"],
         valued: &[],
-        switches: &["--write", "--remove", "--yes", "--check"],
+        switches: &["--write", "--remove", "--this-copy", "--yes", "--check"],
     },
     Command {
         name: "help",
@@ -237,6 +237,12 @@ const COMMANDS: &[Command] = &[
         name: "tokens",
         positional: &["[on|off]"],
         valued: &[("--days", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "lookback",
+        positional: &[],
+        valued: &[],
         switches: &[],
     },
     Command {

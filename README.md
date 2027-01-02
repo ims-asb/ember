@@ -122,6 +122,7 @@ Other commands:
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember apps [add\|remove APP] [--project NAME]` | (newer than v0.1.2) count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
+| `ember lookback` | shows the hours you worked with Claude Code before you had Ember, from the files it keeps. Never verified, and never in a report, sync or receipt ([how](docs/how-time-is-counted.md#before-you-had-ember)) |
 | `ember tokens on\|off`, `ember tokens [--days N]` | show local token counts per model with an estimated cost (never uploaded), or turn that off |
 | `ember import` | reads new Codex, Cline, Roo Code, Kilo Code, Pi, Hermes and Freebuff sessions now |
 | `ember account export`, `ember account delete` | save everything the server holds about you as JSON, or delete your server account (your local log stays) |

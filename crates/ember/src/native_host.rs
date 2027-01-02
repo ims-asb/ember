@@ -385,6 +385,30 @@ fn setup_windows(write: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The Ember that browsers start, if `ember setup browser` was run.
+pub fn program() -> Option<String> {
+    if cfg!(windows) {
+        return [false, true].into_iter().find_map(|firefox| {
+            let text = std::fs::read_to_string(windows_manifest_path(firefox).ok()?).ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            Some(v["path"].as_str()?.to_string())
+        });
+    }
+    wrapped(&std::fs::read_to_string(store::data_dir().ok()?.join("native-host.sh")).ok()?)
+}
+
+/// The script browsers start on a Mac or Linux.
+fn wrapper(exe: &str) -> String {
+    format!("#!/bin/sh\nexec {} native-host \"$@\"\n", sh_quote(exe))
+}
+
+/// The program in a [`wrapper`].
+fn wrapped(script: &str) -> Option<String> {
+    let (_, rest) = script.split_once("exec '")?;
+    let (exe, _) = rest.rsplit_once("' native-host ")?;
+    Some(exe.replace("'\\''", "'"))
+}
+
 const LOAD_HINT: &str = "Now load the extension from the `extension/` folder (see extension/README.md) and tick the box in its popup.";
 
 /// `ember setup browser --remove [--write]`. `Ok(false)` if there was nothing to
@@ -452,7 +476,7 @@ pub fn setup(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let exe = store::self_path();
     let wrapper_path = store::data_dir()?.join("native-host.sh");
-    let wrapper = format!("#!/bin/sh\nexec {} native-host \"$@\"\n", sh_quote(&exe));
+    let wrapper = wrapper(&exe);
     let list = manifests(
         &home,
         &wrapper_path.to_string_lossy(),
@@ -500,6 +524,14 @@ mod tests {
         assert_eq!(read_frame(&mut &[][..]).unwrap(), None);
         let big = (MAX_MESSAGE as u32 + 1).to_le_bytes();
         assert!(read_frame(&mut &big[..]).is_err());
+    }
+
+    #[test]
+    fn the_program_in_the_script_is_found_again() {
+        for exe in ["/home/me/.local/bin/ember", "/home/o'brien/my apps/ember"] {
+            assert_eq!(wrapped(&wrapper(exe)).as_deref(), Some(exe));
+        }
+        assert_eq!(wrapped("#!/bin/sh\necho mine\n"), None);
     }
 
     #[test]

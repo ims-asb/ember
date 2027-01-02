@@ -137,6 +137,121 @@ fn removing_from_a_file_ember_cannot_read_says_so() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Uninstalling the desktop app runs this: the command, or another copy, that is
+/// set up on the same computer must go on counting.
+#[test]
+fn removing_this_copy_leaves_another_one_set_up() {
+    let root = std::env::temp_dir().join(format!("ember-setup-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let exe = env!("CARGO_BIN_EXE_ember");
+    let second = root
+        .join("second copy")
+        .join(std::path::Path::new(exe).file_name().unwrap());
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::copy(exe, &second).unwrap();
+    let run = |exe: &std::path::Path, home: &std::path::Path, args: &[&str]| {
+        let out = Command::new(exe)
+            .args(args)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("EMBER_DIR", home.join("data"))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let this_copy = ["setup", "all", "--remove", "--write", "--this-copy"];
+    let files = [
+        ".claude/settings.json",
+        ".cursor/hooks.json",
+        ".config/opencode/plugins/ember.js",
+    ];
+    let set_up = |name: &str, with: &std::path::Path| {
+        let home = root.join(name);
+        for dir in [".claude", ".cursor", ".config/opencode"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        // An art app this person chose, which both copies read. Not on Windows,
+        // where its startup entry is the registry's and not in this folder.
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        if !cfg!(windows) {
+            std::fs::write(home.join("data/control.json"), r#"{"apps":{"krita":""}}"#).unwrap();
+        }
+        run(with, &home, &["setup", "all", "--write"]);
+        home
+    };
+    let read = |home: &std::path::Path, f: &str| std::fs::read_to_string(home.join(f));
+
+    // The hooks run the second copy: nothing changes.
+    let home = set_up("kept", &second);
+    let before: Vec<String> = files.iter().map(|f| read(&home, f).unwrap()).collect();
+    // Only the startup entry runs this copy, and has to run the other one instead.
+    let entry = ".config/autostart/ember-apps.desktop";
+    if cfg!(target_os = "linux") {
+        std::fs::create_dir_all(home.join(".config/autostart")).unwrap();
+        std::fs::write(
+            home.join(entry),
+            format!("[Desktop Entry]\nExec=\"{exe}\" apps start\n"),
+        )
+        .unwrap();
+    }
+    run(exe.as_ref(), &home, &this_copy);
+    if cfg!(target_os = "linux") {
+        let text = read(&home, entry).unwrap();
+        assert!(text.contains(second.to_str().unwrap()), "{text}");
+    }
+    let after: Vec<String> = files.iter().map(|f| read(&home, f).unwrap()).collect();
+    assert_eq!(before, after);
+    let apps = |home| read(home, "data/control.json").is_ok_and(|c| c.contains("krita"));
+    assert!(apps(&home) || cfg!(windows));
+
+    // Only Claude Code runs the second copy: the others go.
+    run(exe.as_ref(), &home, &["setup", "cursor", "--write"]);
+    run(exe.as_ref(), &home, &["setup", "opencode", "--write"]);
+    run(exe.as_ref(), &home, &this_copy);
+    assert_eq!(read(&home, files[0]).unwrap(), before[0]);
+    assert!(!read(&home, files[1]).unwrap().contains("hook cursor"));
+    assert!(read(&home, files[2]).is_err());
+
+    // The hooks run this copy, or one that is gone: they all go.
+    let home = set_up("own", exe.as_ref());
+    run(exe.as_ref(), &home, &this_copy);
+    assert!(!read(&home, files[0]).unwrap().contains("hook claude-code"));
+    assert!(!apps(&home));
+    let home = set_up("gone", &second);
+    std::fs::remove_file(&second).unwrap();
+    run(exe.as_ref(), &home, &this_copy);
+    for f in &files[..2] {
+        assert!(!read(&home, f).unwrap().contains("\" hook "), "{f}");
+    }
+    assert!(read(&home, files[2]).is_err());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Without `--this-copy` it still means every copy's hooks.
+#[test]
+fn removing_all_takes_every_copy_out() {
+    let home = std::env::temp_dir().join(format!("ember-setup-every-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let settings = home.join(".claude/settings.json");
+    let other = std::env::current_exe().unwrap();
+    let command = format!(
+        "\"{}\" hook claude-code",
+        other.to_string_lossy().replace('\\', "/")
+    );
+    let text = serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}});
+    std::fs::write(&settings, text.to_string()).unwrap();
+    let (code, out) = ember(&home, &["setup", "all", "--remove", "--write"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("hook claude-code"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Run `ember` where no file can grow past `kb` KB, as on a disk that is
 /// nearly full: a longer write is cut off half way.
 #[cfg(target_os = "linux")]
