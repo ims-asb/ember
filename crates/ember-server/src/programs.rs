@@ -26,15 +26,15 @@ use crate::api::{bearer, now, AppState};
 use crate::db;
 use crate::release::{self, Releases};
 
-type Reply = Result<Response, (StatusCode, Json<Value>)>;
+pub(crate) type Reply = Result<Response, (StatusCode, Json<Value>)>;
 
 const MANUAL_LABEL: &str = "manual (hardware)";
 
-fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+pub(crate) fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
     (code, Json(json!({ "error": msg.into() })))
 }
 
-fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     fail(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
@@ -135,7 +135,7 @@ pub(crate) struct Program {
 }
 
 /// The program named in the path, if the request's key belongs to it.
-fn authorize(
+pub(crate) fn authorize(
     conn: &Connection,
     headers: &HeaderMap,
     slug: &str,
@@ -211,17 +211,17 @@ fn program(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Program>> {
 
 // ---- roster ------------------------------------------------------------------
 
-struct Member {
+pub(crate) struct Member {
     crew_id: i64,
-    crew: String,
+    pub(crate) crew: String,
     team: String,
-    user: i64,
+    pub(crate) user: i64,
     username: String,
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     suspended: bool,
 }
 
-fn members(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<Member>> {
+pub(crate) fn members(conn: &Connection, slug: &str) -> rusqlite::Result<Vec<Member>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.name, c.team, u.id, u.username, m.project, u.suspended_at IS NOT NULL
          FROM crew_members m
@@ -266,7 +266,22 @@ async fn create_crew(
 ) -> Reply {
     let conn = db::lock(&s.conn);
     authorize(&conn, &headers, &slug)?;
-    let (name, team) = (body.name.trim(), body.team.trim());
+    let id = make_crew(&conn, &slug, &body.name, &body.team)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "name": body.name.trim(), "team": body.team.trim() })),
+    )
+        .into_response())
+}
+
+/// Make a crew and return its id.
+pub(crate) fn make_crew(
+    conn: &Connection,
+    slug: &str,
+    name: &str,
+    team: &str,
+) -> Result<i64, (StatusCode, Json<Value>)> {
+    let (name, team) = (name.trim(), team.trim());
     if name.is_empty() || name.chars().count() > 60 {
         return Err(fail(StatusCode::BAD_REQUEST, "crew name: 1-60 characters"));
     }
@@ -281,11 +296,7 @@ async fn create_crew(
         params![slug, name, team, now()],
     );
     match made {
-        Ok(_) => Ok((
-            StatusCode::CREATED,
-            Json(json!({ "id": conn.last_insert_rowid(), "name": name, "team": team })),
-        )
-            .into_response()),
+        Ok(_) => Ok(conn.last_insert_rowid()),
         Err(rusqlite::Error::SqliteFailure(f, _))
             if f.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
@@ -337,6 +348,18 @@ struct MemberBody {
     project: Option<String>,
 }
 
+/// A linked project as it was typed, or `None` if it was left empty.
+pub(crate) fn linked_project(raw: Option<&str>) -> Result<Option<&str>, (StatusCode, Json<Value>)> {
+    let project = raw.map(str::trim).filter(|p| !p.is_empty());
+    if project.is_some_and(|p| p.len() > 100) {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "project names must be 1-100 bytes",
+        ));
+    }
+    Ok(project)
+}
+
 /// Add a member, or change their linked project if they are in the crew already.
 async fn put_member(
     State(s): State<AppState>,
@@ -352,16 +375,7 @@ async fn put_member(
     let user = db::user_id(&conn, &username.to_lowercase())
         .map_err(internal)?
         .ok_or(fail(StatusCode::NOT_FOUND, "no such Ember username"))?;
-    let project = body
-        .project
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty());
-    if project.as_ref().is_some_and(|p| p.len() > 100) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "project names must be 1-100 bytes",
-        ));
-    }
+    let project = linked_project(body.project.as_deref())?;
     // One crew per person per program.
     let other: Option<String> = conn
         .query_row(
@@ -1720,7 +1734,7 @@ pub fn run(conn: &Connection, args: &[String], now: i64) -> Result<String, Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -1731,9 +1745,9 @@ mod tests {
 
     const SUN: &str = "Sun";
 
-    struct Rig {
-        app: Router,
-        conn: std::sync::Arc<std::sync::Mutex<Connection>>,
+    pub(crate) struct Rig {
+        pub(crate) app: Router,
+        pub(crate) conn: std::sync::Arc<std::sync::Mutex<Connection>>,
         key: String,
     }
 
@@ -1742,7 +1756,7 @@ mod tests {
     }
 
     /// A server with a program `afterglow` and a key for it.
-    fn rig() -> Rig {
+    pub(crate) fn rig() -> Rig {
         let state = AppState::new(db::open(":memory:").unwrap(), false);
         let conn = state.conn.clone();
         run(
@@ -1764,7 +1778,7 @@ mod tests {
         }
     }
 
-    async fn call(
+    pub(crate) async fn call(
         app: &Router,
         method: &str,
         uri: &str,
@@ -1794,11 +1808,11 @@ mod tests {
     }
 
     impl Rig {
-        async fn go(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+        pub(crate) async fn go(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
             call(&self.app, method, uri, Some(&self.key), body).await
         }
 
-        fn user(&self, name: &str) -> i64 {
+        pub(crate) fn user(&self, name: &str) -> i64 {
             let c = db::lock(&self.conn);
             db::create_user(&c, name, &format!("token-{name}"), 0).unwrap();
             db::user_id(&c, name).unwrap().unwrap()
@@ -1847,7 +1861,7 @@ mod tests {
             .unwrap();
         }
 
-        async fn crew(&self, name: &str, team: &str) -> i64 {
+        pub(crate) async fn crew(&self, name: &str, team: &str) -> i64 {
             let (code, v) = self
                 .go(
                     "POST",
@@ -1859,7 +1873,7 @@ mod tests {
             v["id"].as_i64().unwrap()
         }
 
-        async fn join(&self, crew: i64, user: &str, project: &str) {
+        pub(crate) async fn join(&self, crew: i64, user: &str, project: &str) {
             let (code, v) = self
                 .go(
                     "PUT",

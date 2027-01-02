@@ -82,6 +82,7 @@ Every call sends the key as `Authorization: Bearer <key>`. Below, `$P` is
 ## Crews and members
 
 ```
+POST   $P/members                                {"members": [...]}   (many people at once)
 POST   $P/crews                                  {"name": "Night Owls", "team": "Moon"}
 GET    $P/crews
 PUT    $P/crews/<crew id>/members/<username>     {"project": "robot-arm"}
@@ -93,6 +94,37 @@ DELETE $P/crews/<crew id>/members/<username>
   Use their Ember username. A person can be in one crew per program.
 - `GET $P/crews` lists every crew with its members, their linked project and a
   `suspended` flag.
+
+### Adding everyone at once
+
+`POST $P/members` takes up to 5,000 people in one call and makes the crews it needs:
+
+```json
+{"members": [
+  {"who": "ada", "project": "robot-arm", "crew": "Night Owls", "team": "Moon"},
+  {"who": "U0123ABCDEF", "project": "tui-todo"}
+]}
+```
+
+- `who` is an Ember username or a Slack member id. People need an Ember account first.
+- `project`, `crew` and `team` can be left out. With no crew, they go in one called
+  `Everyone`. A new crew needs a `team`; a crew that exists keeps its own.
+- It only adds. Someone who is in the program already is left exactly as they are, so
+  you can send the same list again after fixing it. Use `PUT` to change a project.
+- A wrong line doesn't stop the others. A misspelled field name does: then nobody is added.
+
+The reply says what happened to each person: `counts`, then `added`, `already_in` (with a
+`note` if your list says another crew or project), `not_added` (with the `error`) and
+`crews_made`, where a misspelled crew shows up.
+
+From a spreadsheet, save it as `crew.csv` with the column names `who,project,crew,team` in
+the first row, then:
+
+```
+python3 -c 'import csv,json; print(json.dumps({"members": list(csv.DictReader(open("crew.csv", encoding="utf-8-sig")))}))' > crew.json
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  --data-binary @crew.json https://<server>/api/programs/afterglow/members
+```
 
 **Privacy:** the roster is visible to the program key only. Public profiles and
 receipt pages do not say who is in a crew.

@@ -32,6 +32,7 @@
 //!   EMBER_TIMELAPSE_MB how much disk shared timelapses may take together, in MB.
 //!                      Unset or 0: `ember kindle share` is off (see `timelapse.rs`).
 
+mod add_members;
 mod api;
 mod approved;
 mod auth;
