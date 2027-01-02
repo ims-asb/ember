@@ -439,7 +439,9 @@ fn main() -> std::process::ExitCode {
     tauri::Builder::default()
         // Opening Ember again brings back the one that is already running, often in
         // the tray. This has to be the first plugin.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            panel::open_main(app.clone());
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
@@ -573,7 +575,7 @@ fn main() -> std::process::ExitCode {
             tauri::RunEvent::Exit => ember::kindle::stop(),
             // A Mac doesn't start a second copy: it tells the running one.
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => show(_app),
+            tauri::RunEvent::Reopen { .. } => panel::open_main(_app.clone()),
             _ => {}
         });
     std::process::ExitCode::SUCCESS
