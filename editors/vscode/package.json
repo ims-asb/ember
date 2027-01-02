@@ -74,6 +74,11 @@
         "command": "ember.installHelp",
         "title": "How to Install the ember Program",
         "category": "Ember"
+      },
+      {
+        "command": "ember.nextUnseen",
+        "title": "Show the Next AI Lines You Haven't Had on Screen",
+        "category": "Ember"
       }
     ],
     "configuration": {
@@ -84,6 +89,11 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Full path of the `ember` program. Leave empty to look on your PATH and where Ember's installer puts it."
+        },
+        "ember.readCheck": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Mark new lines you didn't type until they were on your screen here long enough to read, and count them for each commit. Ember can't tell whether you read them, or what you read in an AI tool's own window. It never changes your time."
         }
       }
     },

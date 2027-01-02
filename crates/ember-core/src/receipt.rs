@@ -89,6 +89,41 @@ pub struct Receipt {
     /// comes from the submitter's computer and never changes any hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timelapse: Option<Timelapse>,
+    /// How many AI lines were on the person's screen before they were committed,
+    /// only when the submitter asked for it (`ember receipt --read-check`). It
+    /// comes from the submitter's computer. Nothing here looks at it: it changes
+    /// no hours, makes no hold and lifts none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_check: Option<ReadCheck>,
+}
+
+/// Two counts, over the days a receipt covers. No file names and no code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadCheck {
+    /// New lines the person didn't type, in commits made while VS Code was open.
+    pub lines: u32,
+    /// How many of them were on their screen there long enough to read.
+    pub seen: u32,
+}
+
+impl ReadCheck {
+    /// Nobody commits more lines than this in 90 days.
+    pub const MAX_LINES: u32 = 10_000_000;
+
+    /// Whether the numbers fit together.
+    pub fn is_plausible(&self) -> bool {
+        (1..=Self::MAX_LINES).contains(&self.lines) && self.seen <= self.lines
+    }
+}
+
+impl std::fmt::Display for ReadCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} of {} AI lines were on screen in VS Code long enough to read",
+            self.seen, self.lines
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +241,7 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         seals: Vec::new(),
         device: String::new(),
         timelapse: None,
+        read_check: None,
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt

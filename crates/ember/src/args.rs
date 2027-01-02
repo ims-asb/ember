@@ -188,7 +188,14 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--kindle", "NAME"),
         ],
-        switches: &["--submit", "--yes"],
+        switches: &["--submit", "--yes", "--read-check"],
+    },
+    // `--check`, `--lines` and `--seen` are for the editor extension.
+    Command {
+        name: "read-check",
+        positional: &[],
+        valued: &[("--days", "N"), ("--lines", "N"), ("--seen", "N")],
+        switches: &["--check"],
     },
     Command {
         name: "token",
@@ -566,6 +573,11 @@ mod tests {
             &["verify"],
             &["update", "--check"],
             &["update", "--notices", "off"],
+            &["read-check"],
+            &["read-check", "--days", "30"],
+            &["read-check", "--check"],
+            &["read-check", "--lines", "40", "--seen", "12"],
+            &["receipt", "--read-check", "--submit"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["kindle", "record", "--low-cpu"],

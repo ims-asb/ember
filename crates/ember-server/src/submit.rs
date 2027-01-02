@@ -628,6 +628,8 @@ fn refuse_malformed(r: &Receipt) -> Result<(), (StatusCode, String)> {
         "too many seals"
     } else if r.timelapse.as_ref().is_some_and(|t| !t.is_plausible()) {
         "the receipt's timelapse summary doesn't add up"
+    } else if r.read_check.as_ref().is_some_and(|c| !c.is_plausible()) {
+        "the receipt's read check doesn't add up"
     } else {
         return Ok(());
     };

@@ -386,6 +386,25 @@ popup asks your local `ember` for your recent project names to suggest them.
 The tool name is part of the event, so it goes wherever your events go (a
 receipt you submit shows you used that chat site).
 
+## Read check (VS Code)
+
+In a git project where you used an AI tool in the last 7 days, Ember's VS Code
+extension marks new lines you didn't type until they were on your screen long
+enough to read. To do that it reads your changed files and `git diff` inside VS
+Code. Excluded folders and paused time are left out.
+
+- `~/.ember/read-check.json` keeps, for each project and day, two numbers: how many
+  such lines you committed, and how many had been on your screen. No code, file
+  names or commit hashes. Days older than 91 days are deleted.
+- VS Code's own storage for the folder keeps a scrambled code for each new line, so
+  it knows them again after a restart. The line itself is not kept.
+- **Nothing is sent unless you ask.** Sync leaves it out. `ember receipt
+  --read-check` adds the two numbers, added up over the receipt's days, to that
+  receipt. With `--submit`, the preview lists them before you say yes, and they are
+  shown on the public receipt page.
+- It is not time, and changes none. To turn it off, set `ember.readCheck` to false
+  in VS Code. Deleting `read-check.json` removes the numbers.
+
 ## Kindle (opt-in)
 
 `ember kindle` is a screen timelapse. It does nothing until you run

@@ -396,12 +396,15 @@ impl Control {
 
     /// Whether this event must not be recorded. `cwd` is where the program runs.
     pub fn blocks(&self, event: &Event, cwd: Option<&Path>) -> bool {
-        if self.paused {
-            return true;
-        }
-        self.excluded.iter().any(|x| {
-            event.project == x.project || cwd.is_some_and(|c| c.starts_with(Path::new(&x.path)))
-        })
+        self.blocks_project(&event.project, cwd)
+    }
+
+    /// The same for anything else kept about a project.
+    pub fn blocks_project(&self, project: &str, cwd: Option<&Path>) -> bool {
+        self.paused
+            || self.excluded.iter().any(|x| {
+                project == x.project || cwd.is_some_and(|c| c.starts_with(Path::new(&x.path)))
+            })
     }
 }
 

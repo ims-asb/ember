@@ -47,6 +47,9 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
             utc_minute(t.to)
         ));
     }
+    if let Some(c) = &r.read_check {
+        out.push_str(&format!("  Read check: {c} (two numbers only, no code)\n"));
+    }
     if !named.is_empty() {
         let list: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
         out.push_str(&format!(
@@ -85,6 +88,7 @@ mod tests {
             seals: vec![],
             device: String::new(),
             timelapse: None,
+            read_check: None,
         }
     }
 
@@ -142,6 +146,18 @@ mod tests {
         assert!(!to.contains("other projects are hidden."), "{to}");
         let left = text(&receipt::build(&log, "secret", t, at, vec![]), "0m");
         assert!(left.contains("Moved out: 4m") && !left.contains("game"));
+    }
+
+    #[test]
+    fn the_preview_shows_the_read_check() {
+        let mut r = receipt(vec![]);
+        assert!(!text(&r, "1m").contains("Read check"));
+        r.read_check = Some(ember_core::receipt::ReadCheck {
+            lines: 340,
+            seen: 300,
+        });
+        let t = text(&r, "1m");
+        assert!(t.contains("Read check: 300 of 340 AI lines"), "{t}");
     }
 
     #[test]

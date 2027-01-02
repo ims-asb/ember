@@ -28,6 +28,10 @@ facts, then text to paste.
 - A "Kindle timelapse" block appears only when the submitter added one. It is
   counts, times and a hash from their computer, not checked, with no pictures.
   It changes no hours. Ask them for the video if you want to watch it.
+- A "Read check" block appears only when the submitter added one. It says how many
+  AI lines were on their screen in VS Code before they committed them. It comes from
+  their computer, not checked, and changes no hours. A low number isn't a fault:
+  they may have read the code in the AI tool or on GitHub. Ask them about the code.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).

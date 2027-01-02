@@ -443,6 +443,56 @@ describe('the extension in VS Code', { concurrency }, () => {
     });
   });
 
+  test('the read check', async (t) => {
+    const code = (n, from = 0) => Array.from({ length: n }, (_, i) => `let line${from + i} = ${i};\n`).join('');
+    const { home, editor, step } = await open(t, (h) => {
+      h.project('game', PROJECT);
+      h.hook('UserPromptSubmit', 'game', { prompt: 'write a long list' });
+      h.hook('Stop', 'game');
+      h.write('game/long.js', code(600));
+      return { folder: 'game' };
+    });
+    const bar = async () => {
+      const text = await editor.page.locator('[id*="ember.readCheck"]').first().innerText({ timeout: 1000 }).catch(() => '');
+      const [, seen, lines] = /(\d+) of (\d+)/.exec(text) ?? [];
+      return lines && [Number(seen), Number(lines)];
+    };
+    const kept = () => {
+      const file = path.join(home.data, 'read-check.json');
+      return fs.existsSync(file) ? Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).projects.game)[0] : undefined;
+    };
+    await step('lines an AI wrote are marked', async () => {
+      await editor.file('long.js');
+      await until('the count', async () => (await bar())?.[1] === 600, 30_000);
+      await editor.picture('read-check');
+    });
+    await step('flying through the file counts as nothing', async () => {
+      const [before] = await bar();
+      for (let i = 0; i < 12; i++) await editor.press('PageDown');
+      await editor.press('Control+Home');
+      await editor.press('Control+End');
+      await editor.press('Control+Home');
+      const [after] = await bar();
+      assert.ok(after - before < 60, `${before} then ${after} of 600, with no more than the first screen of it`);
+    });
+    let seen;
+    await step('staying on a screen counts that screen', async () => {
+      await editor.press('ArrowDown');
+      await until('a screen of lines', async () => (await bar())[0] >= 20, 90_000);
+      [seen] = await bar();
+      assert.ok(seen < 120, `${seen} of 600`);
+    });
+    await step('a commit keeps two numbers, and no time', async () => {
+      const before = home.events().length;
+      home.git('game', 'add', '.');
+      home.git('game', 'commit', '-qm', 'more');
+      await until('the numbers', () => kept() !== undefined, 90_000);
+      assert.equal(kept().lines, 600);
+      assert.ok(kept().seen >= seen && kept().seen < 120, JSON.stringify(kept()));
+      assert.equal(home.events().length, before);
+    });
+  });
+
   // The other program of the same name is a shell script here.
   test('without ember', { skip: process.platform === 'win32' && 'uses a shell script' }, async (t) => {
     const { home, editor, step } = await open(t, (h) => {
