@@ -356,6 +356,16 @@ read, because the server is never sent single actions. `--days N` (up to 31),
 writes it somewhere else without opening it (some Linux browsers can't read
 `~/.ember`). `ember explain` prints one day in the terminal.
 
+## When time is missing
+
+`ember missing --start 14:00 --end 16:00` (or "time missing?" in the desktop app) says how much
+of a stretch counted and why the rest didn't: Ember was paused, nothing reached it, you were
+in an app that doesn't count, a rule held time back, the AI worked alone, or a tool isn't
+connected. Each comes with what to do about it. It reads the log and settings on your computer.
+
+If none of that explains it, `--send` reports it to whoever runs your Ember server. That
+never adds time. Their answer shows up in `ember missing` and in the app.
+
 ## Missing stop events
 
 If you send a new prompt and the previous run never reported a stop (you

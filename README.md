@@ -106,6 +106,7 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `ember move --from OLD --to NEW` | puts time logged under the wrong project under the right one; `--date YYYY-MM-DD` with `--start HH:MM` and `--end HH:MM` moves part of it, `ember move list` shows moves, `ember move undo` takes one back. The log is never edited, and time on a submitted receipt stays put |
+| `ember missing [--date YYYY-MM-DD] [--start HH:MM] [--end HH:MM]` | says why time isn't there: you were paused, a tool isn't connected, a rule held it back. `--send` reports it to whoever runs your Ember server, and the answer shows up here ([what is sent](docs/privacy.md)). It never adds time |
 | `ember verify` | checks your local log was not edited |
 | `ember auto [on\|off activity\|hackatime\|hand-coding\|hand-edits]` | lists the automatic things and turns each on or off. `activity` counts reading and coding by hand while you use the keyboard or mouse in a coding app ([how](docs/how-time-is-counted.md#reading-and-coding-by-hand), [what it sees](docs/privacy.md#keyboard-and-mouse-use-on-by-default)). It is on by default, once Ember has told you about it. `hand-coding` (code you write with no AI tool in use) and `hand-edits` (code you write between prompts) are on by default too, after the same notice ([how](docs/how-time-is-counted.md#coding-by-hand-between-prompts)). `hackatime` starts a day after Ember told you about it, or at once with `ember auto on hackatime`, and adds the Hackatime time Ember didn't see to one total, with no minute counted twice ([how](docs/how-time-is-counted.md#one-total-with-hackatime)). It is labelled and never counts as verified. Projects only Hackatime has show as "Private project" on your profile until you run `on` yourself. `off` deletes it from the server |
 | `ember auto on\|off hackatime-send --project NAME` | sends the hours Ember credits you for a project to your own Hackatime, for programs that read only Hackatime. Off by default, and only on servers that allow it ([how](docs/how-time-is-counted.md#sending-hours-to-hackatime)) |
@@ -116,7 +117,7 @@ Other commands:
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
-| `ember pause`, `ember resume` | stop recording your time, then start again |
+| `ember pause`, `ember resume` | stop recording your time, then start again. `--for 1h` or `--for tomorrow` resumes on its own |
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember apps [add\|remove APP] [--project NAME]` | (newer than v0.1.2) count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |

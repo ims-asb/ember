@@ -54,6 +54,7 @@ mod keys;
 mod leaderboard;
 mod limit;
 mod live;
+mod missing;
 mod mp4;
 mod profile;
 mod program;
@@ -116,6 +117,7 @@ const USAGE: &str = "usage:
   ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
   ember-server timelapses <list|remove> ...   shared timelapse videos (run `ember-server timelapses`)
+  ember-server reports <list|answer|close> ...   reports of missing time (run `ember-server reports`)
   ember-server backup <file>        write a consistent copy of the database (safe while the server runs)
   ember-server backup --into <dir>  the same, named by time, then tidy old backups in <dir>
   ember-server restore <file>       put a backup in place of the database (stop the server first;
@@ -124,7 +126,10 @@ const USAGE: &str = "usage:
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users" | "programs" | "timelapses" | "backup" | "restore") => Ok(()),
+        None
+        | Some("keys" | "users" | "programs" | "timelapses" | "reports" | "backup" | "restore") => {
+            Ok(())
+        }
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -159,6 +164,7 @@ fn main() -> ExitCode {
             "keys" => run_admin_command(&path, keys::run, rest),
             "users" => run_admin_command(&path, users::run, rest),
             "programs" => run_admin_command(&path, programs::run, rest),
+            "reports" => run_admin_command(&path, missing::run, rest),
             "timelapses" => run_admin_command(&path, timelapse::run, rest),
             "backup" => backup::run(&path, rest),
             "restore" => backup::restore(&path, rest),

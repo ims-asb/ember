@@ -7,8 +7,9 @@
 //! also which file it was told to run).
 //!
 //! This is the only file that asks. It can't see which key was pressed and doesn't
-//! keep where the mouse is, and it can't see a window's title or what is on the screen, and nothing here
-//! needs a permission from the system.
+//! keep where the mouse is, it can't see a window's title or what is on the screen, and
+//! nothing here needs a permission from the system. Pictures for timelapses are taken in
+//! `window_shot.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -162,6 +163,24 @@ pub fn remove_gnome_extension() -> bool {
     false
 }
 
+/// The window in front and the app it belongs to, for a picture of only that window.
+#[cfg(target_os = "macos")]
+pub(crate) fn front_window() -> Option<(u32, String)> {
+    system::front_window()
+}
+#[cfg(windows)]
+pub(crate) fn front_window() -> Option<(usize, String)> {
+    system::front_window()
+}
+/// With every name the program goes by. Not for Wayland.
+#[cfg(target_os = "linux")]
+pub(crate) fn front_window() -> Option<(u32, Vec<String>)> {
+    system::front_names()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use wayland::shot as wayland_shot;
+
 /// The app whose window is under the mouse, named like [`front_app`] does.
 pub fn app_under_mouse() -> Option<String> {
     // Wayland tells no program where the mouse is, and XWayland's answer would
@@ -216,6 +235,7 @@ mod system {
         fn CGEventGetLocation(event: *const c_void) -> Point;
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
         fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut Rect) -> bool;
+        static kCGWindowNumber: *const c_void;
         static kCGWindowOwnerPID: *const c_void;
         static kCGWindowLayer: *const c_void;
         static kCGWindowBounds: *const c_void;
@@ -300,42 +320,76 @@ mod system {
         Some(program)
     }
 
-    /// The process whose window is under the mouse. The list names windows from front to
-    /// back, and asking for its numbers needs no permission (window titles would).
-    fn pid_under_mouse() -> Option<i64> {
-        // SAFETY: both objects made here are checked and released once. What is read from
-        // the list belongs to it and is not used after that.
+    struct OnScreen {
+        id: i64,
+        pid: i64,
+        at: Rect,
+    }
+
+    /// The apps' windows on the screen, from front to back. Asking for these numbers
+    /// needs no permission (window titles would).
+    fn windows() -> Vec<OnScreen> {
+        // SAFETY: the list is checked and released once. What is read from it belongs to
+        // it and is not used after that.
         unsafe {
-            let event = CGEventCreate(std::ptr::null());
-            if event.is_null() {
-                return None;
-            }
-            let mouse = CGEventGetLocation(event);
-            CFRelease(event);
             let windows = CGWindowListCopyWindowInfo(ON_SCREEN, 0);
             if windows.is_null() {
-                return None;
+                return Vec::new();
             }
             let number = |of: *const c_void, key: *const c_void| {
                 let (value, mut out) = (CFDictionaryGetValue(of, key), 0);
                 let ok = !value.is_null() && CFNumberGetValue(value, INT64, &mut out) != 0;
                 ok.then_some(out)
             };
-            let pid = (0..CFArrayGetCount(windows)).find_map(|i| {
+            let all = (0..CFArrayGetCount(windows)).filter_map(|i| {
                 let window = CFArrayGetValueAtIndex(windows, i);
                 let bounds = CFDictionaryGetValue(window, kCGWindowBounds);
                 let mut at = Rect::default();
                 // Layer 0 is where apps' windows are: not the menu bar or the Dock.
-                let hit = number(window, kCGWindowLayer) == Some(0)
+                let apps = number(window, kCGWindowLayer) == Some(0)
                     && !bounds.is_null()
-                    && CGRectMakeWithDictionaryRepresentation(bounds, &mut at)
-                    && (at.origin.x..at.origin.x + at.size.x).contains(&mouse.x)
-                    && (at.origin.y..at.origin.y + at.size.y).contains(&mouse.y);
-                hit.then(|| number(window, kCGWindowOwnerPID)).flatten()
+                    && CGRectMakeWithDictionaryRepresentation(bounds, &mut at);
+                apps.then_some(OnScreen {
+                    id: number(window, kCGWindowNumber)?,
+                    pid: number(window, kCGWindowOwnerPID)?,
+                    at,
+                })
             });
+            let all = all.collect();
             CFRelease(windows);
-            pid
+            all
         }
+    }
+
+    /// The process whose window is under the mouse.
+    fn pid_under_mouse() -> Option<i64> {
+        // SAFETY: the object made here is checked and released once.
+        let mouse = unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return None;
+            }
+            let mouse = CGEventGetLocation(event);
+            CFRelease(event);
+            mouse
+        };
+        let under = |w: &OnScreen| {
+            let at = &w.at;
+            (at.origin.x..at.origin.x + at.size.x).contains(&mouse.x)
+                && (at.origin.y..at.origin.y + at.size.y).contains(&mouse.y)
+        };
+        windows().into_iter().find(under).map(|w| w.pid)
+    }
+
+    /// The frontmost window of the app in front that is big enough to work in.
+    pub fn front_window() -> Option<(u32, String)> {
+        let front = lsappinfo(&["front"]).filter(|a| !a.is_empty())?;
+        let info = lsappinfo(&["info", "-only", "pid", &front])?;
+        let pid: i64 = info.split_once('=')?.1.trim().parse().ok()?;
+        let app = super::app_name(&lsappinfo(&["info", "-only", "bundleid", &front])?)?;
+        let fits = |w: &OnScreen| w.pid == pid && w.at.size.x >= 100.0 && w.at.size.y >= 100.0;
+        let id = windows().into_iter().find(fits)?.id;
+        Some((u32::try_from(id).ok()?, app.to_lowercase()))
     }
 
     pub fn app_under_mouse() -> Option<String> {
@@ -402,6 +456,12 @@ mod system {
     pub fn front_app() -> Option<String> {
         // SAFETY: takes nothing.
         program(unsafe { GetForegroundWindow() })
+    }
+
+    pub fn front_window() -> Option<(usize, String)> {
+        // SAFETY: takes nothing.
+        let window = unsafe { GetForegroundWindow() };
+        Some((window as usize, program(window)?.to_lowercase()))
     }
 
     pub fn app_under_mouse() -> Option<String> {
@@ -487,6 +547,27 @@ mod system {
         let front = x.get_property(false, root, name, AtomEnum::WINDOW, 0, 1);
         let front = front.ok()?.reply().ok()?.value32()?.next()?;
         Some((x, front))
+    }
+
+    /// The window in front with its two class names and its program's name.
+    pub fn front_names() -> Option<(u32, Vec<String>)> {
+        let (x, front) = front_window().filter(|(_, w)| *w != 0)?;
+        let class = x.get_property(false, front, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256);
+        let class = class.ok()?.reply().ok()?.value;
+        let mut names: Vec<String> = class
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        let name = x.intern_atom(true, b"_NET_WM_PID").ok()?;
+        let name = name.reply().ok()?.atom;
+        let pid = x.get_property(false, front, name, AtomEnum::CARDINAL, 0, 1);
+        let pid = pid.ok().and_then(|p| p.reply().ok());
+        if let Some(pid) = pid.and_then(|p| p.value32()?.next()) {
+            let program = std::fs::read_to_string(format!("/proc/{pid}/comm"));
+            names.extend(program.map(|p| p.trim().to_string()));
+        }
+        Some((front, names))
     }
 
     pub(super) fn front_program() -> Option<super::Running> {
