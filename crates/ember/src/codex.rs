@@ -126,17 +126,37 @@ fn plausible(ts: i64, now: i64, file_mtime: i64) -> bool {
     ts <= now + FUTURE_SLACK && ts >= oldest
 }
 
+/// Read what is new in all `files`, and move `progress` forward. Each part comes with
+/// the file of the session it belongs to.
+pub fn read_all<'a>(
+    files: &'a [PathBuf],
+    progress: &mut Progress,
+    project_of: &dyn Fn(&Path) -> String,
+) -> Vec<(&'a Path, Vec<Event>)> {
+    read_all_at(crate::store::now(), files, progress, project_of)
+}
+
+fn read_all_at<'a>(
+    now: i64,
+    files: &'a [PathBuf],
+    progress: &mut Progress,
+    project_of: &dyn Fn(&Path) -> String,
+) -> Vec<(&'a Path, Vec<Event>)> {
+    let mut all = Vec::new();
+    for file in files {
+        let key = file.to_string_lossy().into_owned();
+        let fp = progress.files.entry(key).or_default();
+        match read_new_at(now, file, fp, project_of) {
+            Ok(found) => all.push((session_file(file, fp, files), found)),
+            Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
+        }
+    }
+    all
+}
+
 /// Read the new, complete lines of one session file. Returns the events found
 /// and moves `fp` forward. A half-written last line is left for next time.
 /// Events with a time that isn't believable are dropped (and not retried).
-pub fn read_new(
-    path: &Path,
-    fp: &mut FileProgress,
-    project_of: &dyn Fn(&Path) -> String,
-) -> std::io::Result<Vec<Event>> {
-    read_new_at(crate::store::now(), path, fp, project_of)
-}
-
 pub(crate) fn read_new_at(
     now: i64,
     path: &Path,
@@ -539,6 +559,223 @@ mod tests {
         assert_eq!(session_file(&main, &FileProgress::default(), &files), main);
         assert_eq!(session_file(&sub, &fp, &[]), sub);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 2026-11-19 10:00:00 UTC, when the sample session starts.
+    const T0: i64 = NOW - 7200;
+
+    /// The first line of a subagent's file, and its first turn starting.
+    fn helper(at: &str, id: &str) -> [String; 2] {
+        [
+            format!(
+                r#"{{"timestamp":"2026-11-19T{at}Z","type":"session_meta","payload":{{"session_id":"s1","id":"{id}","cwd":"/w/game","source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"s1"}}}}}},"thread_source":"subagent"}}}}"#
+            ),
+            said(at, r#"{"type":"task_started","turn_id":"h1"}"#),
+        ]
+    }
+
+    fn said(at: &str, payload: &str) -> String {
+        format!(r#"{{"timestamp":"2026-11-19T{at}Z","type":"event_msg","payload":{payload}}}"#)
+    }
+
+    fn done(at: &str) -> String {
+        said(at, r#"{"type":"task_complete","turn_id":"h1"}"#)
+    }
+
+    fn call(at: &str) -> String {
+        item(
+            at,
+            r#"{"type":"function_call","name":"exec_command","call_id":"c1"}"#,
+        )
+    }
+
+    fn add(path: &Path, lines: &[String]) {
+        write(path, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    /// The log as `ember import` makes it.
+    struct Log {
+        dir: PathBuf,
+        progress: Progress,
+        events: Vec<Event>,
+    }
+
+    impl Log {
+        fn new(tag: &str) -> Log {
+            Log {
+                dir: tmp(tag),
+                progress: Progress::default(),
+                events: Vec::new(),
+            }
+        }
+
+        /// The file of a session or subagent that started at `at`.
+        fn file(&self, at: &str, id: &str) -> PathBuf {
+            let at = at.replace(':', "-");
+            self.dir
+                .join(format!("2026/11/19/rollout-2026-11-19T{at}-{id}.jsonl"))
+        }
+
+        /// Read what was written since the last time. What is remembered goes
+        /// through the same JSON as `codex.json`.
+        fn import(&mut self) {
+            let files = rollout_files(&self.dir);
+            let mut new = Vec::new();
+            for (session, mut found) in read_all_at(NOW, &files, &mut self.progress, &name) {
+                let session = files.iter().position(|f| f == session).unwrap() as u32;
+                found.iter_mut().for_each(|e| e.session = Some(session));
+                new.extend(found);
+            }
+            new.sort_by_key(|e| e.ts);
+            self.events.extend(new);
+            let saved = serde_json::to_string(&self.progress).unwrap();
+            self.progress = serde_json::from_str(&saved).unwrap();
+        }
+
+        /// When the AI was done, in seconds after the session started.
+        fn stops(&self) -> Vec<i64> {
+            let stop = |e: &&Event| matches!(e.kind, EventKind::AgentStop);
+            self.events.iter().filter(stop).map(|e| e.ts - T0).collect()
+        }
+
+        /// Whether a change found by a look at `at` would be taken for the AI's.
+        fn taken_for_ai(&self, at: i64) -> bool {
+            crate::handedits::agent_in_log(&self.events, "game", T0 + at - 30, T0 + at)
+        }
+    }
+
+    impl Drop for Log {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Codex tells the main agent that a subagent is done without waking it
+    /// (`inject_fragment_without_turn`), so the subagent's end can be the last
+    /// line of all.
+    #[test]
+    fn your_edits_count_again_once_a_late_subagent_is_done() {
+        let mut log = Log::new("late");
+        write(&log.file("09:59:59", "s1"), &[META, ASK, DONE]);
+        let sub = log.file("10:00:05", "s2");
+        add(&sub, &helper("10:00:05", "s2"));
+        add(&sub, &[call("10:02:00")]);
+        log.import();
+        assert_eq!(log.stops(), [61]);
+        assert!(log.taken_for_ai(300), "the subagent still works");
+
+        add(&sub, &[done("10:03:00")]);
+        log.import();
+        assert!(!log.taken_for_ai(300), "nobody but you is there");
+        assert_eq!(log.stops(), [61, 180]);
+
+        // You do something: no AI works, so the usual limit for being away holds.
+        log.events.push(Event {
+            ts: T0 + 320,
+            project: "game".into(),
+            tool: "git".into(),
+            kind: EventKind::Commit,
+            diff: None,
+            session: None,
+        });
+        assert!(!crate::activity::only_working(
+            &log.events,
+            "game",
+            T0 + 340
+        ));
+    }
+
+    /// As in the "subagents" scene of scripts/real-lab, where Ember counted 120
+    /// seconds for a person who was there for 88.
+    #[test]
+    fn what_a_late_subagent_did_is_not_your_reading_time() {
+        let mut log = Log::new("late-time");
+        write(&log.file("09:59:59", "s1"), &[META, ASK, DONE]);
+        let sub = log.file("10:00:05", "s2");
+        add(&sub, &helper("10:00:05", "s2"));
+        add(&sub, &[call("10:01:10"), done("10:02:00")]);
+        add(
+            &log.file("09:59:59", "s1"),
+            &[said(
+                "10:02:20",
+                r#"{"type":"user_message","message":"now add a sound to the double jump"}"#,
+            )],
+        );
+        log.import();
+        let t = ember_core::credit(&log.events, Default::default())["game"];
+        assert_eq!((t.credited, t.agent_alone), (20, 60 + 50));
+    }
+
+    #[test]
+    fn a_subagents_end_is_no_stop_while_others_work() {
+        let mut log = Log::new("others");
+        let main = log.file("09:59:59", "s1");
+        let (one, two) = (log.file("10:00:05", "s2"), log.file("10:00:06", "s3"));
+        write(&main, &[META, ASK]);
+        add(&one, &helper("10:00:05", "s2"));
+        // The main agent still works.
+        add(&one, &[call("10:00:20"), done("10:00:40")]);
+        write(&main, &[DONE]);
+        log.import();
+        assert_eq!(log.stops(), [61]);
+
+        // Two go on after it. The second only thinks, so nothing else says so.
+        add(&two, &helper("10:01:10", "s3"));
+        add(
+            &one,
+            &[
+                said("10:01:10", r#"{"type":"task_started","turn_id":"h2"}"#),
+                call("10:01:30"),
+            ],
+        );
+        log.import();
+        add(&one, &[done("10:02:00")]);
+        log.import();
+        assert_eq!(log.stops(), [61]);
+        assert!(log.taken_for_ai(200));
+        add(&two, &[done("10:04:00")]);
+        log.import();
+        assert_eq!(log.stops(), [61, 240]);
+
+        // Your next prompt has the main agent working again when one ends.
+        add(
+            &main,
+            &[said(
+                "10:05:00",
+                r#"{"type":"user_message","message":"use both of them again"}"#,
+            )],
+        );
+        add(
+            &one,
+            &[
+                said("10:05:10", r#"{"type":"task_started","turn_id":"h3"}"#),
+                done("10:06:00"),
+            ],
+        );
+        add(&main, &[done("10:07:00")]);
+        log.import();
+        assert_eq!(log.stops(), [61, 240, 420]);
+    }
+
+    #[test]
+    fn a_subagent_of_an_unknown_or_scripted_session_never_stops_one() {
+        let sub = [call("10:02:00"), done("10:03:00")];
+        // Its session's file isn't there.
+        let mut log = Log::new("orphan");
+        let file = log.file("10:00:05", "s2");
+        add(&file, &helper("10:00:05", "s2"));
+        add(&file, &sub);
+        log.import();
+        assert_eq!((log.events.len(), log.stops()), (2, vec![]));
+        // `codex exec` is a script, and nothing of it is logged.
+        let mut log = Log::new("exec");
+        let meta = META.replace(r#""source":"cli""#, r#""source":"exec""#);
+        write(&log.file("09:59:59", "s1"), &[&meta, ASK, DONE]);
+        let file = log.file("10:00:05", "s2");
+        add(&file, &helper("10:00:05", "s2"));
+        add(&file, &sub);
+        log.import();
+        assert_eq!((log.events.len(), log.stops()), (2, vec![]));
     }
 
     #[test]
