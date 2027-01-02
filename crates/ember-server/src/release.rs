@@ -16,8 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::api::review_list;
 use crate::db;
+use crate::receipt_page::review_list;
 use ember_core::audit::Action;
 use ember_core::{holds, intervals};
 
