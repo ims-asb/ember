@@ -374,6 +374,29 @@ popup asks your local `ember` for your recent project names to suggest them.
 The tool name is part of the event, so it goes wherever your events go (a
 receipt you submit shows you used that chat site).
 
+## Terminal tries (opt-in)
+
+Off until you run `ember setup terminal --write`. That adds one line to your
+`~/.zshrc` or `~/.bashrc` (`~/.bash_profile` on a Mac), which reads
+`~/.ember/terminal.sh`. When a command you typed ends, the script looks at whether
+it was your program, its tests, a build or a board flash.
+
+- `~/.ember/tries.jsonl` gets one line for each: when it started, the project name,
+  which of the four it was, how many seconds it took, and whether it failed. Lines
+  older than 91 days are deleted.
+- **The command is never kept**, and doesn't leave your shell. Neither do its output,
+  arguments, file names or folder.
+- It stays off in the terminals of VS Code, Cursor, Zed and JetBrains editors, and in
+  AI tools that say so, because an AI's commands look like yours there. Nothing is
+  noted while Ember is paused or in an excluded folder.
+- **Nothing is sent unless you ask.** Sync leaves it out. `ember receipt --tries` adds
+  counts to that receipt: how many runs, how many failed, how many of those worked
+  later, and the one that failed most often (tests, program or board, how many times,
+  over how many minutes). With `--submit`, the preview lists them before you say yes,
+  and they are shown on the public receipt page.
+- It is not time, and changes none. `ember setup terminal --remove --write` takes the
+  line and the script out. Deleting `tries.jsonl` removes the notes.
+
 ## Kindle (opt-in)
 
 `ember kindle` is a screen timelapse. It does nothing until you run

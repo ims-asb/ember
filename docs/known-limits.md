@@ -190,6 +190,12 @@ that made it, can be undone, and is logged both times.
   video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
+- **Terminal tries are only what your own terminal says.** Anyone can run a command
+  that fails or works on purpose, and the server can't check it, so tries change no
+  hours and hold nothing. They miss runs in an editor's terminal, in fish or Windows
+  shells, in scripts, and commands Ember doesn't know. Only the last command of a line
+  is noted. In bash they stay off when something else uses the `DEBUG` trap, like
+  bash-preexec. A server older than this feature drops them without saying so.
 - `ember wakatime on` sends a WakaTime editor plugin's time to Ember and still to
   Hackatime. It was tested with WakaTime's own command line tool and stand-in servers,
   not with Hackatime itself. While you have an excluded folder, Ember gets no time for files

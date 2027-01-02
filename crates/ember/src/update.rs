@@ -516,6 +516,14 @@ fn refresh_hooks(exe: &Path) {
             eprintln!("ember: couldn't refresh the {tool} hook; run `ember setup {tool} --write`");
         }
     }
+    if crate::terminal::is_on(&home) {
+        // Without SHELL it only rewrites the script, whatever shell this is.
+        let _ = std::process::Command::new(exe)
+            .args(["setup", crate::terminal::TARGET, "--write"])
+            .env_remove("SHELL")
+            .stdout(std::process::Stdio::null())
+            .status();
+    }
 }
 
 // ---- the update notice ----

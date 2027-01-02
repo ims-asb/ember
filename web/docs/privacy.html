@@ -42,7 +42,7 @@
 <main id="content" tabindex="-1">
 
 <div class="docs-grid">
-<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#tokens">Token stats</a></nav>
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#tries">Terminal tries</a><a href="#tokens">Token stats</a></nav>
 <article>
 
 <h1>Privacy</h1>
@@ -144,6 +144,10 @@
 <p><code>ember kindle share</code> puts the video behind a link, if your Ember server has that switched on. It plays the video for you first, and sends nothing until you type <code>share</code>. The camera pictures aren't in it. Anyone with the link can watch it and save a copy, so check it for messages, names and faces. The server deletes it after 14 days (you can pick 1 to 30), or sooner if you run <code>ember kindle unshare</code>.</p>
 <p>The desktop app can start a timelapse by itself while you work in a creative app like Blender or Krita. It asks you once and is off until you say yes. A picture shows everything on your screen, and Ember can't tell which file is open, so files from folders you excluded are pictured too. Pause Ember first. The pictures can take up to 5 GB.</p>
 <p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for it.</p>
+
+<h2 id="tries">Terminal tries</h2>
+<p>Off until you run <code>ember setup terminal --write</code>. Then, when you run your program, its tests, a build or a board flash in bash or zsh, Ember saves which of the four it was, when, how long it took and whether it failed. It never saves the command. It stays off in the terminals of editors like VS Code and Cursor.</p>
+<p>The counts are only sent if you run <code>ember receipt --tries</code>, and then they show on the public receipt. The server can't check them, and they change no hours.</p>
 
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>

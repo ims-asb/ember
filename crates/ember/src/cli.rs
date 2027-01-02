@@ -41,7 +41,7 @@
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup [--yes]   set up your tools and editors, then offer to sign in
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|terminal|all> [--write] [--remove]
 //!                                 show (or install) Ember's hooks
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
@@ -65,9 +65,11 @@
 //!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--tries] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tries [--days N]        how often your tests or program failed in a terminal before they
+//!                                 worked (never changes your time)
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
 //!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember token rotate            get a new token (the old one stops working)
@@ -80,7 +82,7 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
     journal, kindle, logread, moves, native_host, plugins, preview, remote, session_notes, setup,
-    ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
+    ssh_seen, store, sync, taskui, terminal, tokens, tries, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -108,10 +110,11 @@ const USAGE: &str = "usage:
   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
   ember setup [--yes]   set up your tools and editors, then offer to sign in
-  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|terminal|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--tries] [--out FILE] [--submit [--yes]]
+  ember tries [--days N]
   ember tokens <on|off>
   ember tokens [--days N]
   ember token rotate
@@ -264,6 +267,8 @@ pub fn run() -> ExitCode {
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["tries", rest @ ..] => result(tries::run(rest)),
+        ["tries-note", what, rest @ ..] => result(tries::note(what, rest)),
         ["update", rest @ ..] => result(update::run(rest)),
         [update::REFRESH_COMMAND] => {
             update::refresh();
@@ -822,6 +827,13 @@ fn remove_all(write: bool) -> Result<(), String> {
             }
         }
     }
+    match terminal::remove(write) {
+        Ok(removed) => any |= removed,
+        Err(e) => {
+            eprintln!("terminal: {e}");
+            failed.push("terminal");
+        }
+    }
     match native_host::remove(write) {
         Ok(removed) => any |= removed,
         Err(e) => {
@@ -878,6 +890,14 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
                 "Ember would remove its plugin from {}.\nRun again with --write to do it.",
                 editors.join(", ")
             );
+        }
+        return Ok(());
+    }
+    if target == terminal::TARGET {
+        if !terminal::remove(write)? {
+            println!("Ember isn't set up in your terminal.");
+        } else if !write {
+            println!("Run again with --write to do it.");
         }
         return Ok(());
     }
@@ -938,7 +958,7 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
 
 fn unknown_target(target: &str) -> String {
     format!(
-        "unknown setup target `{target}`. Pick one of: all, {}, git, browser, vscode, jetbrains",
+        "unknown setup target `{target}`. Pick one of: all, {}, git, browser, vscode, jetbrains, terminal",
         setup::TOOLS.join(", ")
     )
 }
@@ -1000,6 +1020,9 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
 pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
+    }
+    if target == terminal::TARGET {
+        return terminal::set_up(write);
     }
     if plugins::is_target(target) {
         return set_up_plugin(target, write, say);
@@ -1660,6 +1683,9 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         }
     }
     receipt.timelapse = timelapse;
+    if rest.contains(&"--tries") {
+        receipt.tries = Some(tries::summary(&project, from, to)?);
+    }
     // Someone who chose the hours knows the rest is left out.
     let left_out = if flag(rest, "--hours")?.is_none() {
         store::load_filed()
@@ -1903,7 +1929,7 @@ fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
 /// Print per-day totals as JSON. This is the whole of what a future sync to the
 /// server would send for logged hours: numbers per project per day, and the
 /// ledger head so the server can later check the chain it came from.
-fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+pub(crate) fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
     match flag(rest, "--days")? {
         Some(d) => d
             .parse()

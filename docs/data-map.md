@@ -33,6 +33,8 @@ Not legal advice.
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
+| Terminal tries | `~/.ember/tries.jsonl` | Only after `ember setup terminal --write`. When you ran your program, tests, a build or a board flash, in which project, how long it took and whether it failed. Never the command. Kept 91 days. Only counts are sent, with `ember receipt --tries`. |
+| Terminal hook | `~/.ember/terminal.sh`, and one line in `~/.zshrc`, `~/.bashrc` or `~/.bash_profile` | Made by `ember setup terminal --write`. |
 | Where the program is | `~/.ember/program` | Written when `ember setup` adds an editor plugin, so the plugin can find `ember` or the desktop app. Never sent. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 
@@ -67,6 +69,7 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
 - Events you moved away from the chosen project, without the new project's name.
 - Seals from earlier syncs.
+- With `--tries`: how many runs your terminal noted, how many failed, how many of those worked later, and for the one that failed most often: tests, program or board, how many times, over how many minutes, and whether it worked.
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
 

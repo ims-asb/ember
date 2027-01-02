@@ -182,7 +182,7 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--kindle", "NAME"),
         ],
-        switches: &["--submit", "--yes"],
+        switches: &["--submit", "--yes", "--tries"],
     },
     Command {
         name: "token",
@@ -297,6 +297,19 @@ const COMMANDS: &[Command] = &[
         name: "wakatime-relay",
         positional: &[],
         valued: &[],
+        switches: &[],
+    },
+    // Run by the shell hook that `ember setup terminal` puts in.
+    Command {
+        name: "tries-note",
+        positional: &["<test|run|build|flash>"],
+        valued: &[("--secs", "N"), ("--code", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "tries",
+        positional: &[],
+        valued: &[("--days", "N")],
         switches: &[],
     },
     Command {
@@ -553,6 +566,10 @@ mod tests {
             &["export", "--days", "1"],
             &["verify"],
             &["update", "--check"],
+            &["tries", "--days", "30"],
+            &["tries-note", "test", "--secs", "4", "--code", "1"],
+            &["receipt", "--tries"],
+            &["setup", "terminal", "--write"],
             &["update", "--notices", "off"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
