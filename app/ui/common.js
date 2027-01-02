@@ -58,6 +58,7 @@ async function call(cmd, args) {
   // Opened in a plain browser (design preview): read saved sample data.
   if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
   if (cmd === "settings") return (await fetch("settings.json")).json();
+  if (cmd === "account") return { signed_in: true, username: "sam" };
   if (cmd === "reminders_on") return true;
   if (cmd === "server_offer") return (await fetch("offer.json")).json();
   if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();

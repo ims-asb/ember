@@ -57,6 +57,11 @@ async fn settings() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+async fn account() -> Result<serde_json::Value, String> {
+    blocking(|| json(ember::appctl::account())).await
+}
+
+#[tauri::command]
 async fn setup_all() -> Result<Vec<String>, String> {
     blocking(ember::appctl::setup_all).await
 }
@@ -446,6 +451,7 @@ fn main() -> std::process::ExitCode {
             panel::panel_close,
             panel::open_main,
             settings,
+            account,
             setup_all,
             sign_in,
             sign_out,
