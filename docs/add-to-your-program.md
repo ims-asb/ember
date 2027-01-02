@@ -36,7 +36,8 @@ async function emberSeconds(slackId, from, to, project) {
 
 `from` and `to` are times such as `2026-12-14T00:00:00-05:00`, so a week that
 ends on Sunday night in New York is exactly that week. `EMBER_KEY` is a program
-key: ask whoever runs the Ember server for one.
+key: ask for one at <https://ember.luke1i.hackclub.app/programs>
+([how it works](programs.md#getting-a-program-key)).
 
 **3. Count it.** For a project built with an AI tool, take Ember's number as it
 is. Don't cut it for AI time: there is none in it.
