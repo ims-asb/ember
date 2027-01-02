@@ -307,6 +307,14 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         // the cap). Its rows stay, so time it already counted still counts.
         conn.execute_batch("ALTER TABLE devices ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;")?;
     }
+    let has_old_cut: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'old_cut'")?
+        .exists([])?;
+    if !has_old_cut {
+        // 1 while a computer's days were cut at an offset the account has left,
+        // until its next sync sends them again.
+        conn.execute_batch("ALTER TABLE devices ADD COLUMN old_cut INTEGER NOT NULL DEFAULT 0;")?;
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
          -- The hourly clean-ups find old rows by time. Without these they read
@@ -548,15 +556,20 @@ pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
     )
 }
 
-/// Dates from this one on are about to be replaced by a sync that changes the
-/// user's offset (see `save_sync`). `None` when it doesn't.
+/// Dates from this one on are about to be replaced by a sync, because the
+/// user's offset changes with it or changed since this device's last one (see
+/// `save_sync`). `None` when neither is so.
 pub fn reset_from(
     conn: &Connection,
     user: i64,
+    device: &str,
     zone: Option<&Zone>,
 ) -> rusqlite::Result<Option<String>> {
     let Some(z) = zone else { return Ok(None) };
-    if user_offset(conn, user)? == z.offset_minutes {
+    let old_cut: bool = conn
+        .prepare("SELECT 1 FROM devices WHERE user_id = ?1 AND device = ?2 AND old_cut != 0")?
+        .exists(params![user, device])?;
+    if !old_cut && user_offset(conn, user)? == z.offset_minutes {
         return Ok(None);
     }
     // `window_from` is the client's local midnight as a UTC instant; the day
@@ -585,7 +598,13 @@ pub fn save_sync(
     // Days are cut at the user's midnight, so a new offset moves the day lines.
     // This device's rows from the sync's window were cut the old way and would
     // count the same time again, so they go; the sync carries the whole window.
-    let reset = reset_from(conn, user, zone)?;
+    // The account's other computers still have rows cut the old way: they are
+    // marked, and the next sync of each does the same for its own.
+    let reset = reset_from(conn, user, device, zone)?;
+    let moved = match zone {
+        Some(z) => user_offset(conn, user)? != z.offset_minutes,
+        None => false,
+    };
     let tx = conn.transaction()?;
     let mut touched: std::collections::BTreeSet<(String, String)> = Default::default();
     if let Some(z) = zone {
@@ -602,6 +621,16 @@ pub fn save_sync(
             tx.execute(
                 "DELETE FROM device_days WHERE user_id = ?1 AND device = ?2 AND date >= ?3",
                 params![user, device, from],
+            )?;
+            tx.execute(
+                "UPDATE devices SET old_cut = 0 WHERE user_id = ?1 AND device = ?2",
+                params![user, device],
+            )?;
+        }
+        if moved {
+            tx.execute(
+                "UPDATE devices SET old_cut = 1 WHERE user_id = ?1 AND device != ?2",
+                params![user, device],
             )?;
         }
         tx.execute(
