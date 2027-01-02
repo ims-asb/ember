@@ -89,7 +89,9 @@ Write-Host ''
 if ($guided -and -not $env:EMBER_NO_SETUP) {
     # Set up the tools and editors found, and offer to sign in. It asks before
     # each step, and changes nothing where there is nobody to answer.
+    $env:EMBER_INSTALLER = '1'
     & $exe setup
+    Remove-Item Env:EMBER_INSTALLER
     if ($LASTEXITCODE -ne 0) { Write-Host "Setup didn't finish. To try again: ember setup" }
     Write-Host ''
 } else {

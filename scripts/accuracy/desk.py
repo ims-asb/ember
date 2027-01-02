@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Stands in for the keyboard, the mouse and the screen, for versions of Ember that
 look at them. The real `ember activity-watch` runs, with its real rules: it asks
-this file instead of the computer, and waits for the session instead of 5 seconds.
+this file instead of the computer, and waits for the session instead of the clock.
 
 While the person is there, a key or the mouse is used every 10 seconds, with a
 terminal or editor in front. Nothing is used while they are away. Real life is messier: see mess.py.
@@ -10,7 +10,6 @@ import os
 import subprocess
 
 EVERY = 10  # seconds between two uses of the keyboard or mouse
-POLL = 5
 # What Ember is told is in front, for each window of mess.py and messier.py.
 APPS = {"agent": "xterm", "editor": "code", "browser_test": "firefox", "game": "my-game", "docs": "firefox",
         "video": "firefox", "chat": "discord", "notes": "obsidian", "play": "minecraft"}
@@ -40,7 +39,7 @@ PATCHES = {
             "    if std::env::var_os(\"EMBER_BENCH_DESK\").is_none() {\n        return Ok(());\n    }\n",
         "            save(stretch.due(now));\n":
             "            if std::env::var_os(\"EMBER_BENCH_NOW\").is_some() {\n"
-            "                let mut line = String::new();\n                println!(\"next\");\n"
+            "                let mut line = String::new();\n                println!(\"next {}\", POLL);\n"
             "                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {\n                    break;\n"
             "                }\n                let (at, rest) = line.trim().split_once(' ').unwrap();\n"
             "                let (idle, rest) = rest.split_once(' ').unwrap();\n"
@@ -103,14 +102,17 @@ class Desk:
         self._ready()
 
     def _ready(self):
-        if self.watcher.stdout.readline() != "next\n":
+        line = self.watcher.stdout.readline()
+        if line.startswith("next "):
+            self.poll = int(line.split()[1])  # seconds between two looks
+        else:
             assert self.watcher.wait() == 0, "ember activity-watch failed"
             self.watcher = None  # no AI tool was used for a while
 
     def until(self, t):
         """Let it look every few seconds up to `t`."""
-        while self.watcher and self.now + POLL <= t:
-            self.now += POLL
+        while self.watcher and self.now + self.poll <= t:
+            self.now += self.poll
             if self.asleep(self.now):
                 continue
             self.watcher.stdin.write(f"{self.now} {self.idle(self.now)} {self.front(self.now)} {self.over(self.now)}\n")

@@ -929,8 +929,12 @@ pub fn tell() {
     if !updates_itself(&exe) {
         return;
     }
+    // The install script ends on this line itself (`EMBER_INSTALLER`).
+    let first = !dir.join(AUTO_DONE).exists();
     if let Some(news) = auto_news(&dir, auto_enabled()) {
-        eprintln!("\n{news}");
+        if !(first && std::env::var_os("EMBER_INSTALLER").is_some()) {
+            eprintln!("\n{news}");
+        }
     }
 }
 
