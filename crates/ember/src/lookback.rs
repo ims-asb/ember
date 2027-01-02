@@ -788,7 +788,13 @@ mod tests {
             o.insert("session_id".into(), "s1".into());
             o.insert("cwd".into(), "/nowhere/w/game".into());
             let new = claude_code::from_hook(&fields.to_string(), DAY + ts, &self.dir, None);
-            self.log.extend(new.unwrap());
+            self.log.extend(new.unwrap().into_iter().map(|mut e| {
+                // On a CI machine the hooks call every prompt headless.
+                if let EventKind::Prompt(p) = &mut e.kind {
+                    p.headless = false;
+                }
+                e
+            }));
         }
 
         fn typed(&self, ts: i64, text: &str, source: &str) {
