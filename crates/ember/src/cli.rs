@@ -115,7 +115,7 @@ const USAGE: &str = "usage:
   ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
-  ember pause | resume
+  ember pause [--for 30m|2h|tomorrow] | resume
   ember exclude [FOLDER] [--list]
   ember include [FOLDER]
   ember status
@@ -268,6 +268,7 @@ pub fn run() -> ExitCode {
         }
         ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
+        ["pause", rest @ ..] => result(pause_for(rest)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
@@ -2582,6 +2583,36 @@ fn pause(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// ` until 15:30`, with the day when it isn't today.
+fn until(at: i64) -> String {
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let day = |ts: i64| ember_core::utc_date(ts + offset);
+    let time = crate::explain::clock(at + offset);
+    if day(at) == day(store::now()) {
+        format!(" until {time}")
+    } else {
+        format!(" until {} {time}", day(at))
+    }
+}
+
+/// `ember pause --for 1h`.
+fn pause_for(rest: &[&str]) -> Result<(), String> {
+    let Some(how_long) = flag(rest, "--for")? else {
+        return Err(USAGE.into());
+    };
+    let dir = store::data_dir()?;
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let at = control::pause_end(how_long, store::now(), offset)?;
+    let changed = control::pause_until(&dir, at)?;
+    println!("Paused{}. `ember resume` ends it sooner.", until(at));
+    if changed {
+        if let Some(line) = hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 fn folder_arg(rest: &[&str]) -> Result<std::path::PathBuf, String> {
     match rest.iter().find(|a| !a.starts_with('-')) {
         Some(p) => Ok(std::path::PathBuf::from(p)),
@@ -2641,7 +2672,8 @@ fn status() -> Result<(), String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     if c.paused {
-        println!("Recording: PAUSED (run `ember resume`)");
+        let until = c.resume_at.map(until).unwrap_or_default();
+        println!("Recording: PAUSED{until} (run `ember resume`)");
     } else {
         println!("Recording: on");
     }

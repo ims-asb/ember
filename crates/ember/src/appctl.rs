@@ -394,12 +394,44 @@ pub fn exclude_folder(folder: &Path) -> Result<Exclusion, String> {
 pub fn set_paused(paused: bool) -> Result<bool, String> {
     let dir = store::data_dir()?;
     let changed = control::set_paused(&dir, paused)?;
+    pause_noted(changed, dir);
+    Ok(changed)
+}
+
+/// Whether today's time is shown beside the tray icon.
+pub fn tray_time() -> bool {
+    store::data_dir()
+        .and_then(|d| control::load(&d))
+        .is_ok_and(|c| c.tray_time)
+}
+
+pub fn set_tray_time(on: bool) -> Result<(), String> {
+    control::change(&store::data_dir()?, |c| {
+        c.tray_time = on;
+        Ok(())
+    })
+}
+
+/// Pause for some time: `1h`, `90m` or `tomorrow`.
+pub fn pause_for(how_long: &str) -> Result<i64, String> {
+    let dir = store::data_dir()?;
+    let at = control::pause_end(
+        how_long,
+        store::now(),
+        i64::from(crate::tz::utc_offset_minutes()) * 60,
+    )?;
+    let changed = control::pause_until(&dir, at)?;
+    pause_noted(changed, dir);
+    Ok(at)
+}
+
+/// Tell the Hackatime part of the total, off the caller's thread.
+fn pause_noted(changed: bool, dir: std::path::PathBuf) {
     if changed {
         std::thread::spawn(move || {
             hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir);
         });
     }
-    Ok(changed)
 }
 
 pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {

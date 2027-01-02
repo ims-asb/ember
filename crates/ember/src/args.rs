@@ -212,7 +212,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "pause",
         positional: &[],
-        valued: &[],
+        valued: &[("--for", "TIME")],
         switches: &[],
     },
     Command {

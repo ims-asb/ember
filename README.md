@@ -116,7 +116,7 @@ Other commands:
 | `ember leaderboard join\|leave\|status` | show up on the public daily and weekly boards and count in the public totals (you are off them until you join) |
 | `ember leaderboard join\|leave\|status PROGRAM` | the same for one program's weekly board, which ranks days worked, not hours |
 | `ember doctor` | checks that tracking works and says how to fix what doesn't |
-| `ember pause`, `ember resume` | stop recording your time, then start again |
+| `ember pause`, `ember resume` | stop recording your time, then start again. `--for 1h` or `--for tomorrow` resumes on its own |
 | `ember status` | shows whether Ember is recording and what it has seen today |
 | `ember apps [add\|remove APP] [--project NAME]` | (newer than v0.1.2) count the time you work in art apps you choose: Blender, Krita, Aseprite, GIMP and more ([how](docs/how-time-is-counted.md#art-apps)). Also makes Ember start with your computer while any is chosen |
 | `ember exclude [FOLDER]`, `ember exclude --list`, `ember include [FOLDER]` | keep a folder out of your time, list the excluded folders, or put one back |
