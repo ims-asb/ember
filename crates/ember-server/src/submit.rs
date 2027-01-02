@@ -630,6 +630,8 @@ fn refuse_malformed(r: &Receipt) -> Result<(), (StatusCode, String)> {
         "the receipt's timelapse summary doesn't add up"
     } else if r.read_check.as_ref().is_some_and(|c| !c.is_plausible()) {
         "the receipt's read check doesn't add up"
+    } else if r.tries.as_ref().is_some_and(|t| !t.is_plausible()) {
+        "the receipt's terminal tries don't add up"
     } else {
         return Ok(());
     };

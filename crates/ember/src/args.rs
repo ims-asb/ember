@@ -188,7 +188,7 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--kindle", "NAME"),
         ],
-        switches: &["--submit", "--yes", "--read-check"],
+        switches: &["--submit", "--yes", "--read-check", "--tries"],
     },
     // `--check`, `--lines` and `--seen` are for the editor extension.
     Command {
@@ -316,6 +316,19 @@ const COMMANDS: &[Command] = &[
         name: "wakatime-relay",
         positional: &[],
         valued: &[],
+        switches: &[],
+    },
+    // Run by the shell hook that `ember setup terminal` puts in.
+    Command {
+        name: "tries-note",
+        positional: &["<test|run|build|flash>"],
+        valued: &[("--secs", "N"), ("--code", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "tries",
+        positional: &[],
+        valued: &[("--days", "N")],
         switches: &[],
     },
     Command {
@@ -572,6 +585,10 @@ mod tests {
             &["export", "--days", "1"],
             &["verify"],
             &["update", "--check"],
+            &["tries", "--days", "30"],
+            &["tries-note", "test", "--secs", "4", "--code", "1"],
+            &["receipt", "--tries"],
+            &["setup", "terminal", "--write"],
             &["update", "--notices", "off"],
             &["read-check"],
             &["read-check", "--days", "30"],

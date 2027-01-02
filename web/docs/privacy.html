@@ -42,7 +42,7 @@
 <main id="content" tabindex="-1">
 
 <div class="docs-grid">
-<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#lookback">Before Ember</a><a href="#read-check">Read check</a><a href="#tokens">Token stats</a></nav>
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#lookback">Before Ember</a><a href="#read-check">Read check</a><a href="#tries">Terminal tries</a><a href="#tokens">Token stats</a></nav>
 <article>
 
 <h1>Privacy</h1>
@@ -152,6 +152,10 @@
 <h2 id="read-check">Read check</h2>
 <p>Ember's VS Code extension puts a blue edge beside new lines you didn't type, until they've been on your screen long enough to read. When you commit, Ember saves two numbers on your computer: how many of those lines there were, and how many had been on your screen. No code and no file names.</p>
 <p>They're only sent if you run <code>ember receipt --read-check</code>, and then they show on the public receipt. The server can't check them, and they change no hours. Turn it off with <code>ember.readCheck</code> in VS Code's settings.</p>
+
+<h2 id="tries">Terminal tries</h2>
+<p>Off until you run <code>ember setup terminal --write</code>. Then, when you run your program, its tests, a build or a board flash in bash or zsh, Ember saves which of the four it was, when, how long it took and whether it failed. It never saves the command. It stays off in the terminals of editors like VS Code and Cursor.</p>
+<p>The counts are only sent if you run <code>ember receipt --tries</code>, and then they show on the public receipt. The server can't check them, and they change no hours.</p>
 
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>

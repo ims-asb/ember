@@ -50,6 +50,9 @@ pub fn text(r: &Receipt, claimed: &str) -> String {
     if let Some(c) = &r.read_check {
         out.push_str(&format!("  Read check: {c} (two numbers only, no code)\n"));
     }
+    if let Some(t) = &r.tries {
+        out.push_str(&format!("  Tries:    {t} (counts only, no commands)\n"));
+    }
     if !named.is_empty() {
         let list: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
         out.push_str(&format!(
@@ -87,6 +90,7 @@ mod tests {
             claimed_secs: 1_740,
             seals: vec![],
             device: String::new(),
+            tries: None,
             timelapse: None,
             read_check: None,
         }
@@ -158,6 +162,23 @@ mod tests {
         });
         let t = text(&r, "1m");
         assert!(t.contains("Read check: 300 of 340 AI lines"), "{t}");
+    }
+
+    #[test]
+    fn the_preview_shows_the_tries() {
+        let mut r = receipt(vec![]);
+        assert!(!text(&r, "1m").contains("Tries"));
+        r.tries = Some(ember_core::receipt::Tries {
+            runs: 12,
+            failed: 0,
+            fixed: 0,
+            longest: None,
+        });
+        let t = text(&r, "1m");
+        assert!(
+            t.contains("Tries:    12 runs in a terminal, 0 failed ("),
+            "{t}"
+        );
     }
 
     #[test]

@@ -155,6 +155,8 @@ fn removing_this_copy_leaves_another_one_set_up() {
             .env("HOME", home)
             .env("USERPROFILE", home)
             .env("EMBER_DIR", home.join("data"))
+            .env("SHELL", "/bin/bash")
+            .env_remove("ZDOTDIR")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .output()
@@ -196,7 +198,18 @@ fn removing_this_copy_leaves_another_one_set_up() {
         )
         .unwrap();
     }
+    // So does the terminal's script.
+    let script = "data/terminal.sh";
+    if !cfg!(windows) {
+        run(exe.as_ref(), &home, &["setup", "terminal", "--write"]);
+        assert!(read(&home, script).unwrap().contains(exe));
+    }
     run(exe.as_ref(), &home, &this_copy);
+    if !cfg!(windows) {
+        let text = read(&home, script).unwrap();
+        assert!(text.contains(second.to_str().unwrap()), "{text}");
+        assert!(!text.contains(exe), "{text}");
+    }
     if cfg!(target_os = "linux") {
         let text = read(&home, entry).unwrap();
         assert!(text.contains(second.to_str().unwrap()), "{text}");

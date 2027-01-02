@@ -216,6 +216,20 @@ fn read_check_html(receipt: &Receipt) -> String {
     )
 }
 
+/// What the submitter's terminal noted, when they added it. None of it changes
+/// the hours.
+fn tries_html(receipt: &Receipt) -> String {
+    let Some(t) = receipt.tries.filter(|t| t.is_plausible()) else {
+        return String::new();
+    };
+    format!(
+        "<h2>Terminal tries (reported by the submitter, not checked)</h2>\
+         <p>{t}.</p>\
+         <p class=muted>Runs of their program, its tests, a build or a board flash in their own terminal. Runs by \
+         an AI tool or in an editor's terminal are left out, and the commands weren't sent. It doesn't change any hours.</p>"
+    )
+}
+
 /// A short commit hash, linked to the commit on GitHub when the project has a
 /// linked repo and the hash is really hex.
 fn commit_hash(repo: Option<&str>, hash: &str) -> String {
@@ -281,8 +295,9 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     out
 }
 
-/// What a receipt says was done: time by tool, the timelapse summary, the read check and the
-/// commits. A private project's commits are counted, not shown.
+/// What a receipt says was done: time by tool, the timelapse summary, the read
+/// check, terminal tries and the commits. A private project's commits are counted,
+/// not shown.
 pub(crate) fn work_html(
     receipt: &Receipt,
     private: bool,
@@ -312,11 +327,12 @@ pub(crate) fn work_html(
         format!("<ul>{commits}</ul>")
     };
     format!(
-        "{}{}{}<h2>Commits</h2>\
+        "{}{}{}{}<h2>Commits</h2>\
          <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
         tools_html(receipt, checked),
         timelapse_html(receipt),
-        read_check_html(receipt)
+        read_check_html(receipt),
+        tries_html(receipt)
     )
 }
 

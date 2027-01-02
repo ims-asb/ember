@@ -32,6 +32,11 @@ facts, then text to paste.
   AI lines were on their screen in VS Code before they committed them. It comes from
   their computer, not checked, and changes no hours. A low number isn't a fault:
   they may have read the code in the AI tool or on GitHub. Ask them about the code.
+- A "Terminal tries" block appears only when the submitter added one. It says how
+  often their program, tests, builds or board flashes ran and failed in their own
+  terminal, like "tests failed 4 times over 38 min, then worked". It comes from their
+  computer, not checked, and changes no hours. It is something to ask about ("what was
+  wrong with the tests?"), not a grade: few failures aren't a fault.
 - Hours show as hours and minutes, then hours with two decimals.
 - A check that did not run says "not checked" (the rhythm check needs 21 actions,
   the commit size check needs commit sizes).

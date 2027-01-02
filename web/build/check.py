@@ -109,7 +109,7 @@ def load_args():
 def load_setup_targets():
     src = open(os.path.join(REPO, "crates/ember/src/setup.rs"), encoding="utf-8").read()
     block = re.search(r"pub const TOOLS: &\[&str\] = &\[(.*?)\];", src, re.S).group(1)
-    return set(re.findall(r'"([a-z-]+)"', block)) | {"git", "browser", "all"}
+    return set(re.findall(r'"([a-z-]+)"', block)) | {"git", "browser", "terminal", "all"}
 
 
 def load_event_kinds():
@@ -278,7 +278,7 @@ def main():
     ref = open(os.path.join(SITE, "docs", "commands.html"), encoding="utf-8").read()
     for name, (valued, switches, _) in cmds.items():
         # Run by AI tools, the browser and Ember itself, never by a person.
-        if name in ("hook", "native-host", "hand-watch", "activity-watch", "wakatime-relay"):
+        if name in ("hook", "tries-note", "native-host", "hand-watch", "activity-watch", "wakatime-relay"):
             continue
         if f"ember {name}" not in ref:
             problems.append(f"docs/commands.html: `ember {name}` missing")

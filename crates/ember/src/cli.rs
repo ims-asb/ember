@@ -46,7 +46,7 @@
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup [--yes]   set up your tools and editors, then offer to sign in
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove [--this-copy]]
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|terminal|all> [--write] [--remove [--this-copy]]
 //!                                 show (or install) Ember's hooks. `all --remove --this-copy` is
 //!                                 for uninstalling: what runs another copy of Ember stays
 //!   ember account export [--out FILE]
@@ -73,9 +73,11 @@
 //!                                 hide (or show) a project's name on your public profile
 //!   ember read-check [--days N]   how many AI lines were on your screen in VS Code before you
 //!                                 committed them (never changes your time)
-//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--out FILE] [--submit [--yes]]
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--tries] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
+//!   ember tries [--days N]        how often your tests or program failed in a terminal before they
+//!                                 worked (never changes your time)
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
 //!   ember tokens [--days N]       tokens per model, read from Claude Code and Codex logs
 //!   ember lookback                hours with Claude Code from before you had Ember, read from
@@ -90,8 +92,8 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
     journal, kindle, logread, lookback, moves, native_host, plugins, preview, readcheck, remote,
-    session_notes, setup, ssh_seen, store, sync, taskui, timemap, tokens, turns, tz, update,
-    wakatime, wsl,
+    session_notes, setup, ssh_seen, store, sync, taskui, terminal, timemap, tokens, tries, turns,
+    tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -121,11 +123,12 @@ const USAGE: &str = "usage:
   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
   ember setup [--yes]   set up your tools and editors, then offer to sign in
-  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove [--this-copy]]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|terminal|all> [--write] [--remove [--this-copy]]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember read-check [--days N]
-  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--out FILE] [--submit [--yes]]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--tries] [--out FILE] [--submit [--yes]]
+  ember tries [--days N]
   ember tokens <on|off>
   ember tokens [--days N]
   ember lookback
@@ -281,6 +284,8 @@ pub fn run() -> ExitCode {
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
         ["read-check", rest @ ..] => result(readcheck::run(rest)),
+        ["tries", rest @ ..] => result(tries::run(rest)),
+        ["tries-note", what, rest @ ..] => result(tries::note(what, rest)),
         ["update", rest @ ..] => result(update::run(rest)),
         [update::REFRESH_COMMAND] => {
             update::refresh();
@@ -791,6 +796,13 @@ fn leave_to(other: &str, home: &std::path::Path, write: bool) -> Result<bool, St
             crate::autostart::install(home, &exe)?;
         }
     }
+    if goes(terminal::program()) {
+        any = true;
+        println!("== terminal ==\ntell {other} instead");
+        if write {
+            terminal::hand_to(other)?;
+        }
+    }
     if goes(native_host::program()) {
         any |= native_host::remove(write)?;
     }
@@ -868,6 +880,13 @@ fn remove_shared(
                 crate::control::forget_hand_told(&dir)?;
                 activity::switched(&dir);
             }
+        }
+    }
+    match terminal::remove(write) {
+        Ok(removed) => any |= removed,
+        Err(e) => {
+            eprintln!("terminal: {e}");
+            failed.push("terminal");
         }
     }
     match native_host::remove(write) {
@@ -987,6 +1006,14 @@ fn remove_setup(target: &str, write: bool, keep: fn(&str) -> bool) -> Result<(),
         }
         return Ok(());
     }
+    if target == terminal::TARGET {
+        if !terminal::remove(write)? {
+            println!("Ember isn't set up in your terminal.");
+        } else if !write {
+            println!("Run again with --write to do it.");
+        }
+        return Ok(());
+    }
     if target == "browser" {
         if !native_host::remove(write)? {
             println!("Ember isn't set up for any browser.");
@@ -1044,7 +1071,7 @@ fn remove_setup(target: &str, write: bool, keep: fn(&str) -> bool) -> Result<(),
 
 fn unknown_target(target: &str) -> String {
     format!(
-        "unknown setup target `{target}`. Pick one of: all, {}, git, browser, vscode, jetbrains",
+        "unknown setup target `{target}`. Pick one of: all, {}, git, browser, vscode, jetbrains, terminal",
         setup::TOOLS.join(", ")
     )
 }
@@ -1106,6 +1133,9 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
 pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
+    }
+    if target == terminal::TARGET {
+        return terminal::set_up(write);
     }
     if plugins::is_target(target) {
         return set_up_plugin(target, write, say);
@@ -1785,6 +1815,9 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     receipt.timelapse = timelapse;
     if rest.contains(&"--read-check") {
         receipt.read_check = Some(readcheck::summary(&project, from, to)?);
+    }
+    if rest.contains(&"--tries") {
+        receipt.tries = Some(tries::summary(&project, from, to)?);
     }
     // Someone who chose the hours knows the rest is left out.
     let left_out = if flag(rest, "--hours")?.is_none() {
