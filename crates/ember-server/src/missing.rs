@@ -127,7 +127,7 @@ async fn send(
 ) -> api::ApiResult {
     let token = api::bearer(&headers).ok_or(api::err(StatusCode::UNAUTHORIZED, "missing token"))?;
     let now = api::now();
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     let (user, _) = api::writer(&conn, token)?;
     report
         .check(now)
@@ -166,7 +166,7 @@ async fn send(
 /// Your own reports, newest first.
 async fn mine(State(s): State<AppState>, headers: HeaderMap) -> api::ApiResult {
     let token = api::bearer(&headers).ok_or(api::err(StatusCode::UNAUTHORIZED, "missing token"))?;
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     let (user, _) = db::user_for_token(&conn, token)
         .map_err(api::internal)?
         .ok_or(api::err(StatusCode::UNAUTHORIZED, "unknown token"))?;
@@ -383,6 +383,25 @@ mod tests {
     fn run_words(conn: &Connection, words: &[&str]) -> Result<String, String> {
         let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         run(conn, &args, NOW)
+    }
+
+    #[tokio::test]
+    async fn a_crash_elsewhere_doesnt_stop_reports() {
+        let conn = db::open(":memory:").unwrap();
+        db::create_user(&conn, "ada", "ada-token", 0).unwrap();
+        let s = AppState::new(conn, false);
+        let held = s.clone();
+        let crashed = std::thread::spawn(move || {
+            let _conn = held.conn.lock();
+            panic!("a request crashed");
+        });
+        assert!(crashed.join().is_err() && s.conn.is_poisoned());
+        let good = json!({
+            "kind": "missing", "day": ember_core::utc_date(api::now()),
+            "from": "14:00", "to": "16:00", "note": "art", "facts": ["found: paused"],
+        });
+        assert!(call(&s, "POST", "ada-token", good).await.0.is_success());
+        assert!(call(&s, "GET", "ada-token", json!({})).await.0.is_success());
     }
 
     #[test]
