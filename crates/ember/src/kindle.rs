@@ -148,30 +148,37 @@ struct Lock {
     path: PathBuf,
 }
 
+/// Whether some process is recording this folder: its lock is still being touched,
+/// and the program that took it hasn't gone.
+fn being_recorded(dir: &Path, every: i64) -> bool {
+    let path = dir.join("record.lock");
+    let fresh = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < (every * 5).max(60) as u64);
+    // After a crash or a power cut the time alone would still say yes for a while.
+    fresh && !store::holder_gone(&path)
+}
+
 impl Lock {
     fn take(dir: &Path, every: i64) -> Result<Lock, String> {
         let path = dir.join("record.lock");
-        let stale = std::time::Duration::from_secs((every * 5).max(60) as u64);
         for _ in 0..2 {
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => return Ok(Lock { path }),
+                Ok(mut file) => {
+                    let _ = write!(file, "{} {}", std::process::id(), store::now());
+                    return Ok(Lock { path });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok());
-                    match age {
-                        Some(a) if a < stale => {
-                            return Err("this session is already being recorded (another `ember kindle record` is running). Stop it first, or use another --name".into())
-                        }
-                        _ => {
-                            let _ = fs::remove_file(&path);
-                        }
+                    if being_recorded(dir, every) {
+                        return Err("this session is already being recorded (another `ember kindle record` is running). Stop it first, or use another --name".into());
                     }
+                    let _ = fs::remove_file(&path);
                 }
                 Err(e) => return Err(format!("cannot lock the session: {e}")),
             }
@@ -180,7 +187,11 @@ impl Lock {
     }
 
     fn touch(&self) {
-        let _ = fs::write(&self.path, b"");
+        // Only the time changes. The file keeps saying who took it.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
 }
 
@@ -536,20 +547,26 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     let data = store::data_dir()?;
     let mut say = |line: &str| println!("{line}");
     let n = record_loop(
-        &data, &dir, every, count, &never, &lock, &mut grab, cam, &mut say,
+        &data, &dir, every, count, 0, &never, &lock, &mut grab, cam, &mut say,
     )?;
     println!("Saved {n} frames.");
     Ok(())
 }
 
+/// How many seconds in a row the screen may refuse to be pictured before a
+/// recording ends. A lock screen or a permission prompt can do that for a moment.
+const GIVE_UP: i64 = 10 * 60;
+
 /// Take pictures until `count` is reached or `stop` is set. The command line
-/// and the desktop app both record through this.
+/// and the desktop app both record through this. `taken` is how many pictures
+/// this run has already saved: the first one has to work.
 #[allow(clippy::too_many_arguments)]
 fn record_loop(
     data: &Path,
     dir: &Path,
     every: i64,
     count: Option<i64>,
+    taken: i64,
     stop: &AtomicBool,
     lock: &Lock,
     grab: &mut Grab,
@@ -558,7 +575,10 @@ fn record_loop(
 ) -> Result<i64, String> {
     let second = std::time::Duration::from_secs(1);
     let stopped = || stop.load(Ordering::Relaxed);
-    let mut n = 0;
+    let mut n = taken;
+    // Adds up the waits after failed pictures. A clock would also count the time
+    // you were paused, in another app or had the computer asleep.
+    let mut failing = 0;
     let mut announced = false;
     let mut waiting = false;
     while !stopped() && count.is_none_or(|c| n < c) {
@@ -576,8 +596,17 @@ fn record_loop(
             announced = false;
         }
         let cam = cam.as_mut().map(|c| &mut **c as &mut Grab);
-        match capture_frame(dir, store::now(), grab, cam) {
-            Ok(_) => {}
+        let mut refused = false;
+        let mut once = |p: &Path| {
+            let got = grab(p);
+            refused = got.is_err();
+            got
+        };
+        match capture_frame(dir, store::now(), &mut once, cam) {
+            Ok(_) => {
+                n += 1;
+                failing = 0;
+            }
             Err(e) if e == kindle_app::SKIPPED => {
                 if !waiting {
                     say("Waiting for the chosen app to be in front.");
@@ -586,10 +615,17 @@ fn record_loop(
                 std::thread::sleep(second);
                 continue;
             }
-            Err(e) => return Err(e),
+            // One picture that couldn't be taken doesn't end the timelapse.
+            Err(e) => {
+                let gone = !dir.join("frames").is_dir();
+                if !refused || n == 0 || gone || failing >= GIVE_UP {
+                    return Err(e);
+                }
+                failing += every;
+                say(&format!("{e} Trying again in {every}s."));
+            }
         }
         waiting = false;
-        n += 1;
         if count.is_none_or(|c| n < c) {
             // Wait in one-second steps so a pause or stop takes effect quickly.
             for _ in 0..every {
@@ -988,6 +1024,71 @@ mod tests {
         f.set_modified(old).unwrap();
         assert!(Lock::take(&d, 10).is_ok());
         drop(held);
+    }
+
+    #[test]
+    fn a_recording_whose_program_has_gone_is_over_at_once() {
+        let d = temp("gone");
+        let held = Lock::take(&d, 10).unwrap();
+        held.touch();
+        assert!(being_recorded(&d, 10));
+        // No process can have this id.
+        fs::write(
+            d.join("record.lock"),
+            format!("{} {}", u32::MAX, store::now()),
+        )
+        .unwrap();
+        assert!(!being_recorded(&d, 10));
+        assert!(Lock::take(&d, 10).is_ok());
+        // An older Ember leaves it empty, and only the time counts.
+        fs::write(d.join("record.lock"), "").unwrap();
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(d.join("record.lock"))
+            .unwrap();
+        let ago = |s| std::time::SystemTime::now() - std::time::Duration::from_secs(s);
+        f.set_modified(ago(45)).unwrap();
+        assert!(being_recorded(&d, 10));
+        f.set_modified(ago(90)).unwrap();
+        assert!(!being_recorded(&d, 10));
+    }
+
+    #[test]
+    fn a_picture_that_fails_does_not_end_the_recording() {
+        let d = temp("refused");
+        private_dirs(&d.join("frames")).unwrap();
+        let lock = Lock::take(&d, 1).unwrap();
+        let go = |taken, refuse: std::ops::Range<i32>| {
+            let mut tries = 0;
+            let mut grab = |p: &Path| {
+                tries += 1;
+                if refuse.contains(&tries) {
+                    return Err("the screen is locked".to_string());
+                }
+                fs::write(p, format!("picture {tries}")).map_err(|e| e.to_string())
+            };
+            let never = AtomicBool::new(false);
+            let mut quiet = |_: &str| {};
+            record_loop(
+                &d,
+                &d,
+                1,
+                Some(2),
+                taken,
+                &never,
+                &lock,
+                &mut grab,
+                None,
+                &mut quiet,
+            )
+        };
+        assert_eq!(go(0, 2..3), Ok(2));
+        assert_eq!(read_frames(&d).unwrap().len(), 2);
+        // A computer that can't take the first one says so now.
+        assert_eq!(go(0, 1..2), Err("the screen is locked".into()));
+        // With its folder deleted, there is nothing to wait for.
+        fs::remove_dir_all(d.join("frames")).unwrap();
+        assert!(go(1, 1..99).is_err());
     }
 
     #[test]
