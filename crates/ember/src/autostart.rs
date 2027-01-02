@@ -123,6 +123,90 @@ fn contents(os: Os, exe: &str) -> String {
     }
 }
 
+/// The Ember that an entry made by [`contents`] starts.
+fn program_in(os: Os, text: &str) -> Option<String> {
+    let exe = match os {
+        Os::Mac => {
+            let (_, args) = text.split_once("<array>")?;
+            let (_, rest) = args.split_once("<string>")?;
+            let (exe, _) = rest.split_once("</string>")?;
+            exe.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        }
+        Os::Linux => {
+            let line = text.lines().find_map(|l| l.strip_prefix("Exec=\""))?;
+            // [`desktop_quote`] backwards: a quoted backslash is four of them,
+            // and two stand before any other character it quotes.
+            line.strip_suffix(&format!("\" {}", ARGS.join(" ")))?
+                .replace(r"\\\\", "\0")
+                .replace(r"\\", "")
+                .replace('\0', r"\")
+                .replace("%%", "%")
+        }
+        Os::Windows => text
+            .strip_prefix('"')?
+            .strip_suffix(&format!("\" {}", ARGS.join(" ")))?
+            .to_string(),
+    };
+    (!exe.is_empty()).then_some(exe)
+}
+
+/// The Ember that starts with the computer, if one does.
+pub fn program(home: &Path) -> Option<String> {
+    let os = current_os();
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let text = match file(os, home, config.as_deref()) {
+        Some(path) => std::fs::read_to_string(path).ok()?,
+        None => run_value()?,
+    };
+    program_in(os, &text)
+}
+
+/// The `Run` value. Read straight from Windows: `reg` prints a path with an
+/// accent in it in another encoding.
+#[cfg(windows)]
+fn run_value() -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 2;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(RUN_KEY.strip_prefix(r"HKCU\")?), wide(RUN_VALUE));
+    let mut text = vec![0u16; 4096];
+    let mut size = (text.len() * 2) as u32;
+    // SAFETY: both names end in a zero, and `size` is the room in `text` in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let end = text.iter().position(|c| *c == 0)?;
+    (status == 0).then(|| String::from_utf16_lossy(&text[..end]))
+}
+
+#[cfg(not(windows))]
+fn run_value() -> Option<String> {
+    None
+}
+
 fn reg(args: &[&str]) -> Result<bool, String> {
     let mut cmd = std::process::Command::new("reg");
     cmd.args(args)
@@ -240,6 +324,28 @@ mod tests {
         assert_eq!(desktop_quote("a$b%c"), r#""a\\$b%%c""#);
         assert_eq!(desktop_quote(r"a\b"), r#""a\\\\b""#);
         assert_eq!(desktop_quote("a\"b"), r#""a\\"b""#);
+    }
+
+    #[test]
+    fn the_program_in_an_entry_is_found_again() {
+        for os in [Os::Mac, Os::Linux, Os::Windows] {
+            for exe in [
+                "/home/me/my apps/ember",
+                "/A & B <1>/100%/$x`y/ember",
+                r"C:\Program Files\Zoë\ember-app.exe",
+            ] {
+                let text = contents(os, exe);
+                assert_eq!(program_in(os, &text).as_deref(), Some(exe), "{text}");
+            }
+            assert_eq!(program_in(os, "something else"), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_run_value_is_none() {
+        // The test machine may have Ember: only that reading it is safe.
+        assert!(run_value().is_none_or(|v| !v.contains('\0')));
     }
 
     #[test]

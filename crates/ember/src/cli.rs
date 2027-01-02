@@ -41,8 +41,9 @@
 //!   ember link [GITHUB_URL] [--project NAME]
 //!                                 link a project to its GitHub repo (default: this repo's origin)
 //!   ember setup [--yes]   set up your tools and editors, then offer to sign in
-//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
-//!                                 show (or install) Ember's hooks
+//!   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove [--this-copy]]
+//!                                 show (or install) Ember's hooks. `all --remove --this-copy` is
+//!                                 for uninstalling: what runs another copy of Ember stays
 //!   ember account export [--out FILE]
 //!                                 save everything the server holds about you, as JSON
 //!   ember account delete          delete your server account (asks you to type your
@@ -108,7 +109,7 @@ const USAGE: &str = "usage:
   ember wsl [list | add [DISTRO] [--user NAME] [--setup] | remove DISTRO [--user NAME] | read]
   ember link [GITHUB_URL] [--project NAME]
   ember setup [--yes]   set up your tools and editors, then offer to sign in
-  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
+  ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove [--this-copy]]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
@@ -313,16 +314,17 @@ pub fn run() -> ExitCode {
         }
         ["auto", rest @ ..] => result(hackatime::auto_run(rest)),
         ["native-host", ..] => result(native_host::serve()),
-        ["setup", "all", rest @ ..] if rest.contains(&"--remove") => {
-            result(remove_all(rest.contains(&"--write")))
-        }
+        ["setup", "all", rest @ ..] if rest.contains(&"--remove") => result(remove_all(
+            rest.contains(&"--write"),
+            rest.contains(&"--this-copy"),
+        )),
         ["setup", "all", rest @ ..] => result(setup_all(rest.contains(&"--write"))),
         // The install scripts ask this to tell whether plain `ember setup` works.
         ["setup", "--check"] => ExitCode::SUCCESS,
         ["setup"] => result(setup_guided(false)),
         ["setup", "--yes"] => result(setup_guided(true)),
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
-            result(remove_setup(target, rest.contains(&"--write")))
+            result(remove_setup(target, rest.contains(&"--write"), |_| false))
         }
         ["setup", target, rest @ ..] => {
             result(run_setup(target, rest.contains(&"--write"), Say::Next))
@@ -736,28 +738,54 @@ fn after_setup_hint() -> String {
     }
 }
 
-/// `ember setup all --remove`: take Ember's hooks out of every tool that has them.
-fn remove_all(write: bool) -> Result<(), String> {
-    let home = setup::home()?;
+/// Another copy of Ember that something on this computer still runs.
+fn other_copy(home: &std::path::Path) -> Option<String> {
+    setup::TOOLS
+        .iter()
+        .flat_map(|tool| {
+            std::fs::read_to_string(setup::hook_file_under(home, tool))
+                .map(|text| setup::programs_in(&text, tool))
+                .unwrap_or_default()
+        })
+        .chain(crate::autostart::program(home))
+        .chain(native_host::program())
+        .find(|program| setup::is_other_copy(program))
+}
+
+/// This copy of Ember is going and `other` stays: what both of them use (your art
+/// apps, editor plugins and WakaTime settings) is left, and runs `other` from now on.
+/// Returns whether there was anything to do.
+fn leave_to(other: &str, home: &std::path::Path, write: bool) -> Result<bool, String> {
+    let goes = |program: Option<String>| program.is_some_and(|p| !setup::is_other_copy(&p));
     let mut any = false;
-    let mut failed = Vec::new();
-    for tool in setup::TOOLS {
-        let path = setup::hook_file_under(&home, tool);
-        match removal_for(tool, &path) {
-            Ok(setup::Removal::Nothing) => continue,
-            // A file Ember can't take its hook out of is only worth a word when
-            // the hook is in there.
-            Err(_) if !setup::mentions_ember(&path, tool) => continue,
-            _ => {}
-        }
+    if goes(crate::autostart::program(home)) {
         any = true;
-        println!("== {tool} ==");
-        // Carry on past a failure so later tools still lose their hooks.
-        if let Err(e) = remove_setup(tool, write) {
-            eprintln!("{tool}: {e}");
-            failed.push(*tool);
+        println!("== starting with your computer ==\nstart {other} instead");
+        if write {
+            // Hooks write a Windows path with forward slashes.
+            let exe = if cfg!(windows) {
+                other.replace('/', "\\")
+            } else {
+                other.to_string()
+            };
+            crate::autostart::install(home, &exe)?;
         }
     }
+    if goes(native_host::program()) {
+        any |= native_host::remove(write)?;
+    }
+    println!("{other} stays set up, with your art apps and editor plugins.");
+    Ok(any)
+}
+
+/// The part of `ember setup all --remove` that every copy of Ember shares: what you
+/// chose to count, the startup entry, editor plugins and the browser.
+fn remove_shared(
+    home: &std::path::Path,
+    write: bool,
+    failed: &mut Vec<&str>,
+) -> Result<bool, String> {
+    let mut any = false;
     // The startup entry art apps add, and the choices that need it.
     if let Ok(dir) = store::data_dir() {
         let chosen: Vec<String> = crate::control::load(&dir)?.apps.into_keys().collect();
@@ -778,12 +806,12 @@ fn remove_all(write: bool) -> Result<(), String> {
             }
         }
     }
-    let places = plugins::Places::here(&home);
+    let places = plugins::Places::here(home);
     for target in [plugins::VSCODE, plugins::JETBRAINS] {
         if plugins::remove(target, &places, false).is_ok_and(|e| !e.is_empty()) {
             any = true;
             println!("== {target} ==");
-            if let Err(e) = remove_setup(target, write) {
+            if let Err(e) = remove_setup(target, write, |_| false) {
                 eprintln!("{target}: {e}");
                 failed.push(target);
             }
@@ -829,18 +857,70 @@ fn remove_all(write: bool) -> Result<(), String> {
             failed.push("browser");
         }
     }
+    Ok(any)
+}
+
+/// `ember setup all --remove`: take Ember's hooks out of every tool that has them.
+/// `this_copy` is for uninstalling: what runs another Ember, such as the command
+/// beside the desktop app, stays as it is.
+fn remove_all(write: bool, this_copy: bool) -> Result<(), String> {
+    let home = setup::home()?;
+    let keep = if this_copy {
+        setup::is_other_copy
+    } else {
+        |_: &str| false
+    };
+    let other = this_copy.then(|| other_copy(&home)).flatten();
+    let mut any = false;
+    let mut failed = Vec::new();
+    for tool in setup::TOOLS {
+        let path = setup::hook_file_under(&home, tool);
+        match removal_for(tool, &path, keep) {
+            Ok(setup::Removal::Nothing) => continue,
+            // A file Ember can't take its hook out of is only worth a word when
+            // the hook is in there.
+            Err(_) if !setup::mentions_ember(&path, tool) => continue,
+            _ => {}
+        }
+        any = true;
+        println!("== {tool} ==");
+        // Carry on past a failure so later tools still lose their hooks.
+        if let Err(e) = remove_setup(tool, write, keep) {
+            eprintln!("{tool}: {e}");
+            failed.push(*tool);
+        }
+    }
+    let done = match &other {
+        Some(other) => leave_to(other, &home, write),
+        None => remove_shared(&home, write, &mut failed),
+    };
+    match done {
+        Ok(done) => any |= done,
+        Err(e) => {
+            eprintln!("{e}");
+            failed.push("your settings");
+        }
+    }
+    // WSL keeps the entry, but it can't start a copy that is gone.
+    if this_copy
+        && write
+        && crate::autostart::program(&home).is_some_and(|p| !setup::is_other_copy(&p))
+    {
+        crate::autostart::remove(&home)?;
+    }
     if !failed.is_empty() {
         return Err(format!(
             "could not remove Ember from: {}",
             failed.join(", ")
         ));
     }
-    if !any {
+    if !any && other.is_none() {
         println!("Ember isn't set up in any AI tool in your home folder.");
     } else if !write {
-        println!("\nNext step: run `ember setup all --remove --write` to remove these.");
+        let this_copy = if this_copy { " --this-copy" } else { "" };
+        println!("\nNext step: run `ember setup all --remove --write{this_copy}` to remove these.");
     }
-    if store::data_dir().is_ok_and(|d| wsl::any(&d)) {
+    if !this_copy && store::data_dir().is_ok_and(|d| wsl::any(&d)) {
         println!(
             "WSL is still counted, and Ember starts with your computer for it: `ember wsl` lists the\n\
              distros, and `ember wsl remove DISTRO` ends it for one."
@@ -851,21 +931,27 @@ fn remove_all(write: bool) -> Result<(), String> {
 }
 
 /// What removing Ember from `tool`'s hook file would do.
-fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, String> {
+fn removal_for(
+    tool: &str,
+    path: &std::path::Path,
+    keep: fn(&str) -> bool,
+) -> Result<setup::Removal, String> {
     let Some(text) = setup::read_existing(path)? else {
         return Ok(setup::Removal::Nothing);
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match tool {
-        "opencode" | "kilo" | "amp" => Ok(setup::remove_plugin(&text)),
+        "opencode" | "kilo" | "amp" => Ok(setup::remove_plugin(&text, keep)),
         "git" => Ok(setup::remove_post_commit(&text)),
-        _ => setup::remove_json_hooks(&text, name).map_err(|e| format!("{} {e}", path.display())),
+        _ => setup::remove_json_hooks(&text, name, keep)
+            .map_err(|e| format!("{} {e}", path.display())),
     }
 }
 
 /// `ember setup <tool> --remove [--write]`: show (or do) taking Ember out of
 /// one tool. The old file is backed up first, and your own hooks stay.
-fn remove_setup(target: &str, write: bool) -> Result<(), String> {
+/// Hooks that run a program to `keep` stay too.
+fn remove_setup(target: &str, write: bool, keep: fn(&str) -> bool) -> Result<(), String> {
     if plugins::is_target(target) {
         let places = plugins::Places::here(&setup::home()?);
         let editors = plugins::remove(target, &places, write)?;
@@ -899,7 +985,7 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
     } else {
         return Err(unknown_target(target));
     };
-    match removal_for(target, &path)? {
+    match removal_for(target, &path, keep)? {
         setup::Removal::Nothing => {
             println!("Ember isn't set up in {}.", path.display());
         }
