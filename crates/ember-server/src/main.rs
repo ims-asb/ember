@@ -76,6 +76,7 @@ mod timelapse;
 mod trackertracker;
 mod users;
 
+use std::future::Future;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -165,7 +166,7 @@ fn main() -> ExitCode {
             other => Err(format!("unexpected argument `{other}`")),
         });
     }
-    match serve(&path) {
+    match run(serve(&path)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("ember-server: {msg}");
@@ -251,6 +252,19 @@ fn with_sign_in(state: AppState) -> AppState {
 /// told to stop.
 const LAST_REQUESTS: Duration = Duration::from_secs(10);
 
+/// How long work off the request threads may go on after that, such as a slow
+/// answer from Hackatime. What it hasn't saved by then is read again later.
+const LAST_BACKGROUND_WORK: Duration = Duration::from_secs(1);
+
+/// Run `work`, and then end without waiting for what it left running.
+/// `#[tokio::main]` would wait for that for as long as it takes.
+fn run<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("cannot start: {e}"))?;
+    let result = runtime.block_on(work);
+    runtime.shutdown_timeout(LAST_BACKGROUND_WORK);
+    result
+}
+
 /// Returns when the server is told to stop: Ctrl+C, or what `systemctl restart`
 /// and `docker stop` send.
 async fn told_to_stop() {
@@ -275,7 +289,6 @@ async fn told_to_stop() {
     }
 }
 
-#[tokio::main]
 async fn serve(path: &str) -> Result<(), String> {
     if cfg!(panic = "abort") {
         println!(
@@ -331,6 +344,17 @@ async fn serve(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_does_not_wait_for_slow_background_work() {
+        let started = std::time::Instant::now();
+        let ended = run(async {
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(30)));
+            Ok(())
+        });
+        assert_eq!(ended, Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
