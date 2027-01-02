@@ -49,7 +49,7 @@ fn still_in_front<W: PartialEq>(
     if ours().as_ref() != Some(&id) {
         return Err(SKIPPED.into());
     }
-    took.clone()
+    took
 }
 
 /// `bgrx` is four bytes a pixel, blue first, the fourth unused.
@@ -318,23 +318,24 @@ mod tests {
     #[test]
     fn a_picture_counts_only_when_the_same_window_stays_in_front() {
         let blender = |names: &[String]| names.iter().any(|n| n == "blender");
-        let run = |before: Option<(u32, &str)>, after: Option<(u32, &str)>, took| {
-            let looks = Cell::new(0);
-            let taken = Cell::new(false);
-            let front = || {
-                let now = if looks.replace(looks.get() + 1) == 0 {
-                    before
-                } else {
-                    after
+        let run =
+            |before: Option<(u32, &str)>, after: Option<(u32, &str)>, took: Result<(), String>| {
+                let looks = Cell::new(0);
+                let taken = Cell::new(false);
+                let front = || {
+                    let now = if looks.replace(looks.get() + 1) == 0 {
+                        before
+                    } else {
+                        after
+                    };
+                    now.map(|(id, app)| (id, vec![app.to_string()]))
                 };
-                now.map(|(id, app)| (id, vec![app.to_string()]))
+                let result = still_in_front(&front, &blender, &mut |_| {
+                    taken.set(true);
+                    took.clone()
+                });
+                (result, taken.get())
             };
-            let result = still_in_front(&front, &blender, &mut |_| {
-                taken.set(true);
-                took.clone()
-            });
-            (result, taken.get())
-        };
         let skipped = || Err(SKIPPED.to_string());
         let ours = Some((1, "blender"));
         assert_eq!(run(ours, ours, Ok(())), (Ok(()), true));
