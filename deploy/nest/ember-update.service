@@ -1,0 +1,10 @@
+# Updates the server when deploy/nest/live on main names a newer commit.
+[Unit]
+Description=Update the Ember server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/bin/ember-update
