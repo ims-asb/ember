@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Time map: __NAME__</title>
+<style>
+:root{color-scheme:light dark;--fg:#17171d;--bg:#fffdf9;--line:#e3ddd3;--muted:#55555c;--track:#f1ebe1;--orange:#ff8c37;--on:#17171d;--blue:#338eda}
+@media(prefers-color-scheme:dark){:root{--fg:#fff6eb;--bg:#17171d;--line:#3a3a42;--muted:#b5aea4;--track:#26262e}}
+*{box-sizing:border-box}
+body{font:16px/1.5 Figtree,system-ui,sans-serif;max-width:980px;margin:0 auto;padding:1.5rem 16px 4rem;color:var(--fg);background:var(--bg)}
+h1{font-size:1.5rem;letter-spacing:-.02em;margin:0;overflow-wrap:anywhere}
+p{margin:.2rem 0 1rem;color:var(--muted)}
+#map{position:relative;height:420px}
+#map button{position:absolute;border:2px solid var(--bg);border-radius:6px;padding:8px 10px;text-align:left;overflow:hidden;font:inherit;line-height:1.25;display:flex;flex-direction:column;justify-content:flex-start;color:var(--on);cursor:pointer;background:var(--orange)}
+#map button b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#map button[aria-pressed=true]{box-shadow:inset 0 0 0 3px var(--fg)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:1px;z-index:2}
+.key{display:flex;gap:10px;align-items:center;font-size:.85rem;margin:.6rem 0 2rem;color:var(--muted)}
+.key i{width:120px;height:12px;border-radius:3px;background:linear-gradient(90deg,#ffe3cb,#ff8c37)}
+h2{font-size:1.1rem;margin:0 0 .5rem;overflow-wrap:anywhere}
+#code{overflow-x:auto;border:1px solid var(--line);border-radius:6px;max-height:560px;overflow-y:auto}
+#code table{border-collapse:collapse;font:13px/1.55 ui-monospace,Menlo,Consolas,monospace;min-width:100%}
+#code td{padding:0 10px;white-space:pre;vertical-align:top}
+#code .t{font:12px/1.7 Figtree,system-ui,sans-serif;color:var(--fg);border-left:8px solid var(--heat);max-width:260px;overflow:hidden;text-overflow:ellipsis}
+#code .first td{border-top:1px solid var(--line)}
+#code .n{color:var(--muted);text-align:right;user-select:none}
+</style>
+<h1>__NAME__</h1>
+<p id="sum"></p>
+<div id="map"></div>
+<div class="key"><span>rewritten since</span><i></i><span>still in the code</span></div>
+<h2 id="name"></h2>
+<div id="code" tabindex="0"><table></table></div>
+<script>
+const D = __DATA__;
+const $ = (id) => document.getElementById(id);
+const dur = (s) => s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${Math.round(s)}s`;
+$('sum').textContent = `${dur(D.total)} of your time. ${dur(D.kept)} of it is in lines that are still there.` + (D.loose >= 60 ? ` ${dur(D.loose)} isn't committed yet.` : '');
+const mix = (k) => { const a = [255, 227, 203], b = [255, 140, 55]; return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * k))})`; };
+
+// Boxes as square as they come, biggest first.
+function lay(items, x, y, w, h, put) {
+  if (!items.length) return;
+  const all = items.reduce((s, i) => s + i.secs, 0), scale = w * h / all, side = Math.min(w, h);
+  const worst = (row) => { const s = row.reduce((a, i) => a + i.secs * scale, 0), t = s / side; return Math.max(...row.map((i) => { const l = i.secs * scale / t; return Math.max(l / t, t / l); })); };
+  let n = 1;
+  while (n < items.length && worst(items.slice(0, n + 1)) <= worst(items.slice(0, n))) n++;
+  const row = items.slice(0, n), t = row.reduce((a, i) => a + i.secs * scale, 0) / side;
+  let at = 0;
+  for (const i of row) {
+    const l = i.secs * scale / t;
+    w >= h ? put(i, x, y + at, t, l) : put(i, x + at, y, l, t);
+    at += l;
+  }
+  w >= h ? lay(items.slice(n), x + t, y, w - t, h, put) : lay(items.slice(n), x, y + t, w, h - t, put);
+}
+function draw() {
+  const box = $('map');
+  box.textContent = '';
+  lay(D.files, 0, 0, box.clientWidth, box.clientHeight, (f, x, y, w, h) => {
+    const b = document.createElement('button');
+    Object.assign(b.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, background: mix(f.kept) });
+    const label = `${f.name}, ${dur(f.secs)}, ${Math.round(f.kept * 100)}% still there`;
+    b.setAttribute('aria-label', label); b.title = label;
+    if (w < 76 || h < 60) b.style.padding = 0;
+    else { const n = document.createElement('b'); n.textContent = f.name.split('/').pop(); b.append(n, dur(f.secs)); }
+    b.setAttribute('aria-pressed', f.name === shown);
+    b.onclick = () => show(f.name);
+    box.append(b);
+  });
+}
+let shown = D.files[0]?.name;
+function show(name) {
+  shown = name;
+  const rows = D.lines[name] || [], f = D.files.find((x) => x.name === name);
+  $('name').textContent = f ? `${name}, ${dur(f.secs)}` : '';
+  const max = Math.max(1, ...rows.map((r) => r[0]));
+  const table = document.createElement('table');
+  let last;
+  rows.forEach(([secs, subject, line], i) => {
+    const tr = table.insertRow(), t = tr.insertCell(), n = tr.insertCell(), c = tr.insertCell();
+    t.className = 't'; n.className = 'n';
+    tr.style.setProperty('--heat', secs ? mix(.15 + .85 * secs / max) : 'transparent');
+    if (subject !== last) { tr.className = 'first'; t.textContent = secs ? `${dur(secs)} a line · ${subject}` : ''; }
+    last = subject;
+    n.textContent = i + 1; c.textContent = line;
+  });
+  $('code').replaceChildren(table);
+  draw();
+}
+show(shown);
+addEventListener('resize', draw);
+</script>

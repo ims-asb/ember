@@ -1,0 +1,12 @@
+# Not part of the workspace: a small program the experiments share.
+[package]
+name = "count"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ember-core = { path = "../../crates/ember-core" }
+serde_json = "1"
+
+[workspace]

@@ -3,3 +3,4 @@
 /app/gen
 /ember.db*
 __pycache__/
+/experiments/*/target
