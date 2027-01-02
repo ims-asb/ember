@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::api::{ago, escape, hours, now, review_list, AppState};
+use crate::api::{ago, escape, hours, now, AppState};
 use crate::brand;
 use crate::db;
 use crate::program_ui::{
@@ -29,6 +29,7 @@ use crate::program_ui::{
     week_or_400, wide_page, Session,
 };
 use crate::programs::{self, ReleaseBody, ReviewBody, Span, Week};
+use crate::receipt_page::review_list;
 use crate::release::Releases;
 use ember_core::receipt::{Receipt, MANY_HOURS_NOTE};
 
@@ -1037,7 +1038,7 @@ fn receipt_view(
     let work = serde_json::from_str::<Receipt>(&l.sub.receipt)
         .map(|r| {
             let checked = l.stored["review"]["recomputed_secs"].as_i64();
-            crate::api::work_html(&r, l.private, l.repo.as_deref(), checked)
+            crate::receipt_page::work_html(&r, l.private, l.repo.as_deref(), checked)
         })
         .unwrap_or_default();
     let user = text(&sub, "username");
