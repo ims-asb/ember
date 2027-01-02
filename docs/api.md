@@ -11,7 +11,7 @@ accounts, syncing daily totals, public profiles and receipt pages.
 ## Run it
 
 ```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+EMBER_OPEN_SIGNUP=1 cargo run --profile server -p ember-server   # http://127.0.0.1:8787
 ```
 
 | Variable | Meaning |
@@ -64,6 +64,8 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
 | GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id; `{"names": false}` hides project names only Hackatime has. PUT `/api/hackatime/pauses` says when Ember was paused. See [events.md](events.md#one-total-with-hackatime) |
 | GET, PUT, DELETE | `/api/hackatime/send` | token | the projects whose hours go to the person's own Hackatime, and what may be sent now. PUT `{"project": NAME}` adds one, DELETE stops one, or all with no body. POST `/api/hackatime/send/claim` and `/done` are for the computer that sends. 404 unless `EMBER_HACKATIME_SEND=on`. See [events.md](events.md#sending-hours-to-hackatime) |
+| POST | `/api/missing` | token | report missing time: `{kind, day, from, to, note, facts}`, `kind` one of `missing`, `too_much`, `project`, `other`. 10 a day. Never changes time |
+| GET | `/api/missing` | token | your own last 20 reports with any `answer` |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -240,6 +242,16 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+**Reports of missing time**
+
+```
+ember-server reports list [--all]          # open ones, oldest first
+ember-server reports answer <id> "TEXT"    # the person sees it in `ember missing` and the app
+ember-server reports close <id>            # without an answer
+```
+
+People send these with `ember missing --send`. They never change anyone's time.
 
 **Shared timelapses**
 

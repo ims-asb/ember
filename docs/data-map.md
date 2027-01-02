@@ -70,6 +70,12 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
 
+## Sent by `ember missing --send` only
+
+The day, start and end time, your note, and short fixed facts: Ember version, system, connected
+tools, minutes counted, and the kinds of reason found. No project or folder names.
+Source: `ember/src/missing.rs`.
+
 ## Sent by `ember kindle share` only
 
 One timelapse video you were just shown, after you type `share`: no sound, no camera
@@ -95,6 +101,7 @@ Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.r
 | `hackatime_links`, `hackatime_spans`, `hackatime_pauses` | only with one total on: whether project names only Hackatime has may show, when you paused Ember, when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
 | `hackatime_send`, `hackatime_sent` | only if you send hours to Hackatime: the projects you chose and since when; start, end, day and project of each stretch sent, or left out for good (Hackatime had it, or an earlier day had too much there). Kept until the account is deleted. Never public |
 | `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
+| `missing_reports` | only reports you sent with `ember missing --send`: what is listed above, when, and the answer |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
 | `program_requests` | only if you asked for a program at `/programs`: its name, short name, link and what you wrote, your Hack Club id and Slack id, what was decided, when, and the Slack id of who decided |
 | `organizer_sessions` | only while you are signed in at `/programs` (an hour at most): a hash of the cookie, your Hack Club id and Slack id |

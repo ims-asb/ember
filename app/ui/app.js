@@ -1,36 +1,4 @@
 // Ember app main screen. All data comes from the snapshot command (ember::live).
-const NAMES = {
-  "claude-code": "claude code", "kilo-code": "kilo code", "roo-code": "roo code",
-  "clip-studio": "clip studio", gemini: "gemini cli", qwen: "qwen code", droid: "factory droid", hermes: "hermes agent",
-  activity: "reading and hand coding", vscode: "vs code", jetbrains: "jetbrains",
-};
-const name = (t) => NAMES[t] || t;
-const listed = (tools) => new Intl.ListFormat("en").format(tools.map(name));
-const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-const $ = (id) => document.getElementById(id);
-const dur = (s) => {
-  s = Math.max(0, Math.round(s));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  if (h) return m ? `${h}h ${m}m` : `${h}h`;
-  if (m) return `${m}m`;
-  return `${s}s`;
-};
-const el = (tag, cls, text) => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-};
-
-function row(left, right, cls) {
-  const r = el("div", "row " + (cls || ""));
-  const text = el("span", "cut", left);
-  text.title = left;
-  r.append(el("span", "bar"), text, el("em", "", right));
-  return r;
-}
-
 // A tool's time as a bar: your part, then the AI's, against the busiest tool.
 function toolRow(t, parts, max) {
   const wrap = el("div", "tool"), line = el("div", "row"), right = [];
@@ -65,11 +33,7 @@ function clearFail() {
 }
 
 function render(s) {
-  const h = Math.floor(s.you / 3600), m = Math.floor((s.you % 3600) / 60);
-  $("total").replaceChildren(
-    ...(h ? [document.createTextNode(h), el("small", "", "h")] : []),
-    document.createTextNode(m), el("small", "", "m"));
-  $("ai").textContent = `ai alone${s.ai >= 60 ? " " + dur(s.ai) : ""}, not counted`;
+  drawTotal(s);
 
   $("tell").hidden = !s.tell_activity;
   $("tell-ht").hidden = !s.tell_hackatime;
@@ -82,28 +46,23 @@ function render(s) {
   $("agents").replaceChildren(...s.agents.map((a) =>
     row(`${name(a.tool)} · ${a.project}`, a.running ? dur(s.now - a.since) : "idle", a.running ? "run" : "idle")));
 
-  $("strip").setAttribute("aria-label", `today by hour: you ${dur(s.you)}, ai alone ${dur(s.ai)}`);
-  $("strip").replaceChildren(...s.today.map((p) => {
-    const i = el("i", p.who === "ai" ? "ai" : "you");
-    i.style.left = (p.start / 864) + "%";
-    i.style.width = Math.max(p.len / 864, 0.4) + "%";
-    i.title = `${name(p.tool)} ${dur(p.len)}`;
-    return i;
-  }));
+  drawStrip(s);
 
   const sum = (k) => s.week.reduce((a, d) => a + d[k], 0);
-  const empty = sum("you") + sum("ai") === 0 && s.tools.length === 0;
-  $("empty").hidden = !empty;
-  if (empty) {
-    // Say what happens next: a blank screen after setup looks broken.
+  // Until a first minute counts, say what happens next: 0m looks broken.
+  const waiting = sum("you") < 60;
+  $("empty").hidden = !waiting;
+  if (waiting) {
     const on = s.connected || [];
     let msg = "Connect your AI tools to start.";
-    if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
+    if (sum("ai")) msg = "It's tracking. Blue is your AI working alone, which never counts. Your time shows after your next prompt.";
+    else if (s.actions) msg = "Got your first actions. Time counts between them, so it shows after your next prompt.";
     else if (on.length) msg = `Ready. Use ${listed(on)} like you normally do and your time shows here. Restart any that were already open.`;
     $("empty-msg").textContent = msg;
-    $("empty-setup").hidden = s.actions > 0 || on.length > 0;
+    $("empty-tools").hidden = sum("ai") > 0 || s.actions > 0 || on.length > 0;
+    $("empty-account").hidden = s.signed_in || !$("empty-tools").hidden;
   }
-  $("week-sec").hidden = empty;
+  $("week-sec").hidden = waiting;
   $("week-total").textContent = dur(sum("you"));
   const max = Math.max(1, ...s.week.map((d) => d.you + d.ai));
   $("week").replaceChildren(...s.week.map((d, i) => {
@@ -131,6 +90,7 @@ function render(s) {
 
   const p = $("pause");
   p.textContent = s.paused ? "resume" : "pause";
+  p.title = s.resume_at ? "paused " + until(s.resume_at) : "";
   p.classList.toggle("on", s.paused);
   p.onclick = async () => {
     try { await call("set_paused", { paused: !s.paused }); } catch (e) { fail(e); }
@@ -139,20 +99,6 @@ function render(s) {
   lastOk = true;
   $("app").hidden = view !== "main";
   clearFail();
-}
-
-const tauri = window.__TAURI__ && window.__TAURI__.core;
-async function call(cmd, args) {
-  if (tauri) return tauri.invoke(cmd, args);
-  // Opened in a plain browser (design preview): read saved sample data.
-  if (cmd === "snapshot") return (await fetch("snapshot.json")).json();
-  if (cmd === "settings") return (await fetch("settings.json")).json();
-  if (cmd === "account") return { signed_in: true, username: "sam" };
-  if (cmd === "reminders_on") return true;
-  if (cmd === "server_offer") return (await fetch("offer.json")).json();
-  if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();
-  if (cmd === "kindle_sessions") return (await fetch("kindle_sessions.json")).json();
-  if (cmd === "kindle_auto") return (await fetch("kindle_auto.json")).json();
 }
 
 // ---- setup screen ----
@@ -176,8 +122,10 @@ function show(next) {
   $("app").hidden = view !== "main" || !lastOk;
   $("setup").hidden = view !== "setup";
   $("lapse").hidden = view !== "lapse";
-  if (view === "setup") loadSettings();
+  $("gaps").hidden = view !== "gaps";
+  if (view === "gaps") openMissing();
   if (view === "lapse") { loadLapses(); checkAuto(); }
+  if (view === "setup") return loadSettings();
 }
 let lastOk = false;
 
@@ -187,12 +135,14 @@ async function loadSettings() {
   const found = s.tools.filter((t) => t.found), missing = s.tools.filter((t) => !t.found);
   const auto = s.auto || [];
   $("tool-rows").replaceChildren(
-    ...found.map((t) => row(t.label || name(t.tool), TOOL_STATE[t.state], t.state)),
+    // On the welcome screen nothing is on yet, and "off" reads like a fault.
+    ...found.map((t) => row(t.label || name(t.tool), first && t.state === "off" ? "found" : TOOL_STATE[t.state], t.state)),
     ...auto.map((t) => row(name(t), "on, nothing to set up", "on")));
   if (!found.length && !auto.length) {
     $("tool-rows").replaceChildren(el("p", "msg", "No AI tools found on this computer yet. Install one, then come back."));
   }
-  $("missing-d").hidden = missing.length === 0;
+  $("plugin-note").hidden = first || !found.some((t) => t.label);
+  $("missing-d").hidden = first || missing.length === 0;
   $("missing-n").textContent = missing.length + " not found on this computer";
   $("missing").textContent = missing.map((t) => name(t.tool)).join(", ");
   const off = found.filter((t) => t.state !== "on");
@@ -298,6 +248,7 @@ $("ht-ok").onclick = () => setHackatime(true);
 $("ht-off").onclick = () => setHackatime(false);
 $("tell-off").onclick = async () => { await setActivity(false); refresh(); };
 $("open-setup").onclick = $("empty-setup").onclick = () => show("setup");
+$("empty-sign-in").onclick = async () => { await show("setup"); $("account").scrollIntoView(); };
 $("back").onclick = () => { first = false; show("main"); refresh(); };
 $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up", async () => {
   const starting = first;
@@ -308,6 +259,9 @@ $("setup-all").onclick = () => busy($("setup-all"), $("setup-msg"), "setting up"
   catch (e) { await loadSettings(); throw e; }
   if (starting) { first = false; welcome(); $("back").textContent = "done"; }
   await loadSettings();
+  // Something is counting now: go and show what happens next. With nothing
+  // found, stay where the tools are listed.
+  if (starting && $("tool-rows").querySelector(".row.on")) { show("main"); refresh(); return ""; }
   if (done.length) return `now restart ${listed(done)} to start tracking`;
   return starting ? "ready" : "nothing to do";
 });
@@ -512,6 +466,74 @@ $("auto-lapse").onchange = () => setAuto($("auto-lapse").checked, $("auto-msg"))
 
 $("open-lapse").onclick = () => show("lapse");
 $("lapse-back").onclick = () => { show("main"); refresh(); };
+
+// ---- time that is missing ----
+const localDate = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+// The stretch the list on screen is about, and what the send button sends.
+let looked = null;
+
+async function openMissing() {
+  const picked = $("miss-day").value;
+  $("miss-day").replaceChildren(...[0, 1, 2, 3, 4, 5, 6].map((ago) => {
+    const d = new Date();
+    d.setDate(d.getDate() - ago);
+    const o = el("option", "", ago === 0 ? "today" : ago === 1 ? "yesterday"
+      : d.toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" }));
+    o.value = localDate(d);
+    return o;
+  }));
+  if ([...$("miss-day").options].some((o) => o.value === picked)) $("miss-day").value = picked;
+  let sent = [];
+  try { sent = await call("missing_sent"); } catch (e) { /* offline: no answers to show */ }
+  const answered = sent.filter((s) => s.answer);
+  $("miss-answers").hidden = !answered.length;
+  $("miss-answer-rows").replaceChildren(...answered.map((s) => el("p", "", `${s.day}: ${s.answer}`)));
+}
+
+// Commands are marked `like this` in the text Ember gives.
+function marked(tag, cls, text) {
+  const e = el(tag, cls);
+  text.split("`").forEach((part, i) => part && e.append(i % 2 ? el("code", "", part) : part));
+  return e;
+}
+
+// "9", "930" and "9:30" are times too.
+function typedTime(text, empty) {
+  const m = text.trim().match(/^(\d{1,2})(?::?(\d{2}))?$/);
+  return m ? `${m[1].padStart(2, "0")}:${m[2] || "00"}` : text.trim() || empty;
+}
+
+$("miss-form").onsubmit = (ev) => {
+  ev.preventDefault();
+  const at = {
+    date: $("miss-day").value,
+    start: typedTime($("miss-from").value, "00:00"),
+    end: typedTime($("miss-to").value, "24:00"),
+  };
+  $("miss-found").hidden = $("miss-report").hidden = true;
+  return busy($("miss-look"), $("miss-msg"), "looking", async () => {
+    const f = await call("missing_check", at);
+    looked = at;
+    $("miss-counted").textContent = `${dur(f.counted)} counted of ${dur(f.to - f.from)}`;
+    $("miss-projects").replaceChildren(...f.projects.map(([p, secs]) => row(p, dur(secs), "on")));
+    $("miss-causes").replaceChildren(...(f.causes.length ? f.causes.map((c) => {
+      const li = marked("li", "", c.text);
+      if (c.fix) li.append(marked("p", "msg", c.fix));
+      return li;
+    }) : [el("li", "", "All of it counted.")]));
+    $("miss-sent").textContent = "";
+    $("miss-send").hidden = false;
+    $("miss-found").hidden = $("miss-report").hidden = false;
+  });
+};
+$("miss-send").onclick = () => busy($("miss-send"), $("miss-sent"), "sending", async () => {
+  await call("missing_send", { ...looked, kind: $("miss-kind").value, note: $("miss-note").value });
+  $("miss-note").value = "";
+  $("miss-send").hidden = true;
+  return "sent";
+});
+$("open-missing").onclick = () => show("gaps");
+$("miss-back").onclick = () => { show("main"); refresh(); };
 
 refresh();
 setInterval(refresh, 3000);

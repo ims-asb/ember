@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) Ember contributors. See LICENSE.
 
-// The app's screens without a window: app.js runs against a stand-in for the page
+// The app's screens without a window: their scripts run against a stand-in for the page
 // and for the commands in src/main.rs. Run it with: node --test app/tests/ui.test.mjs
 
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import vm from "node:vm";
 
 const ui = new URL("../ui/", import.meta.url);
 const html = readFileSync(new URL("index.html", ui), "utf8");
-const script = readFileSync(new URL("app.js", ui), "utf8");
+const scripts = ["common.js", "app.js"].map((f) => readFileSync(new URL(f, ui), "utf8"));
 
 class El {
   constructor() {
@@ -61,7 +61,8 @@ export async function open(commands = {}) {
     } } },
   };
   page.window = page;
-  vm.runInContext(script, vm.createContext(page));
+  vm.createContext(page);
+  for (const script of scripts) vm.runInContext(script, page);
   await sleep(5);
   return {
     calls,

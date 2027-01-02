@@ -438,6 +438,28 @@ pub(crate) fn delete_external(cfg: &Config) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Report time that is missing (`missing.rs`).
+pub(crate) fn send_missing(cfg: &Config, report: &serde_json::Value) -> Result<(), String> {
+    match post(cfg, "/api/missing", report) {
+        Err(e) if e.starts_with("server said 404") => {
+            Err("this server is too old to take reports".into())
+        }
+        other => other.map(|_| ()),
+    }
+}
+
+/// The reports this account sent, newest first. None on an older server.
+pub(crate) fn missing_sent(cfg: &Config) -> Result<Vec<crate::missing::Sent>, String> {
+    match request(cfg, "GET", "/api/missing", &serde_json::Value::Null) {
+        Ok(text) => {
+            let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            serde_json::from_value(v["reports"].clone()).map_err(|e| e.to_string())
+        }
+        Err(e) if e.starts_with("server said 404") => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 const TOTAL: &str = "/api/hackatime";
 
 /// When Ember was paused, with no end while it still is.
@@ -557,7 +579,7 @@ pub fn auto_sync_days(last_sync: Option<i64>, now: i64, offset_secs: i64) -> i64
 }
 
 /// When the last sync that worked happened, if one has.
-fn last_sync_time(dir: &Path) -> Option<i64> {
+pub(crate) fn last_sync_time(dir: &Path) -> Option<i64> {
     std::fs::read_to_string(dir.join("last_sync"))
         .ok()?
         .trim()

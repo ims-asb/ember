@@ -35,10 +35,7 @@ fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
 }
 
 fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    fail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    fail(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 pub fn routes() -> Router<AppState> {
@@ -605,6 +602,7 @@ struct Sub {
 pub(crate) enum Span<'a> {
     Week(&'a Week),
     Waiting,
+    All,
 }
 
 const SUB_COLUMNS: &str = "id, created_at, claimed_secs, win_from, win_to, review";
@@ -647,6 +645,13 @@ fn submissions_for(
                  ORDER BY created_at, id"
             ))?
             .query_map(params![user, project, slug], sub_row)?
+            .collect(),
+        Span::All => conn
+            .prepare_cached(&format!(
+                "SELECT {SUB_COLUMNS} FROM submissions
+                 WHERE user_id = ?1 AND project = ?2 ORDER BY created_at, id"
+            ))?
+            .query_map(params![user, project], sub_row)?
             .collect(),
     }
 }
@@ -928,6 +933,88 @@ pub(crate) fn recent_notes(
     .collect()
 }
 
+// ---- one person ----------------------------------------------------------------------
+
+/// Weeks shown for one person.
+const PERSON_WEEKS: usize = 8;
+
+/// Everything this program holds about one roster member.
+pub(crate) struct Person {
+    pub(crate) username: String,
+    pub(crate) crew: String,
+    pub(crate) team: String,
+    pub(crate) project: Option<String>,
+    pub(crate) suspended: bool,
+    /// The same numbers as the totals page, newest week first: this week and
+    /// the weeks with a receipt, a decision or hardware hours.
+    pub(crate) weeks: Vec<(Week, Value)>,
+    /// Their receipts for the linked project, newest first, as in `queue`.
+    pub(crate) receipts: Vec<Value>,
+}
+
+/// `None` if the name isn't on this program's roster.
+pub(crate) fn person(
+    conn: &Connection,
+    slug: &str,
+    username: &str,
+) -> rusqlite::Result<Option<Person>> {
+    let Some(m) = members(conn, slug)?
+        .into_iter()
+        .find(|m| m.username == username)
+    else {
+        return Ok(None);
+    };
+    // A suspended account is left out of every number, here as everywhere.
+    let mut mondays = std::collections::BTreeSet::new();
+    let mut receipts = Vec::new();
+    if !m.suspended {
+        mondays.insert(monday_of(now().div_euclid(86_400)));
+        if let Some(project) = m.project.as_deref() {
+            let releases = Releases::load(conn, slug, m.user)?;
+            for sub in submissions_for(conn, slug, m.user, project, Span::All)? {
+                mondays.insert(monday_of(sub.win_to.div_euclid(86_400)));
+                receipts.push(sub_json(conn, slug, &m, &releases, &sub)?);
+            }
+        }
+        let mut stmt = conn.prepare(
+            "SELECT week FROM approvals WHERE program = ?1 AND user_id = ?2
+             UNION SELECT week FROM manual_hours
+             WHERE program = ?1 AND user_id = ?2 AND voided_at IS NULL",
+        )?;
+        for week in stmt.query_map(params![slug, m.user], |r| r.get::<_, String>(0))? {
+            if let Ok(w) = Week::parse(Some(&week?)) {
+                mondays.insert(w.monday);
+            }
+        }
+    }
+    receipts.sort_by_key(|r| std::cmp::Reverse(r["window_to"].as_i64().unwrap_or(0)));
+    let mut weeks = Vec::new();
+    for monday in mondays.into_iter().rev().take(PERSON_WEEKS) {
+        let week = Week { monday };
+        let n = member_nums(conn, slug, &m, &week)?.json();
+        weeks.push((week, n));
+    }
+    Ok(Some(Person {
+        username: m.username,
+        crew: m.crew,
+        team: m.team,
+        project: m.project,
+        suspended: m.suspended,
+        weeks,
+        receipts,
+    }))
+}
+
+/// The week (its Monday's date) of the program's latest decision.
+pub(crate) fn last_decided_week(conn: &Connection, slug: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT week FROM approvals WHERE program = ?1 ORDER BY id DESC LIMIT 1",
+        params![slug],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 // ---- approving ---------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -959,14 +1046,13 @@ fn check_cap(cap: Option<i64>, already: i64, adding: i64) -> Result<(), (StatusC
     let Some(cap) = cap else { return Ok(()) };
     // A sum that overflows is over any cap.
     if already.checked_add(adding).is_none_or(|sum| sum > cap) {
-        let left = (cap - already).max(0);
         return Err(fail(
             StatusCode::CONFLICT,
             format!(
-                "this program caps approved time at {} s ({:.1} h) per person per week; {left} s ({:.1} h) is left this week",
-                cap,
-                cap as f64 / 3600.0,
-                left as f64 / 3600.0
+                "this program caps approved time at {} per person per week; {} is left this week ({} s)",
+                crate::api::hours(cap),
+                crate::api::hours((cap - already).max(0)),
+                (cap - already).max(0),
             ),
         ));
     }

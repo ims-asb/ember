@@ -60,7 +60,7 @@ impl World {
             format!(
                 "#!/bin/sh\n[ -e '{0}/down' ] && {{ echo 'Connection refused' >&2; exit 255; }}\n\
                  for last; do :; done\necho 'Welcome to the server'\n\
-                 unset EMBER_DIR CODEX_HOME EMBER_SSH\nexport HOME='{0}/server'\ncd \"$HOME\"\n\
+                 unset EMBER_DIR CODEX_HOME EMBER_SSH CLAUDE_CONFIG_DIR COPILOT_HOME XDG_CONFIG_HOME\nexport HOME='{0}/server'\ncd \"$HOME\"\n\
                  exec sh -c \"$last\"\n",
                 root.display()
             ),

@@ -21,10 +21,10 @@ use axum::{Form, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
-use crate::api::{self, escape, now, AppState};
+use crate::api::{escape, now, AppState};
 use crate::auth::Identity;
 use crate::program_ui::{notice_html, page, same};
-use crate::{db, programs};
+use crate::{db, programs, sign_in};
 
 /// How the state of a sign-in that started here begins, so the callback knows.
 pub(crate) const STATE_PREFIX: &str = "programs-";
@@ -200,7 +200,7 @@ pub(crate) fn signed_in(s: &AppState, who: &Identity) -> Response {
             AppendHeaders([
                 (header::LOCATION, "/programs".to_string()),
                 (header::SET_COOKIE, session_cookie(s, &sid, SESSION_SECS)),
-                (header::SET_COOKIE, api::clear_state_cookie()),
+                (header::SET_COOKIE, sign_in::clear_state_cookie()),
                 (header::CACHE_CONTROL, "no-store".to_string()),
             ]),
         )
@@ -220,7 +220,7 @@ pub(crate) fn signed_in(s: &AppState, who: &Identity) -> Response {
 fn session_cookie(s: &AppState, sid: &str, max_age: i64) -> String {
     format!(
         "{COOKIE}={sid}; Path=/programs; Max-Age={max_age}; HttpOnly; SameSite=Lax{}",
-        api::cookie_flags(s)
+        sign_in::cookie_flags(s)
     )
 }
 
@@ -228,7 +228,7 @@ fn session(s: &AppState, conn: &Connection, headers: &HeaderMap) -> Option<Sessi
     if !is_open(s) {
         return None;
     }
-    let sid = api::cookie(headers, COOKIE)?;
+    let sid = sign_in::cookie(headers, COOKIE)?;
     let found = conn
         .query_row(
             "SELECT hc_id, slack_id, csrf FROM organizer_sessions
@@ -640,7 +640,7 @@ async fn logout(
     if let Err(res) = posted(&s, &conn, &headers, csrf) {
         return res;
     }
-    if let Some(sid) = api::cookie(&headers, COOKIE) {
+    if let Some(sid) = sign_in::cookie(&headers, COOKIE) {
         let _ = conn.execute(
             "DELETE FROM organizer_sessions WHERE id_hash = ?1",
             params![db::hash_token(sid)],

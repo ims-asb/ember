@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>ember today</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css"></head>
+<body class="panel">
+<div id="panel">
+  <p id="err" role="alert" hidden></p>
+  <p id="held" role="status" hidden></p>
+  <div class="num" id="total"></div>
+  <div id="strip" class="strip" role="img"></div>
+  <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span></div>
+  <div id="goal" class="tool" hidden></div>
+  <div id="projects" class="rows"></div>
+  <p id="running" class="msg" hidden></p>
+  <div id="how-long" class="actions" hidden>
+    <button data-for="1h" class="btn small">1 hour</button><button data-for="tomorrow" class="btn small">until tomorrow</button><button data-for="" class="btn small">until I resume</button></div>
+  <div class="actions"><button id="pause" class="btn small" aria-controls="how-long"></button><button id="open" class="btn small r">open ember</button></div>
+</div>
+<script src="common.js"></script>
+<script src="panel.js"></script>
+</body></html>

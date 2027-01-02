@@ -37,6 +37,9 @@ pub struct Excluded {
 pub struct Control {
     #[serde(default)]
     pub paused: bool,
+    /// When a pause with an end is over. `load` resumes then, on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<i64>,
     #[serde(default)]
     pub excluded: Vec<Excluded>,
     /// Read daily totals from Hackatime at each sync. `None` means never
@@ -85,6 +88,9 @@ pub struct Control {
     /// never asked, and acts as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_timelapse: Option<bool>,
+    /// Show today's time as text beside the desktop app's tray icon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tray_time: bool,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -93,6 +99,14 @@ fn path(dir: &Path) -> PathBuf {
 
 /// A missing file means nothing is paused or excluded; a damaged one is an error.
 pub fn load(dir: &Path) -> Result<Control, String> {
+    let c = read(dir)?;
+    if c.pause_over(store::now()).is_none() {
+        return Ok(c);
+    }
+    change(dir, |c| Ok(c.clone()))
+}
+
+fn read(dir: &Path) -> Result<Control, String> {
     let text = match std::fs::read_to_string(path(dir)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Control::default()),
@@ -112,8 +126,9 @@ pub(crate) fn change<T>(
     // Pausing can be the first thing you ever ask of Ember.
     store::create_private_dir(dir).map_err(|e| e.to_string())?;
     store::locked_in(dir, "control", || {
-        let mut c = load(dir)?;
+        let mut c = read(dir)?;
         let before = c.clone();
+        end_pause(dir, &mut c, store::now())?;
         let out = f(&mut c)?;
         if c != before {
             let text = serde_json::to_string_pretty(&c).expect("json");
@@ -127,11 +142,60 @@ pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
     change(dir, |c| {
         let changed = c.paused != paused;
         c.paused = paused;
+        c.resume_at = None;
         if changed {
             crate::remote::note_pause(dir, paused, store::now())?;
         }
         Ok(changed)
     })
+}
+
+/// Pause until `at`, also when already paused. Returns false if it was.
+pub fn pause_until(dir: &Path, at: i64) -> Result<bool, String> {
+    let now = store::now();
+    if at <= now {
+        return Err("a pause has to end later than now".into());
+    }
+    change(dir, |c| {
+        let changed = !c.paused;
+        c.paused = true;
+        c.resume_at = Some(at);
+        if changed {
+            crate::remote::note_pause(dir, true, now)?;
+        }
+        Ok(changed)
+    })
+}
+
+/// When a pause of `90m`, `2h` or until `tomorrow` ends. At most a week: a
+/// longer one is a forgotten one.
+pub fn pause_end(how_long: &str, now: i64, offset_secs: i64) -> Result<i64, String> {
+    const DAY: i64 = 86_400;
+    if how_long == "tomorrow" {
+        return Ok(((now + offset_secs).div_euclid(DAY) + 1) * DAY - offset_secs);
+    }
+    let bad = || format!("expected a time like 30m, 2h or tomorrow, got `{how_long}`");
+    let unit = match how_long.chars().last() {
+        Some('m') => 60,
+        Some('h') => 3_600,
+        _ => return Err(bad()),
+    };
+    let n: i64 = how_long[..how_long.len() - 1].parse().map_err(|_| bad())?;
+    match n.checked_mul(unit) {
+        Some(secs) if secs > 0 && secs <= 7 * DAY => Ok(now + secs),
+        _ => Err("a pause can last from 1 minute to 7 days".into()),
+    }
+}
+
+/// End a pause whose time is up, from when it was up and not from now: nobody
+/// may have looked for hours. Call it with the lock held.
+fn end_pause(dir: &Path, c: &mut Control, now: i64) -> Result<(), String> {
+    let Some(at) = c.pause_over(now) else {
+        return Ok(());
+    };
+    c.paused = false;
+    c.resume_at = None;
+    crate::remote::note_pause(dir, false, at)
 }
 
 /// Turn reading Hackatime on or off.
@@ -300,6 +364,11 @@ pub(crate) fn excluded_project(folder: &Path) -> Option<String> {
 }
 
 impl Control {
+    /// When the pause ended, if it had an end and that has passed.
+    fn pause_over(&self, now: i64) -> Option<i64> {
+        self.resume_at.filter(|at| self.paused && *at <= now)
+    }
+
     fn excluded_around(&self, folder: &Path) -> Option<String> {
         if self.excluded.is_empty() {
             return None;
@@ -414,6 +483,66 @@ mod tests {
             .is_empty());
         assert!(set_paused(&dir, false).unwrap());
         assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_pause_with_an_end_ends_on_its_own() {
+        let dir = tmp("pause-until");
+        let now = store::now();
+        assert!(pause_until(&dir, now).is_err());
+        assert!(pause_until(&dir, now + 3_600).unwrap());
+        assert!(!pause_until(&dir, now + 7_200).unwrap(), "was paused");
+        assert_eq!(load(&dir).unwrap().resume_at, Some(now + 7_200));
+        assert!(filter_here(&dir, vec![ev("a")]).unwrap().is_empty());
+
+        // As if the end came 10 minutes ago and nothing looked since.
+        let over = Control {
+            paused: true,
+            resume_at: Some(now - 600),
+            ..Default::default()
+        };
+        std::fs::write(path(&dir), serde_json::to_string(&over).unwrap()).unwrap();
+        assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
+        assert_eq!(read(&dir).unwrap(), Control::default());
+        // The pause is noted as over when it was, not when somebody looked.
+        assert_eq!(crate::remote::pauses(&dir)[0].1, Some(now - 600));
+    }
+
+    #[test]
+    fn how_long_a_pause_lasts() {
+        let end = |t| pause_end(t, 100_000, 3_600);
+        assert_eq!(end("30m"), Ok(101_800));
+        assert_eq!(end("2h"), Ok(107_200));
+        // Local midnight, an hour east of UTC.
+        assert_eq!(end("tomorrow"), Ok(2 * 86_400 - 3_600));
+        for bad in [
+            "",
+            "m",
+            "0h",
+            "-1h",
+            "2",
+            "2d",
+            "1.5h",
+            "999h",
+            "9999999999999999999h",
+            "1é",
+        ] {
+            assert!(end(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pausing_again_after_a_pause_ran_out_is_a_new_pause() {
+        let dir = tmp("pause-again");
+        let over = Control {
+            paused: true,
+            resume_at: Some(store::now() - 600),
+            ..Default::default()
+        };
+        std::fs::write(path(&dir), serde_json::to_string(&over).unwrap()).unwrap();
+        assert!(set_paused(&dir, true).unwrap());
+        let c = load(&dir).unwrap();
+        assert!(c.paused && c.resume_at.is_none());
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
         .map(|(tool, dirs)| {
-            let found = cli::detected(home, dirs);
+            let found = cli::detected(home, tool, dirs);
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
@@ -268,7 +268,7 @@ pub fn setup_all() -> Result<Vec<String>, String> {
     let mut failed = Vec::new();
     for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
-            match cli::run_setup(&t.tool, true, false) {
+            match cli::run_setup(&t.tool, true, cli::Say::Change) {
                 Ok(()) => done.push(t.tool),
                 Err(e) => failed.push(format!("{}: {e}", t.tool)),
             }
@@ -440,12 +440,44 @@ pub fn exclude_folder(folder: &Path) -> Result<Exclusion, String> {
 pub fn set_paused(paused: bool) -> Result<bool, String> {
     let dir = store::data_dir()?;
     let changed = control::set_paused(&dir, paused)?;
+    pause_noted(changed, dir);
+    Ok(changed)
+}
+
+/// Whether today's time is shown beside the tray icon.
+pub fn tray_time() -> bool {
+    store::data_dir()
+        .and_then(|d| control::load(&d))
+        .is_ok_and(|c| c.tray_time)
+}
+
+pub fn set_tray_time(on: bool) -> Result<(), String> {
+    control::change(&store::data_dir()?, |c| {
+        c.tray_time = on;
+        Ok(())
+    })
+}
+
+/// Pause for some time: `1h`, `90m` or `tomorrow`.
+pub fn pause_for(how_long: &str) -> Result<i64, String> {
+    let dir = store::data_dir()?;
+    let at = control::pause_end(
+        how_long,
+        store::now(),
+        i64::from(crate::tz::utc_offset_minutes()) * 60,
+    )?;
+    let changed = control::pause_until(&dir, at)?;
+    pause_noted(changed, dir);
+    Ok(at)
+}
+
+/// Tell the Hackatime part of the total, off the caller's thread.
+fn pause_noted(changed: bool, dir: std::path::PathBuf) {
     if changed {
         std::thread::spawn(move || {
             hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir);
         });
     }
-    Ok(changed)
 }
 
 pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {

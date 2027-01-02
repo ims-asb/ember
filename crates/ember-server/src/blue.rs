@@ -11,8 +11,9 @@ use axum::{Json, Router};
 use rusqlite::{params, Connection};
 use serde_json::json;
 
-use crate::api::{bearer, err, internal, load_submission, ApiResult, AppState};
+use crate::api::{bearer, err, internal, ApiResult, AppState};
 use crate::db;
+use crate::receipt_page::load_submission;
 use ember_core::analyze::{analyze, Analysis, Context, Prior};
 use ember_core::audit::{Action, AuditEntry};
 use ember_core::receipt::{self, Receipt};

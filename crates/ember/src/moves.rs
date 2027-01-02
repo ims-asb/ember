@@ -100,7 +100,7 @@ fn local(ts: i64, offset: i64) -> String {
 }
 
 /// `HH:MM` as seconds into the day. `24:00` is the day's end.
-fn clock(text: &str) -> Result<i64, String> {
+pub(crate) fn clock(text: &str) -> Result<i64, String> {
     let bad = || format!("times look like 14:30, got `{text}`");
     let (h, m) = text.split_once(':').ok_or_else(bad)?;
     let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());

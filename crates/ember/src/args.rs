@@ -55,6 +55,18 @@ const COMMANDS: &[Command] = &[
         switches: &["--all", "--web"],
     },
     Command {
+        name: "missing",
+        positional: &[],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+            ("--kind", "missing|too_much|project|other"),
+            ("--note", "TEXT"),
+        ],
+        switches: &["--send", "--yes"],
+    },
+    Command {
         name: "recap",
         positional: &[],
         valued: &[("--date", "YYYY-MM-DD")],
@@ -212,7 +224,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "pause",
         positional: &[],
-        valued: &[],
+        valued: &[("--for", "TIME")],
         switches: &[],
     },
     Command {
@@ -374,9 +386,55 @@ pub fn check(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The same line with its flags moved behind its arguments, which is how the
+/// commands read them: `setup --write cursor` means `setup cursor --write`.
+/// For a line [`check`] accepted.
+pub fn flags_last<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let Some(cmd) = args
+        .first()
+        .and_then(|name| COMMANDS.iter().find(|c| c.name == *name))
+    else {
+        return args.to_vec();
+    };
+    let mut line = vec![args[0]];
+    let mut flags = Vec::new();
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg.len() > 1 && arg.starts_with('-') {
+            flags.push(*arg);
+            if cmd.valued.iter().any(|(f, _)| f == arg) {
+                flags.extend(rest.next());
+            }
+        } else {
+            line.push(arg);
+        }
+    }
+    line.extend(flags);
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_may_come_before_the_arguments() {
+        let same: &[(&[&str], &[&str])] = &[
+            (
+                &["setup", "--write", "cursor"],
+                &["setup", "cursor", "--write"],
+            ),
+            (
+                &["goal", "--project", "set", "set", "--weekly", "5"],
+                &["goal", "set", "5", "--project", "set", "--weekly"],
+            ),
+            (&["report", "--days", "-1"], &["report", "--days", "-1"]),
+            (&["frob", "--a", "b"], &["frob", "--a", "b"]),
+        ];
+        for (typed, read) in same {
+            assert_eq!(flags_last(typed), *read);
+        }
+    }
 
     #[test]
     fn every_command_rejects_an_unknown_flag() {

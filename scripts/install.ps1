@@ -63,7 +63,28 @@ try {
     $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
     if ($want -ne $got) { Write-Error "Checksum mismatch for $name; not installing." }
 
-    Move-Item -Force $exe (Join-Path $dir 'ember.exe')
+    # Windows doesn't let anyone write over a program that is running, and Ember
+    # may be, in the background. It can be moved aside, as `ember update` does.
+    $target = Join-Path $dir 'ember.exe'
+    $aside = $null
+    if (Test-Path $target) {
+        foreach ($n in @('') + 2..9) {
+            $aside = "$target.old$n"
+            Remove-Item -Force $aside -ErrorAction SilentlyContinue
+            if (-not (Test-Path $aside)) { break }
+        }
+        Move-Item $target $aside
+    }
+    try {
+        Move-Item $exe $target
+    } catch {
+        # Nothing works with half a program: put the old one back.
+        Remove-Item -Force $target -ErrorAction SilentlyContinue
+        if ($aside) { Move-Item $aside $target }
+        throw
+    }
+    # Still in use: Ember deletes it the next time it starts.
+    if ($aside) { Remove-Item -Force $aside -ErrorAction SilentlyContinue }
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
@@ -89,7 +110,9 @@ Write-Host ''
 if ($guided -and -not $env:EMBER_NO_SETUP) {
     # Set up the tools and editors found, and offer to sign in. It asks before
     # each step, and changes nothing where there is nobody to answer.
+    $env:EMBER_INSTALLER = '1'
     & $exe setup
+    Remove-Item Env:EMBER_INSTALLER
     if ($LASTEXITCODE -ne 0) { Write-Host "Setup didn't finish. To try again: ember setup" }
     Write-Host ''
 } else {

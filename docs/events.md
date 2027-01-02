@@ -267,7 +267,8 @@ follows on its own. The server keeps the last one on the account.
 
 - **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
   `date` is a local date. The window it sends starts at the person's midnight
-  too (`window_from`).
+  too (`window_from`). Your time is counted for each day on its own. AI alone time is
+  cut at midnight, so an AI that works all night shows on both days.
 - **Pages and JSON:** "today", the chart's last bar and the status bar use the
   stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
   pages say which zone "today" is in, like "today (UTC+14)".
@@ -781,7 +782,7 @@ earn credit.
 | --- | --- | --- | --- | --- |
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
-| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| opencode | `~/.config/opencode/plugins/ember.js` (or `$XDG_CONFIG_HOME/opencode/plugins`) | `chat.message` | `session.idle` | `tool.execute.after` |
 | Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
 | Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |

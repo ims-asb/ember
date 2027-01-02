@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/ember-core", "crates/ember", "crates/ember-server"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/ims-asb/ember"
@@ -28,3 +28,13 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
+
+# The server: `cargo build --profile server -p ember-server`. Nobody downloads it,
+# so it is built for speed. And it must outlive a crash in one request, which
+# `panic = "abort"` would turn into a crash of the whole server.
+[profile.server]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "unwind"

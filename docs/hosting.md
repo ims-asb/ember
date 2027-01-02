@@ -36,7 +36,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 git clone https://github.com/ims-asb/ember
 cd ember
-cargo build --release --locked -p ember-server
+cargo build --profile server --locked -p ember-server
 ```
 
 This takes a few minutes. If it is killed for lack of memory, run it again with
@@ -49,7 +49,7 @@ The server runs as its own user, `ember`, not as root.
 ```
 useradd --system --home-dir /var/lib/ember --shell /usr/sbin/nologin ember
 install -d -o ember -g ember -m 750 /var/lib/ember /var/lib/ember/backups
-install -m 755 target/release/ember-server /usr/local/bin/ember-server
+install -m 755 target/server/ember-server /usr/local/bin/ember-server
 ```
 
 ## 4. Fill in the settings
@@ -158,8 +158,8 @@ By hand instead (take a backup first, see below):
 ```
 cd ember
 git pull
-cargo build --release --locked -p ember-server
-install -m 755 target/release/ember-server /usr/local/bin/ember-server
+cargo build --profile server --locked -p ember-server
+install -m 755 target/server/ember-server /usr/local/bin/ember-server
 systemctl restart ember
 ```
 

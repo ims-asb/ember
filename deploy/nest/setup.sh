@@ -16,7 +16,7 @@ apt-get install -y -qq build-essential git curl ca-certificates sqlite3 >/dev/nu
 SRC=/opt/ember
 if [ -d "$SRC/.git" ]; then git -C "$SRC" pull -q --ff-only; else git clone -q https://github.com/ims-asb/ember "$SRC"; fi
 cd "$SRC"
-CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo build --release --locked -p ember-server
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo build --profile server --locked -p ember-server
 
 id ember >/dev/null 2>&1 || useradd --system --home-dir /var/lib/ember --shell /usr/sbin/nologin ember
 install -d -o ember -g ember -m 750 /var/lib/ember /var/lib/ember/backups
@@ -33,8 +33,8 @@ if [ -f "$DB" ]; then
 fi
 BIN=/usr/local/bin/ember-server
 # Not when the build is the same, so running this twice keeps the older one.
-if [ -x "$BIN" ] && ! cmp -s target/release/ember-server "$BIN"; then cp -p "$BIN" "$BIN.previous"; fi
-install -m 755 target/release/ember-server "$BIN"
+if [ -x "$BIN" ] && ! cmp -s target/server/ember-server "$BIN"; then cp -p "$BIN" "$BIN.previous"; fi
+install -m 755 target/server/ember-server "$BIN"
 
 install -d -m 755 /etc/ember
 if [ ! -f /etc/ember/ember.env ]; then

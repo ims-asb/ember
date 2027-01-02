@@ -92,6 +92,7 @@ const USAGE: &str = "usage:
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
+  ember missing [--date YYYY-MM-DD] [--start HH:MM] [--end HH:MM] [--send [--kind KIND] [--note TEXT] [--yes]]
   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
   ember move [list | undo [NUMBER]]
   ember verify
@@ -115,7 +116,7 @@ const USAGE: &str = "usage:
   ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
-  ember pause | resume
+  ember pause [--for 30m|2h|tomorrow] | resume
   ember exclude [FOLDER] [--list]
   ember include [FOLDER]
   ember status
@@ -144,6 +145,7 @@ fn overview(next: &str) -> String {
          \x20 ember setup               connect your AI tools and editors, then offer to sign in\n\
          \x20 ember doctor              check that tracking works, with a fix for anything that doesn't\n\
          \x20 ember report              see your time\n\
+         \x20 ember missing             time isn't there? see why\n\
          \n\
          When you want a profile and receipts\n\
          \x20 ember login --browser                sign in (add --server URL for your program's own server)\n\
@@ -203,6 +205,7 @@ pub fn run() -> ExitCode {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
     }
+    let args = args::flags_last(&args);
     match args.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => {
             print!("{}", overview(&next_step()));
@@ -240,6 +243,10 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["missing", rest @ ..] => {
+            import_quietly();
+            result(crate::missing::run(rest))
+        }
         ["move", rest @ ..] => {
             import_quietly();
             result(moves::run(rest))
@@ -268,6 +275,7 @@ pub fn run() -> ExitCode {
         }
         ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
+        ["pause", rest @ ..] => result(pause_for(rest)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
@@ -316,7 +324,9 @@ pub fn run() -> ExitCode {
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
             result(remove_setup(target, rest.contains(&"--write")))
         }
-        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"), true)),
+        ["setup", target, rest @ ..] => {
+            result(run_setup(target, rest.contains(&"--write"), Say::Next))
+        }
         [name, ..] if !args::is_command(name) && !name.starts_with('-') => {
             eprintln!("ember: `{name}` isn't a command. Run `ember help` for the short list.");
             ExitCode::from(2)
@@ -473,8 +483,9 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("junie", &[".junie"]),
 ];
 
-pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+pub(crate) fn detected(home: &std::path::Path, tool: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| home.join(d).is_dir())
+        || setup::tool_folder(home, tool).is_some_and(|d| d.is_dir())
 }
 
 /// `ember setup all`: set up every supported tool found in your home folder, and
@@ -483,7 +494,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let mut found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dirs)| detected(&home, dirs))
+        .filter(|(tool, dirs)| detected(&home, tool, dirs))
         .map(|(name, _)| *name)
         .collect();
     // `ember remote add` runs this on a server, and what it asked you about there
@@ -511,7 +522,7 @@ fn setup_all(write: bool) -> Result<(), String> {
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
-    let failed = set_up_each(&found, write);
+    let failed = set_up_each(&found, write, Say::Change);
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
         tell_news();
@@ -528,13 +539,26 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
 }
 
+/// How much [`run_setup`] says about what it did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Say {
+    /// One ticked line: plain `ember setup` has already said what it will do.
+    Tick,
+    /// The file it changed.
+    Change,
+    /// The file, and what to do next: one tool was asked for by name.
+    Next,
+}
+
 /// [`run_setup`] for each target. One that fails doesn't stop the others;
 /// returns the ones that did.
-fn set_up_each<'a>(targets: &[&'a str], write: bool) -> Vec<&'a str> {
+fn set_up_each<'a>(targets: &[&'a str], write: bool, say: Say) -> Vec<&'a str> {
     let mut failed = Vec::new();
     for target in targets {
-        println!("\n== {target} ==");
-        if let Err(e) = run_setup(target, write, false) {
+        if say != Say::Tick {
+            println!("\n== {target} ==");
+        }
+        if let Err(e) = run_setup(target, write, say) {
             eprintln!("{target}: {e}");
             failed.push(*target);
         }
@@ -584,7 +608,7 @@ fn setup_guided(yes: bool) -> Result<(), String> {
             println!("  {}", plugins::plan(p.target, &p.editors));
         }
         if tools.iter().any(|t| t == "claude-code") {
-            let settings = home.join(".claude").join("settings.json");
+            let settings = setup::hook_file_under(&home, "claude-code");
             let old = std::fs::read_to_string(settings).ok();
             if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
                 println!("  {note}");
@@ -604,16 +628,13 @@ fn setup_guided(yes: bool) -> Result<(), String> {
                 return Ok(());
             }
         }
-        failed = set_up_each(&targets, true);
+        println!();
+        failed = set_up_each(&targets, true, Say::Tick);
     }
     let read = appctl::read_without_setup();
-    if !read.is_empty() {
-        println!(
-            "\n{}: nothing to set up, Ember reads the session files.",
-            read.join(", ")
-        );
+    for tool in &read {
+        println!("  ✓ {tool} (nothing to set up: Ember reads its session files)");
     }
-    println!();
     tell_news();
     offer_sign_in(terminal);
     println!(
@@ -652,12 +673,13 @@ fn offer_sign_in(terminal: bool) {
         return;
     }
     if !terminal {
-        println!("To sign in (optional): ember login --browser");
+        println!("\nTo sign in (optional): ember login --browser");
         return;
     }
     eprintln!(
-        "Signing in is optional. It sends your hours, project names and when you worked\n\
-         (never prompts or code) to {}, where your profile page is public.\n\
+        "\nSigning in is optional. It sends your hours, project names and when you\n\
+         worked (never prompts or code) to the server below, where your profile page\n\
+         is public: {}\n\
          {SIGN_IN_SOON}",
         sync::DEFAULT_SERVER
     );
@@ -669,7 +691,7 @@ fn offer_sign_in(terminal: bool) {
 }
 
 /// `ember setup vscode|jetbrains`.
-fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
+fn set_up_plugin(target: &str, write: bool, say: Say) -> Result<(), String> {
     let places = plugins::Places::here(&setup::home()?);
     let Some(found) = plugins::found(&places)
         .into_iter()
@@ -689,13 +711,15 @@ fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
     let done = plugins::install(target, &places)?;
     if done.is_empty() {
         println!("The plugin you added by hand is left as it is.");
+    } else if say == Say::Tick {
+        println!("  ✓ plugin for {}", done.join(", "));
     } else {
         println!(
             "Added Ember to {}. Restart the editor to start counting.",
             done.join(", ")
         );
     }
-    if hint {
+    if say == Say::Next {
         println!("{}", after_setup_hint());
     }
     Ok(())
@@ -973,18 +997,18 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
+pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }
     if plugins::is_target(target) {
-        return set_up_plugin(target, write, hint);
+        return set_up_plugin(target, write, say);
     }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
             let home = setup::home()?;
-            let path = home.join(".claude").join("settings.json");
+            let path = setup::hook_file_under(&home, "claude-code");
             let old = setup::read_existing(&path)?;
             let newer = setup::claude_has_turn_hooks(&home);
             let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
@@ -1001,11 +1025,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Cursor to pick it up.")
         }
         "copilot" => {
-            let dir = match std::env::var_os("COPILOT_HOME") {
-                Some(h) => std::path::PathBuf::from(h),
-                None => setup::home()?.join(".copilot"),
-            };
-            let path = dir.join("hooks").join("ember.json");
+            let path = setup::hook_file_under(&setup::home()?, "copilot");
             let old = setup::read_existing(&path)?;
             let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
             (
@@ -1021,11 +1041,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Gemini CLI to pick it up.")
         }
         "opencode" => {
-            let path = setup::home()?
-                .join(".config")
-                .join("opencode")
-                .join("plugins")
-                .join("ember.js");
+            let path = setup::hook_file_under(&setup::home()?, "opencode");
             let old = setup::read_existing(&path)?;
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
@@ -1049,7 +1065,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
             (path, new, "Restart Antigravity to pick it up.")
         }
         "amp" => {
-            let path = setup::amp_plugin_path()?;
+            let path = setup::hook_file_under(&setup::home()?, "amp");
             let old = setup::read_existing(&path)?;
             let new = setup::amp_plugin(old.as_deref(), &exe)?;
             (
@@ -1125,7 +1141,8 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         other => return Err(unknown_target(other)),
     };
-    if target == "claude-code" {
+    // The guided setup listed this with its plan, before asking.
+    if target == "claude-code" && say != Say::Tick {
         let old = setup::read_existing(&path)?;
         if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
             println!("{note}");
@@ -1140,11 +1157,17 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         if target == "git" {
             setup::make_executable(&path)?;
         }
+        if say == Say::Tick {
+            println!("  ✓ {target}");
+            return Ok(());
+        }
         println!("Installed Ember into {}. {after}", path.display());
-        if hint && target != "git" {
+        if say == Say::Next && target != "git" {
             tell_news();
             println!("{}", after_setup_hint());
         }
+    } else if say == Say::Tick {
+        println!("  ✓ {target}");
     } else {
         println!("Ember is already installed in {}.", path.display());
     }
@@ -1223,11 +1246,8 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 fn report(rest: &[&str]) -> Result<(), String> {
     sync::print_revoked_hint();
     import_quietly();
-    let days: Option<i64> = match flag(rest, "--days")? {
-        Some(d) => Some(
-            d.parse()
-                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
-        ),
+    let days = match flag(rest, "--days")? {
+        Some(_) => Some(days_flag(rest, 0)?),
         None => None,
     };
     let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
@@ -1308,22 +1328,25 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
     if days.is_some() || out.is_some() {
         return Err("--days and --out go with --web".into());
     }
-    let events: Vec<Filed> = store::load_filed()?
+    let rules = Rules::default();
+    let events = store::load_filed()?;
+    let agent_alone: i64 = ember_core::agent_alone_by_day_at(&events, rules, offset)
+        .remove(&date)
+        .unwrap_or_default()
+        .iter()
+        .filter(|b| project.is_none_or(|p| b.project == p))
+        .map(|b| b.end - b.start)
+        .sum();
+    let events: Vec<Filed> = events
         .into_iter()
         .filter(|e| ember_core::utc_date(e.ts + offset) == date)
         .collect();
-    let rules = Rules::default();
     // Credit the whole day, then pick the project: switching projects
     // affects what each one earns.
     let whys: Vec<ember_core::Why> = ember_core::explain(&events, rules)
         .into_iter()
         .filter(|w| project.is_none_or(|p| w.project == p))
         .collect();
-    let agent_alone: i64 = credit(&events, rules)
-        .iter()
-        .filter(|(p, _)| project.is_none_or(|want| p.as_str() == want))
-        .map(|(_, t)| t.agent_alone)
-        .sum();
     let title = format!("{date}, {}", project.unwrap_or("all projects"));
     print!(
         "{}",
@@ -1360,7 +1383,7 @@ fn recap_cmd(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `YYYY-MM-DD` with digits where they belong.
+/// A day that exists, written `YYYY-MM-DD`.
 pub(crate) fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
     b.len() == 10
@@ -1371,6 +1394,9 @@ pub(crate) fn valid_date(d: &str) -> bool {
                 c.is_ascii_digit()
             }
         })
+        // 30 February reads as 2 March.
+        && ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+            .is_some_and(|ts| ember_core::utc_date(ts) == d)
 }
 
 /// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.
@@ -1457,9 +1483,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         ))?;
     // Commit messages only come from the repository you're standing in.
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
-            .unwrap_or_default()
+        journal::commits_since(&cwd, since)
     } else {
         Vec::new()
     };
@@ -1498,11 +1522,15 @@ fn import_codex() -> Result<usize, String> {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let mut events = Vec::new();
-        for file in codex::rollout_files(&dir) {
+        let files = codex::rollout_files(&dir);
+        for file in &files {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match codex::read_new(&file, fp, &control::logged_project) {
-                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
+            match codex::read_new(file, fp, &control::logged_project) {
+                Ok(found) => {
+                    let session = codex::session_file(file, fp, &files).to_string_lossy();
+                    events.extend(session_notes::tagged(found, &session));
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
@@ -1619,9 +1647,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let from = to - hours * 3_600;
     let ledger = store::load()?;
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
-            .unwrap_or_default()
+        journal::commits_between(&cwd, from, to)
     } else {
         Vec::new()
     };
@@ -1653,6 +1679,14 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
     if let Some(hint) = vouch_hint(&vouching) {
         eprintln!("{hint}\n");
+    }
+    let out = flag(rest, "--out")?;
+    if let Some(out) = out {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
     }
     if submit {
         confirm_submit(&receipt, yes)?;
@@ -1687,12 +1721,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
             review = server;
         }
-    } else if let Some(out) = flag(rest, "--out")? {
-        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
-        println!(
-            "Wrote {out}: {} for `{project}`.",
-            duration(receipt.claimed_secs)
-        );
+    } else if out.is_some() {
+        // Written above.
     } else if std::io::stdout().is_terminal() {
         // A person is reading: the file itself is pages of hashes.
         print!(
@@ -1879,6 +1909,8 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
             .parse()
             .ok()
             .filter(|d| *d > 0)
+            // Everything there is, and still a number of seconds that fits.
+            .map(|d: i64| d.min(1_000_000))
             .ok_or(format!("--days needs a positive number, got `{d}`")),
         None => Ok(default),
     }
@@ -1912,15 +1944,17 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
         .map(|(f, _)| f);
-    let events = sendable_events(own, since, now);
+    // From two days earlier: an AI can work past the window's first midnight, and one
+    // turn counts for a day at most.
+    let events = sendable_events(own, since - 2 * 86_400, now);
     let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
     for (date, project) in emptied_by_moves(&entries, since..=now, offset) {
         emptied.push((date, sendable_project(&project)));
     }
-    let (blocks_from, blocks) = block_window(&events, since);
-    let rows = day_rows(&events, offset, emptied);
+    let rows = day_rows(&events, since, offset, emptied);
+    let (blocks_from, blocks) = block_window(&events, since, offset);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -2000,14 +2034,17 @@ fn sendable_events(events: impl Iterator<Item = Filed>, since: i64, now: i64) ->
         .collect()
 }
 
-/// One row per day and project, as the server's `days` takes them. Days and
+/// One row per day and project from `since` on, as the server's `days` takes them. Days and
 /// projects in `emptied` get a row even when nothing is left there.
 fn day_rows(
     events: &[Filed],
+    since: i64,
     offset: i64,
     emptied: Vec<(String, String)>,
 ) -> Vec<serde_json::Value> {
     let mut totals = ember_core::credit_by_day_at(events, Rules::default(), offset);
+    let first = ember_core::utc_date(since + offset);
+    totals.retain(|(date, _), _| *date >= first);
     for key in emptied {
         totals.entry(key).or_default();
     }
@@ -2033,8 +2070,26 @@ const MAX_BLOCKS: usize = 5000;
 /// The blocks to send and the time they cover. The server replaces its own
 /// blocks from that time on. Past the cap the oldest blocks are left out and
 /// the window starts later, so what is sent still matches what is replaced.
-fn block_window<E: ember_core::Filing>(events: &[E], since: i64) -> (i64, Vec<ember_core::Block>) {
-    let mut blocks = ember_core::blocks(events, Rules::default());
+///
+/// Blocks are cut at midnight, like the rows. The server drops every block that ends
+/// after the window starts, so one across that midnight would be lost, and its AI alone
+/// time would look like time the blocks don't show.
+fn block_window<E: ember_core::Filing>(
+    events: &[E],
+    since: i64,
+    offset: i64,
+) -> (i64, Vec<ember_core::Block>) {
+    let mut blocks = Vec::new();
+    for mut b in ember_core::blocks(events, Rules::default()) {
+        while b.start < b.end {
+            let next = ((b.start + offset).div_euclid(86_400) + 1) * 86_400 - offset;
+            let end = b.end.min(next);
+            if b.start >= since {
+                blocks.push(ember_core::Block { end, ..b.clone() });
+            }
+            b.start = end;
+        }
+    }
     let mut from = since;
     if blocks.len() > MAX_BLOCKS {
         blocks.drain(..blocks.len() - MAX_BLOCKS);
@@ -2530,6 +2585,36 @@ fn pause(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// ` until 15:30`, with the day when it isn't today.
+fn until(at: i64) -> String {
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let day = |ts: i64| ember_core::utc_date(ts + offset);
+    let time = crate::explain::clock(at + offset);
+    if day(at) == day(store::now()) {
+        format!(" until {time}")
+    } else {
+        format!(" until {} {time}", day(at))
+    }
+}
+
+/// `ember pause --for 1h`.
+fn pause_for(rest: &[&str]) -> Result<(), String> {
+    let Some(how_long) = flag(rest, "--for")? else {
+        return Err(USAGE.into());
+    };
+    let dir = store::data_dir()?;
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let at = control::pause_end(how_long, store::now(), offset)?;
+    let changed = control::pause_until(&dir, at)?;
+    println!("Paused{}. `ember resume` ends it sooner.", until(at));
+    if changed {
+        if let Some(line) = hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 fn folder_arg(rest: &[&str]) -> Result<std::path::PathBuf, String> {
     match rest.iter().find(|a| !a.starts_with('-')) {
         Some(p) => Ok(std::path::PathBuf::from(p)),
@@ -2589,7 +2674,8 @@ fn status() -> Result<(), String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     if c.paused {
-        println!("Recording: PAUSED (run `ember resume`)");
+        let until = c.resume_at.map(until).unwrap_or_default();
+        println!("Recording: PAUSED{until} (run `ember resume`)");
     } else {
         println!("Recording: on");
     }
@@ -2862,17 +2948,62 @@ mod tests {
             2_000,
         );
         assert_eq!(events.len(), 2);
-        let (_, blocks) = block_window(&events, 500);
+        let (_, blocks) = block_window(&events, 500, 0);
         assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
-        let rows = day_rows(&events, 0, vec![("1970-01-01".into(), "x".repeat(100))]);
+        let rows = day_rows(
+            &events,
+            500,
+            0,
+            vec![("1970-01-01".into(), "x".repeat(100))],
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["project"], "x".repeat(100));
     }
 
     #[test]
+    fn an_ai_at_work_since_before_the_window_counts_on_its_first_day() {
+        let since = 86_400 * 20_000;
+        let at = |ts, kind| {
+            let mut e = edit_at(since + ts, "a");
+            e.kind = kind;
+            Filed {
+                project: "a".into(),
+                event: e,
+                budget: None,
+            }
+        };
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        let events = [
+            at(-3_600, EventKind::Prompt(prompt)),
+            at(7_200, EventKind::AgentStop),
+        ];
+        let rows = day_rows(&events, since, 0, vec![]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent_alone_secs"], 7_200);
+    }
+
+    #[test]
+    fn a_block_across_the_first_midnight_keeps_the_part_after_it() {
+        let since = 86_400 * 20_000;
+        let mut events = [edit_at(since - 3_600, "a"), edit_at(since + 7_200, "a")];
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        events[0].kind = EventKind::Prompt(prompt);
+        events[1].kind = EventKind::AgentStop;
+        let sent = |from| -> Vec<(i64, i64)> {
+            let (_, blocks) = block_window(&events, from, 0);
+            blocks
+                .iter()
+                .map(|b| (b.start - since, b.end - since))
+                .collect()
+        };
+        assert_eq!(sent(since), [(0, 7_200)]);
+        assert_eq!(sent(since - 86_400), [(-3_600, 0), (0, 7_200)]);
+    }
+
+    #[test]
     fn blocks_are_sent_with_the_window_they_cover() {
         let events = [edit_at(1000, "a"), edit_at(1060, "a")];
-        let (from, blocks) = block_window(&events, 500);
+        let (from, blocks) = block_window(&events, 500, 0);
         assert_eq!(from, 500);
         assert_eq!(blocks.len(), 1);
         assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
@@ -2892,7 +3023,7 @@ mod tests {
             events.push(edit_at(i * 1200, "a"));
             events.push(edit_at(i * 1200 + 60, "a"));
         }
-        let (from, blocks) = block_window(&events, 0);
+        let (from, blocks) = block_window(&events, 0, 0);
         assert_eq!(blocks.len(), MAX_BLOCKS);
         assert_eq!(from, blocks[0].start);
         assert!(from > 0);

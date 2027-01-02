@@ -9,7 +9,7 @@
 //!
 //! Only sessions you drive from this computer count as your prompts (the
 //! terminal, the desktop app, an editor over ACP). Chat bots, scheduled jobs and
-//! subagents are not you typing here.
+//! subagents are not you typing here. A subagent of such a session shows that its AI works.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ const SYNTHETIC_STARTS: [&str; 6] = [
     "[CONTEXT COMPACTION",
     "[CONTEXT SUMMARY]:",
 ];
+/// The ones that say something it left running is done. It goes on by itself then.
+const WAKES: [&str; 2] = ["[IMPORTANT: Background process ", "[ASYNC DELEGATION "];
 const SKILL_START: &str = "[IMPORTANT: The user has invoked the ";
 /// Multimodal content is stored as this prefix and the JSON of its parts.
 const JSON_CONTENT: &str = "\u{0}json:";
@@ -106,6 +108,8 @@ struct Row {
     cwd: Option<String>,
     child: bool,
     copy: bool,
+    /// The session that started this one, and where that runs.
+    parent: Option<(String, String)>,
 }
 
 pub fn import() -> Result<usize, String> {
@@ -175,10 +179,13 @@ fn query(c: &Connection) -> Option<String> {
     };
     let display = or_null(&messages, "display_kind", "m.display_kind");
     let summary = or_null(&messages, "_compressed_summary", "m._compressed_summary");
-    let source = if has(&sessions, "created_source") {
-        "COALESCE(s.created_source, s.source)"
+    let (source, parent_source) = if has(&sessions, "created_source") {
+        (
+            "COALESCE(s.created_source, s.source)",
+            "COALESCE(p.created_source, p.source)",
+        )
     } else {
-        "s.source"
+        ("s.source", "p.source")
     };
     // A row copied in when a conversation was compacted keeps its message_uid
     // (older stores: its text and time); the first one was read already.
@@ -191,10 +198,11 @@ fn query(c: &Connection) -> Option<String> {
     };
     Some(format!(
         "SELECT m.id, m.session_id, m.role, m.content, m.tool_calls, m.timestamp, {display},
-            {summary}, {source}, s.cwd,
+            {summary}, {source}, COALESCE(s.cwd, p.cwd),
             s.source = 'subagent' OR instr(COALESCE(s.model_config, ''), '\"_delegate_from\"') > 0,
-            {copy}
+            {copy}, p.id, {parent_source}
          FROM messages m JOIN sessions s ON s.id = m.session_id
+            LEFT JOIN sessions p ON p.id = s.parent_session_id
          WHERE m.id > ?1 ORDER BY m.id LIMIT {BATCH}"
     ))
 }
@@ -217,6 +225,7 @@ fn rows(c: &Connection, sql: &str, after: i64) -> rusqlite::Result<Vec<Row>> {
             cwd: text_col(r, 9),
             child: num_col(r, 10) != 0,
             copy: num_col(r, 11) != 0,
+            parent: text_col(r, 12).zip(text_col(r, 13)),
         })
     })?;
     rows.collect()
@@ -268,7 +277,11 @@ pub(crate) fn read_new_at(now: i64, db: &Path, st: &mut DbState) -> Result<Vec<E
         for r in &batch {
             let mut found = Vec::new();
             feed(r, st, &mut found);
-            events.extend(session_notes::tagged(found, &r.session));
+            let session = match &r.parent {
+                Some((parent, _)) if r.child => parent,
+                _ => &r.session,
+            };
+            events.extend(session_notes::tagged(found, session));
             st.after = st.after.max(r.id);
         }
         if (batch.len() as i64) < BATCH {
@@ -359,12 +372,25 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
         return;
     }
     let cwd = r.cwd.as_deref();
+    if r.child {
+        // Whatever it does, the AI of the session that started it is at work.
+        let yours = |(_, source): &(String, String)| ATTENDED.contains(&source.as_str());
+        if r.parent.as_ref().is_some_and(yours) {
+            out.push(event(r.ts, TOOL, cwd, EventKind::AgentTool));
+        }
+        return;
+    }
     match r.role.as_str() {
-        "user" if !r.child && ATTENDED.contains(&r.source.as_str()) => {
+        "user" if ATTENDED.contains(&r.source.as_str()) => {
             if !matches!(r.display.as_deref(), None | Some("steer")) {
                 return;
             }
             let (t, image) = text(r.content.as_deref());
+            if WAKES.iter().any(|s| t.trim().starts_with(s)) {
+                st.open.insert(r.session.clone(), r.ts);
+                out.push(event(r.ts, TOOL, cwd, EventKind::AgentTool));
+                return;
+            }
             if synthetic(&t) || (t.trim().is_empty() && !image) {
                 return;
             }
@@ -399,6 +425,10 @@ fn feed(r: &Row, st: &mut DbState, out: &mut Vec<Event>) {
             st.open.insert(r.session.clone(), r.ts);
             // Other tools can finish while the question is still open.
             let Some(said) = r.content.as_deref().and_then(answer) else {
+                if !st.asked.contains_key(&r.session) {
+                    // Hermes doesn't write anything when it is killed, so say that it was at work.
+                    out.push(event(r.ts, TOOL, cwd, EventKind::AgentTool));
+                }
                 return;
             };
             let asked = st.asked.remove(&r.session);
@@ -529,6 +559,63 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_shows_that_its_sessions_ai_works() {
+        let db = Db::new("helper");
+        db.session("s1", "cli");
+        db.session("bot", "telegram");
+        for (id, parent) in [("sub", "s1"), ("bot-sub", "bot")] {
+            db.session(id, "subagent");
+            db.c.execute(
+                // Hermes doesn't say where a subagent runs.
+                "UPDATE sessions SET parent_session_id = ?2, cwd = NULL WHERE id = ?1",
+                [id, parent],
+            )
+            .unwrap();
+        }
+        let call = Some(r#"[{"id":"c1"}]"#);
+        db.msg("s1", "user", "look through all the tests", None, T0);
+        db.msg("s1", "assistant", "started one", None, T0 + 10);
+        db.msg("sub", "user", "look through the tests", None, T0 + 11);
+        db.msg("bot-sub", "user", "not for you", None, T0 + 12);
+        db.msg("sub", "assistant", "", call, T0 + 40);
+        db.msg("sub", "tool", "{}", None, T0 + 80);
+        db.msg(
+            "s1",
+            "user",
+            "[ASYNC DELEGATION BATCH COMPLETE",
+            None,
+            T0 + 90,
+        );
+        db.msg("s1", "assistant", "all fine", None, T0 + 95);
+        let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
+        let got: Vec<(i64, &str)> = events
+            .iter()
+            .map(|e| {
+                let kind = match e.kind {
+                    EventKind::Prompt(_) => "you",
+                    EventKind::AgentTool => "works",
+                    _ => "done",
+                };
+                (e.ts - T0, kind)
+            })
+            .collect();
+        let want = [
+            (0, "you"),
+            (10, "done"),
+            (11, "works"),
+            (40, "works"),
+            (80, "works"),
+            (90, "works"),
+            (95, "done"),
+        ];
+        assert_eq!(got, want);
+        assert!(events
+            .iter()
+            .all(|e| e.session == events[0].session && e.project == "game"));
+        db.close();
+    }
+
+    #[test]
     fn a_finished_background_task_is_not_your_prompt() {
         let db = Db::new("delegated");
         db.session("s1", "cli");
@@ -541,7 +628,10 @@ mod tests {
         );
         db.msg("s1", "assistant", "done", None, T0 + 60);
         let events = read_new_at(NOW, &db.path(), &mut DbState::default()).unwrap();
-        assert_eq!(events, []);
+        // Hermes goes on by itself: the AI worked, and you did nothing.
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(events[0].kind, EventKind::AgentTool));
+        assert!(matches!(events[1].kind, EventKind::AgentStop));
         db.close();
     }
 
@@ -556,15 +646,17 @@ mod tests {
 
         let mut st = DbState::default();
         let events = read_new_at(NOW, &db.path(), &mut st).unwrap();
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].tool, "hermes");
         assert_eq!(events[0].project, "game");
         match &events[0].kind {
             EventKind::Prompt(s) => assert_eq!(s.words, 7),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(events[1].kind, EventKind::AgentStop));
-        assert_eq!(events[1].ts - events[0].ts, 60);
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert_eq!(events[1].ts - events[0].ts, 30);
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        assert_eq!(events[2].ts - events[0].ts, 60);
         assert!(read_new_at(NOW, &db.path(), &mut st).unwrap().is_empty());
 
         // A turn started in one import and finished in the next.

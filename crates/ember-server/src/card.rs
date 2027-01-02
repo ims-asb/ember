@@ -11,8 +11,9 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::api::{escape, holds_and_notes_html, hours, review_list, PRIVATE_NAME};
+use crate::api::{escape, hours, PRIVATE_NAME};
 use crate::db;
+use crate::receipt_page::{holds_and_notes_html, review_list};
 
 /// The server's own source, written once (see `api::SOURCE_FOOTER`).
 #[macro_export]
