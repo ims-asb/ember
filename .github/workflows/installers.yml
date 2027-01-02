@@ -186,6 +186,11 @@ jobs:
           scripts/ci/measure.sh "$bin" 1000 | tee "$RUNNER_TEMP/measure.txt"
           { echo "### ${{ runner.os }}"; echo '```'; cat "$RUNNER_TEMP/measure.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install again and uninstall while Ember runs
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\ci\windows-running.ps1
+
       - name: Uninstall with uninstall.sh
         if: runner.os != 'Windows'
         shell: bash

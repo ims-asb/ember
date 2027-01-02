@@ -420,13 +420,31 @@ pub fn swap_unix(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The names an old program can have while something still runs from it.
+fn old_names(exe: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    std::iter::once(".old".to_string())
+        .chain((2..10).map(|n| format!(".old{n}")))
+        .map(|suffix| beside(exe, &suffix))
+}
+
+/// A name for the old program. `.old` can still be in use: `ember remote watch`
+/// left open in a terminal since before the last update runs from it, and Windows
+/// won't delete it or put another file there.
+fn free_old_name(exe: &Path) -> PathBuf {
+    old_names(exe)
+        .find(|old| {
+            let _ = std::fs::remove_file(old);
+            std::fs::symlink_metadata(old).is_err()
+        })
+        .unwrap_or_else(|| beside(exe, ".old"))
+}
+
 /// Windows: a running exe can be renamed but not overwritten. Move it to
 /// `<name>.old`, put the new one in its place, and put the old one back if that fails.
 /// [`cleanup_old_binary`] deletes `.old` the next time Ember starts.
 pub fn swap_windows(exe: &Path, bytes: &[u8]) -> Result<(), String> {
-    let old = beside(exe, ".old");
     let tmp = write_beside(exe, bytes)?;
-    let _ = std::fs::remove_file(&old);
+    let old = free_old_name(exe);
     if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot move {} aside: {e}", exe.display()));
@@ -454,7 +472,9 @@ pub fn cleanup_old_binary() {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(beside(&exe, ".old"));
+        for old in old_names(&exe) {
+            let _ = std::fs::remove_file(old);
+        }
     }
 }
 
@@ -1445,6 +1465,19 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
         assert_eq!(std::fs::read(dir.join("ember.exe.old")).unwrap(), b"old");
         assert!(!dir.join("ember.exe.update-tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_swap_works_while_the_last_old_binary_still_runs() {
+        let dir = temp("win-busy");
+        let exe = dir.join("ember.exe");
+        std::fs::write(&exe, "old").unwrap();
+        // Can't be deleted or replaced, like a program that runs on Windows.
+        std::fs::create_dir_all(dir.join("ember.exe.old").join("busy")).unwrap();
+        swap_windows(&exe, b"new binary").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(dir.join("ember.exe.old2")).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
