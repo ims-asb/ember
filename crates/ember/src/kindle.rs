@@ -553,9 +553,9 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// How long the screen may refuse to be pictured before a recording ends. A lock
-/// screen or a permission prompt can do that for a moment.
-const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How many seconds in a row the screen may refuse to be pictured before a
+/// recording ends. A lock screen or a permission prompt can do that for a moment.
+const GIVE_UP: i64 = 10 * 60;
 
 /// Take pictures until `count` is reached or `stop` is set. The command line
 /// and the desktop app both record through this. `taken` is how many pictures
@@ -576,7 +576,9 @@ fn record_loop(
     let second = std::time::Duration::from_secs(1);
     let stopped = || stop.load(Ordering::Relaxed);
     let mut n = taken;
-    let mut failing: Option<std::time::Instant> = None;
+    // Adds up the waits after failed pictures. A clock would also count the time
+    // you were paused, in another app or had the computer asleep.
+    let mut failing = 0;
     let mut announced = false;
     let mut waiting = false;
     while !stopped() && count.is_none_or(|c| n < c) {
@@ -603,7 +605,7 @@ fn record_loop(
         match capture_frame(dir, store::now(), &mut once, cam) {
             Ok(_) => {
                 n += 1;
-                failing = None;
+                failing = 0;
             }
             Err(e) if e == kindle_app::SKIPPED => {
                 if !waiting {
@@ -615,11 +617,11 @@ fn record_loop(
             }
             // One picture that couldn't be taken doesn't end the timelapse.
             Err(e) => {
-                let since = failing.get_or_insert_with(std::time::Instant::now);
                 let gone = !dir.join("frames").is_dir();
-                if !refused || n == 0 || gone || since.elapsed() >= GIVE_UP {
+                if !refused || n == 0 || gone || failing >= GIVE_UP {
                     return Err(e);
                 }
+                failing += every;
                 say(&format!("{e} Trying again in {every}s."));
             }
         }
