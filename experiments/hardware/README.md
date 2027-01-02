@@ -75,5 +75,4 @@ reset the board at the same moment. It also keeps the board's problem, since sol
 Ember has the honest version: a person looks. `ember kindle record --camera` makes a timelapse of the bench on your own
 computer, and a program's reviewer adds "manual (hardware)" hours with a link to the video
 ([docs/programs.md](../../docs/programs.md#hardware-hours)). KiCad and FreeCAD count as [art apps](../../docs/how-time-is-counted.md#art-apps).
-If hardware gets more work, making that path easier is the better use of it: today the camera video has to be put online by
-hand, because `ember kindle share` only takes the screen's.
+The camera video stays on your computer unless you put it online yourself: `ember kindle share` leaves it out.
