@@ -326,8 +326,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
                   agent_alone_secs, prompts, generic_prompts FROM days
            WHERE NOT EXISTS (SELECT 1 FROM device_days);
          INSERT INTO devices (user_id, device, first_seen, last_seen)
-           SELECT user_id, 'default', MIN(at), MAX(at) FROM syncs GROUP BY user_id
-           ON CONFLICT DO NOTHING;",
+           SELECT user_id, 'default', MIN(at), MAX(at) FROM syncs
+           WHERE device = 'default' GROUP BY user_id
+           ON CONFLICT DO NOTHING;
+         -- Older versions added that computer to every account that had synced.
+         DELETE FROM devices WHERE device = 'default'
+           AND NOT EXISTS (SELECT 1 FROM syncs s
+                           WHERE s.user_id = devices.user_id AND s.device = 'default')
+           AND NOT EXISTS (SELECT 1 FROM device_days d
+                           WHERE d.user_id = devices.user_id AND d.device = 'default');",
     )?;
     let has_intervals: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'intervals'")?
@@ -2663,6 +2670,44 @@ mod prune_tests {
             )
             .unwrap();
         assert_eq!(id, 3, "not the deleted account's id");
+    }
+
+    #[test]
+    fn a_restart_adds_no_computer_nobody_synced_from() {
+        let dir = std::env::temp_dir().join(format!("ember-db-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ember.db");
+        let path = path.to_str().unwrap();
+        let names = |conn: &Connection, user| -> Vec<String> {
+            let list = list_devices(conn, user).unwrap();
+            list.into_iter().map(|d| d.device).collect()
+        };
+        {
+            let mut conn = open(path).unwrap();
+            create_user(&conn, "luke", "tok-luke", 1).unwrap();
+            create_user(&conn, "sam", "tok-sam", 1).unwrap();
+            save_sync(&mut conn, 1, "laptop", &[], 5, "h1", 10, None, None).unwrap();
+            // Sam's old client sends no computer id, so his is "default".
+            save_sync(&mut conn, 2, "default", &[], 5, "h2", 10, None, None).unwrap();
+        }
+        {
+            let conn = open(path).unwrap();
+            assert_eq!(names(&conn, 1), ["laptop"], "a restart adds nothing");
+            assert_eq!(names(&conn, 2), ["default"]);
+            // What restarts of an older version left behind.
+            conn.execute(
+                "INSERT INTO devices (user_id, device, first_seen, last_seen)
+                 VALUES (1, 'default', 10, 10)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(path).unwrap();
+        assert_eq!(names(&conn, 1), ["laptop"], "and the extra one goes");
+        assert_eq!(names(&conn, 2), ["default"], "a real one stays");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
