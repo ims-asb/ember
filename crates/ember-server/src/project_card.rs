@@ -320,7 +320,7 @@ pub fn verified_html(username: &str, projects: &[Verified]) -> String {
             format!(
                 "<li><div><span><a href='{}'>{}</a>{repo}</span><b>{}</b></div>\
                  <i style='width:{:.1}%'></i></li>",
-                escape(&crate::api::project_path(username, &p.project)),
+                escape(&crate::profile::project_path(username, &p.project)),
                 escape(&p.project),
                 hours(p.secs),
                 (p.secs as f64 / most as f64 * 100.0).max(1.0),

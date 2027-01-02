@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Removing the app takes Ember's hooks out of your AI tools first, as
      scripts/uninstall.ps1 does. Otherwise Claude Code would go on running a program
-     that isn't there, at every prompt. This also undoes starting with Windows. An update keeps them: it removes the old
-     version with UPGRADINGPRODUCTCODE set. -->
+     that isn't there, at every prompt. This also undoes starting with Windows. An
+     update keeps both: it removes the old version with UPGRADINGPRODUCTCODE set. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
     <!-- Empty. tauri.conf.json names it, which is what gets this file built in. -->

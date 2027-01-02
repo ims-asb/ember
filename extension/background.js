@@ -56,6 +56,10 @@ async function tick() {
   try {
     const reply = await api.runtime.sendNativeMessage(HOST, msg);
     if (!reply || !reply.ok) throw new Error((reply && reply.error) || "no reply from ember");
+    if (reply.off) {
+      await api.storage.local.set({ lastError: "not counting: Ember is paused, or this project is excluded" });
+      return badge("");
+    }
     await api.storage.local.set({ lastOk: Date.now(), lastError: "" });
     await badge(site === "localhost" ? "" : "on");
   } catch (e) {

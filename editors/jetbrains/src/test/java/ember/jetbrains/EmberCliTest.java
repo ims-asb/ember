@@ -82,6 +82,42 @@ class EmberCliTest {
         assertTrue(EmberCli.watched(Map.of("EMBER_DIR", data.toString()), "nowhere", src, 10_000));
     }
 
+    @Test
+    void leavesTheProjectsYouCodeInWithoutAiToTheWatcherToo() throws IOException {
+        Path game = Files.createDirectories(home.resolve("game"));
+        Files.createDirectory(game.resolve(".git"));
+        Path data = Files.createDirectories(home.resolve(".ember"));
+        Path notes = Files.createDirectories(data.resolve("hand-edits"));
+        long now = 1_700_000_000;
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"activity_told\":true}");
+        note(notes, game, now - 86_400);
+        // Nothing says that you use a coding app.
+        assertFalse(watched(game, now));
+        Files.writeString(data.resolve("activity_at_work"), "" + (now - 10));
+        assertTrue(watched(game, now));
+        // It takes only what is saved within a minute of that.
+        assertFalse(watched(game, now + 51));
+        for (String off : List.of("hand_edits", "hand_coding", "activity")) {
+            Files.writeString(
+                    data.resolve("control.json"),
+                    "{\"hand_told\":true,\"activity_told\":true,\"" + off + "\":false}");
+            assertFalse(watched(game, now), off);
+        }
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"activity_told\":true}");
+        // It looks at five, the ones used last.
+        for (int i = 0; i < 5; i++) note(notes, home.resolve("other" + i), now - 60);
+        assertFalse(watched(game, now));
+        note(notes, game, now - 31 * 86_400);
+        assertFalse(watched(game, now));
+    }
+
+    private static void note(Path notes, Path root, long lastYou) throws IOException {
+        String path = root.toString().replace("\\", "\\\\");
+        Files.writeString(
+                notes.resolve(root.getFileName() + ".json"),
+                "{\"root\":\"" + path + "\",\"project\":\"x\",\"last_ai\":0,\"last_you\":" + lastYou + "}");
+    }
+
     private boolean watched(Path folder, long now) {
         return EmberCli.watched(Map.of(), home.toString(), folder, now);
     }

@@ -17,9 +17,11 @@ jobs:
       - shell: bash
         working-directory: app
         run: |
-          for v in 0.1.4 0.1.5; do
+          for v in 0.2.1 0.2.2; do
             npx --yes @tauri-apps/cli@2.13.1 build --bundles msi --config "{\"version\":\"$v\"}" -- --locked
             cp target/release/bundle/msi/*$v*.msi ../$v.msi
           done
+      - shell: bash
+        run: curl -fsSL -o 0.2.0.msi https://github.com/ims-asb/ember/releases/download/v0.2.0/ember-app-windows-x86_64.msi
       - shell: powershell
         run: ./scripts/probe/upgrade.ps1

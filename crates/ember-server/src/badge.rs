@@ -99,7 +99,7 @@ async fn project_badge(
 ) -> Response {
     let username = username.to_lowercase();
     let project = project.trim_end_matches(".svg").to_string();
-    match crate::api::project_json_for(&s, &username, &project) {
+    match crate::profile::project_json_for(&s, &username, &project) {
         Ok(data) => match value_of(&data) {
             Some(v) => svg_response(badge_svg("ember", &v)),
             None => (StatusCode::NOT_FOUND, "no such user").into_response(),

@@ -11,7 +11,7 @@ accounts, syncing daily totals, public profiles and receipt pages.
 ## Run it
 
 ```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+EMBER_OPEN_SIGNUP=1 cargo run --profile server -p ember-server   # http://127.0.0.1:8787
 ```
 
 | Variable | Meaning |
@@ -25,6 +25,7 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
 | `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
+| `EMBER_PROGRAM_APPROVERS` | Slack member ids, separated by commas, of who may approve a program asked for at `/programs` ([how it works](programs.md#getting-a-program-key)). Unset: no requests are taken |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -63,6 +64,8 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
 | GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id; `{"names": false}` hides project names only Hackatime has. PUT `/api/hackatime/pauses` says when Ember was paused. See [events.md](events.md#one-total-with-hackatime) |
 | GET, PUT, DELETE | `/api/hackatime/send` | token | the projects whose hours go to the person's own Hackatime, and what may be sent now. PUT `{"project": NAME}` adds one, DELETE stops one, or all with no body. POST `/api/hackatime/send/claim` and `/done` are for the computer that sends. 404 unless `EMBER_HACKATIME_SEND=on`. See [events.md](events.md#sending-hours-to-hackatime) |
+| POST | `/api/missing` | token | report missing time: `{kind, day, from, to, note, facts}`, `kind` one of `missing`, `too_much`, `project`, `other`. 10 a day. Never changes time |
+| GET | `/api/missing` | token | your own last 20 reports with any `answer` |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -169,7 +172,8 @@ per tool, most first. `verified_secs` is the receipt's verified time now (it dro
 `human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
 `commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
 `active_secs` and `active_unbacked_secs` (credited only because the keyboard or mouse was in use, and
-the part of it with no edit, test or commit near it), `commit_sizes` (left out for a private project, or when no commit reports a size)
+the part of it with no edit, test or commit near it), `own_program_secs` (credited time in the project's own
+program, by the client's word; 0 from an older client), `commit_sizes` (left out for a private project, or when no commit reports a size)
 and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
 `null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
@@ -180,10 +184,11 @@ Per minute, per client address (and per token where noted):
 | Routes | Address | Token |
 | --- | --- | --- |
 | signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
-| Hack Club sign-in, `/api/me` | 120 | |
-| `/api/device/start` | 30 | |
+| Hack Club sign-in, `/api/me` | 600 | |
+| `/api/device/start` | 200 | |
+| `/api/device/poll` | 6000 | |
 | `/api/sync` | 300 | 30 |
-| `/api/submissions` | 30 | 10 |
+| `/api/submissions` | 120 | 10 |
 | `/api/external/*` | 300 | 10 |
 | `/api/timelapses` | 60 | 20 |
 | `/t/*` | 120 | |
@@ -237,6 +242,16 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+**Reports of missing time**
+
+```
+ember-server reports list [--all]          # open ones, oldest first
+ember-server reports answer <id> "TEXT"    # the person sees it in `ember missing` and the app
+ember-server reports close <id>            # without an answer
+```
+
+People send these with `ember missing --send`. They never change anyone's time.
 
 **Shared timelapses**
 

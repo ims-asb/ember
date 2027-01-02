@@ -307,6 +307,14 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
         // the cap). Its rows stay, so time it already counted still counts.
         conn.execute_batch("ALTER TABLE devices ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;")?;
     }
+    let has_old_cut: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'old_cut'")?
+        .exists([])?;
+    if !has_old_cut {
+        // 1 while a computer's days were cut at an offset the account has left,
+        // until its next sync sends them again.
+        conn.execute_batch("ALTER TABLE devices ADD COLUMN old_cut INTEGER NOT NULL DEFAULT 0;")?;
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS syncs_device ON syncs(user_id, device, ledger_entries);
          -- The hourly clean-ups find old rows by time. Without these they read
@@ -318,8 +326,15 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
                   agent_alone_secs, prompts, generic_prompts FROM days
            WHERE NOT EXISTS (SELECT 1 FROM device_days);
          INSERT INTO devices (user_id, device, first_seen, last_seen)
-           SELECT user_id, 'default', MIN(at), MAX(at) FROM syncs GROUP BY user_id
-           ON CONFLICT DO NOTHING;",
+           SELECT user_id, 'default', MIN(at), MAX(at) FROM syncs
+           WHERE device = 'default' GROUP BY user_id
+           ON CONFLICT DO NOTHING;
+         -- Older versions added that computer to every account that had synced.
+         DELETE FROM devices WHERE device = 'default'
+           AND NOT EXISTS (SELECT 1 FROM syncs s
+                           WHERE s.user_id = devices.user_id AND s.device = 'default')
+           AND NOT EXISTS (SELECT 1 FROM device_days d
+                           WHERE d.user_id = devices.user_id AND d.device = 'default');",
     )?;
     let has_intervals: bool = conn
         .prepare("SELECT 1 FROM pragma_table_info('submissions') WHERE name = 'intervals'")?
@@ -387,6 +402,8 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     crate::release::init(&conn)?;
     crate::review_queue::init(&conn)?;
     crate::timelapse::init(&conn)?;
+    crate::program_requests::init(&conn)?;
+    crate::missing::init(&conn)?;
     Ok(conn)
 }
 
@@ -547,15 +564,20 @@ pub fn user_offset(conn: &Connection, user: i64) -> rusqlite::Result<i32> {
     )
 }
 
-/// Dates from this one on are about to be replaced by a sync that changes the
-/// user's offset (see `save_sync`). `None` when it doesn't.
+/// Dates from this one on are about to be replaced by a sync, because the
+/// user's offset changes with it or changed since this device's last one (see
+/// `save_sync`). `None` when neither is so.
 pub fn reset_from(
     conn: &Connection,
     user: i64,
+    device: &str,
     zone: Option<&Zone>,
 ) -> rusqlite::Result<Option<String>> {
     let Some(z) = zone else { return Ok(None) };
-    if user_offset(conn, user)? == z.offset_minutes {
+    let old_cut: bool = conn
+        .prepare("SELECT 1 FROM devices WHERE user_id = ?1 AND device = ?2 AND old_cut != 0")?
+        .exists(params![user, device])?;
+    if !old_cut && user_offset(conn, user)? == z.offset_minutes {
         return Ok(None);
     }
     // `window_from` is the client's local midnight as a UTC instant; the day
@@ -584,7 +606,13 @@ pub fn save_sync(
     // Days are cut at the user's midnight, so a new offset moves the day lines.
     // This device's rows from the sync's window were cut the old way and would
     // count the same time again, so they go; the sync carries the whole window.
-    let reset = reset_from(conn, user, zone)?;
+    // The account's other computers still have rows cut the old way: they are
+    // marked, and the next sync of each does the same for its own.
+    let reset = reset_from(conn, user, device, zone)?;
+    let moved = match zone {
+        Some(z) => user_offset(conn, user)? != z.offset_minutes,
+        None => false,
+    };
     let tx = conn.transaction()?;
     let mut touched: std::collections::BTreeSet<(String, String)> = Default::default();
     if let Some(z) = zone {
@@ -601,6 +629,16 @@ pub fn save_sync(
             tx.execute(
                 "DELETE FROM device_days WHERE user_id = ?1 AND device = ?2 AND date >= ?3",
                 params![user, device, from],
+            )?;
+            tx.execute(
+                "UPDATE devices SET old_cut = 0 WHERE user_id = ?1 AND device = ?2",
+                params![user, device],
+            )?;
+        }
+        if moved {
+            tx.execute(
+                "UPDATE devices SET old_cut = 1 WHERE user_id = ?1 AND device != ?2",
+                params![user, device],
             )?;
         }
         tx.execute(
@@ -1498,6 +1536,10 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
             }))
         },
     )?;
+    let program_requests = match account["hack_club_id"].as_str() {
+        Some(hc_id) => crate::program_requests::export(conn, hc_id)?,
+        None => Vec::new(),
+    };
     let mut out = json!({
         "account": account,
         "days": days,
@@ -1510,6 +1552,7 @@ pub fn export_account(conn: &Connection, user: i64) -> rusqlite::Result<serde_js
         "private_projects": private_projects,
         "project_repos": project_repos,
         "hold_releases": hold_releases,
+        "program_requests": program_requests,
         // The server stores no seals; it signs them on the fly and keeps nothing.
         "seals": [],
     });
@@ -1635,6 +1678,11 @@ fn keep_paid_entries(conn: &Connection, user: i64) -> rusqlite::Result<()> {
 pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
     let tables = user_tables(&tx)?;
+    let hc_id: Option<String> = tx.query_row(
+        "SELECT hc_id FROM users WHERE id = ?1",
+        params![user],
+        |r| r.get(0),
+    )?;
     scrub_admin_log(&tx, user)?;
     keep_paid_entries(&tx, user)?;
     let mut gone = 0;
@@ -1646,6 +1694,9 @@ pub fn delete_account(conn: &mut Connection, user: i64) -> rusqlite::Result<usiz
             &format!("DELETE FROM \"{table}\" WHERE user_id = ?1"),
             params![user],
         )?;
+    }
+    if let Some(hc_id) = hc_id {
+        gone += crate::program_requests::forget(&tx, &hc_id)?;
     }
     gone += tx.execute("DELETE FROM users WHERE id = ?1", params![user])?;
     tx.commit()?;
@@ -2533,7 +2584,9 @@ mod prune_tests {
                      reason, reviewer, at)
                    VALUES ('prog', 'sub{id}', {id}, 60, 'why', 'rev', 1);
                  INSERT INTO manual_hours (program, user_id, week, secs, evidence_url, note, reviewer, at)
-                   VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);"
+                   VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);
+                 INSERT INTO missing_reports (user_id, at, kind, day, start_time, end_time, note, facts)
+                   VALUES ({id}, 1, 'missing', '2026-12-01', '14:00', '16:00', 'n', '[]');"
             ))
             .unwrap();
         }
@@ -2578,7 +2631,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 24);
+        assert_eq!(gone, 25);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'
@@ -2620,6 +2673,44 @@ mod prune_tests {
             )
             .unwrap();
         assert_eq!(id, 3, "not the deleted account's id");
+    }
+
+    #[test]
+    fn a_restart_adds_no_computer_nobody_synced_from() {
+        let dir = std::env::temp_dir().join(format!("ember-db-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ember.db");
+        let path = path.to_str().unwrap();
+        let names = |conn: &Connection, user| -> Vec<String> {
+            let list = list_devices(conn, user).unwrap();
+            list.into_iter().map(|d| d.device).collect()
+        };
+        {
+            let mut conn = open(path).unwrap();
+            create_user(&conn, "luke", "tok-luke", 1).unwrap();
+            create_user(&conn, "sam", "tok-sam", 1).unwrap();
+            save_sync(&mut conn, 1, "laptop", &[], 5, "h1", 10, None, None).unwrap();
+            // Sam's old client sends no computer id, so his is "default".
+            save_sync(&mut conn, 2, "default", &[], 5, "h2", 10, None, None).unwrap();
+        }
+        {
+            let conn = open(path).unwrap();
+            assert_eq!(names(&conn, 1), ["laptop"], "a restart adds nothing");
+            assert_eq!(names(&conn, 2), ["default"]);
+            // What restarts of an older version left behind.
+            conn.execute(
+                "INSERT INTO devices (user_id, device, first_seen, last_seen)
+                 VALUES (1, 'default', 10, 10)",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(path).unwrap();
+        assert_eq!(names(&conn, 1), ["laptop"], "and the extra one goes");
+        assert_eq!(names(&conn, 2), ["default"], "a real one stays");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2842,27 +2933,21 @@ mod prune_tests {
     }
 }
 
-/// Note that `user` presented these log hashes.
+/// Note that `user` presented these log hashes. With more than one, call it in
+/// a transaction: on its own, each of tens of thousands would wait for the disk.
 pub fn record_claims(
     conn: &Connection,
     user: i64,
     source: &str,
     hashes: &[String],
 ) -> rusqlite::Result<()> {
-    // One transaction, not one per hash. A receipt can carry tens of thousands
-    // of entries; committing each insert on its own fsyncs the WAL that many
-    // times, and the whole server shares one connection, so a single large
-    // receipt would hold the lock for seconds and stall every other request.
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
-        )?;
-        for h in hashes {
-            stmt.execute(params![h, user, source])?;
-        }
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
+    )?;
+    for h in hashes {
+        stmt.execute(params![h, user, source])?;
     }
-    tx.commit()
+    Ok(())
 }
 
 /// Other accounts that presented any of these hashes: (account, source),

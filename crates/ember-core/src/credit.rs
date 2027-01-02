@@ -77,6 +77,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::blocks::{BlockKind, Span, MAX_BLOCK_SECS};
 use crate::event::{is_art_tool, Event, EventKind, PromptStats};
 use crate::moves::Filing;
 
@@ -168,6 +169,26 @@ impl Run {
             .max(self.alone_from.unwrap_or(start))
     }
 
+    /// Save what is known of a turn that never said it stopped: it worked until
+    /// the last thing it did.
+    fn leave(&mut self, worked: &mut Vec<Worked>) {
+        let Some(start) = self.started.or(self.resumed) else {
+            return;
+        };
+        self.alone.push((self.alone_since(start, None), self.seen));
+        for (from, to) in self.alone.drain(..) {
+            let from = from.max(to.saturating_sub(MAX_BLOCK_SECS));
+            if to > from {
+                worked.push(Worked {
+                    start: from,
+                    end: to,
+                    owner: self.whose.0.clone(),
+                    tool: self.whose.1.clone(),
+                });
+            }
+        }
+    }
+
     /// Forget the turn that was running.
     fn forget_turn(&mut self) {
         self.resumed = None;
@@ -227,8 +248,7 @@ struct Worked {
 
 /// The time agents in separate sessions worked while you did not: every second
 /// once, however many of them ran, and none that you got credit for.
-fn alone_spans(mut worked: Vec<Worked>, yours: &[crate::blocks::Span]) -> Vec<crate::blocks::Span> {
-    use crate::blocks::{BlockKind, Span};
+fn alone_spans(mut worked: Vec<Worked>, yours: &[Span]) -> Vec<Span> {
     worked.sort_by(|a, b| (&a.owner, a.start, a.end).cmp(&(&b.owner, b.start, b.end)));
     let mut credited: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for s in yours.iter().filter(|s| s.kind.is_credited()) {
@@ -287,7 +307,7 @@ struct Active<'a> {
 /// and whether each one counts. No second comes back twice.
 fn active_pieces<'a>(
     active: Vec<Active<'a>>,
-    spans: &[crate::blocks::Span],
+    spans: &[Span],
     mut budgets: BTreeMap<&'a str, Option<i64>>,
     rules: &Rules,
 ) -> Vec<(Active<'a>, bool)> {
@@ -340,46 +360,8 @@ fn active_pieces<'a>(
     out
 }
 
-/// Count one piece of rules 13 and 14, or note that it went uncounted.
-fn add_piece(
-    piece: Active,
-    reason: Reason,
-    spans: &mut Vec<crate::blocks::Span>,
-    totals: &mut BTreeMap<String, ProjectTotals>,
-    by_tool: &mut BTreeMap<String, i64>,
-    whys: &mut Option<&mut Vec<Why>>,
-) {
-    let secs = piece.end - piece.start;
-    let earned = matches!(reason, Reason::Active | Reason::Art);
-    if earned {
-        let total = totals.entry(piece.owner.clone()).or_default();
-        total.credited = total.credited.saturating_add(secs);
-        *by_tool.entry(piece.tool.to_string()).or_default() += secs;
-        spans.push(crate::blocks::Span {
-            start: piece.start,
-            end: piece.end,
-            project: piece.owner.clone(),
-            tool: piece.tool.to_string(),
-            kind: crate::blocks::BlockKind::Human,
-        });
-    }
-    if let Some(w) = whys.as_deref_mut() {
-        w.push(Why {
-            ts: piece.end,
-            project: piece.owner,
-            tool: piece.tool.to_string(),
-            action: "active",
-            earned: if earned { secs } else { 0 },
-            uncapped: secs,
-            reason,
-            inferred: false,
-        });
-    }
-}
-
 /// Take the time you got credit for out of the agent's time alone.
-fn cut_alone(spans: &mut Vec<crate::blocks::Span>, totals: &mut BTreeMap<String, ProjectTotals>) {
-    use crate::blocks::{BlockKind, Span};
+fn cut_alone(spans: &mut Vec<Span>, totals: &mut BTreeMap<String, ProjectTotals>) {
     let (alone, yours): (Vec<Span>, Vec<Span>) =
         spans.drain(..).partition(|s| s.kind == BlockKind::Agent);
     let secs = |v: &[Span]| {
@@ -521,6 +503,8 @@ struct Run {
     alone_from: Option<i64>,
     /// The last sign of it.
     seen: i64,
+    /// The owner of its time, and the tool.
+    whose: (String, String),
 }
 
 /// A session with no sign of life for this long no longer makes the agent look
@@ -792,16 +776,575 @@ fn action_name(kind: &EventKind) -> &'static str {
     }
 }
 
+/// One event, and what the rules need to know about where it belongs.
+struct Placed<'a> {
+    event: &'a Event,
+    /// The project its time goes to.
+    owner: &'a str,
+    session: Session<'a>,
+    /// Your last action in any project: credit never reaches back past it (rule 9).
+    last_human_anywhere: Option<i64>,
+}
+
+impl Placed<'_> {
+    /// Seconds since `anchor`, or since your last action anywhere if that was later.
+    fn gap_since(&self, anchor: i64) -> i64 {
+        let from = anchor.max(self.last_human_anywhere.unwrap_or(anchor));
+        self.event.ts.saturating_sub(from)
+    }
+}
+
+/// What one action of yours earns, as the rules go over it.
+struct Earned {
+    secs: i64,
+    /// What it would be with no cap.
+    uncapped: i64,
+    reason: Reason,
+    inferred: bool,
+}
+
+impl Earned {
+    fn new(secs: i64, reason: Reason) -> Self {
+        Earned {
+            secs,
+            uncapped: secs,
+            reason,
+            inferred: false,
+        }
+    }
+
+    /// Lower it to `most`, and remember which rule did it.
+    fn cap(&mut self, most: i64, why: Reason) {
+        if most < self.secs {
+            self.secs = most;
+            self.reason = why;
+        }
+    }
+}
+
+/// How long a prompt took to type (rule 6).
+#[derive(Default)]
+struct Typing {
+    /// Since your last action.
+    gap: i64,
+    /// Whether that is too long to count as a whole.
+    waited: bool,
+    /// What the prompt earns with no typing time at all.
+    plain: i64,
+    /// What typing it can earn, or `None` when nothing says a person typed it.
+    secs: Option<i64>,
+    /// Whether the allowance, not the typing, set that limit.
+    spent: bool,
+}
+
+impl<'a> ProjectState<'a> {
+    /// The agent finished.
+    fn agent_stopped(&mut self, at: &Placed<'a>, tally: &mut Tally) {
+        let e = at.event;
+        let last_human = self.last_human;
+        let Some(run) = self.runs.get_mut(&at.session) else {
+            return;
+        };
+        run.seen = e.ts;
+        let started = run.started.take();
+        if let Some(start) = started.or(run.resumed) {
+            // Count only the stretch after your last action as agent-alone,
+            // and at most the last day of it: a turn left waiting overnight
+            // must not make a block longer than the server takes.
+            // With more sessions, your last action may have been in another
+            // one, so your time is taken out at the end instead.
+            let since = run.alone_since(start, last_human.filter(|_| at.session.is_none()));
+            run.alone.push((since, e.ts));
+            let parts = run.alone.len();
+            let earliest = e.ts.saturating_sub(MAX_BLOCK_SECS);
+            for (i, (from, to)) in run.alone.drain(..).enumerate() {
+                let from = from.max(earliest);
+                if to <= from {
+                    continue;
+                }
+                let part = Worked {
+                    start: from,
+                    end: to,
+                    owner: at.owner.to_string(),
+                    tool: e.tool.clone(),
+                };
+                // The parts before a wait were saved before it was known
+                // what you did next, so they need the same.
+                if at.session.is_some() || i + 1 < parts {
+                    tally.worked.push(part);
+                } else {
+                    tally.add_alone(part);
+                }
+            }
+        }
+        run.forget_turn();
+        // A second stop for the same run (some tools log a result and then a
+        // wait for input): the later one counts.
+        let again = || {
+            run.stopped
+                .is_some_and(|stop| last_human.is_none_or(|h| stop >= h))
+        };
+        // Any other stop had no run before it: nothing was started, so it
+        // unlocks no reading credit (rule 3).
+        if started.is_some() || again() {
+            run.stopped = Some(e.ts);
+            self.any_stop = Some(e.ts);
+        }
+    }
+
+    /// The agent did something, maybe after it waited for you to allow it.
+    fn agent_worked(&mut self, at: &Placed<'a>, tally: &mut Tally) {
+        let e = at.event;
+        let waited = e.diff.map_or(0, |d| i64::from(d.secs));
+        let last_human = self.last_human.filter(|_| at.session.is_none());
+        let Some(run) = self.runs.get_mut(&at.session) else {
+            return;
+        };
+        if run.started.is_none() && e.ts.saturating_sub(run.seen) > RUN_STALE {
+            // It went on by itself, was done at some point, and goes on again.
+            run.leave(&mut tally.worked);
+            run.forget_turn();
+        }
+        run.seen = e.ts;
+        match run.started.or(run.resumed) {
+            Some(start) if waited > 0 => {
+                let since = run.alone_since(start, last_human);
+                run.alone.push((since, e.ts.saturating_sub(waited)));
+                run.alone_from = Some(e.ts);
+            }
+            Some(_) => {}
+            None if run.stopped.is_some() => {
+                run.resumed = Some(e.ts);
+                run.whose = (at.owner.to_string(), e.tool.clone());
+            }
+            None => {}
+        }
+    }
+
+    /// Rule 13: the stretch one active event speaks for, if it is near enough to
+    /// something you did. What it adds is worked out at the end, once all that
+    /// the other rules count is known.
+    fn active(&mut self, at: &Placed<'a>, secs: u32, rules: &Rules) -> Option<Active<'a>> {
+        let e = at.event;
+        let (first, last) = (self.first_human?, self.last_human?);
+        let reach = last.max(self.any_stop.unwrap_or(last));
+        if e.ts.saturating_sub(reach) > rules.active_reach {
+            return None;
+        }
+        // Before you turned to this project, you were in another one.
+        let elsewhere = at.last_human_anywhere.filter(|t| *t > last);
+        let start =
+            e.ts.saturating_sub(i64::from(secs).min(rules.active_span))
+                .max(first)
+                .max(elsewhere.unwrap_or(first));
+        Some(Active {
+            start,
+            end: e.ts,
+            project: e.project.as_str(),
+            owner: at.owner.to_string(),
+            tool: e.tool.as_str(),
+            rested: std::mem::take(&mut self.rested),
+        })
+    }
+
+    /// An action of yours: what it earns, and what it changes for the next one.
+    fn act(&mut self, at: &Placed<'a>, rules: &Rules) -> Earned {
+        let e = at.event;
+        let prompt = match &e.kind {
+            EventKind::Prompt(p) => Some(p),
+            _ => None,
+        };
+        self.look(e.ts, prompt.map(|_| at.session));
+        let mut earned = self.earned_by_gap(at, rules);
+        if let Some(p) = prompt {
+            self.limit_prompt(at, p, rules, &mut earned);
+        }
+        if is_hand_work(e, self.last_edit_diff, rules) {
+            self.prompt_streak = 0;
+            self.worked = true;
+            self.rested = true;
+        }
+        self.limit_edit(e, rules, &mut earned);
+        self.limit_commit(e, rules, &mut earned);
+        if let Some(left) = &mut self.budget {
+            earned.secs = earned.secs.min((*left).max(0));
+            *left = left.saturating_sub(earned.secs);
+        }
+
+        self.rested |= self
+            .last_human
+            .is_some_and(|t| e.ts.saturating_sub(t) >= rules.typing_break);
+        self.first_human.get_or_insert(e.ts);
+        self.last_human = Some(e.ts);
+        self.last_was_prompt = prompt.is_some();
+        earned
+    }
+
+    /// Rules 2 and 3: the gap before your action, if it is short enough.
+    ///
+    /// Rule 4 needs nothing here. The part of a gap in which the agent ran is
+    /// agent time, but you acted during it, so the short gap proves presence.
+    fn earned_by_gap(&self, at: &Placed, rules: &Rules) -> Earned {
+        let Some(last) = self.last_human else {
+            return Earned::new(0, Reason::First);
+        };
+        // Rule 3: you came back after the agent finished.
+        let stop = self
+            .last_stop
+            .filter(|stop| *stop >= last && self.agent_started.is_none());
+        let gap = at.gap_since(stop.unwrap_or(last));
+        let longest = match stop {
+            Some(_) => rules.reply_window,
+            None => rules.heartbeat_gap,
+        };
+        if !(0..=longest).contains(&gap) {
+            return Earned::new(0, Reason::Break(gap));
+        }
+        if stop.is_none() {
+            return Earned::new(gap, Reason::Working);
+        }
+        let mut earned = Earned::new(gap, Reason::Reading);
+        earned.inferred = true;
+        if let EventKind::Prompt(p) = &at.event.kind {
+            let most = rules.prompt_read_base + rules.prompt_secs_per_word * i64::from(p.words);
+            earned.cap(most, Reason::ReadCap);
+        }
+        earned
+    }
+
+    /// Rule 6: how long `p` took to type, within the allowance. Also learns what
+    /// it says about your pace: only earlier prompts set the pace it is judged by.
+    fn typing(&mut self, at: &Placed, p: &PromptStats, rules: &Rules) -> Typing {
+        let ts = at.event.ts;
+        let Some(last) = self.last_human else {
+            return Typing::default();
+        };
+        let gap = at.gap_since(last);
+        let refill = self.worked
+            && self
+                .typing_since
+                .is_some_and(|t| ts.saturating_sub(t) >= rules.typing_refill_gap);
+        if refill || ts.saturating_sub(last) >= rules.typing_break {
+            self.typing_used = 0;
+            self.typing_since = None;
+        }
+        let waited = gap > rules.heartbeat_gap;
+        let plain = match waited {
+            true => 0,
+            false => gap.clamp(0, rules.busy_prompt_floor),
+        };
+        let most = plain + (rules.typing_allowance - self.typing_used).max(0);
+        let secs = self.typing_time(p, gap, rules);
+        self.learn_typing(p, gap, rules);
+        Typing {
+            gap,
+            waited,
+            plain,
+            secs: secs.map(|secs| secs.min(most)),
+            spent: secs.is_some_and(|secs| secs.min(gap) > most),
+        }
+    }
+
+    /// The rules for prompts (5, 6 and 8). It also starts the agent's turn.
+    fn limit_prompt(
+        &mut self,
+        at: &Placed<'a>,
+        p: &PromptStats,
+        rules: &Rules,
+        earned: &mut Earned,
+    ) {
+        let ts = at.event.ts;
+        let typing = self.typing(at, p, rules);
+        let busy = self.agent_started.is_some();
+        let streak = self.prompt_streak >= rules.prompt_streak_len;
+        self.prompt_streak = self.prompt_streak.saturating_add(1);
+
+        let mut streak_cap = rules.prompt_streak_cap;
+        if busy {
+            // Too long since your last action to count the whole gap, but the
+            // agent was running and you did type this.
+            if typing.waited && typing.gap <= rules.typing_window {
+                if let Some(secs) = typing.secs.filter(|secs| *secs > 0) {
+                    *earned = Earned::new(secs, Reason::Busy);
+                }
+            }
+            // Capped at its typing time, floor included.
+            let most = typing.secs.unwrap_or(0).max(rules.busy_prompt_floor);
+            if self.last_was_prompt {
+                earned.cap(most, Reason::Busy);
+            }
+            streak_cap = streak_cap.max(most);
+        }
+        if streak {
+            earned.cap(streak_cap, Reason::Streak); // Rule 8
+        }
+        if p.generic {
+            earned.cap(rules.generic_cap, Reason::Generic); // Rule 5
+        }
+        if busy && (streak || typing.waited || self.last_was_prompt) {
+            let extra = (earned.secs - typing.plain).max(0);
+            if extra > 0 && self.typing_since.is_none() {
+                self.typing_since = Some(ts);
+                self.worked = false;
+            }
+            self.typing_used += extra;
+            if typing.spent && earned.reason == Reason::Busy {
+                earned.reason = Reason::TypingSpent;
+            }
+        }
+    }
+
+    /// A prompt starts a turn. When the agent still "runs", its stop was never
+    /// seen (you interrupted it, say, or typed ahead). It was working until the
+    /// last thing it did. How long after that isn't known, so nothing is added
+    /// for it.
+    fn start_turn(&mut self, at: &Placed<'a>, tally: &mut Tally) {
+        let run = self.run(at.session);
+        run.leave(&mut tally.worked);
+        run.started = Some(at.event.ts);
+        run.whose = (at.owner.to_string(), at.event.tool.clone());
+        run.seen = at.event.ts;
+        run.forget_turn();
+    }
+
+    /// Rule 10: a long run of edits nobody measured.
+    fn limit_edit(&mut self, e: &Event, rules: &Rules, earned: &mut Earned) {
+        let edit = matches!(e.kind, EventKind::HumanEdit);
+        if edit && e.diff.is_some() {
+            self.last_edit_diff = e.diff;
+        }
+        if !edit || e.diff.is_some() {
+            self.blind_edits = 0;
+            return;
+        }
+        if self.blind_edits > rules.blind_edit_limit {
+            earned.cap(rules.blind_edit_cap, Reason::Blind);
+        }
+        self.blind_edits = self.blind_edits.saturating_add(1);
+    }
+
+    /// Rule 7: another commit too soon after the last one that counted.
+    fn limit_commit(&mut self, e: &Event, rules: &Rules, earned: &mut Earned) {
+        if !matches!(e.kind, EventKind::Commit) {
+            return;
+        }
+        let too_soon = self
+            .last_credited_commit
+            .is_some_and(|t| e.ts.saturating_sub(t) < rules.commit_gap);
+        if too_soon {
+            earned.cap(0, Reason::CommitTooSoon);
+            earned.inferred = false;
+        } else {
+            self.last_credited_commit = Some(e.ts);
+        }
+    }
+}
+
+/// Rule 14: the stretches you spent in art apps.
+#[derive(Default)]
+struct Art<'a> {
+    active: Vec<Active<'a>>,
+    /// When the last one ends.
+    until: Option<i64>,
+}
+
+impl<'a> Art<'a> {
+    fn add(&mut self, at: &Placed<'a>, secs: u32, rules: &Rules) {
+        let e = at.event;
+        let start = e.ts.saturating_sub(i64::from(secs).min(rules.active_span));
+        self.active.push(Active {
+            start,
+            end: e.ts,
+            // One allowance for all art apps, whatever their projects.
+            project: "",
+            owner: at.owner.to_string(),
+            tool: e.tool.as_str(),
+            rested: self
+                .until
+                .is_some_and(|t| start.saturating_sub(t) >= rules.art_break),
+        });
+        self.until = self.until.max(Some(e.ts));
+    }
+}
+
+/// What has been counted so far.
+struct Tally<'o> {
+    totals: BTreeMap<String, ProjectTotals>,
+    by_tool: BTreeMap<String, i64>,
+    spans: &'o mut Vec<Span>,
+    /// What each action earned and why, when someone asked.
+    whys: Option<&'o mut Vec<Why>>,
+    /// Turns of the agent that your own time is taken out of at the end.
+    worked: Vec<Worked>,
+}
+
+impl Tally<'_> {
+    fn total(&mut self, project: &str) -> &mut ProjectTotals {
+        self.totals.entry(project.to_string()).or_default()
+    }
+
+    /// Count a stretch the agent worked in alone.
+    fn add_alone(&mut self, w: Worked) {
+        let total = self.total(&w.owner);
+        total.agent_alone = total.agent_alone.saturating_add(w.end - w.start);
+        self.spans.push(Span {
+            start: w.start,
+            end: w.end,
+            project: w.owner,
+            tool: w.tool,
+            kind: BlockKind::Agent,
+        });
+    }
+
+    /// Count what an action of yours earned.
+    fn add_action(&mut self, at: &Placed, earned: Earned) {
+        let e = at.event;
+        let Earned {
+            secs,
+            uncapped,
+            reason,
+            inferred,
+        } = earned;
+        let total = self.total(at.owner);
+        if let EventKind::Prompt(p) = &e.kind {
+            total.prompts += 1;
+            total.generic_prompts += u32::from(p.generic);
+        }
+        total.credited = total.credited.saturating_add(secs);
+        if inferred {
+            total.inferred = total.inferred.saturating_add(secs);
+        }
+        if secs > 0 {
+            let tool = self.by_tool.entry(e.tool.clone()).or_default();
+            *tool = tool.saturating_add(secs);
+            self.spans.push(Span {
+                start: e.ts.saturating_sub(secs),
+                end: e.ts,
+                project: at.owner.to_string(),
+                tool: e.tool.clone(),
+                kind: match inferred {
+                    true => BlockKind::Inferred,
+                    false => BlockKind::Human,
+                },
+            });
+        }
+        if let Some(whys) = &mut self.whys {
+            whys.push(Why {
+                ts: e.ts,
+                project: at.owner.to_string(),
+                tool: e.tool.clone(),
+                action: match crate::event::is_chat_tool(&e.tool) {
+                    true => "chat",
+                    false => action_name(&e.kind),
+                },
+                earned: secs,
+                uncapped,
+                reason,
+                inferred,
+            });
+        }
+    }
+
+    /// Say that an edit changed nothing. It is not an event at all (rule 9).
+    fn skip_empty_edit(&mut self, at: &Placed) {
+        if let Some(whys) = &mut self.whys {
+            whys.push(Why {
+                ts: at.event.ts,
+                project: at.owner.to_string(),
+                tool: at.event.tool.clone(),
+                action: "edit",
+                earned: 0,
+                uncapped: 0,
+                reason: Reason::EmptyEdit,
+                inferred: false,
+            });
+        }
+    }
+
+    /// Count one piece of rules 13 and 14, or note that it went uncounted.
+    fn add_piece(&mut self, piece: Active, reason: Reason) {
+        let secs = piece.end - piece.start;
+        let earned = matches!(reason, Reason::Active | Reason::Art);
+        if earned {
+            let total = self.total(&piece.owner);
+            total.credited = total.credited.saturating_add(secs);
+            *self.by_tool.entry(piece.tool.to_string()).or_default() += secs;
+            self.spans.push(Span {
+                start: piece.start,
+                end: piece.end,
+                project: piece.owner.clone(),
+                tool: piece.tool.to_string(),
+                kind: BlockKind::Human,
+            });
+        }
+        if let Some(whys) = &mut self.whys {
+            whys.push(Why {
+                ts: piece.end,
+                project: piece.owner,
+                tool: piece.tool.to_string(),
+                action: "active",
+                earned: if earned { secs } else { 0 },
+                uncapped: secs,
+                reason,
+                inferred: false,
+            });
+        }
+    }
+
+    /// Rules 13 and 14, once all that the other rules count is known.
+    fn add_active(
+        &mut self,
+        active: Vec<Active>,
+        art: Vec<Active>,
+        budgets: BTreeMap<&str, Option<i64>>,
+        rules: &Rules,
+    ) {
+        if active.is_empty() && art.is_empty() {
+            return;
+        }
+        for (piece, earned) in active_pieces(active, self.spans, budgets, rules) {
+            let reason = match earned {
+                true => Reason::Active,
+                false => Reason::ActiveSpent,
+            };
+            self.add_piece(piece, reason);
+        }
+        // After rule 13, so the two can't count one second twice.
+        let art_rules = Rules {
+            active_allowance: rules.art_allowance,
+            ..*rules
+        };
+        for (piece, earned) in active_pieces(art, self.spans, BTreeMap::new(), &art_rules) {
+            let reason = match earned {
+                true => Reason::Art,
+                false => Reason::ArtSpent,
+            };
+            self.add_piece(piece, reason);
+        }
+        cut_alone(self.spans, &mut self.totals);
+        if let Some(whys) = &mut self.whys {
+            settle_whys(whys, rules);
+        }
+    }
+
+    /// Count the agent's turns that had to wait for all of your time.
+    fn add_worked(&mut self) {
+        for span in alone_spans(std::mem::take(&mut self.worked), self.spans) {
+            let total = self.total(&span.project);
+            total.agent_alone = total.agent_alone.saturating_add(span.end - span.start);
+            self.spans.push(span);
+        }
+    }
+}
+
 /// [`credit_with_tools`] that also pushes every stretch of time it counted
 /// (or saw the agent run alone) into `spans`, for `blocks`.
 pub(crate) fn credit_spans<E: Filing>(
     events: &[E],
     rules: Rules,
-    spans: &mut Vec<crate::blocks::Span>,
-    mut whys: Option<&mut Vec<Why>>,
+    spans: &mut Vec<Span>,
+    whys: Option<&mut Vec<Why>>,
 ) -> (BTreeMap<String, ProjectTotals>, BTreeMap<String, i64>) {
-    use crate::blocks::{BlockKind, Span};
-    let mut by_tool: BTreeMap<String, i64> = BTreeMap::new();
     // Move entries say where time belongs; nothing happened at their own time.
     let mut sorted: Vec<&E> = events
         .iter()
@@ -810,14 +1353,16 @@ pub(crate) fn credit_spans<E: Filing>(
     sorted.sort_by_key(|f| f.event().ts);
 
     let mut states: BTreeMap<&str, ProjectState> = BTreeMap::new();
-    let mut totals: BTreeMap<String, ProjectTotals> = BTreeMap::new();
-    // Last human action in any project: credit never reaches back past it (rule 9).
     let mut last_human_anywhere: Option<i64> = None;
-    let mut worked: Vec<Worked> = Vec::new();
     let mut active: Vec<Active> = Vec::new();
-    // Rule 14, and when the art app time so far ends.
-    let mut art: Vec<Active> = Vec::new();
-    let mut art_until: Option<i64> = None;
+    let mut art = Art::default();
+    let mut tally = Tally {
+        totals: BTreeMap::new(),
+        by_tool: BTreeMap::new(),
+        spans,
+        whys,
+        worked: Vec::new(),
+    };
 
     for filed in sorted {
         let e: &Event = filed.event();
@@ -829,416 +1374,40 @@ pub(crate) fn credit_spans<E: Filing>(
                 budget: filed.budget(),
                 ..Default::default()
             });
-        let owner = filed.owner();
-        let total = totals.entry(owner.to_string()).or_default();
-        let session: Session = e.session.map(|s| (e.tool.as_str(), s));
-
+        let at = Placed {
+            event: e,
+            owner: filed.owner(),
+            session: e.session.map(|s| (e.tool.as_str(), s)),
+            last_human_anywhere,
+        };
         match &e.kind {
-            EventKind::AgentStop => {
-                let last_human = state.last_human;
-                let Some(run) = state.runs.get_mut(&session) else {
-                    continue;
-                };
-                run.seen = e.ts;
-                let started = run.started.take();
-                if let Some(start) = started.or(run.resumed) {
-                    // Count only the stretch after your last action as agent-alone,
-                    // and at most the last day of it: a turn left waiting overnight
-                    // must not make a block longer than the server takes.
-                    // With more sessions, your last action may have been in another
-                    // one, so your time is taken out at the end instead.
-                    let since = run.alone_since(start, last_human.filter(|_| session.is_none()));
-                    run.alone.push((since, e.ts));
-                    let parts = run.alone.len();
-                    let earliest = e.ts.saturating_sub(crate::blocks::MAX_BLOCK_SECS);
-                    for (i, (from, to)) in run.alone.drain(..).enumerate() {
-                        let from = from.max(earliest);
-                        if to <= from {
-                            continue;
-                        }
-                        // The parts before a wait were saved before it was known
-                        // what you did next, so they need the same.
-                        if session.is_some() || i + 1 < parts {
-                            worked.push(Worked {
-                                start: from,
-                                end: to,
-                                owner: owner.to_string(),
-                                tool: e.tool.clone(),
-                            });
-                            continue;
-                        }
-                        total.agent_alone = total.agent_alone.saturating_add(to - from);
-                        spans.push(Span {
-                            start: from,
-                            end: to,
-                            project: owner.to_string(),
-                            tool: e.tool.clone(),
-                            kind: BlockKind::Agent,
-                        });
-                    }
+            EventKind::AgentStop => state.agent_stopped(&at, &mut tally),
+            EventKind::AgentTool => state.agent_worked(&at, &mut tally),
+            EventKind::Active { secs } if is_art_tool(&e.tool) => art.add(&at, *secs, &rules),
+            EventKind::Active { secs } => active.extend(state.active(&at, *secs, &rules)),
+            EventKind::HumanEdit if e.diff.is_some_and(|d| d.lines() == 0) => {
+                tally.skip_empty_edit(&at);
+            }
+            kind => {
+                let earned = state.act(&at, &rules);
+                if matches!(kind, EventKind::Prompt(_)) {
+                    state.start_turn(&at, &mut tally);
                 }
-                run.forget_turn();
-                if started.is_some() {
-                    run.stopped = Some(e.ts);
-                    state.any_stop = Some(e.ts);
-                } else if run
-                    .stopped
-                    .is_some_and(|stop| last_human.is_none_or(|h| stop >= h))
-                {
-                    // A second stop for the same run (some tools log a result
-                    // and then a wait for input): the later one counts.
-                    run.stopped = Some(e.ts);
-                    state.any_stop = Some(e.ts);
-                }
-                // Any other stop had no run before it: nothing was started,
-                // so it unlocks no reading credit (rule 3).
-                continue;
-            }
-            EventKind::AgentTool => {
-                // `secs` is how long the agent waited for you to allow it.
-                let waited = e.diff.map_or(0, |d| i64::from(d.secs));
-                let last_human = state.last_human.filter(|_| session.is_none());
-                let Some(run) = state.runs.get_mut(&session) else {
-                    continue;
-                };
-                run.seen = e.ts;
-                match run.started.or(run.resumed) {
-                    Some(start) if waited > 0 => {
-                        let since = run.alone_since(start, last_human);
-                        run.alone.push((since, e.ts.saturating_sub(waited)));
-                        run.alone_from = Some(e.ts);
-                    }
-                    Some(_) => {}
-                    None if run.stopped.is_some() => run.resumed = Some(e.ts),
-                    None => {}
-                }
-                continue;
-            }
-            EventKind::Active { secs } if is_art_tool(&e.tool) => {
-                let start = e.ts.saturating_sub(i64::from(*secs).min(rules.active_span));
-                art.push(Active {
-                    start,
-                    end: e.ts,
-                    // One allowance for all art apps, whatever their projects.
-                    project: "",
-                    owner: owner.to_string(),
-                    tool: e.tool.as_str(),
-                    rested: art_until.is_some_and(|t| start.saturating_sub(t) >= rules.art_break),
-                });
-                art_until = art_until.max(Some(e.ts));
-                continue;
-            }
-            EventKind::Active { secs } => {
-                // Rule 13. What it adds is worked out at the end, once all that
-                // the other rules count is known.
-                let (Some(first), Some(last)) = (state.first_human, state.last_human) else {
-                    continue;
-                };
-                let reach = last.max(state.any_stop.unwrap_or(last));
-                if e.ts.saturating_sub(reach) > rules.active_reach {
-                    continue;
-                }
-                let secs = i64::from(*secs).min(rules.active_span);
-                // Before you turned to this project, you were in another one.
-                let elsewhere = last_human_anywhere.filter(|t| *t > last);
-                active.push(Active {
-                    start: e
-                        .ts
-                        .saturating_sub(secs)
-                        .max(first)
-                        .max(elsewhere.unwrap_or(first)),
-                    end: e.ts,
-                    project: e.project.as_str(),
-                    owner: owner.to_string(),
-                    tool: e.tool.as_str(),
-                    rested: std::mem::take(&mut state.rested),
-                });
-                continue;
-            }
-            _ => {}
-        }
-
-        // Rule 9: an edit that changed nothing is not an event at all.
-        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some_and(|d| d.lines() == 0) {
-            if let Some(w) = whys.as_deref_mut() {
-                w.push(Why {
-                    ts: e.ts,
-                    project: owner.to_string(),
-                    tool: e.tool.clone(),
-                    action: "edit",
-                    earned: 0,
-                    uncapped: 0,
-                    reason: Reason::EmptyEdit,
-                    inferred: false,
-                });
-            }
-            continue;
-        }
-
-        // Human event from here on.
-        let prompted = matches!(e.kind, EventKind::Prompt(_)).then_some(session);
-        state.look(e.ts, prompted);
-        let mut earned = 0;
-        let mut inferred = false;
-        let mut reason = Reason::First;
-
-        let stopped_since_last_action = match (state.last_stop, state.last_human) {
-            (Some(stop), Some(human)) => stop >= human,
-            (Some(_), None) => true,
-            _ => false,
-        };
-
-        if stopped_since_last_action && state.agent_started.is_none() {
-            // Rule 3: you came back after the agent finished.
-            let stop = state.last_stop.unwrap_or(e.ts);
-            let from = clamp_from(stop, last_human_anywhere);
-            let gap = e.ts.saturating_sub(from);
-            if state.last_human.is_none() {
-                // Nothing of yours before it in this project.
-            } else if (0..=rules.reply_window).contains(&gap) {
-                earned = gap;
-                inferred = true;
-                reason = Reason::Reading;
-                if let EventKind::Prompt(stats) = &e.kind {
-                    let cap = rules.prompt_read_base
-                        + rules.prompt_secs_per_word * i64::from(stats.words);
-                    if cap < earned {
-                        earned = cap;
-                        reason = Reason::ReadCap;
-                    }
-                }
-            } else {
-                reason = Reason::Break(gap);
-            }
-        } else if let Some(prev) = state.last_human {
-            // Rule 2: ordinary working gap.
-            let from = clamp_from(prev, last_human_anywhere);
-            let gap = e.ts.saturating_sub(from);
-            if (0..=rules.heartbeat_gap).contains(&gap) {
-                earned = gap;
-                reason = Reason::Working;
-            } else {
-                reason = Reason::Break(gap);
-            }
-            // Rule 4: the part of the gap while the agent was running is agent time,
-            // but you acted during it, so the short gap above already proves presence.
-        }
-
-        // How long this prompt took to type, and what it says about your pace.
-        // Only earlier prompts set the pace it is judged by.
-        let mut typing = None;
-        // What it earns with no typing time at all, whether the gap is too long
-        // to count, and whether the allowance (not the typing) set the limit.
-        let (mut plain, mut waited, mut spent) = (0, false, false);
-        if let (EventKind::Prompt(p), Some(prev)) = (&e.kind, state.last_human) {
-            let gap = e.ts.saturating_sub(clamp_from(prev, last_human_anywhere));
-            let refill = state.worked
-                && state
-                    .typing_since
-                    .is_some_and(|t| e.ts.saturating_sub(t) >= rules.typing_refill_gap);
-            if refill || e.ts.saturating_sub(prev) >= rules.typing_break {
-                state.typing_used = 0;
-                state.typing_since = None;
-            }
-            waited = gap > rules.heartbeat_gap;
-            if !waited {
-                plain = gap.clamp(0, rules.busy_prompt_floor);
-            }
-            let most = plain + (rules.typing_allowance - state.typing_used).max(0);
-            typing = state.typing_time(p, gap, &rules);
-            spent = typing.is_some_and(|secs| secs.min(gap) > most);
-            typing = typing.map(|secs| secs.min(most));
-            state.learn_typing(p, gap, &rules);
-            // Rule 6: too long since your last action to count the whole gap, but
-            // the agent was running and you did type this.
-            if state.agent_started.is_some() && waited && gap <= rules.typing_window {
-                if let Some(secs) = typing {
-                    if secs > 0 {
-                        earned = secs;
-                        reason = Reason::Busy;
-                    }
-                }
+                tally.add_action(&at, earned);
+                last_human_anywhere = Some(e.ts);
             }
         }
-
-        // What the gap alone would earn, before any cap below.
-        let uncapped = if reason == Reason::ReadCap {
-            e.ts.saturating_sub(clamp_from(
-                state.last_stop.unwrap_or(e.ts),
-                last_human_anywhere,
-            ))
-        } else {
-            earned
-        };
-        // Lower `earned` to `cap` and remember which rule did it.
-        let mut cap_at = |earned: &mut i64, cap: i64, why: Reason| {
-            if cap < *earned {
-                *earned = cap;
-                reason = why;
-            }
-        };
-
-        if let EventKind::Prompt(stats) = &e.kind {
-            total.prompts += 1;
-            let mut streak_cap = rules.prompt_streak_cap;
-            let streak = state.prompt_streak >= rules.prompt_streak_len;
-            let busy = state.agent_started.is_some();
-            if busy {
-                // Rule 6: capped at its typing time, floor included.
-                let typing = typing.unwrap_or(0).max(rules.busy_prompt_floor);
-                if state.last_was_prompt {
-                    cap_at(&mut earned, typing, Reason::Busy);
-                }
-                streak_cap = streak_cap.max(typing);
-            }
-            if streak {
-                cap_at(&mut earned, streak_cap, Reason::Streak); // Rule 8
-            }
-            state.prompt_streak = state.prompt_streak.saturating_add(1);
-            if stats.generic {
-                total.generic_prompts += 1;
-                cap_at(&mut earned, rules.generic_cap, Reason::Generic); // Rule 5
-            }
-            if busy && (streak || waited || state.last_was_prompt) {
-                let extra = (earned - plain).max(0);
-                if extra > 0 && state.typing_since.is_none() {
-                    state.typing_since = Some(e.ts);
-                    state.worked = false;
-                }
-                state.typing_used += extra;
-            } else {
-                spent = false;
-            }
-            // A new prompt while the agent still "runs" means its stop was never seen
-            // (for example you interrupted it). We don't know how long it really ran,
-            // so that run adds no agent-alone time rather than a guess.
-            let run = state.run(session);
-            run.started = Some(e.ts);
-            run.seen = e.ts;
-            run.forget_turn();
-        }
-
-        if is_hand_work(e, state.last_edit_diff, &rules) {
-            state.prompt_streak = 0;
-            state.worked = true;
-            state.rested = true;
-        }
-        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_some() {
-            state.last_edit_diff = e.diff;
-        }
-
-        // Rule 10: a long run of edits nobody measured.
-        if matches!(e.kind, EventKind::HumanEdit) && e.diff.is_none() {
-            if state.blind_edits > rules.blind_edit_limit {
-                cap_at(&mut earned, rules.blind_edit_cap, Reason::Blind);
-            }
-            state.blind_edits = state.blind_edits.saturating_add(1);
-        } else {
-            state.blind_edits = 0;
-        }
-
-        if matches!(e.kind, EventKind::Commit) {
-            let recent = state
-                .last_credited_commit
-                .is_some_and(|t| e.ts.saturating_sub(t) < rules.commit_gap);
-            if recent {
-                cap_at(&mut earned, 0, Reason::CommitTooSoon); // Rule 7
-                inferred = false;
-            } else {
-                state.last_credited_commit = Some(e.ts);
-            }
-        }
-
-        if spent && reason == Reason::Busy {
-            reason = Reason::TypingSpent;
-        }
-
-        if let Some(left) = &mut state.budget {
-            earned = earned.min((*left).max(0));
-            *left = left.saturating_sub(earned);
-        }
-
-        total.credited = total.credited.saturating_add(earned);
-        if earned > 0 {
-            let tool = by_tool.entry(e.tool.clone()).or_default();
-            *tool = tool.saturating_add(earned);
-            spans.push(Span {
-                start: e.ts.saturating_sub(earned),
-                end: e.ts,
-                project: owner.to_string(),
-                tool: e.tool.clone(),
-                kind: if inferred {
-                    BlockKind::Inferred
-                } else {
-                    BlockKind::Human
-                },
-            });
-        }
-        if inferred {
-            total.inferred = total.inferred.saturating_add(earned);
-        }
-        if let Some(w) = whys.as_deref_mut() {
-            w.push(Why {
-                ts: e.ts,
-                project: owner.to_string(),
-                tool: e.tool.clone(),
-                action: if crate::event::is_chat_tool(&e.tool) {
-                    "chat"
-                } else {
-                    action_name(&e.kind)
-                },
-                earned,
-                uncapped,
-                reason,
-                inferred,
-            });
-        }
-        state.rested |= state
-            .last_human
-            .is_some_and(|t| e.ts.saturating_sub(t) >= rules.typing_break);
-        state.first_human.get_or_insert(e.ts);
-        state.last_human = Some(e.ts);
-        state.last_was_prompt = matches!(e.kind, EventKind::Prompt(_));
-        last_human_anywhere = Some(e.ts);
     }
 
-    let had_active = !active.is_empty() || !art.is_empty();
+    // Turns that still run, or that were killed and nobody told Ember.
+    for run in states.values_mut().flat_map(|s| s.runs.values_mut()) {
+        run.leave(&mut tally.worked);
+    }
     let budgets = states.iter().map(|(p, s)| (*p, s.budget)).collect();
-    for (piece, earned) in active_pieces(active, spans, budgets, &rules) {
-        let reason = if earned {
-            Reason::Active
-        } else {
-            Reason::ActiveSpent
-        };
-        add_piece(piece, reason, spans, &mut totals, &mut by_tool, &mut whys);
-    }
-    // After rule 13, so the two can't count one second twice.
-    let art_rules = Rules {
-        active_allowance: rules.art_allowance,
-        ..rules
-    };
-    for (piece, earned) in active_pieces(art, spans, BTreeMap::new(), &art_rules) {
-        let reason = if earned {
-            Reason::Art
-        } else {
-            Reason::ArtSpent
-        };
-        add_piece(piece, reason, spans, &mut totals, &mut by_tool, &mut whys);
-    }
-    if had_active {
-        cut_alone(spans, &mut totals);
-        if let Some(w) = whys {
-            settle_whys(w, &rules);
-        }
-    }
-
-    for span in alone_spans(worked, spans) {
-        let total = totals.entry(span.project.clone()).or_default();
-        total.agent_alone = total.agent_alone.saturating_add(span.end - span.start);
-        spans.push(span);
-    }
-    totals.retain(|_, t| *t != ProjectTotals::default());
-    (totals, by_tool)
+    tally.add_active(active, art.active, budgets, &rules);
+    tally.add_worked();
+    tally.totals.retain(|_, t| *t != ProjectTotals::default());
+    (tally.totals, tally.by_tool)
 }
 
 /// Everything the credit rules work out.
@@ -1260,7 +1429,7 @@ pub fn credit_detail<E: Filing>(events: &[E], rules: Rules) -> Detail {
     let (totals, by_tool) = credit_spans(events, rules, &mut spans, None);
     let mut intervals: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
     for sp in spans {
-        if !matches!(sp.kind, crate::blocks::BlockKind::Agent) {
+        if !matches!(sp.kind, BlockKind::Agent) {
             intervals
                 .entry(sp.project)
                 .or_default()
@@ -1271,13 +1440,6 @@ pub fn credit_detail<E: Filing>(events: &[E], rules: Rules) -> Detail {
         totals,
         by_tool,
         intervals,
-    }
-}
-
-fn clamp_from(anchor: i64, last_human_anywhere: Option<i64>) -> i64 {
-    match last_human_anywhere {
-        Some(t) if t > anchor => t,
-        _ => anchor,
     }
 }
 
@@ -1663,6 +1825,41 @@ mod tests {
             of(2, prompt(5_150, "a")),
         ];
         assert_eq!(credit(&events, Rules::default())["a"].credited, 50);
+    }
+
+    #[test]
+    fn a_turn_that_never_said_it_stopped_ran_until_the_last_thing_it_did() {
+        let worked = |ts| of(1, ev(ts, "a", EventKind::AgentTool));
+        let alone = |events: &[Event]| credit(events, Rules::default())["a"].agent_alone;
+        // You type the next prompt while it works. The rest of that turn counts too.
+        let mut day = vec![of(1, prompt(0, "a")), worked(100), of(1, prompt(130, "a"))];
+        assert_eq!(alone(&day), 100);
+        day.extend([worked(200), of(1, stop(330, "a"))]);
+        assert_eq!(alone(&day), 100 + 200);
+        // Nothing was seen of it, so nothing is known.
+        assert_eq!(alone(&[of(1, prompt(0, "a")), of(1, prompt(900, "a"))]), 0);
+        // Killed, or still at it. The wait for your yes is left out as ever.
+        let mut asked = worked(500);
+        asked.diff.get_or_insert_default().secs = 300;
+        assert_eq!(
+            alone(&[of(1, prompt(0, "a")), asked, worked(600)]),
+            200 + 100
+        );
+        // Background work after it answered: two bursts, hours apart.
+        let after = [
+            of(1, prompt(0, "a")),
+            of(1, stop(50, "a")),
+            worked(60),
+            worked(160),
+            worked(9_000),
+            worked(9_030),
+        ];
+        assert_eq!(alone(&after), 50 + 100 + 30);
+        for events in [&day[..], &after[..]] {
+            let pieces = crate::blocks::agent_alone(events, Rules::default());
+            let total: i64 = pieces.iter().map(|b| b.end - b.start).sum();
+            assert_eq!(total, alone(events));
+        }
     }
 
     /// Random days with up to four sessions, honest or not: stops nobody

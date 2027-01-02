@@ -14,7 +14,8 @@ use super::desktop::{self, Recording};
 use super::*;
 use crate::apps::{self, App};
 use crate::control::Control;
-use crate::{activity, control, desk};
+use crate::{activity, control, desk, window_shot};
+use std::cell::Cell;
 
 /// Seconds between pictures.
 pub const EVERY: i64 = 15;
@@ -35,9 +36,9 @@ const PREFIX: &str = "auto";
 pub const NOTICE: &str = "\
 While the Ember desktop app is open (the tray is enough), it records a timelapse when you
 work in a creative app: Blender, Krita, GIMP, Figma and the others `ember apps` lists.
-  - Every 15 seconds it saves a picture of your screen, only while one of those apps is in
-    front and you are using the keyboard or mouse. Everything visible then is in the
-    picture, such as a chat window beside it or a notification.
+  - Every 15 seconds it saves a picture of that app's window, not the rest of the screen,
+    only while it is in front and you are using the keyboard or mouse. On some desktops
+    something on top of the window, such as a notification, is in the picture too.
   - To know when, it checks every 5 seconds which app is in front and how long ago you
     used the keyboard or mouse.
   - Pictures stay on this computer. Nothing is uploaded or added to a receipt on its own.
@@ -94,6 +95,24 @@ fn front_now(data: &Path) -> Option<&'static App> {
     }
     let app = pictured(&c, desk::front_app().as_deref(), desk::idle_secs())?;
     (!in_excluded(data, store::now())).then_some(app)
+}
+
+/// The creative app the window in front belongs to, by its program's names, if it isn't
+/// excluded. Asked about the very window that is pictured.
+fn may_picture(data: &Path, names: &[String]) -> Option<&'static App> {
+    let c = control::load(data).ok()?;
+    names.iter().find_map(|n| pictured(&c, Some(n), Some(0)))
+}
+
+/// Add the app to the ones its timelapse shows, which `ember kindle share` names.
+fn note_app(picture: &Path, app: &App) -> Result<(), String> {
+    let dir = picture.parent().and_then(Path::parent).ok_or("no folder")?;
+    let mut all = saved_apps(dir)?.unwrap_or_default();
+    if all.iter().any(|a| a == app.id) {
+        return Ok(());
+    }
+    all.push(app.id.to_string());
+    fs::write(dir.join("apps"), all.join(",")).map_err(|e| e.to_string())
 }
 
 /// Take a picture with `grab` and keep it only if `allowed` says yes before and
@@ -266,7 +285,15 @@ impl AutoWatch {
             }
             let got = keep_if(
                 &mut || front_now(&folder).is_some(),
-                &mut |p| grab_screen_with(p, true),
+                &mut |p| {
+                    let app = Cell::new(None);
+                    let allowed = |names: &[String]| {
+                        app.set(may_picture(&folder, names));
+                        app.get().is_some()
+                    };
+                    window_shot::save(&allowed, p)?;
+                    app.get().map_or(Ok(()), |app| note_app(p, app))
+                },
                 path,
             );
             if got.is_err() {
@@ -318,6 +345,9 @@ pub fn set_auto(on: bool) -> Result<(), String> {
             "this can't work here: Ember can't see which app is in front (on GNOME, run `ember auto on activity` first)"
                 .into(),
         );
+    }
+    if on {
+        window_shot::supported().map_err(|e| format!("this can't work here: {e}"))?;
     }
     control::set_auto_timelapse(&store::ensure_dir()?, on)
 }
@@ -414,6 +444,19 @@ mod tests {
         c.apps.insert("blender".into(), "secret".into());
         assert_eq!(pictured(&c, Some("blender"), Some(0)), None);
         assert!(pictured(&c, Some("krita"), Some(0)).is_some());
+    }
+
+    #[test]
+    fn a_timelapse_names_the_apps_it_shows() {
+        let dir = std::env::temp_dir().join(format!("ember-auto-apps-{}", std::process::id()));
+        fs::create_dir_all(dir.join("frames")).unwrap();
+        let picture = dir.join("frames/000000.png");
+        for id in ["blender", "paint.net", "blender"] {
+            note_app(&picture, apps::by_id(id).unwrap()).unwrap();
+        }
+        let all = saved_apps(&dir).unwrap().unwrap();
+        assert_eq!(all, ["blender", "paint.net"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
