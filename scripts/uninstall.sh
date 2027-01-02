@@ -25,9 +25,11 @@ else
   echo "No ember found in $dir"
 fi
 
-# Files that hold only Ember's hooks can simply be deleted.
-for f in "$HOME/.config/opencode/plugins/ember.js" "${XDG_CONFIG_HOME:-$HOME/.config}/amp/plugins/ember.js" "${COPILOT_HOME:-$HOME/.copilot}/hooks/ember.json"; do
-  if [ -f "$f" ]; then rm -f "$f"; echo "Removed $f"; fi
+# Ember's own plugin files can simply be deleted, if the step above couldn't. A
+# plugin of yours that has the same name doesn't start with Ember's first line.
+for tool in opencode kilo amp; do
+  f="${XDG_CONFIG_HOME:-$HOME/.config}/$tool/plugins/ember.js"
+  if [ -f "$f" ] && head -n 1 "$f" | grep -q '^// Added by Ember'; then rm -f "$f"; echo "Removed $f"; fi
 done
 
 cat <<'LEFT'
@@ -38,6 +40,7 @@ whose command mentions ember (a hook whose program is missing is harmless, but
 your AI tool may print a warning):
   ~/.claude/settings.json
   ~/.cursor/hooks.json
+  ~/.copilot/hooks/ember.json   (Copilot, or $COPILOT_HOME)
   ~/.gemini/settings.json
   ~/.qwen/settings.json
   ~/.gemini/config/hooks.json   (Antigravity: delete the "ember" entry)
@@ -45,7 +48,8 @@ your AI tool may print a warning):
   ~/.codeium/windsurf/hooks.json   (Windsurf)
   ~/.junie/config.json             (Junie, or $JUNIE_HOME)
   <your project>/.git/hooks/post-commit, or the core.hooksPath folder (Husky)   (run `ember setup git --remove --write` there before uninstalling, or delete the lines "Added by Ember")
-A copy of each file from before Ember changed it is next to it, named *.ember-backup.
+Next to each file is a copy from just before Ember's last change to it, named
+*.ember-backup. Taking the hooks out was that change, so the copy still has them.
 LEFT
 
 if [ "$purge" = 1 ]; then

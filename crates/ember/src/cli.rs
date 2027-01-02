@@ -92,6 +92,7 @@ const USAGE: &str = "usage:
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
+  ember missing [--date YYYY-MM-DD] [--start HH:MM] [--end HH:MM] [--send [--kind KIND] [--note TEXT] [--yes]]
   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
   ember move [list | undo [NUMBER]]
   ember verify
@@ -115,7 +116,7 @@ const USAGE: &str = "usage:
   ember tokens [--days N]
   ember token rotate
   ember logout [--revoke [--yes]]
-  ember pause | resume
+  ember pause [--for 30m|2h|tomorrow] | resume
   ember exclude [FOLDER] [--list]
   ember include [FOLDER]
   ember status
@@ -144,6 +145,7 @@ fn overview(next: &str) -> String {
          \x20 ember setup               connect your AI tools and editors, then offer to sign in\n\
          \x20 ember doctor              check that tracking works, with a fix for anything that doesn't\n\
          \x20 ember report              see your time\n\
+         \x20 ember missing             time isn't there? see why\n\
          \n\
          When you want a profile and receipts\n\
          \x20 ember login --browser                sign in (add --server URL for your program's own server)\n\
@@ -203,6 +205,7 @@ pub fn run() -> ExitCode {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
     }
+    let args = args::flags_last(&args);
     match args.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => {
             print!("{}", overview(&next_step()));
@@ -232,6 +235,7 @@ pub fn run() -> ExitCode {
             let done = report(rest);
             if done.is_ok() {
                 tell_news();
+                activity::start_if_alone();
                 ssh_seen::tell();
                 update::report_notice();
                 update::auto_tick();
@@ -239,6 +243,10 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["missing", rest @ ..] => {
+            import_quietly();
+            result(crate::missing::run(rest))
+        }
         ["move", rest @ ..] => {
             import_quietly();
             result(moves::run(rest))
@@ -267,12 +275,14 @@ pub fn run() -> ExitCode {
         }
         ["apps", rest @ ..] => result(crate::apps::run(rest)),
         ["pause"] => result(pause(true)),
+        ["pause", rest @ ..] => result(pause_for(rest)),
         ["resume"] => result(pause(false)),
         ["exclude", rest @ ..] => result(exclude_cmd(rest)),
         ["include", rest @ ..] => result(include_cmd(rest)),
         ["status"] => {
             let done = status();
             tell_news();
+            activity::start_if_alone();
             ssh_seen::tell();
             result(done)
         }
@@ -314,7 +324,9 @@ pub fn run() -> ExitCode {
         ["setup", target, rest @ ..] if rest.contains(&"--remove") => {
             result(remove_setup(target, rest.contains(&"--write")))
         }
-        ["setup", target, rest @ ..] => result(run_setup(target, rest.contains(&"--write"), true)),
+        ["setup", target, rest @ ..] => {
+            result(run_setup(target, rest.contains(&"--write"), Say::Next))
+        }
         [name, ..] if !args::is_command(name) && !name.starts_with('-') => {
             eprintln!("ember: `{name}` isn't a command. Run `ember help` for the short list.");
             ExitCode::from(2)
@@ -471,8 +483,9 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("junie", &[".junie"]),
 ];
 
-pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+pub(crate) fn detected(home: &std::path::Path, tool: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| home.join(d).is_dir())
+        || setup::tool_folder(home, tool).is_some_and(|d| d.is_dir())
 }
 
 /// `ember setup all`: set up every supported tool found in your home folder, and
@@ -481,7 +494,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let mut found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dirs)| detected(&home, dirs))
+        .filter(|(tool, dirs)| detected(&home, tool, dirs))
         .map(|(name, _)| *name)
         .collect();
     // `ember remote add` runs this on a server, and what it asked you about there
@@ -509,7 +522,7 @@ fn setup_all(write: bool) -> Result<(), String> {
         return Ok(());
     }
     println!("Found: {}.", found.join(", "));
-    let failed = set_up_each(&found, write);
+    let failed = set_up_each(&found, write, Say::Change);
     println!("\nCodex needs no setup, and `ember setup git --write` adds the git hook for one repository.");
     if write {
         tell_news();
@@ -526,13 +539,26 @@ fn setup_all(write: bool) -> Result<(), String> {
     }
 }
 
+/// How much [`run_setup`] says about what it did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Say {
+    /// One ticked line: plain `ember setup` has already said what it will do.
+    Tick,
+    /// The file it changed.
+    Change,
+    /// The file, and what to do next: one tool was asked for by name.
+    Next,
+}
+
 /// [`run_setup`] for each target. One that fails doesn't stop the others;
 /// returns the ones that did.
-fn set_up_each<'a>(targets: &[&'a str], write: bool) -> Vec<&'a str> {
+fn set_up_each<'a>(targets: &[&'a str], write: bool, say: Say) -> Vec<&'a str> {
     let mut failed = Vec::new();
     for target in targets {
-        println!("\n== {target} ==");
-        if let Err(e) = run_setup(target, write, false) {
+        if say != Say::Tick {
+            println!("\n== {target} ==");
+        }
+        if let Err(e) = run_setup(target, write, say) {
             eprintln!("{target}: {e}");
             failed.push(*target);
         }
@@ -582,7 +608,7 @@ fn setup_guided(yes: bool) -> Result<(), String> {
             println!("  {}", plugins::plan(p.target, &p.editors));
         }
         if tools.iter().any(|t| t == "claude-code") {
-            let settings = home.join(".claude").join("settings.json");
+            let settings = setup::hook_file_under(&home, "claude-code");
             let old = std::fs::read_to_string(settings).ok();
             if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
                 println!("  {note}");
@@ -602,16 +628,13 @@ fn setup_guided(yes: bool) -> Result<(), String> {
                 return Ok(());
             }
         }
-        failed = set_up_each(&targets, true);
+        println!();
+        failed = set_up_each(&targets, true, Say::Tick);
     }
     let read = appctl::read_without_setup();
-    if !read.is_empty() {
-        println!(
-            "\n{}: nothing to set up, Ember reads the session files.",
-            read.join(", ")
-        );
+    for tool in &read {
+        println!("  ✓ {tool} (nothing to set up: Ember reads its session files)");
     }
-    println!();
     tell_news();
     offer_sign_in(terminal);
     println!(
@@ -639,18 +662,25 @@ fn ask(question: &str, default: bool) -> bool {
     }
 }
 
+/// Why signing in later costs something: the server's 6 hour witness window.
+const SIGN_IN_SOON: &str =
+    "Going to submit hours to a program? Sign in before you start: a receipt can't verify\n\
+     work from more than 6 hours before you signed in.";
+
 /// The last step of `ember setup`. A failed sign-in doesn't undo the rest.
 fn offer_sign_in(terminal: bool) {
     if sync::load_config().is_ok() || remote::check_may_sync().is_err() {
         return;
     }
     if !terminal {
-        println!("To sign in (optional): ember login --browser");
+        println!("\nTo sign in (optional): ember login --browser");
         return;
     }
     eprintln!(
-        "Signing in is optional. It sends your hours, project names and when you worked\n\
-         (never prompts or code) to {}, where your profile page is public.",
+        "\nSigning in is optional. It sends your hours, project names and when you\n\
+         worked (never prompts or code) to the server below, where your profile page\n\
+         is public: {}\n\
+         {SIGN_IN_SOON}",
         sync::DEFAULT_SERVER
     );
     if !ask("Sign in with Hack Club now? [y/N] ", false) {
@@ -661,7 +691,7 @@ fn offer_sign_in(terminal: bool) {
 }
 
 /// `ember setup vscode|jetbrains`.
-fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
+fn set_up_plugin(target: &str, write: bool, say: Say) -> Result<(), String> {
     let places = plugins::Places::here(&setup::home()?);
     let Some(found) = plugins::found(&places)
         .into_iter()
@@ -681,13 +711,15 @@ fn set_up_plugin(target: &str, write: bool, hint: bool) -> Result<(), String> {
     let done = plugins::install(target, &places)?;
     if done.is_empty() {
         println!("The plugin you added by hand is left as it is.");
+    } else if say == Say::Tick {
+        println!("  ✓ plugin for {}", done.join(", "));
     } else {
         println!(
             "Added Ember to {}. Restart the editor to start counting.",
             done.join(", ")
         );
     }
-    if hint {
+    if say == Say::Next {
         println!("{}", after_setup_hint());
     }
     Ok(())
@@ -711,11 +743,12 @@ fn remove_all(write: bool) -> Result<(), String> {
     let mut failed = Vec::new();
     for tool in setup::TOOLS {
         let path = setup::hook_file_under(&home, tool);
-        if matches!(
-            removal_for(tool, &path),
-            Ok(setup::Removal::Nothing) | Err(_)
-        ) {
-            continue;
+        match removal_for(tool, &path) {
+            Ok(setup::Removal::Nothing) => continue,
+            // A file Ember can't take its hook out of is only worth a word when
+            // the hook is in there.
+            Err(_) if !setup::mentions_ember(&path, tool) => continue,
+            _ => {}
         }
         any = true;
         println!("== {tool} ==");
@@ -819,7 +852,7 @@ fn remove_all(write: bool) -> Result<(), String> {
 
 /// What removing Ember from `tool`'s hook file would do.
 fn removal_for(tool: &str, path: &std::path::Path) -> Result<setup::Removal, String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = setup::read_existing(path)? else {
         return Ok(setup::Removal::Nothing);
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -887,11 +920,10 @@ fn remove_setup(target: &str, write: bool) -> Result<(), String> {
             let old = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let mut backup = path.as_os_str().to_owned();
             backup.push(".ember-backup");
-            std::fs::write(&backup, old)
+            std::fs::write(&backup, &old)
                 .map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
             match action {
-                setup::Removal::Rewrite(new) => std::fs::write(&path, new)
-                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+                setup::Removal::Rewrite(new) => setup::write_or_put_back(&path, &new, Some(&old))?,
                 _ => std::fs::remove_file(&path)
                     .map_err(|e| format!("cannot delete {}: {e}", path.display()))?,
             }
@@ -965,19 +997,19 @@ fn leaderboard(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), String> {
+pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), String> {
     if target == "browser" {
         return native_host::setup(write);
     }
     if plugins::is_target(target) {
-        return set_up_plugin(target, write, hint);
+        return set_up_plugin(target, write, say);
     }
     let exe = store::self_path();
     let (path, new, after) = match target {
         "claude-code" => {
             let home = setup::home()?;
-            let path = home.join(".claude").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let path = setup::hook_file_under(&home, "claude-code");
+            let old = setup::read_existing(&path)?;
             let newer = setup::claude_has_turn_hooks(&home);
             let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
             (
@@ -988,17 +1020,13 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "cursor" => {
             let path = setup::home()?.join(".cursor").join("hooks.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_cursor_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Cursor to pick it up.")
         }
         "copilot" => {
-            let dir = match std::env::var_os("COPILOT_HOME") {
-                Some(h) => std::path::PathBuf::from(h),
-                None => setup::home()?.join(".copilot"),
-            };
-            let path = dir.join("hooks").join("ember.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let path = setup::hook_file_under(&setup::home()?, "copilot");
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
             (
                 path,
@@ -1008,41 +1036,37 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "gemini" => {
             let path = setup::home()?.join(".gemini").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_gemini_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Gemini CLI to pick it up.")
         }
         "opencode" => {
-            let path = setup::home()?
-                .join(".config")
-                .join("opencode")
-                .join("plugins")
-                .join("ember.js");
-            let old = std::fs::read_to_string(&path).ok();
+            let path = setup::hook_file_under(&setup::home()?, "opencode");
+            let old = setup::read_existing(&path)?;
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
         }
         "kilo" => {
             let path = setup::hook_file_under(&setup::home()?, "kilo");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::kilo_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart Kilo Code to pick it up.")
         }
         "qwen" => {
             let path = setup::home()?.join(".qwen").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_qwen_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Qwen Code to pick it up.")
         }
         "antigravity" => {
             let path = setup::antigravity_hooks_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_antigravity_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Antigravity to pick it up.")
         }
         "amp" => {
-            let path = setup::amp_plugin_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let path = setup::hook_file_under(&setup::home()?, "amp");
+            let old = setup::read_existing(&path)?;
             let new = setup::amp_plugin(old.as_deref(), &exe)?;
             (
                 path,
@@ -1052,19 +1076,19 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         "droid" => {
             let path = setup::home()?.join(".factory").join("settings.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_droid_settings(old.as_deref(), &exe)?;
             (path, new, "Restart Droid to pick it up.")
         }
         "windsurf" => {
             let path = setup::windsurf_hooks_path()?;
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_windsurf_hooks(old.as_deref(), &exe)?;
             (path, new, "Restart Windsurf to pick it up.")
         }
         "junie" => {
             let path = setup::junie_home(&setup::home()?).join("config.json");
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             let new = setup::merge_junie_config(old.as_deref(), &exe)?;
             (path, new, "Restart Junie CLI to pick it up.")
         }
@@ -1099,7 +1123,7 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
                     by_hand()
                 ));
             }
-            let old = std::fs::read_to_string(&path).ok();
+            let old = setup::read_existing(&path)?;
             if old.as_deref().is_some_and(|t| !setup::is_shell_hook(t)) {
                 return Err(format!(
                     "Ember won't add itself to {}: that hook isn't a shell script, and \
@@ -1117,8 +1141,9 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         }
         other => return Err(unknown_target(other)),
     };
-    if target == "claude-code" {
-        let old = std::fs::read_to_string(&path).ok();
+    // The guided setup listed this with its plan, before asking.
+    if target == "claude-code" && say != Say::Tick {
+        let old = setup::read_existing(&path)?;
         if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
             println!("{note}");
         }
@@ -1132,11 +1157,17 @@ pub(crate) fn run_setup(target: &str, write: bool, hint: bool) -> Result<(), Str
         if target == "git" {
             setup::make_executable(&path)?;
         }
+        if say == Say::Tick {
+            println!("  ✓ {target}");
+            return Ok(());
+        }
         println!("Installed Ember into {}. {after}", path.display());
-        if hint && target != "git" {
+        if say == Say::Next && target != "git" {
             tell_news();
             println!("{}", after_setup_hint());
         }
+    } else if say == Say::Tick {
+        println!("  ✓ {target}");
     } else {
         println!("Ember is already installed in {}.", path.display());
     }
@@ -1215,11 +1246,8 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 fn report(rest: &[&str]) -> Result<(), String> {
     sync::print_revoked_hint();
     import_quietly();
-    let days: Option<i64> = match flag(rest, "--days")? {
-        Some(d) => Some(
-            d.parse()
-                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
-        ),
+    let days = match flag(rest, "--days")? {
+        Some(_) => Some(days_flag(rest, 0)?),
         None => None,
     };
     let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
@@ -1300,22 +1328,25 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
     if days.is_some() || out.is_some() {
         return Err("--days and --out go with --web".into());
     }
-    let events: Vec<Filed> = store::load_filed()?
+    let rules = Rules::default();
+    let events = store::load_filed()?;
+    let agent_alone: i64 = ember_core::agent_alone_by_day_at(&events, rules, offset)
+        .remove(&date)
+        .unwrap_or_default()
+        .iter()
+        .filter(|b| project.is_none_or(|p| b.project == p))
+        .map(|b| b.end - b.start)
+        .sum();
+    let events: Vec<Filed> = events
         .into_iter()
         .filter(|e| ember_core::utc_date(e.ts + offset) == date)
         .collect();
-    let rules = Rules::default();
     // Credit the whole day, then pick the project: switching projects
     // affects what each one earns.
     let whys: Vec<ember_core::Why> = ember_core::explain(&events, rules)
         .into_iter()
         .filter(|w| project.is_none_or(|p| w.project == p))
         .collect();
-    let agent_alone: i64 = credit(&events, rules)
-        .iter()
-        .filter(|(p, _)| project.is_none_or(|want| p.as_str() == want))
-        .map(|(_, t)| t.agent_alone)
-        .sum();
     let title = format!("{date}, {}", project.unwrap_or("all projects"));
     print!(
         "{}",
@@ -1352,7 +1383,7 @@ fn recap_cmd(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `YYYY-MM-DD` with digits where they belong.
+/// A day that exists, written `YYYY-MM-DD`.
 pub(crate) fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
     b.len() == 10
@@ -1363,6 +1394,9 @@ pub(crate) fn valid_date(d: &str) -> bool {
                 c.is_ascii_digit()
             }
         })
+        // 30 February reads as 2 March.
+        && ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+            .is_some_and(|ts| ember_core::utc_date(ts) == d)
 }
 
 /// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.
@@ -1449,9 +1483,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         ))?;
     // Commit messages only come from the repository you're standing in.
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
-            .unwrap_or_default()
+        journal::commits_since(&cwd, since)
     } else {
         Vec::new()
     };
@@ -1490,22 +1522,22 @@ fn import_codex() -> Result<usize, String> {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let mut events = Vec::new();
-        for file in codex::rollout_files(&dir) {
+        let files = codex::rollout_files(&dir);
+        for file in &files {
             let key = file.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match codex::read_new(&file, fp, &hooks::project_name) {
-                Ok(found) => events.extend(session_notes::tagged(found, &file.to_string_lossy())),
+            match codex::read_new(file, fp, &control::logged_project) {
+                Ok(found) => {
+                    let session = codex::session_file(file, fp, &files).to_string_lossy();
+                    events.extend(session_notes::tagged(found, &session));
+                }
                 Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
             }
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        // Log first, then remember the place: a crash in between can only
-        // mean reading a little again, never losing events.
-        store::append_imported(events)?;
         let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
-        std::fs::write(&state, json)
-            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        store::append_and_remember(events, "codex.json", &json)?;
         Ok(n)
     })
 }
@@ -1527,7 +1559,7 @@ fn import_taskui() -> Result<usize, String> {
         for file in &files {
             let key = file.path.to_string_lossy().into_owned();
             let fp = progress.files.entry(key).or_default();
-            match taskui::read_new(file, fp, &hooks::project_name) {
+            match taskui::read_new(file, fp, &control::logged_project) {
                 Ok(found) => {
                     events.extend(session_notes::tagged(found, &file.path.to_string_lossy()))
                 }
@@ -1536,10 +1568,8 @@ fn import_taskui() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        store::append_imported(events)?;
         let json = serde_json::to_string(&progress).map_err(|e| e.to_string())?;
-        std::fs::write(&state, json)
-            .map_err(|e| format!("cannot write {}: {e}", state.display()))?;
+        store::append_and_remember(events, "taskui.json", &json)?;
         Ok(n)
     })
 }
@@ -1607,13 +1637,17 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = hooks::project_name(&cwd);
     let project = flag(rest, "--project")?.unwrap_or(&here).to_string();
+    if submit && project.len() > MAX_PROJECT_BYTES {
+        return Err(format!(
+            "`{project}` is longer than a receipt can carry ({MAX_PROJECT_BYTES} bytes). Give its time a shorter name first: \
+             `ember move --from OLD --to NEW`, then `ember receipt --project NEW --submit`"
+        ));
+    }
     let to = store::now();
     let from = to - hours * 3_600;
     let ledger = store::load()?;
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
-            .unwrap_or_default()
+        journal::commits_between(&cwd, from, to)
     } else {
         Vec::new()
     };
@@ -1626,10 +1660,18 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         }
     }
     receipt.timelapse = timelapse;
+    // Someone who chose the hours knows the rest is left out.
+    let left_out = if flag(rest, "--hours")?.is_none() {
+        store::load_filed()
+            .ok()
+            .and_then(|events| left_out_hint(&events, &project, from, to))
+    } else {
+        None
+    };
     if receipt.claimed_secs == 0 {
         return Err(format!(
             "no tracked time for `{project}` in the last {hours} hours{}",
-            other_projects_hint(&project, from)
+            left_out.map_or_else(|| other_projects_hint(&project, from), |l| format!("\n{l}"))
         ));
     }
     let mut review = ember_core::receipt::review(&receipt);
@@ -1637,6 +1679,14 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
     if let Some(hint) = vouch_hint(&vouching) {
         eprintln!("{hint}\n");
+    }
+    let out = flag(rest, "--out")?;
+    if let Some(out) = out {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
     }
     if submit {
         confirm_submit(&receipt, yes)?;
@@ -1653,6 +1703,9 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
             "Submitted {} for `{project}`: {url}",
             duration(receipt.claimed_secs)
         );
+        if let Some(line) = verified_line(&reply, receipt.claimed_secs) {
+            println!("{line}");
+        }
         // `ember move` leaves submitted time alone, signed in or not.
         moves::record_submitted(
             &store::data_dir()?,
@@ -1668,12 +1721,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
             review = server;
         }
-    } else if let Some(out) = flag(rest, "--out")? {
-        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
-        println!(
-            "Wrote {out}: {} for `{project}`.",
-            duration(receipt.claimed_secs)
-        );
+    } else if out.is_some() {
+        // Written above.
     } else if std::io::stdout().is_terminal() {
         // A person is reading: the file itself is pages of hashes.
         print!(
@@ -1694,7 +1743,63 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     for f in review_lines(&review) {
         println!("{f}");
     }
+    if let Some(hint) = left_out {
+        println!("{hint}");
+    }
     Ok(())
+}
+
+/// How much of a submitted receipt counts, when that is less than it claims.
+/// The holds and notes after it say why.
+fn verified_line(reply: &serde_json::Value, claimed: i64) -> Option<String> {
+    let verified = reply["verified_secs"].as_i64()?;
+    if reply["held"].as_bool().unwrap_or(false) {
+        return Some("Held for a reviewer: none of it is verified yet.".into());
+    }
+    (duration(verified) != duration(claimed)).then(|| {
+        format!(
+            "Verified: {} of {}. The notes say why.",
+            duration(verified),
+            duration(claimed)
+        )
+    })
+}
+
+/// Less than this left out of a receipt isn't worth a line.
+const LEFT_OUT_SECS: i64 = 10 * 60;
+
+/// A receipt covers the last 24 hours unless told otherwise. When there is earlier
+/// time of `project` that no receipt has and the server could still verify, say how
+/// to include it.
+fn left_out_hint(events: &[Filed], project: &str, from: i64, to: i64) -> Option<String> {
+    let dir = store::data_dir().ok()?;
+    // Nothing from longer before the first sync can be verified.
+    let first_sync = sync::load_seals(&dir).iter().map(|s| s.time).min()?;
+    let since = moves::submitted_until(&dir, project)
+        .unwrap_or(i64::MIN)
+        .max(first_sync - 6 * 3_600)
+        .max(to - 90 * 86_400);
+    let (secs, first) = earlier_time(events, project, since, from)?;
+    let hours = (to - first).div_euclid(3_600) + 1;
+    (secs >= LEFT_OUT_SECS && hours <= 24 * 90).then(|| {
+        format!(
+            "{} of `{project}` from before this window isn't in it. To make a receipt that has it too: --hours {hours}",
+            duration(secs)
+        )
+    })
+}
+
+/// The time `project` has between `since` and `until`, and when it began.
+fn earlier_time(events: &[Filed], project: &str, since: i64, until: i64) -> Option<(i64, i64)> {
+    let events: Vec<Filed> = events
+        .iter()
+        .filter(|e| (since..until).contains(&e.ts))
+        .cloned()
+        .collect();
+    let first = events.iter().filter(|e| e.project == project).map(|e| e.ts);
+    let first = first.min()?;
+    let secs = credit(&events, Rules::default()).get(project)?.credited;
+    Some((secs, first))
 }
 
 /// What to do when this receipt will be held only because the AI ran in another
@@ -1804,6 +1909,8 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
             .parse()
             .ok()
             .filter(|d| *d > 0)
+            // Everything there is, and still a number of seconds that fits.
+            .map(|d: i64| d.min(1_000_000))
             .ok_or(format!("--days needs a positive number, got `{d}`")),
         None => Ok(default),
     }
@@ -1827,7 +1934,8 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     let count = entries.len();
     let reader = remote::Reader::load()?;
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
-    let since = window_start(store::now(), days, offset);
+    let now = store::now();
+    let since = window_start(now, days, offset);
     // `filed` gives every entry but the moves, in log order.
     let logged = entries.iter().filter(|e| !e.event.kind.is_move());
     let own = ember_core::moves::filed(&entries)
@@ -1836,15 +1944,17 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
         // Counted by the computer that read them over SSH.
         .filter(|(_, e)| !reader.was_sent(e.seq))
         .map(|(f, _)| f);
-    let events = sendable_events(own, since);
+    // From two days earlier: an AI can work past the window's first midnight, and one
+    // turn counts for a day at most.
+    let events = sendable_events(own, since - 2 * 86_400, now);
     let mut emptied = Vec::new();
     // The server only replaces rows it is sent. A move (or its undo) can
     // leave a project with nothing on a day, so say so with a row of zeros.
-    for (date, project) in emptied_by_moves(&entries, since, offset) {
+    for (date, project) in emptied_by_moves(&entries, since..=now, offset) {
         emptied.push((date, sendable_project(&project)));
     }
-    let (blocks_from, blocks) = block_window(&events, since);
-    let rows = day_rows(&events, offset, emptied);
+    let rows = day_rows(&events, since, offset, emptied);
+    let (blocks_from, blocks) = block_window(&events, since, offset);
     Ok(serde_json::json!({
         "generated_at": store::now(),
         "ledger_entries": count,
@@ -1858,17 +1968,17 @@ fn export_payload(days: i64) -> Result<serde_json::Value, String> {
     }))
 }
 
-/// The days and projects any move touched since `since`, undone ones too.
+/// The days and projects any move touched in `window`, undone ones too.
 fn emptied_by_moves(
     entries: &[ember_core::Entry],
-    since: i64,
+    window: std::ops::RangeInclusive<i64>,
     offset: i64,
 ) -> std::collections::BTreeSet<(String, String)> {
     let moves = ember_core::moves::list(entries);
     let mut out = std::collections::BTreeSet::new();
     for m in &moves {
         for e in entries.iter().map(|e| &e.event) {
-            if e.ts >= since
+            if window.contains(&e.ts)
                 && (m.start..=m.end).contains(&e.ts)
                 && e.project == m.from
                 && !e.kind.is_move()
@@ -1885,38 +1995,56 @@ fn emptied_by_moves(
 /// The longest project name the server takes, in bytes.
 const MAX_PROJECT_BYTES: usize = 100;
 
+/// The longest tool name the server takes, in bytes.
+const MAX_TOOL_BYTES: usize = 40;
+
 /// A project name cut to what the server takes, on a character boundary. A
 /// project is named after its folder, and a long folder name (35 Japanese
 /// characters is already 105 bytes) would otherwise get every sync refused.
 /// Names are cut before crediting, so two that end up the same become one row.
 fn sendable_project(name: &str) -> String {
-    let mut end = name.len().min(MAX_PROJECT_BYTES);
+    sendable_name(name, MAX_PROJECT_BYTES, "unknown")
+}
+
+/// `name` cut to `most` bytes, or `none` for no name at all (`--project ""`),
+/// which the server doesn't take either.
+fn sendable_name(name: &str, most: usize, none: &str) -> String {
+    if name.is_empty() {
+        return none.to_string();
+    }
+    let mut end = name.len().min(most);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
     name[..end].to_string()
 }
 
-/// The events a sync covers, from `since` on, with names the server takes.
-fn sendable_events(events: impl Iterator<Item = Filed>, since: i64) -> Vec<Filed> {
+/// The events a sync covers, from `since` to `now`, with names the server takes.
+/// Something logged while the clock was ahead waits for its time to come: the
+/// server refuses a whole sync over one time in the future.
+fn sendable_events(events: impl Iterator<Item = Filed>, since: i64, now: i64) -> Vec<Filed> {
     events
-        .filter(|e| e.ts >= since)
+        .filter(|e| (since..=now).contains(&e.ts))
         .map(|mut e| {
             e.event.project = sendable_project(&e.event.project);
             e.project = sendable_project(&e.project);
+            e.event.tool = sendable_name(&e.event.tool, MAX_TOOL_BYTES, "other");
             e
         })
         .collect()
 }
 
-/// One row per day and project, as the server's `days` takes them. Days and
+/// One row per day and project from `since` on, as the server's `days` takes them. Days and
 /// projects in `emptied` get a row even when nothing is left there.
 fn day_rows(
     events: &[Filed],
+    since: i64,
     offset: i64,
     emptied: Vec<(String, String)>,
 ) -> Vec<serde_json::Value> {
     let mut totals = ember_core::credit_by_day_at(events, Rules::default(), offset);
+    let first = ember_core::utc_date(since + offset);
+    totals.retain(|(date, _), _| *date >= first);
     for key in emptied {
         totals.entry(key).or_default();
     }
@@ -1942,8 +2070,26 @@ const MAX_BLOCKS: usize = 5000;
 /// The blocks to send and the time they cover. The server replaces its own
 /// blocks from that time on. Past the cap the oldest blocks are left out and
 /// the window starts later, so what is sent still matches what is replaced.
-fn block_window<E: ember_core::Filing>(events: &[E], since: i64) -> (i64, Vec<ember_core::Block>) {
-    let mut blocks = ember_core::blocks(events, Rules::default());
+///
+/// Blocks are cut at midnight, like the rows. The server drops every block that ends
+/// after the window starts, so one across that midnight would be lost, and its AI alone
+/// time would look like time the blocks don't show.
+fn block_window<E: ember_core::Filing>(
+    events: &[E],
+    since: i64,
+    offset: i64,
+) -> (i64, Vec<ember_core::Block>) {
+    let mut blocks = Vec::new();
+    for mut b in ember_core::blocks(events, Rules::default()) {
+        while b.start < b.end {
+            let next = ((b.start + offset).div_euclid(86_400) + 1) * 86_400 - offset;
+            let end = b.end.min(next);
+            if b.start >= since {
+                blocks.push(ember_core::Block { end, ..b.clone() });
+            }
+            b.start = end;
+        }
+    }
     let mut from = since;
     if blocks.len() > MAX_BLOCKS {
         blocks.drain(..blocks.len() - MAX_BLOCKS);
@@ -2122,7 +2268,8 @@ fn link(rest: &[&str]) -> Result<(), String> {
         None => origin_repo(&cwd)?,
     };
     let cfg = sync::load_config()?;
-    sync::link_repo(&cfg, &project, &repo)?;
+    // The name the server knows it by.
+    sync::link_repo(&cfg, &sendable_project(&project), &repo)?;
     println!("Linked `{project}` to {repo}.");
     Ok(())
 }
@@ -2399,7 +2546,8 @@ fn set_private(mode: &str, rest: &[&str]) -> Result<(), String> {
         Some(p) => p.to_string(),
         None => hooks::project_name(&std::env::current_dir().map_err(|e| e.to_string())?),
     };
-    sync::set_private(&cfg, &project, private)?;
+    // The name the server knows it by.
+    sync::set_private(&cfg, &sendable_project(&project), private)?;
     if private {
         println!("`{project}` now shows as \"Private project\" on your public profile.");
     } else {
@@ -2431,6 +2579,36 @@ fn pause(on: bool) -> Result<(), String> {
     if changed {
         let cfg = sync::load_config().ok();
         if let Some(line) = hackatime::pause_changed(cfg.as_ref(), &store::data_dir()?) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// ` until 15:30`, with the day when it isn't today.
+fn until(at: i64) -> String {
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let day = |ts: i64| ember_core::utc_date(ts + offset);
+    let time = crate::explain::clock(at + offset);
+    if day(at) == day(store::now()) {
+        format!(" until {time}")
+    } else {
+        format!(" until {} {time}", day(at))
+    }
+}
+
+/// `ember pause --for 1h`.
+fn pause_for(rest: &[&str]) -> Result<(), String> {
+    let Some(how_long) = flag(rest, "--for")? else {
+        return Err(USAGE.into());
+    };
+    let dir = store::data_dir()?;
+    let offset = i64::from(tz::utc_offset_minutes()) * 60;
+    let at = control::pause_end(how_long, store::now(), offset)?;
+    let changed = control::pause_until(&dir, at)?;
+    println!("Paused{}. `ember resume` ends it sooner.", until(at));
+    if changed {
+        if let Some(line) = hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir) {
             println!("{line}");
         }
     }
@@ -2496,7 +2674,8 @@ fn status() -> Result<(), String> {
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
     if c.paused {
-        println!("Recording: PAUSED (run `ember resume`)");
+        let until = c.resume_at.map(until).unwrap_or_default();
+        println!("Recording: PAUSED{until} (run `ember resume`)");
     } else {
         println!("Recording: on");
     }
@@ -2615,6 +2794,49 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_receipt_says_what_it_verified_only_when_that_is_less() {
+        let reply = |held: bool, secs: i64| json!({"held": held, "verified_secs": secs});
+        assert_eq!(verified_line(&reply(false, 3_600), 3_600), None);
+        assert_eq!(verified_line(&json!({}), 3_600), None, "an older server");
+        let some = verified_line(&reply(false, 1_800), 7_200).unwrap();
+        assert!(some.contains("30m of 2h 00m"), "{some}");
+        assert!(verified_line(&reply(true, 0), 60).unwrap().contains("Held"));
+    }
+
+    #[test]
+    fn earlier_time_is_only_this_projects_and_inside_the_limits() {
+        let edits = |project: &str, from: i64| -> Vec<Filed> {
+            (0..20)
+                .map(|i| Filed {
+                    event: Event {
+                        ts: from + i * 60,
+                        project: project.into(),
+                        tool: "cli".into(),
+                        kind: EventKind::HumanEdit,
+                        diff: Some(DiffStat {
+                            added: 3 + i as u32,
+                            ..Default::default()
+                        }),
+                        session: None,
+                    },
+                    project: project.into(),
+                    budget: None,
+                })
+                .collect()
+        };
+        let mut events = edits("game", 10_000);
+        events.extend(edits("site", 20_000));
+        events.extend(edits("game", 90_000));
+        assert_eq!(
+            earlier_time(&events, "game", 0, 80_000),
+            Some((19 * 60, 10_000))
+        );
+        assert_eq!(earlier_time(&events, "game", 12_000, 80_000), None);
+        assert_eq!(earlier_time(&events, "blog", 0, 80_000), None);
+    }
 
     #[test]
     fn the_sign_in_question_does_not_promise_privacy() {
@@ -2723,19 +2945,65 @@ mod tests {
                     budget: None,
                 }),
             500,
+            2_000,
         );
         assert_eq!(events.len(), 2);
-        let (_, blocks) = block_window(&events, 500);
+        let (_, blocks) = block_window(&events, 500, 0);
         assert!(blocks.iter().all(|b| b.project.len() <= MAX_PROJECT_BYTES));
-        let rows = day_rows(&events, 0, vec![("1970-01-01".into(), "x".repeat(100))]);
+        let rows = day_rows(
+            &events,
+            500,
+            0,
+            vec![("1970-01-01".into(), "x".repeat(100))],
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["project"], "x".repeat(100));
     }
 
     #[test]
+    fn an_ai_at_work_since_before_the_window_counts_on_its_first_day() {
+        let since = 86_400 * 20_000;
+        let at = |ts, kind| {
+            let mut e = edit_at(since + ts, "a");
+            e.kind = kind;
+            Filed {
+                project: "a".into(),
+                event: e,
+                budget: None,
+            }
+        };
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        let events = [
+            at(-3_600, EventKind::Prompt(prompt)),
+            at(7_200, EventKind::AgentStop),
+        ];
+        let rows = day_rows(&events, since, 0, vec![]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent_alone_secs"], 7_200);
+    }
+
+    #[test]
+    fn a_block_across_the_first_midnight_keeps_the_part_after_it() {
+        let since = 86_400 * 20_000;
+        let mut events = [edit_at(since - 3_600, "a"), edit_at(since + 7_200, "a")];
+        let prompt = ember_core::PromptStats::from_text("write the level editor");
+        events[0].kind = EventKind::Prompt(prompt);
+        events[1].kind = EventKind::AgentStop;
+        let sent = |from| -> Vec<(i64, i64)> {
+            let (_, blocks) = block_window(&events, from, 0);
+            blocks
+                .iter()
+                .map(|b| (b.start - since, b.end - since))
+                .collect()
+        };
+        assert_eq!(sent(since), [(0, 7_200)]);
+        assert_eq!(sent(since - 86_400), [(-3_600, 0), (0, 7_200)]);
+    }
+
+    #[test]
     fn blocks_are_sent_with_the_window_they_cover() {
         let events = [edit_at(1000, "a"), edit_at(1060, "a")];
-        let (from, blocks) = block_window(&events, 500);
+        let (from, blocks) = block_window(&events, 500, 0);
         assert_eq!(from, 500);
         assert_eq!(blocks.len(), 1);
         assert_eq!((blocks[0].start, blocks[0].end), (1000, 1060));
@@ -2755,7 +3023,7 @@ mod tests {
             events.push(edit_at(i * 1200, "a"));
             events.push(edit_at(i * 1200 + 60, "a"));
         }
-        let (from, blocks) = block_window(&events, 0);
+        let (from, blocks) = block_window(&events, 0, 0);
         assert_eq!(blocks.len(), MAX_BLOCKS);
         assert_eq!(from, blocks[0].start);
         assert!(from > 0);

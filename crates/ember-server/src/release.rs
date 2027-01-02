@@ -16,8 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::api::review_list;
 use crate::db;
+use crate::receipt_page::review_list;
 use ember_core::audit::Action;
 use ember_core::{holds, intervals};
 
@@ -301,10 +301,7 @@ pub fn latest(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Optio
 }
 
 fn internal(e: rusqlite::Error) -> (StatusCode, String) {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    (StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 /// Who is acting, for which program, and why. The caller has checked the

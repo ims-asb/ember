@@ -125,15 +125,18 @@ fn cannot_read(path: &Path, e: std::io::Error) -> String {
 /// Check the whole lines from `reader`. A last line with no line break is still
 /// being written and is left. Returns the entries and the bytes they took.
 fn lines(mut reader: impl BufRead, mut check: Verifier) -> Result<(Vec<Entry>, u64), String> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut bytes = 0;
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if !line.ends_with('\n') {
+        let n = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if !line.ends_with(b"\n") {
             return Ok((check.finish(), bytes));
         }
-        check.push(line.trim_end()).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
+        check.push(text.trim_end()).map_err(|e| e.to_string())?;
         bytes += n as u64;
     }
 }

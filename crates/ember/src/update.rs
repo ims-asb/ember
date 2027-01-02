@@ -420,13 +420,31 @@ pub fn swap_unix(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The names an old program can have while something still runs from it.
+fn old_names(exe: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    std::iter::once(".old".to_string())
+        .chain((2..10).map(|n| format!(".old{n}")))
+        .map(|suffix| beside(exe, &suffix))
+}
+
+/// A name for the old program. `.old` can still be in use: `ember remote watch`
+/// left open in a terminal since before the last update runs from it, and Windows
+/// won't delete it or put another file there.
+fn free_old_name(exe: &Path) -> PathBuf {
+    old_names(exe)
+        .find(|old| {
+            let _ = std::fs::remove_file(old);
+            std::fs::symlink_metadata(old).is_err()
+        })
+        .unwrap_or_else(|| beside(exe, ".old"))
+}
+
 /// Windows: a running exe can be renamed but not overwritten. Move it to
 /// `<name>.old`, put the new one in its place, and put the old one back if that fails.
 /// [`cleanup_old_binary`] deletes `.old` the next time Ember starts.
 pub fn swap_windows(exe: &Path, bytes: &[u8]) -> Result<(), String> {
-    let old = beside(exe, ".old");
     let tmp = write_beside(exe, bytes)?;
-    let _ = std::fs::remove_file(&old);
+    let old = free_old_name(exe);
     if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("cannot move {} aside: {e}", exe.display()));
@@ -454,7 +472,9 @@ pub fn cleanup_old_binary() {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(beside(&exe, ".old"));
+        for old in old_names(&exe) {
+            let _ = std::fs::remove_file(old);
+        }
     }
 }
 
@@ -463,37 +483,20 @@ pub fn cleanup_old_binary() {
 /// The tools whose hook file already has an Ember command in it, under `home`.
 /// (Git's hook lives in each repository, so it is left for `ember setup git`.)
 pub fn installed_tools(home: &Path) -> Vec<&'static str> {
-    let copilot = match std::env::var_os("COPILOT_HOME") {
-        Some(h) => PathBuf::from(h),
-        None => home.join(".copilot"),
-    };
-    let files = [
-        ("claude-code", home.join(".claude").join("settings.json")),
-        ("cursor", home.join(".cursor").join("hooks.json")),
-        ("copilot", copilot.join("hooks").join("ember.json")),
-        ("gemini", home.join(".gemini").join("settings.json")),
-        ("qwen", home.join(".qwen").join("settings.json")),
-        (
-            "antigravity",
-            home.join(".gemini").join("config").join("hooks.json"),
-        ),
-        ("droid", home.join(".factory").join("settings.json")),
-        (
-            "windsurf",
-            home.join(".codeium").join("windsurf").join("hooks.json"),
-        ),
-        ("junie", crate::setup::junie_home(home).join("config.json")),
-    ];
-    let hooked = files.into_iter().filter(|(tool, path)| {
-        std::fs::read_to_string(path).is_ok_and(|t| t.contains(&format!(" hook {tool}")))
+    let plugin = |tool: &str| ["opencode", "kilo", "amp"].contains(&tool);
+    let hooked = crate::setup::TOOLS.iter().copied().filter(|tool| {
+        !plugin(tool)
+            && std::fs::read_to_string(crate::setup::hook_file_under(home, tool))
+                .is_ok_and(|t| t.contains(&format!(" hook {tool}")))
     });
     // These three are plugin files that Ember writes whole, so there is no
     // hook command in them to look for.
-    let plugins = ["opencode", "kilo", "amp"].into_iter().filter(|tool| {
-        std::fs::read_to_string(crate::setup::hook_file_under(home, tool))
-            .is_ok_and(|t| crate::setup::opencode_state(&t, "") != crate::setup::Install::No)
+    let plugins = crate::setup::TOOLS.iter().copied().filter(|tool| {
+        plugin(tool)
+            && std::fs::read_to_string(crate::setup::hook_file_under(home, tool))
+                .is_ok_and(|t| crate::setup::opencode_state(&t, "") != crate::setup::Install::No)
     });
-    hooked.map(|(tool, _)| tool).chain(plugins).collect()
+    hooked.chain(plugins).collect()
 }
 
 /// Re-run `ember setup <tool> --write` with the new binary for each tool that
@@ -929,8 +932,12 @@ pub fn tell() {
     if !updates_itself(&exe) {
         return;
     }
+    // The install script ends on this line itself (`EMBER_INSTALLER`).
+    let first = !dir.join(AUTO_DONE).exists();
     if let Some(news) = auto_news(&dir, auto_enabled()) {
-        eprintln!("\n{news}");
+        if !(first && std::env::var_os("EMBER_INSTALLER").is_some()) {
+            eprintln!("\n{news}");
+        }
     }
 }
 
@@ -1462,6 +1469,19 @@ mod tests {
     }
 
     #[test]
+    fn windows_swap_works_while_the_last_old_binary_still_runs() {
+        let dir = temp("win-busy");
+        let exe = dir.join("ember.exe");
+        std::fs::write(&exe, "old").unwrap();
+        // Can't be deleted or replaced, like a program that runs on Windows.
+        std::fs::create_dir_all(dir.join("ember.exe.old").join("busy")).unwrap();
+        swap_windows(&exe, b"new binary").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(dir.join("ember.exe.old2")).unwrap(), b"old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_failed_swap_leaves_the_old_binary_alone() {
         let dir = temp("fail");
         let exe = dir.join("missing-dir").join("ember");
@@ -1556,7 +1576,6 @@ mod tests {
         let gemini = home.join(".gemini");
         std::fs::create_dir_all(&gemini).unwrap();
         std::fs::write(gemini.join("settings.json"), r#"{"model":"x"}"#).unwrap();
-        std::env::remove_var("COPILOT_HOME");
         assert_eq!(installed_tools(&home), vec!["claude-code"]);
         // A plugin from an older ember is found, somebody else's file is not.
         let opencode = crate::setup::hook_file_under(&home, "opencode");

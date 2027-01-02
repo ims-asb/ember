@@ -15,12 +15,20 @@ if (Test-Path $exe) {
     try { & $exe setup all --remove --write } catch { Write-Host 'Could not remove the hooks automatically; see the list below.' }
 }
 
+# Windows can't delete a program that is running, and Ember may be, in the
+# background or in a terminal. That includes the last version (ember.exe.old).
+$running = @(Get-Process ember* | Where-Object { $_.Path -and $_.Path.StartsWith($exe, [StringComparison]::OrdinalIgnoreCase) })
+if ($running) {
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+}
 if (Test-Path $exe) {
     Remove-Item -Force $exe
     Write-Host "Removed $exe"
 } else {
     Write-Host "No ember.exe found in $dir"
 }
+foreach ($n in @('') + 2..9) { Remove-Item -Force "$exe.old$n" -ErrorAction SilentlyContinue }
 if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -Force }
 
 # Take the folder back out of the user's PATH.
@@ -34,27 +42,32 @@ if ($userPath) {
 }
 
 $home_ = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-foreach ($f in @(
-    (Join-Path $home_ '.config\opencode\plugins\ember.js'),
-    (Join-Path $(if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $home_ '.config' }) 'amp\plugins\ember.js'),
-    (Join-Path $(if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $home_ '.copilot' }) 'hooks\ember.json')
-)) {
-    if (Test-Path $f) { Remove-Item -Force $f; Write-Host "Removed $f" }
+# Ember's own plugin files can simply be deleted, if the step above couldn't. A
+# plugin of yours that has the same name doesn't start with Ember's first line.
+$config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $home_ '.config' }
+foreach ($tool in 'opencode', 'kilo', 'amp') {
+    $f = Join-Path $config "$tool\plugins\ember.js"
+    if ((Test-Path $f) -and "$(Get-Content $f -TotalCount 1)".StartsWith('// Added by Ember')) {
+        Remove-Item -Force $f
+        Write-Host "Removed $f"
+    }
 }
 
 Write-Host ''
-Write-Host 'Ember''s hooks are still listed in these files, if you set them up. Open each'
-Write-Host 'one and delete the entries whose command mentions ember (a hook whose program'
-Write-Host 'is missing is harmless, but your AI tool may print a warning):'
+Write-Host 'If any hooks are left (the step above takes them out of the tools it finds),'
+Write-Host 'open these files and delete the entries whose command mentions ember (a hook'
+Write-Host 'whose program is missing is harmless, but your AI tool may print a warning):'
 Write-Host '  %USERPROFILE%\.claude\settings.json'
 Write-Host '  %USERPROFILE%\.cursor\hooks.json'
+Write-Host '  %USERPROFILE%\.copilot\hooks\ember.json   (Copilot, or %COPILOT_HOME%)'
 Write-Host '  %USERPROFILE%\.gemini\settings.json'
 Write-Host '  %USERPROFILE%\.qwen\settings.json'
 Write-Host '  %USERPROFILE%\.gemini\config\hooks.json   (Antigravity: delete the "ember" entry)'
 Write-Host '  %USERPROFILE%\.factory\settings.json   (Droid)'
 Write-Host '  %USERPROFILE%\.codeium\windsurf\hooks.json   (Windsurf)'
 Write-Host '  %USERPROFILE%\.junie\config.json   (Junie, or %JUNIE_HOME%)'
-Write-Host 'A copy of each file from before Ember changed it is next to it, named *.ember-backup.'
+Write-Host 'Next to each file is a copy from just before Ember''s last change to it, named'
+Write-Host '*.ember-backup. Taking the hooks out was that change, so the copy still has them.'
 
 $data = if ($env:EMBER_DIR) { $env:EMBER_DIR } else { Join-Path $home_ '.ember' }
 if ($env:EMBER_PURGE -eq '1') {

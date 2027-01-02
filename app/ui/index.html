@@ -10,14 +10,14 @@
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">ember</span></header>
   <button id="update" class="btn on" hidden></button>
   <section id="tell" hidden><h2>new: reading and hand coding count</h2>
-    <p>Ember checks every 5 seconds how long ago you used the keyboard or mouse, which app is in front, and which one the mouse is over, with or without an AI tool. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It starts with your computer for this.</p>
+    <p>Ember checks every 2 seconds how long ago you used the keyboard or mouse, which app is in front and which one the mouse is over, with or without an AI tool. It also checks where the program in front is stored and, for Python, Node and the like, which file it was told to run, compares that with your project folders, and drops it. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, a web browser for up to 2 minutes (30 seconds while the AI works) and your own program for up to 10. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It does log when it was your own program: receipts you send show how long you used that. It starts with your computer for this.</p>
     <div class="actions"><button id="tell-ok" class="btn on">got it</button><button id="tell-off" class="btn">turn it off</button></div></section>
   <section id="tell-ht" hidden><h2>new: one total with Hackatime</h2>
     <p>From tomorrow, the Ember server asks Hackatime for your public time and adds what Ember didn't see, AI coding left out. Time while Ember is paused is left out. Your profile shows both and the sum to anyone. Projects only Hackatime has show there as &quot;Private project&quot;, until you run <code>ember auto on hackatime</code>. It is never verified time or on leaderboards. Your Hackatime key isn't used.</p>
     <div class="actions"><button id="ht-ok" class="btn on">got it</button><button id="ht-off" class="btn">turn it off</button></div></section>
   <section id="tell-lapse" hidden><h2>new: timelapses that start by themselves</h2>
     <p>While Ember is open, even just in the tray, it can record a timelapse whenever you work in a creative app: Blender, Krita, GIMP, Figma and the others under art apps.</p>
-    <p>Every 15 seconds it saves a picture of your screen, only while one of those apps is in front and you're using it. Everything visible then is in the picture, such as a chat window beside it or a notification. To know when, it checks every 5 seconds which app is in front and how long ago you used the keyboard or mouse.</p>
+    <p>Every 15 seconds it saves a picture of that app's window, not the rest of your screen, only while it's in front and you're using it. On some desktops something on top of the window, such as a notification, is in the picture too. To know when, it checks every 5 seconds which app is in front and how long ago you used the keyboard or mouse.</p>
     <p>Ember can't tell which file is open, so files from folders you excluded are pictured too. Pause Ember first.</p>
     <p>Pictures stay on this computer. Nothing is uploaded. They can take up to 5 GB of disk. A red bar and a red tray icon say when it's recording. Turn it off on the timelapse screen.</p>
     <div class="actions"><button id="tl-ok" class="btn on">turn it on</button><button id="tl-off" class="btn">no thanks</button></div>
@@ -35,19 +35,20 @@
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>
     <div class="axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
-    <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span></div></section>
+    <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span><button id="open-missing" class="x">time missing?</button></div></section>
+  <section id="empty" hidden><p id="empty-msg"></p><div class="actions" id="empty-tools"><button id="empty-setup" class="btn on">set up your tools</button></div>
+    <div id="empty-account" hidden><p class="msg">Submitting hours to a program? Sign in before you start.</p><div class="actions"><button id="empty-sign-in" class="btn">sign in</button></div></div></section>
   <section id="agents-sec"><details id="agents-d"><summary id="agents-n"></summary><div id="agents" class="rows"></div></details></section>
   <section id="week-sec"><h2>last 7 days<em id="week-total"></em></h2><div id="week" class="week"></div></section>
   <section id="tools-sec"><h2>tools today</h2><div id="tools" class="rows"></div></section>
-  <section id="empty" hidden><p id="empty-msg"></p><div class="actions"><button id="empty-setup" class="btn on">set up your tools</button></div></section>
   <footer><button id="pause" class="btn"></button><button id="open-lapse" class="btn">timelapse</button><button id="open-setup" class="btn r">setup</button></footer>
 </main>
 <main id="setup" hidden>
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span id="setup-name" class="name">setup</span><button id="back" class="btn small r">back</button></header>
-  <section id="intro" hidden><p>Ember counts the time you spend building. From your AI tools and git it notes when you prompt, edit and commit, and your project folder's name. It never keeps your prompts, your code or your file names.</p></section>
+  <section id="intro" hidden><p>Ember counts the time you spend building. It notes when you prompt, edit and commit, and your project folder's name. It never keeps your prompts, code or file names.</p></section>
   <p id="move" class="bad" hidden>Drag Ember into your Applications folder and open it from there. Then come back here.</p>
   <section id="tools-setup"><h2>tools</h2><div id="tool-rows" class="rows"></div>
-    <p class="msg">Editor plugins count the time you type and run code by hand. They never send your code or file names.</p>
+    <p id="plugin-note" class="msg">Editor plugins count the time you type and run code by hand. They never send your code or file names.</p>
     <details id="missing-d"><summary id="missing-n"></summary><p id="missing" class="msg"></p></details>
     <div class="actions"><button id="setup-all" class="btn on">set up all</button><span id="setup-msg" class="msg" role="status"></span></div></section>
   <section class="later"><h2>art apps</h2><div id="art-rows" class="rows"></div>
@@ -57,13 +58,14 @@
   <section id="account"><h2>account</h2>
     <div id="signed-in" hidden><div class="row"><span id="who"></span></div>
       <div class="actions"><button id="profile" class="btn on">open profile</button><button id="sign-out" class="btn">sign out</button></div></div>
-    <div id="signed-out" hidden><p class="msg">Signing in sends your hours and project names to the server. You can do it later.</p>
+    <div id="signed-out" hidden><p class="msg">Signing in sends your hours and project names to the server. Going to submit hours to a program? Sign in before you start: a receipt can't verify work from more than 6 hours before you signed in.</p>
       <div class="actions"><button id="sign-in" class="btn on">sign in with Hack Club</button></div>
       <details id="server-d" class="quiet"><summary id="server-n">server</summary><label for="server">your program's server, if it has its own</label><input id="server" type="url" autocomplete="off" spellcheck="false"></details></div>
     <p id="account-msg" class="msg" role="status"></p></section>
   <section id="activity-sec"><h2>reading and hand coding</h2>
-    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a terminal, editor or AI app, or a browser for a moment</label>
-    <p class="msg">Ember checks every 5 seconds how long ago you used the keyboard or mouse, which app is in front, and which one the mouse is over, with or without an AI tool. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, and a web browser for up to 2 minutes. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It starts with your computer for this.</p></section>
+    <label class="check"><input id="activity" type="checkbox">count it while I use the keyboard or mouse in a coding app</label>
+    <p class="msg">Checks when you last did, which app is in front and which one the mouse is over, and where the program in front is stored. Looks for code you changed. Never keeps what you type, your code or your screen. Receipts you send show how long you used your own programs. Starts with your computer.</p>
+    <details class="quiet"><summary>everything it checks</summary><p class="msg">Ember checks every 2 seconds how long ago you used the keyboard or mouse, which app is in front and which one the mouse is over, with or without an AI tool. It also checks where the program in front is stored and, for Python, Node and the like, which file it was told to run, compares that with your project folders, and drops it. While you work it also looks for code you changed yourself, in git repositories where you used an AI tool or committed with Ember in the last 30 days. Terminals, code editors and AI apps count, a web browser for up to 2 minutes (30 seconds while the AI works) and your own program for up to 10. A video beside your terminal doesn't. It never keeps what you type, your code or what's on your screen. It does log when it was your own program: receipts you send show how long you used that. It starts with your computer for this.</p></details></section>
   <section class="later"><h2>notices</h2>
     <label class="check"><input id="remind" type="checkbox">remind me in the evening before a streak ends</label>
     <label class="check"><input id="notices" type="checkbox">say when a new version is out (checks GitHub once a day)</label></section>
@@ -74,7 +76,7 @@
   <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">timelapse</span><button id="lapse-back" class="btn small r">back</button></header>
   <section id="lapse-auto" hidden><h2>on its own</h2>
     <label class="check"><input id="auto-lapse" type="checkbox">record when I work in a creative app</label>
-    <p class="msg">A picture of your screen every 15 seconds, only while Blender, Krita or another art app is in front and you're using it. Everything visible then is in the picture. Ember has to be open, the tray is enough. Pictures stay on this computer and can take up to 5 GB.</p>
+    <p class="msg">A picture of the app's window every 15 seconds, only while Blender, Krita or another art app is in front and you're using it. Ember has to be open, the tray is enough. Pictures stay on this computer and can take up to 5 GB.</p>
     <p id="auto-msg" class="msg" role="status"></p></section>
   <section id="lapse-new"><p class="msg">Takes pictures of your whole screen and keeps them on this computer. Nothing is uploaded. Close anything private first.</p>
     <div class="actions"><button id="lapse-start" class="btn on">start recording</button>
@@ -82,5 +84,21 @@
     <p id="lapse-msg" class="msg" role="status"></p></section>
   <section id="lapse-list-sec"><h2>on this computer</h2><div id="lapses" class="rows"></div></section>
 </main>
+<main id="gaps" hidden>
+  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">time missing</span><button id="miss-back" class="btn small r">back</button></header>
+  <section id="miss-answers" hidden><h2>answers to your reports</h2><div id="miss-answer-rows" class="rows"></div></section>
+  <section><form id="miss-form">
+    <div class="when"><span><label for="miss-day">day</label><select id="miss-day"></select></span>
+      <span><label for="miss-from">from</label><input id="miss-from" inputmode="numeric" maxlength="5" placeholder="14:00"></span>
+      <span><label for="miss-to">to</label><input id="miss-to" inputmode="numeric" maxlength="5" placeholder="16:00"></span></div>
+    <div class="actions"><button class="btn on" id="miss-look">see why</button><span id="miss-msg" class="msg" role="status"></span></div></form></section>
+  <section id="miss-found" hidden><h2><span id="miss-counted"></span></h2><div id="miss-projects" class="rows"></div><ul id="miss-causes"></ul></section>
+  <section id="miss-report" hidden><h2>none of this explains it?</h2>
+    <label for="miss-kind">what's wrong</label><select id="miss-kind"><option value="missing">time is missing</option><option value="too_much">too much counted</option><option value="project">wrong project</option><option value="other">something else</option></select>
+    <label for="miss-note" class="next">what were you doing?</label><textarea id="miss-note" rows="3" maxlength="1000"></textarea>
+    <p class="msg">Sends your username, the day, the times, how many minutes counted, your note, the connected tools, your Ember version and system, and which kinds of reason were found. No project or file names, unless you write them. It doesn't add time. Your answer shows up here.</p>
+    <div class="actions"><button id="miss-send" class="btn">send to your Ember server</button><span id="miss-sent" class="msg" role="status"></span></div></section>
+</main>
+<script src="common.js"></script>
 <script src="app.js"></script>
 </body></html>
