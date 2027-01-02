@@ -30,7 +30,7 @@ const MAX_COMPARE = 2 * 1024 * 1024;
  */
 function placeOf(dir, top) {
   const root = cli.gitRoot(dir);
-  if (root) return { cwd: dir, root, project: path.basename(root), flags: [] };
+  if (root) return { cwd: dir, root, project: cli.projectName(root), flags: [] };
   // Outside git, Ember would name the project after the innermost folder.
   const project = path.basename(top);
   return { cwd: dir, root, project, flags: ['--project', project] };

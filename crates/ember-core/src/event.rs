@@ -63,10 +63,15 @@ impl DiffStat {
 /// The tool name on [`EventKind::Active`] events.
 pub const ACTIVITY_TOOL: &str = "activity";
 
+/// The same, while you were trying the project's own program (a game or app run from
+/// its folder). It counts like the rest, and reviewers see how much there was.
+pub const OWN_PROGRAM_TOOL: &str = "own-program";
+
 /// The tool names Ember itself writes. Anything else came from a client the
 /// server can't vouch for.
 pub const KNOWN_TOOLS: &[&str] = &[
     ACTIVITY_TOOL,
+    OWN_PROGRAM_TOOL,
     "browser",
     "chatgpt-web",
     "claude-code",
@@ -872,6 +877,7 @@ mod tests {
             "cli",
             "hand-edits",
             "activity",
+            "own-program",
         ];
         assert_eq!(all.len(), KNOWN_TOOLS.len());
         for t in all {

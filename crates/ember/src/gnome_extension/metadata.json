@@ -1,6 +1,6 @@
 {
   "uuid": "ember-front@ember",
   "name": "Ember: app in front",
-  "description": "Tells Ember which app is in front, so it can count reading and hand coding. Only the app's class, never a window title.",
+  "description": "Tells Ember which app is in front, so it can count reading and hand coding. For timelapses it can picture the window of an art, 3D or PCB app. Never a window title.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"]
 }

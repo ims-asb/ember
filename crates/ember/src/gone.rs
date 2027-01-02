@@ -7,7 +7,7 @@
 //!
 //! While a session runs, its process id is kept in `running/`. At your next
 //! prompt, every session whose process is gone gets its stop, at its last sign of
-//! life: when its transcript was last written, else your prompt to it. Only on
+//! life: when its transcript was last written, else the last thing it did. Only on
 //! macOS and Linux, where a hook can look up the program that runs it.
 
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ const FOLDER: &str = "running";
 struct Running {
     pid: u32,
     since: i64,
+    /// The last time it did something after that.
+    seen: i64,
     project: String,
     tool: String,
     session: Option<u32>,
@@ -57,6 +59,15 @@ fn follow_as(
             let _ = std::fs::remove_file(file);
             return events;
         }
+        EventKind::AgentTool => {
+            // It lives. Only for tools whose session file isn't known.
+            let mut run: Running = session_notes::load(&file);
+            if run.pid != 0 && run.transcript.is_none() {
+                run.seen = last.ts;
+                session_notes::save(&file, &run);
+            }
+            return events;
+        }
         _ => return events,
     }
     session_notes::forget_old(dir, FOLDER);
@@ -67,11 +78,16 @@ fn follow_as(
                 v.get("transcript_path").and_then(Value::as_str)?,
             ))
         });
+        let transcript = transcript.or_else(|| {
+            let copilot = last.tool == "copilot";
+            copilot.then(|| crate::turns::copilot_log(id)).flatten()
+        });
         session_notes::save(
             &file,
             &Running {
                 pid,
                 since: last.ts,
+                seen: last.ts,
                 project: last.project.clone(),
                 tool: last.tool.clone(),
                 session: last.session,
@@ -97,9 +113,8 @@ fn ended(dir: &Path, now: i64) -> Vec<Event> {
         let _ = std::fs::remove_file(file.path());
         let written = run
             .transcript
-            .and_then(|t| std::fs::symlink_metadata(t).ok()?.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(run.since, |t| t.as_secs() as i64);
+            .and_then(|t| last_sign(&t))
+            .unwrap_or(run.seen);
         out.push(Event {
             ts: written.max(run.since).min(now),
             project: run.project,
@@ -111,6 +126,24 @@ fn ended(dir: &Path, now: i64) -> Vec<Event> {
     }
     out.sort_by_key(|e| e.ts);
     out
+}
+
+/// When a session last wrote something to its file. Gemini adds a summary to the
+/// files of old sessions when it starts, so a time on the last lines goes before
+/// the time of the file itself.
+fn last_sign(transcript: &Path) -> Option<i64> {
+    let written = std::fs::symlink_metadata(transcript)
+        .ok()?
+        .modified()
+        .ok()?;
+    let written = written.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let said = crate::turns::tail(transcript).and_then(|log| {
+        log.lines().rev().find_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            ember_core::day::parse_rfc3339(v.get("timestamp")?.as_str()?)
+        })
+    });
+    Some(said.map_or(written, |at| at.min(written)))
 }
 
 #[cfg(all(test, unix))]
@@ -163,6 +196,22 @@ mod tests {
         // Once.
         let got = follow_as(vec![prompt(now + 180, 2)], "b", "{}", &dir, || None);
         assert_eq!(got.len(), 1);
+
+        // Written to again long after.
+        follow_as(vec![prompt(now, 1)], "a", &input, &dir, || Some(pid));
+        let last = "{\"timestamp\":\"2026-11-19T10:00:09.681Z\"}\n{\"summary\":\"x\"}\n";
+        std::fs::write(&log, last).unwrap();
+        assert_eq!(last_sign(&log), Some(1_795_082_409));
+        assert_eq!(ended(&dir, now + 200)[0].ts, now);
+
+        // No transcript: the last thing it did counts.
+        follow_as(vec![prompt(now, 1)], "a", "{}", &dir, || Some(pid));
+        let tool_use = vec![event(now + 70, 1, EventKind::AgentTool)];
+        follow_as(tool_use, "a", "{}", &dir, || None);
+        assert_eq!(
+            ended(&dir, now + 200),
+            [event(now + 70, 1, EventKind::AgentStop)]
+        );
 
         // One that stopped by itself first is not told again.
         follow_as(vec![prompt(now, 1)], "a", &input, &dir, || Some(pid));

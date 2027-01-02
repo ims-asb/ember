@@ -60,8 +60,8 @@ the receipt with the project's repository and with what was actually made.
   (`ember setup git --write`) or run `ember auto on hand-coding` in it.
 - **Where active time doesn't work.** On some Wayland desktops (older KDE and Sway, COSMIC, GNOME
   without Ember's extension; see [the table](how-time-is-counted.md)), over SSH, and for Codex and other tools without hooks
-  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app and while the
-  AI is done, so a long read of documentation is missed.
+  unless the desktop app is open. A browser counts only for 2 minutes at a time, right after a coding app, and for 30 seconds
+  while the AI works (earned back by working), so a long read of documentation is missed.
 - **Inside WSL.** Ember in WSL alone can't see the keyboard. With Ember on Windows too, `ember wsl add`
   fixes that ([wsl.md](wsl.md#what-it-doesnt-do) lists what is left).
 - **Scripted Pi and Hermes runs.** `pi -p` and `hermes chat -q` leave the same log as typing,
@@ -122,14 +122,15 @@ the receipt with the project's repository and with what was actually made.
 
 Scripted-looking rhythm, a day over 16 hours, over 6 hours with no 20-minute break,
 reworded or uniform prompts, repeated diffstats, and a log another account synced
-first are *holds*, and so is over 3 hours of art app time on one date. The receipt's time stays out of
+first are *holds*, and so are over 3 hours of art app time on one date and over 10 minutes that are already
+on a held receipt made from another log (another computer's, say). The receipt's time stays out of
 verified time. An honest long day can trip one. That is
 the price of not paying out on scripts automatically.
 
 Generic prompts, no commits, the AI running alone, no hand edits and many hours over
 few committed lines are notes: they never hold time. A reviewer of
 a program the person is in can release a hold about how the work looks, with a written
-reason. Holds about the log, the clock or a copied log can't be released.
+reason. Holds about the log, the clock, a copied log or a receipt changed after it was made can't be released.
 
 A program key says which program is asking, not which person: the reviewer types their
 name. Ember refuses the receipt owner's own username, but someone who holds the key could
@@ -144,6 +145,10 @@ that made it, can be undone, and is logged both times.
   tidier than real life. Where Ember can't see it (some Wayland desktops, SSH, turned off), your time comes out
   too low, most of all when you read for over 5 minutes, code by hand, or send more
   than 3 prompts in a row without a commit, edit or test (rule 8).
+- [scripts/real-lab](../scripts/real-lab/results.md) plays short sittings with ten real tools, real typing on a
+  hidden screen and a fake model. The biggest miss left: if you walk away after the AI finishes and come back
+  with a prompt, up to about 2 minutes of that break still count as reading, even though Ember saw that nobody
+  touched the computer (rule 3). It ran on Linux only.
 - The credit rules have never been calibrated against a large group of real people.
   The tests use made-up sessions.
 - Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Copilot CLI, Pi, Cline CLI, Kilo CLI,
@@ -158,11 +163,14 @@ that made it, can be undone, and is logged both times.
   author has tried it.
 - Speed with many users comes from a load test on a shared cloud machine
   ([stress-tests.md](stress-tests.md)), not from the live server.
-- Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
-  It was tested on a virtual screen with no window manager, not on a real desktop.
+- Kindle's `--app` (picture only the apps you name) and timelapses that start on
+  their own picture one window. That was tried on virtual screens (Linux with X11,
+  GNOME 46 on Wayland, and the macOS and Windows machines GitHub lends), with test
+  windows and not real art apps. KDE (through `spectacle`), Sway and Hyprland
+  (through `grim`) are written but were never run. Other Wayland desktops refuse.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
   log whether a session was limited to one app.
-- Timelapses in the desktop app picture the whole screen (on macOS, the main
+- Timelapses you start in the desktop app picture the whole screen (on macOS, the main
   display only). The app has no `--app` or `--camera`. On macOS the app needs the
   Screen Recording permission, and may ask again after an update because the
   app is not signed with a developer certificate.
@@ -212,3 +220,5 @@ that made it, can be undone, and is logged both times.
   Only a receipt (with its checks) adds *verified* time.
 - Receipts include commit subjects. Receipt pages hide your other projects.
 - Reviewer sign-in uses a shared program key, not a login per reviewer.
+- A program key reads the exact times of everyone on the server, not only of its roster, and
+  people aren't asked before a program adds them. So a person approves each program.

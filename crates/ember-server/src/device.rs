@@ -25,7 +25,8 @@ use crate::api::{err, internal, AppState};
 
 const TTL: i64 = 600;
 /// Most pairings waiting at once, so the table can't be filled from outside.
-const MAX_PENDING: usize = 2000;
+/// Well above what one address can start before they expire.
+const MAX_PENDING: usize = 10_000;
 
 enum Slot {
     Waiting,

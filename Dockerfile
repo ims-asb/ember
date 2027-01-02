@@ -9,11 +9,11 @@
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p ember-server
+RUN cargo build --profile server --locked -p ember-server
 
 FROM debian:bookworm-slim
 RUN useradd --system --home-dir /data ember && mkdir -p /data && chown ember /data
-COPY --from=build /src/target/release/ember-server /usr/local/bin/ember-server
+COPY --from=build /src/target/server/ember-server /usr/local/bin/ember-server
 USER ember
 ENV EMBER_DB=/data/ember.db \
     EMBER_ADDR=0.0.0.0:8080

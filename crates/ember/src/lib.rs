@@ -38,12 +38,15 @@ pub mod kindle_review;
 pub mod kindle_share;
 pub mod live;
 pub mod logread;
+pub mod missing;
 pub mod moves;
 pub mod native_host;
 pub mod pi;
 pub mod plugins;
 pub mod preview;
 pub mod prices;
+#[cfg(test)]
+mod random_inputs;
 #[cfg(test)]
 pub mod reader_fixtures;
 pub mod recap;
@@ -63,5 +66,6 @@ pub mod turns;
 pub mod tz;
 pub mod update;
 pub mod wakatime;
+mod window_shot;
 pub mod wsl;
 pub mod wsl_link;

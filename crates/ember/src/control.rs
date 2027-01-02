@@ -15,8 +15,9 @@
 //! the only thing a hook that runs elsewhere can be matched on.)
 //!
 //! Events imported from another tool's logs (Codex, Cline, Pi, Hermes,
-//! Freebuff) are matched on their project name only: where `ember` happens to
-//! run says nothing about the folder those sessions ran in.
+//! Freebuff) are not matched on where `ember` runs, which says nothing about the
+//! folder those sessions ran in. Whoever reads a session, or a hook's payload,
+//! asks `logged_project` instead, which knows the excluded folders.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,9 @@ pub struct Excluded {
 pub struct Control {
     #[serde(default)]
     pub paused: bool,
+    /// When a pause with an end is over. `load` resumes then, on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<i64>,
     #[serde(default)]
     pub excluded: Vec<Excluded>,
     /// Read daily totals from Hackatime at each sync. `None` means never
@@ -68,6 +72,9 @@ pub struct Control {
     /// then only what you were told about at first is looked at.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity_more: bool,
+    /// The same again: whether the program in front was started from your project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_programs: bool,
     /// Art apps whose active time is counted (`ember apps`): id to project,
     /// empty for the app's own name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -81,6 +88,9 @@ pub struct Control {
     /// never asked, and acts as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_timelapse: Option<bool>,
+    /// Show today's time as text beside the desktop app's tray icon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tray_time: bool,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -89,6 +99,14 @@ fn path(dir: &Path) -> PathBuf {
 
 /// A missing file means nothing is paused or excluded; a damaged one is an error.
 pub fn load(dir: &Path) -> Result<Control, String> {
+    let c = read(dir)?;
+    if c.pause_over(store::now()).is_none() {
+        return Ok(c);
+    }
+    change(dir, |c| Ok(c.clone()))
+}
+
+fn read(dir: &Path) -> Result<Control, String> {
     let text = match std::fs::read_to_string(path(dir)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Control::default()),
@@ -97,117 +115,188 @@ pub fn load(dir: &Path) -> Result<Control, String> {
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", path(dir).display()))
 }
 
-pub(crate) fn save(dir: &Path, control: &Control) -> Result<(), String> {
+/// Change the settings. The app, the command line and the hooks can all do this at
+/// the same moment, so it happens under a lock, or one change would undo another.
+/// The file is replaced in one step: a hook that read half of it would record
+/// nothing.
+pub(crate) fn change<T>(
+    dir: &Path,
+    f: impl FnOnce(&mut Control) -> Result<T, String>,
+) -> Result<T, String> {
+    // Pausing can be the first thing you ever ask of Ember.
     store::create_private_dir(dir).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(control).expect("json");
-    store::write_private(&path(dir), &text)
+    store::locked_in(dir, "control", || {
+        let mut c = read(dir)?;
+        let before = c.clone();
+        end_pause(dir, &mut c, store::now())?;
+        let out = f(&mut c)?;
+        if c != before {
+            let text = serde_json::to_string_pretty(&c).expect("json");
+            store::write_private(&path(dir), &text)?;
+        }
+        Ok(out)
+    })
 }
 
 pub fn set_paused(dir: &Path, paused: bool) -> Result<bool, String> {
-    let mut c = load(dir)?;
-    let changed = c.paused != paused;
-    c.paused = paused;
-    if changed {
-        // Pausing can be the first thing you ever ask of Ember.
-        store::create_private_dir(dir).map_err(|e| e.to_string())?;
-        crate::remote::note_pause(dir, paused, store::now())?;
+    change(dir, |c| {
+        let changed = c.paused != paused;
+        c.paused = paused;
+        c.resume_at = None;
+        if changed {
+            crate::remote::note_pause(dir, paused, store::now())?;
+        }
+        Ok(changed)
+    })
+}
+
+/// Pause until `at`, also when already paused. Returns false if it was.
+pub fn pause_until(dir: &Path, at: i64) -> Result<bool, String> {
+    let now = store::now();
+    if at <= now {
+        return Err("a pause has to end later than now".into());
     }
-    save(dir, &c)?;
-    Ok(changed)
+    change(dir, |c| {
+        let changed = !c.paused;
+        c.paused = true;
+        c.resume_at = Some(at);
+        if changed {
+            crate::remote::note_pause(dir, true, now)?;
+        }
+        Ok(changed)
+    })
+}
+
+/// When a pause of `90m`, `2h` or until `tomorrow` ends. At most a week: a
+/// longer one is a forgotten one.
+pub fn pause_end(how_long: &str, now: i64, offset_secs: i64) -> Result<i64, String> {
+    const DAY: i64 = 86_400;
+    if how_long == "tomorrow" {
+        return Ok(((now + offset_secs).div_euclid(DAY) + 1) * DAY - offset_secs);
+    }
+    let bad = || format!("expected a time like 30m, 2h or tomorrow, got `{how_long}`");
+    let unit = match how_long.chars().last() {
+        Some('m') => 60,
+        Some('h') => 3_600,
+        _ => return Err(bad()),
+    };
+    let n: i64 = how_long[..how_long.len() - 1].parse().map_err(|_| bad())?;
+    match n.checked_mul(unit) {
+        Some(secs) if secs > 0 && secs <= 7 * DAY => Ok(now + secs),
+        _ => Err("a pause can last from 1 minute to 7 days".into()),
+    }
+}
+
+/// End a pause whose time is up, from when it was up and not from now: nobody
+/// may have looked for hours. Call it with the lock held.
+fn end_pause(dir: &Path, c: &mut Control, now: i64) -> Result<(), String> {
+    let Some(at) = c.pause_over(now) else {
+        return Ok(());
+    };
+    c.paused = false;
+    c.resume_at = None;
+    crate::remote::note_pause(dir, false, at)
 }
 
 /// Turn reading Hackatime on or off.
 pub fn set_hackatime(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.hackatime = Some(on);
-    save(dir, &c)
+    change(dir, |c| {
+        c.hackatime = Some(on);
+        Ok(())
+    })
 }
 
 /// Turn watching for hand edits on or off.
 pub fn set_hand_edits(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.hand_edits = Some(on);
-    save(dir, &c)
+    change(dir, |c| {
+        c.hand_edits = Some(on);
+        Ok(())
+    })
 }
 
 /// Turn counting hand coding with no AI around on or off. It can't work without
 /// the other two, so on turns those on as well.
 pub fn set_hand_coding(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.hand_coding = Some(on);
-    if on {
-        c.hand_edits = Some(true);
-        c.activity = Some(true);
-        c.activity_told = true;
-        c.activity_more = true;
-        c.hand_told = true;
-    }
-    save(dir, &c)
+    change(dir, |c| {
+        c.hand_coding = Some(on);
+        if on {
+            c.hand_edits = Some(true);
+            c.activity = Some(true);
+            c.activity_told = true;
+            c.activity_more = true;
+            c.activity_programs = true;
+            c.hand_told = true;
+        }
+        Ok(())
+    })
 }
 
 /// The desktop app's one switch: reading, hand edits and hand coding together.
 /// Off forgets that you were told, so nothing here is on by default any more. What
 /// you turned off by name stays off.
 pub fn set_counting(dir: &Path, on: bool) -> Result<(), String> {
-    set_activity(dir, on)?;
-    if !on {
-        let mut c = load(dir)?;
-        c.hand_told = false;
-        c.hand_edits = c.hand_edits.filter(|on| !on);
-        c.hand_coding = c.hand_coding.filter(|on| !on);
-        save(dir, &c)?;
-    }
-    Ok(())
+    change(dir, |c| {
+        c.count_activity(on);
+        if !on {
+            c.hand_told = false;
+            c.hand_edits = c.hand_edits.filter(|on| !on);
+            c.hand_coding = c.hand_coding.filter(|on| !on);
+        }
+        Ok(())
+    })
 }
 
 /// Ember was removed from every tool: stop looking at code with no AI around, and
 /// say so again before it ever starts anew.
 pub fn forget_hand_told(dir: &Path) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.hand_told = false;
-    c.hand_coding = c.hand_coding.filter(|on| !on);
-    save(dir, &c)
+    change(dir, |c| {
+        c.hand_told = false;
+        c.hand_coding = c.hand_coding.filter(|on| !on);
+        Ok(())
+    })
 }
 
 /// Remember when the person was told about the Hackatime total.
 pub fn set_hackatime_told(dir: &Path, now: i64) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.hackatime_told = Some(now);
-    save(dir, &c)
+    change(dir, |c| {
+        c.hackatime_told = Some(now);
+        Ok(())
+    })
 }
 
 /// Turn counting active time on or off.
 pub fn set_activity(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.activity = Some(on);
-    c.activity_told = true;
-    c.activity_more = true;
-    // On says what all of it does. Off says nothing about hand edits.
-    c.hand_told |= on;
-    save(dir, &c)
+    change(dir, |c| {
+        c.count_activity(on);
+        Ok(())
+    })
 }
 
 /// Turn timelapses that start on their own on or off.
 pub fn set_auto_timelapse(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.auto_timelapse = Some(on);
-    save(dir, &c)
+    change(dir, |c| {
+        c.auto_timelapse = Some(on);
+        Ok(())
+    })
 }
 
 /// Turn noticing servers on or off.
 pub fn set_servers(dir: &Path, on: bool) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.servers = Some(on);
-    save(dir, &c)
+    change(dir, |c| {
+        c.servers = Some(on);
+        Ok(())
+    })
 }
 
 /// Remember that the person was told about it.
 pub fn set_activity_told(dir: &Path) -> Result<(), String> {
-    let mut c = load(dir)?;
-    c.activity_told = true;
-    c.activity_more = true;
-    c.hand_told = true;
-    save(dir, &c)
+    change(dir, |c| {
+        c.activity_told = true;
+        c.activity_more = true;
+        c.activity_programs = true;
+        c.hand_told = true;
+        Ok(())
+    })
 }
 
 /// The folder as an absolute path, resolving symlinks when it exists.
@@ -229,28 +318,77 @@ pub fn exclude(dir: &Path, folder: &Path) -> Result<(bool, Excluded), String> {
         path: abs.to_string_lossy().into_owned(),
         project: hooks::project_name(&abs),
     };
-    let mut c = load(dir)?;
-    if c.excluded.iter().any(|e| e.path == entry.path) {
-        return Ok((false, entry));
-    }
-    c.excluded.push(entry.clone());
-    save(dir, &c)?;
-    Ok((true, entry))
+    change(dir, |c| {
+        let new = c.excluded.iter().all(|e| e.path != entry.path);
+        if new {
+            c.excluded.push(entry.clone());
+        }
+        Ok((new, entry))
+    })
 }
 
 /// Stop excluding a folder. Returns the entry that was removed, if any.
 pub fn include(dir: &Path, folder: &Path) -> Result<Option<Excluded>, String> {
     let abs = absolute(folder)?.to_string_lossy().into_owned();
-    let mut c = load(dir)?;
-    let Some(i) = c.excluded.iter().position(|e| e.path == abs) else {
-        return Ok(None);
-    };
-    let gone = c.excluded.remove(i);
-    save(dir, &c)?;
-    Ok(Some(gone))
+    change(dir, |c| {
+        let at = c.excluded.iter().position(|e| e.path == abs);
+        Ok(at.map(|i| c.excluded.remove(i)))
+    })
+}
+
+/// With links resolved, as excluded folders are kept. For a file that is gone, the
+/// nearest folder that is still there counts.
+pub(crate) fn real_path(path: &Path) -> PathBuf {
+    for a in path.ancestors() {
+        if let Ok(real) = a.canonicalize() {
+            return match path.strip_prefix(a) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+/// The project to log work in `folder` under. In an excluded folder that is the
+/// excluded folder's own, which `filter` drops. Its real name wouldn't do: with
+/// `~/work` excluded, nothing in an event for `client-a` says it was in there.
+pub(crate) fn logged_project(folder: &Path) -> String {
+    excluded_project(folder).unwrap_or_else(|| hooks::project_name(folder))
+}
+
+/// The project of the excluded folder that `folder` is in, if any.
+pub(crate) fn excluded_project(folder: &Path) -> Option<String> {
+    // With a damaged file nothing is recorded at all: see `filter`.
+    load(&store::data_dir().ok()?).ok()?.excluded_around(folder)
 }
 
 impl Control {
+    /// When the pause ended, if it had an end and that has passed.
+    fn pause_over(&self, now: i64) -> Option<i64> {
+        self.resume_at.filter(|at| self.paused && *at <= now)
+    }
+
+    fn excluded_around(&self, folder: &Path) -> Option<String> {
+        if self.excluded.is_empty() {
+            return None;
+        }
+        let real = real_path(folder);
+        self.excluded
+            .iter()
+            .find(|x| folder.starts_with(&x.path) || real.starts_with(&x.path))
+            .map(|x| x.project.clone())
+    }
+
+    fn count_activity(&mut self, on: bool) {
+        self.activity = Some(on);
+        self.activity_told = true;
+        self.activity_more = true;
+        self.activity_programs = true;
+        // On says what all of it does. Off says nothing about hand edits.
+        self.hand_told |= on;
+    }
+
     /// Whether code you change yourself is looked for.
     pub fn hand_edits_on(&self) -> bool {
         self.hand_edits.unwrap_or(self.hand_told)
@@ -348,6 +486,66 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_with_an_end_ends_on_its_own() {
+        let dir = tmp("pause-until");
+        let now = store::now();
+        assert!(pause_until(&dir, now).is_err());
+        assert!(pause_until(&dir, now + 3_600).unwrap());
+        assert!(!pause_until(&dir, now + 7_200).unwrap(), "was paused");
+        assert_eq!(load(&dir).unwrap().resume_at, Some(now + 7_200));
+        assert!(filter_here(&dir, vec![ev("a")]).unwrap().is_empty());
+
+        // As if the end came 10 minutes ago and nothing looked since.
+        let over = Control {
+            paused: true,
+            resume_at: Some(now - 600),
+            ..Default::default()
+        };
+        std::fs::write(path(&dir), serde_json::to_string(&over).unwrap()).unwrap();
+        assert_eq!(filter_here(&dir, vec![ev("a")]).unwrap().len(), 1);
+        assert_eq!(read(&dir).unwrap(), Control::default());
+        // The pause is noted as over when it was, not when somebody looked.
+        assert_eq!(crate::remote::pauses(&dir)[0].1, Some(now - 600));
+    }
+
+    #[test]
+    fn how_long_a_pause_lasts() {
+        let end = |t| pause_end(t, 100_000, 3_600);
+        assert_eq!(end("30m"), Ok(101_800));
+        assert_eq!(end("2h"), Ok(107_200));
+        // Local midnight, an hour east of UTC.
+        assert_eq!(end("tomorrow"), Ok(2 * 86_400 - 3_600));
+        for bad in [
+            "",
+            "m",
+            "0h",
+            "-1h",
+            "2",
+            "2d",
+            "1.5h",
+            "999h",
+            "9999999999999999999h",
+            "1é",
+        ] {
+            assert!(end(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pausing_again_after_a_pause_ran_out_is_a_new_pause() {
+        let dir = tmp("pause-again");
+        let over = Control {
+            paused: true,
+            resume_at: Some(store::now() - 600),
+            ..Default::default()
+        };
+        std::fs::write(path(&dir), serde_json::to_string(&over).unwrap()).unwrap();
+        assert!(set_paused(&dir, true).unwrap());
+        let c = load(&dir).unwrap();
+        assert!(c.paused && c.resume_at.is_none());
+    }
+
+    #[test]
     fn exclude_drops_that_project_only() {
         let dir = tmp("exclude");
         let proj = dir.join("secret-game");
@@ -385,6 +583,41 @@ mod tests {
         assert!(include(&dir, &proj).unwrap().is_some());
         assert!(include(&dir, &proj).unwrap().is_none());
         assert_eq!(filter_here(&dir, vec![ev("p")]).unwrap().len(), 1);
+    }
+
+    /// The app, a terminal and the hooks each change one setting at the same time.
+    #[test]
+    fn changes_made_at_the_same_time_are_all_kept() {
+        let dir = tmp("same-time");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let dir = &dir;
+                s.spawn(move || {
+                    for i in 0..10 {
+                        exclude(dir, &dir.join(format!("p{n}-{i}"))).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&dir).unwrap().excluded.len(), 80);
+    }
+
+    #[test]
+    fn a_hook_never_reads_half_a_file() {
+        let dir = tmp("half");
+        set_paused(&dir, true).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in 0..300 {
+                    set_servers(&dir, i % 2 == 0).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                assert!(load(&dir).unwrap().paused);
+            }
+        });
     }
 
     #[test]

@@ -71,10 +71,7 @@ pub fn import() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        // Log first, then remember the place: a crash in between can only
-        // mean reading a little again, never losing events.
-        store::append_imported(events)?;
-        logread::save_state("pi", &progress)?;
+        logread::append_and_save(events, "pi", &progress)?;
         Ok(n)
     })
 }
@@ -216,7 +213,11 @@ fn feed(v: &Value, st: &mut FileState, now: i64, out: &mut Vec<Event>) {
                 }
             }
         }
-        Some("toolResult") if st.open => st.last = ts,
+        Some("toolResult") if st.open => {
+            st.last = ts;
+            // Pi doesn't write anything when it is killed, so say that it was at work.
+            out.push(event(ts, TOOL, st.cwd.as_deref(), EventKind::AgentTool));
+        }
         _ => {}
     }
 }
@@ -278,16 +279,18 @@ mod tests {
 
         let mut st = FileState::default();
         let events = read_new_at(NOW, &file, &mut st).unwrap();
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].project, "game");
         assert_eq!(events[0].tool, "pi");
         match &events[0].kind {
             EventKind::Prompt(s) => assert_eq!(s.words, 7),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(events[1].kind, EventKind::AgentStop));
-        assert_eq!(events[1].ts - events[0].ts, 60);
-        // The tool-use reply in the middle did not end the turn.
+        // The tool-use reply in the middle did not end the turn. It says that Pi was at work.
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert_eq!(events[1].ts - events[0].ts, 29);
+        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        assert_eq!(events[2].ts - events[0].ts, 60);
 
         assert!(read_new_at(NOW, &file, &mut st).unwrap().is_empty());
         // Another prompt, with the next line still being written.

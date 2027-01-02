@@ -428,13 +428,35 @@ V014 = [
     ]),
 ]
 
-# Merged after v0.1.4. Move these to a list of their own when the next release is out.
-SINCE_RELEASE = [
-    ("Timelapses", [
+V020 = [
+    ("Set up", [
+        ("One-step setup", "<code>ember setup</code> finds your AI tools and editors, asks, then adds hooks and Ember's editor plugins and offers sign-in. The install script runs it for you.", [238]),
+        ("A clearer first receipt", "Setup says to sign in before you start, and <code>ember receipt</code> says how much of what you sent was verified.", [250]),
+    ]),
+    ("Count more of your work", [
+        ("Trying your own game or app", "After you leave a coding app, a program you run from a repository you've used AI in counts for up to 10 minutes while you use it. Receipts show how much of your time this was.", [271, 273, 277, 279]),
+        ("Looking things up", "While the AI works, up to 30 seconds in the browser counts after you leave your editor or terminal.", [286]),
+        ("More terminals", "Sakura, QTerminal, Tilix, Yakuake and others that counted nothing now count.", [278]),
+        ("Typing in JetBrains and Godot", "Code you type by hand counts. Before, only runs did.", [240]),
+    ]),
+    ("Count it more exactly", [
+        ("Tested against real AI tools", "Eight miscounts fixed. Copilot, Gemini, Qwen, opencode and Kilo need <code>ember setup all --write</code> once more.", [285]),
+        ("Second screen", "Scrolling a chat or video on your other screen while the AI works no longer counts.", [241]),
+        ("A quicker look at what's in front", "Ember now checks every 2 seconds, not 5.", [281]),
+        ("Harder to cheat", "The server holds receipts that leave out or reuse time in ways a cheater would.", [250, 277]),
+    ]),
+    ("App and speed", [
         ("Timelapses that start by themselves", "The desktop app can record while you work in a creative app like Blender or Krita. It asks you once, and is off until you say yes.", [232]),
+        ("Faster", "The local log reads about three times faster, and the app and leaderboard load faster.", [237, 239, 243]),
+        ("Fixes", "Setup never writes over settings it can't read, a full disk no longer stops tracking for good, and <code>ember exclude</code> covers the projects inside the folder.", [284, 234]),
+    ]),
+    ("For programs and reviewers", [
+        ("Make your own program key", "Organizers can ask for a program at <code>/programs</code> on the server.", [282]),
+        ("Ready for a whole program", "Many people can sign in at once from one network.", [283]),
     ]),
 ]
 
+V014_RELEASE = {"tag": "v0.1.4", "date": "2026-12-25", "url": REPO + "/releases/tag/v0.1.4"}
 V013_RELEASE = {"tag": "v0.1.3", "date": "2026-12-25", "url": REPO + "/releases/tag/v0.1.3"}
 V012_RELEASE = {"tag": "v0.1.2", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.2"}
 V011_RELEASE = {"tag": "v0.1.1", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.1"}
@@ -455,12 +477,12 @@ def whats_new():
     first = FIRST_RELEASE
     prev = V011_RELEASE
     plain = lambda groups: "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in groups)
-    since = plain(SINCE_RELEASE)
+    last = V014_RELEASE
     mid = V012_RELEASE
     old = V013_RELEASE
     gid = lambda g: "wn-" + "-".join(g.lower().split())
-    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V014)
-    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V014) + f'<a href="#wn-013">{old["tag"]}</a><a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V020)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V020) + f'<a href="#wn-014">{last["tag"]}</a><a href="#wn-013">{old["tag"]}</a><a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
@@ -470,14 +492,15 @@ def whats_new():
 </section>
 <div class="p-in p-body wn-body">
 <nav class="wn-jump" aria-label="On this page">{jump}</nav>
-<section class="wn-rel" aria-labelledby="wn-main">
- <h2 id="wn-main">Not in a release yet</h2>
- {since}
+<section class="wn-rel" aria-labelledby="wn-020">
+ <h2 id="wn-020">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
+ <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>, then <code>ember setup</code>.</p>
+ {groups}
 </section>
 <section class="wn-rel" aria-labelledby="wn-014">
- <h2 id="wn-014">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
- <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
- {groups}
+ <h2 id="wn-014">{last["tag"]} <span class="wn-date">{last["date"]}</span></h2>
+ <p><a href="{last["url"]}">Release notes</a>.</p>
+ {plain(V014)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-013">
  <h2 id="wn-013">{old["tag"]} <span class="wn-date">{old["date"]}</span></h2>
@@ -503,7 +526,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember: what's in {rel['tag']}, and what was in {old['tag']}, {mid['tag']}, {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {last['tag']}, {old['tag']}, {mid['tag']}, {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 
