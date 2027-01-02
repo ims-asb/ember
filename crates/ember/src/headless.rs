@@ -213,6 +213,13 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        // For a moment after the start, /proc still shows no arguments.
+        for _ in 0..200 {
+            if read_proc(child.id()).is_some_and(|(_, args)| !args.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let (proc, ps) = (read_proc(child.id()), ask_ps(child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
