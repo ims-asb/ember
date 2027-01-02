@@ -71,6 +71,19 @@ pub fn idle_secs() -> Option<i64> {
     system::idle_secs().filter(|s| *s >= 0)
 }
 
+/// Seconds since anything was typed or clicked, also by a program that does it for
+/// you (dictation, screen sharing). For a hook: nothing on Wayland, where asking can
+/// hang.
+pub fn untouched_secs() -> Option<i64> {
+    if !possible() || cfg!(target_os = "linux") && set("WAYLAND_DISPLAY") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    return system::untouched_secs().filter(|s| *s >= 0);
+    #[cfg(not(target_os = "macos"))]
+    idle_secs()
+}
+
 /// The app in front, in lower case: its bundle id on a Mac
 /// (`com.apple.terminal`), its program on Windows (`code.exe`), its window
 /// class or app id on Linux (`gnome-terminal-server`).
@@ -254,12 +267,22 @@ mod system {
     const INT64: isize = 4;
     /// kCGEventSourceStateHIDSystemState: what the hardware did.
     const HARDWARE: i32 = 1;
+    /// kCGEventSourceStateCombinedSessionState: that, and what programs posted.
+    const SESSION: i32 = 0;
     /// kCGAnyInputEventType.
     const ANY_INPUT: u32 = u32::MAX;
 
     pub fn idle_secs() -> Option<i64> {
+        since_input(HARDWARE)
+    }
+
+    pub fn untouched_secs() -> Option<i64> {
+        Some(since_input(HARDWARE)?.min(since_input(SESSION)?))
+    }
+
+    fn since_input(state: i32) -> Option<i64> {
         // SAFETY: takes two numbers and returns one.
-        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, ANY_INPUT) };
+        let secs = unsafe { CGEventSourceSecondsSinceLastEventType(state, ANY_INPUT) };
         secs.is_finite().then_some(secs as i64)
     }
 

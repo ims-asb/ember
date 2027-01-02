@@ -83,7 +83,18 @@ The limits are `commit_ratio`, `commit_min_edit_lines`, `commit_min_secs` and
 logged it was started by a non-interactive run: an ancestor process that is
 `claude -p`, `claude --print`, `codex exec`, `opencode run`, `gemini --prompt`
 and the like, or `CI` set in the environment (a person driving Claude Code through
-an IDE extension with `--input-format stream-json` is not counted). Only a yes
+an IDE extension with `--input-format stream-json` is not counted). A prompt that a
+hook reports gets the same mark in two more cases:
+
+- No AI tool is behind it: something else ran the hook, and no session file of the
+  tool is being written. A hook of yours that passes the tool's input on is fine,
+  since the tool still writes its session.
+- Nobody was at the computer: it is at least the fourth prompt in a row to one tool
+  with the keyboard and mouse untouched. This isn't looked at where you may be typing
+  on another device or Ember can't see the keyboard, or with `ember auto off activity`.
+
+Anything that can't be read counts as fine. One prompt that starts hours of agent work
+is never marked for the length of the run. Only a yes
 or no is kept, never the command line. If more than half of a receipt's prompts
 (at least 10) are headless, the receipt is held. `codex exec` runs
 read from Codex's own session logs are still skipped entirely, as before.

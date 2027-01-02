@@ -37,7 +37,7 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   be reversed into words; within your own account they do show which prompts share words), and for edits and commits the
   number of lines added, lines removed, bytes changed and files changed (no file names or code),
   for test runs how long they took, and for prompts a yes/no for whether the run was non-interactive
-  (like `claude -p`). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
+  (like `claude -p`, no AI tool behind it, or nobody at the keyboard). Receipts carry the same counts per commit (lines added and removed, files changed). Lines are hash-chained, so edits
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
@@ -323,6 +323,16 @@ in one small file (`activity_at_work`), which is never sent.
   30 minutes after, and takes the startup entry away unless art apps or `ember wakatime on` need it. `ember auto off activity` stops all of this. The box under
   setup in the desktop app turns off this and hand edits together. `ember pause` stops it too.
 - macOS asks for no permission, because this doesn't read keys or the screen.
+
+Each prompt that an AI tool's hook reports asks once more how many seconds ago the keyboard or
+mouse was last used, to see that somebody was there. `ember auto off activity` turns that off too.
+
+## Which program reported a prompt
+
+When a hook reports a prompt, Ember reads the command lines of the programs that started it (on Windows
+only their names), to see that an AI tool did. If something else did, it also looks at when the session
+file the hook names was last written. All of it stays on your computer and is dropped at once. What is
+kept is the yes/no above, and for a new session where its file should appear (`expected_session.json`, never sent).
 
 ## Hand edits (on by default)
 
