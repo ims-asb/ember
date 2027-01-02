@@ -203,6 +203,7 @@ pub fn run() -> ExitCode {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
     }
+    let args = args::flags_last(&args);
     match args.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => {
             print!("{}", overview(&next_step()));
@@ -1245,11 +1246,8 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 fn report(rest: &[&str]) -> Result<(), String> {
     sync::print_revoked_hint();
     import_quietly();
-    let days: Option<i64> = match flag(rest, "--days")? {
-        Some(d) => Some(
-            d.parse()
-                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
-        ),
+    let days = match flag(rest, "--days")? {
+        Some(_) => Some(days_flag(rest, 0)?),
         None => None,
     };
     let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
@@ -1385,7 +1383,7 @@ fn recap_cmd(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `YYYY-MM-DD` with digits where they belong.
+/// A day that exists, written `YYYY-MM-DD`.
 pub(crate) fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
     b.len() == 10
@@ -1396,6 +1394,9 @@ pub(crate) fn valid_date(d: &str) -> bool {
                 c.is_ascii_digit()
             }
         })
+        // 30 February reads as 2 March.
+        && ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+            .is_some_and(|ts| ember_core::utc_date(ts) == d)
 }
 
 /// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.
@@ -1482,9 +1483,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         ))?;
     // Commit messages only come from the repository you're standing in.
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
-            .unwrap_or_default()
+        journal::commits_since(&cwd, since)
     } else {
         Vec::new()
     };
@@ -1648,9 +1647,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let from = to - hours * 3_600;
     let ledger = store::load()?;
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
-            .unwrap_or_default()
+        journal::commits_between(&cwd, from, to)
     } else {
         Vec::new()
     };
@@ -1682,6 +1679,14 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
     if let Some(hint) = vouch_hint(&vouching) {
         eprintln!("{hint}\n");
+    }
+    let out = flag(rest, "--out")?;
+    if let Some(out) = out {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
     }
     if submit {
         confirm_submit(&receipt, yes)?;
@@ -1716,12 +1721,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
             review = server;
         }
-    } else if let Some(out) = flag(rest, "--out")? {
-        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
-        println!(
-            "Wrote {out}: {} for `{project}`.",
-            duration(receipt.claimed_secs)
-        );
+    } else if out.is_some() {
+        // Written above.
     } else if std::io::stdout().is_terminal() {
         // A person is reading: the file itself is pages of hashes.
         print!(
@@ -1908,6 +1909,8 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
             .parse()
             .ok()
             .filter(|d| *d > 0)
+            // Everything there is, and still a number of seconds that fits.
+            .map(|d: i64| d.min(1_000_000))
             .ok_or(format!("--days needs a positive number, got `{d}`")),
         None => Ok(default),
     }

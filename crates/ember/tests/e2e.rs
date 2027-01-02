@@ -368,7 +368,18 @@ fn a_session_goes_from_hooks_to_receipt_and_the_numbers_agree() {
     assert!(codex > 0, "the Codex session earned nothing: {export}");
 
     // The receipt: submitted to the server, which re-runs the rules itself.
-    let submitted = client.run(&["receipt", "--project", "e2e-proj", "--submit", "--yes"]);
+    let copy = client.data.join("copy.json");
+    let submitted = client.run(&[
+        "receipt",
+        "--project",
+        "e2e-proj",
+        "--submit",
+        "--yes",
+        "--out",
+        copy.to_str().unwrap(),
+    ]);
+    let copy: Value = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(copy["project"], "e2e-proj");
     let url = submitted
         .split_whitespace()
         .find_map(|w| w.find("/s/").map(|i| &w[i..]))
