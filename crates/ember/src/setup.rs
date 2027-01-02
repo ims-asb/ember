@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use crate::logread::env_dir;
+
 /// Forward slashes work everywhere hooks run (cmd, PowerShell, Git Bash, sh),
 /// while backslashes can be eaten by sh on Windows.
 fn portable(exe: &str) -> String {
@@ -604,13 +606,27 @@ pub fn antigravity_hooks_path() -> Result<PathBuf, String> {
     Ok(home()?.join(".gemini").join("config").join("hooks.json"))
 }
 
-/// Where Amp loads user-level plugins: `$XDG_CONFIG_HOME/amp/plugins`, else `~/.config/amp/plugins`.
-pub fn amp_plugin_path() -> Result<PathBuf, String> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(x) => PathBuf::from(x),
-        None => home()?.join(".config"),
-    };
-    Ok(base.join("amp").join("plugins").join("ember.js"))
+/// A settings folder the person moved. Unit tests work in a made-up home and
+/// must never reach the real folder of whoever runs them.
+fn moved_to(var: &str) -> Option<PathBuf> {
+    env_dir(var).filter(|_| !cfg!(test))
+}
+
+/// Where opencode, Kilo and Amp keep their settings folder: `$XDG_CONFIG_HOME`,
+/// else `~/.config`.
+fn config_home(home: &Path) -> PathBuf {
+    moved_to("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))
+}
+
+/// The settings folder of a tool that lets you move it, wherever it is now.
+pub fn tool_folder(home: &Path, tool: &str) -> Option<PathBuf> {
+    Some(match tool {
+        "claude-code" => moved_to("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+        "copilot" => moved_to("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
+        "junie" => junie_home(home),
+        "opencode" | "kilo" | "amp" => config_home(home).join(tool),
+        _ => return None,
+    })
 }
 
 const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
@@ -788,38 +804,21 @@ pub fn opencode_state(text: &str, exe: &str) -> Install {
 
 /// Where each tool's hook file lives under `home` (git is per repository, so it is not here).
 pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
+    if let Some(folder) = tool_folder(home, tool) {
+        return match tool {
+            "claude-code" => folder.join("settings.json"),
+            "copilot" => folder.join("hooks").join("ember.json"),
+            "junie" => folder.join("config.json"),
+            _ => folder.join("plugins").join("ember.js"),
+        };
+    }
     match tool {
-        "claude-code" => home.join(".claude").join("settings.json"),
         "cursor" => home.join(".cursor").join("hooks.json"),
-        "copilot" => match std::env::var_os("COPILOT_HOME") {
-            Some(c) => PathBuf::from(c),
-            None => home.join(".copilot"),
-        }
-        .join("hooks")
-        .join("ember.json"),
         "gemini" => home.join(".gemini").join("settings.json"),
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
-        "junie" => junie_home(home).join("config.json"),
-        "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
-        "kilo" => home
-            .join(".config")
-            .join("kilo")
-            .join("plugins")
-            .join("ember.js"),
-        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x),
-            None => home.join(".config"),
-        }
-        .join("amp")
-        .join("plugins")
-        .join("ember.js"),
-        _ => home
-            .join(".config")
-            .join("opencode")
-            .join("plugins")
-            .join("ember.js"),
+        _ => home.join(".codeium").join("windsurf").join("hooks.json"),
     }
 }
 
