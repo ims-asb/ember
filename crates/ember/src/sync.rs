@@ -838,17 +838,18 @@ fn browser_login_with(
 
 /// Best effort: the URL is printed too, so a failure here is fine.
 pub fn open_in_browser(url: &str) {
-    use std::process::{Command, Stdio};
+    use crate::store::outside;
+    use std::process::Stdio;
     let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
+        let mut c = outside("open");
         c.arg(url);
         c
     } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
+        let mut c = outside("rundll32");
         c.args(["url.dll,FileProtocolHandler", url]);
         c
     } else {
-        let mut c = Command::new("xdg-open");
+        let mut c = outside("xdg-open");
         c.arg(url);
         c
     };

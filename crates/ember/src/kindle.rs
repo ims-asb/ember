@@ -283,7 +283,7 @@ pub fn camera_args(device: &str, out: &Path) -> Result<Vec<String>, String> {
 /// desktop app has none for it to share.
 fn quiet(program: &str) -> Command {
     #[allow(unused_mut)]
-    let mut c = Command::new(program);
+    let mut c = store::outside(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -313,7 +313,7 @@ pub fn grab_camera(path: &Path, device: &str, low_cpu: bool) -> Result<(), Strin
     } else {
         ("ffmpeg".to_string(), args)
     };
-    let out = Command::new(prog)
+    let out = store::outside(prog)
         .args(args)
         .output()
         .map_err(|_| "ffmpeg is needed for the camera; install it from ffmpeg.org".to_string())?;

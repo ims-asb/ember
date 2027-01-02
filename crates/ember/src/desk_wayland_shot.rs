@@ -11,6 +11,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::*;
+use crate::store::outside;
 use crate::window_shot::{Allowed, SKIPPED};
 
 /// A big window takes GNOME a moment to pack.
@@ -50,7 +51,7 @@ pub fn supported() -> Result<(), String> {
 }
 
 fn has(program: &str, ask: &str) -> Result<(), String> {
-    let found = Command::new(program).arg(ask).output();
+    let found = outside(program).arg(ask).output();
     found.map(drop).map_err(|_| format!("it needs `{program}`"))
 }
 
@@ -58,13 +59,13 @@ pub fn save(allowed: Allowed, path: &Path) -> Result<(), String> {
     match desktop() {
         Some(Desktop::Gnome { .. }) => gnome(allowed, path),
         Some(Desktop::Kde) => by_program(allowed, path, &|| {
-            let mut c = Command::new("spectacle");
+            let mut c = outside("spectacle");
             // In the background, the active window, no notification, no title bar.
             c.args(["-b", "-a", "-n", "-e", "-o"]).arg(path);
             Some(c)
         }),
         Some(Desktop::Wlroots) => by_program(allowed, path, &|| {
-            let mut c = Command::new("grim");
+            let mut c = outside("grim");
             c.arg("-g").arg(window_place()?).arg(path);
             Some(c)
         }),
@@ -111,7 +112,7 @@ fn by_program(
 }
 
 fn answer(program: &str, args: &[&str]) -> Option<Value> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let out = outside(program).args(args).output().ok()?;
     serde_json::from_slice(&out.stdout).ok()
 }
 

@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -203,7 +203,7 @@ fn installed_claude_version(home: &Path, path: Option<OsString>) -> Option<(u64,
 
 /// The version `program --version` prints, giving up after `wait`.
 fn version_of(program: &Path, wait: Duration) -> Option<(u64, u64, u64)> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::store::outside(program);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1224,7 +1224,7 @@ mod tests {
     /// process still holds it open ("text file busy").
     #[cfg(unix)]
     fn wait_until_runnable(script: &Path) {
-        while Command::new(script)
+        while std::process::Command::new(script)
             .output()
             .is_err_and(|e| e.raw_os_error() == Some(26))
         {

@@ -57,6 +57,71 @@ pub fn self_path() -> String {
         .unwrap_or_else(|_| "ember".into())
 }
 
+/// Run a program that is not part of Ember. The desktop app's AppImage comes with
+/// its own copies of system libraries and points these variables at them; a
+/// browser or screenshot tool started with them may load the wrong copy and stop.
+pub fn outside(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    for (name, value) in appimage_vars() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+}
+
+/// The same for all this process starts. Only for a command: the app's window
+/// needs these variables itself. Call it before any thread starts.
+pub fn leave_appimage() {
+    for (name, value) in appimage_vars() {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+/// What to change in the environment: nothing outside the app's AppImage.
+fn appimage_vars() -> Vec<(String, Option<String>)> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    match (std::env::current_exe(), std::env::var_os("APPDIR")) {
+        // Another AppImage (an editor, say) passes its APPDIR on to its terminal.
+        (Ok(exe), Some(dir)) if exe.starts_with(&dir) => {
+            let text = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            without_appdir(text, &PathBuf::from(dir))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Take the places inside `dir` out of the variables. `APPDIR` itself stays:
+/// [`self_path`] needs it.
+fn without_appdir(
+    vars: impl Iterator<Item = (String, String)>,
+    dir: &std::path::Path,
+) -> Vec<(String, Option<String>)> {
+    vars.filter_map(|(name, value)| {
+        // Its start script sets one theme for the window, whatever yours is.
+        if name == "GTK_THEME" {
+            return Some((name, None));
+        }
+        let inside = |p: &&str| std::path::Path::new(p).starts_with(dir);
+        if name == "APPDIR" || !value.split(':').any(|p| inside(&p)) {
+            return None;
+        }
+        let left: Vec<&str> = value
+            .split(':')
+            .filter(|p| !p.is_empty() && !inside(p))
+            .collect();
+        Some((name, (!left.is_empty()).then(|| left.join(":"))))
+    })
+    .collect()
+}
+
 /// After an update renames a new binary over a running one, Linux names the
 /// running one `<path> (deleted)`. The path to use is the new binary's.
 fn replaced(exe: PathBuf) -> PathBuf {
@@ -785,6 +850,33 @@ pub(crate) fn text_hash(dir: &std::path::Path, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_outside_the_appimage_get_your_own_environment() {
+        let dir = "/tmp/.mount_EmberX";
+        let vars = [
+            ("LD_LIBRARY_PATH", format!("{dir}/usr/lib/:{dir}/lib64/:")),
+            ("PATH", format!("{dir}/usr/bin/:/home/a/bin:/usr/bin")),
+            ("GIO_MODULE_DIR", format!("{dir}//usr/lib/gio/modules")),
+            ("GTK_THEME", "Adwaita:light".into()),
+            ("APPDIR", dir.into()),
+            ("APPIMAGE", "/home/a/Ember.AppImage".into()),
+            ("LANG", "en_US.UTF-8".into()),
+            // Yours, and not in the AppImage.
+            ("PYTHONPATH", "/tmp/.mount_EmberXY::/home/a/py".into()),
+        ];
+        let vars = vars.map(|(k, v)| (k.to_string(), v)).into_iter();
+        let mut got = without_appdir(vars, std::path::Path::new(dir));
+        got.sort();
+        let want = [
+            ("GIO_MODULE_DIR", None),
+            ("GTK_THEME", None),
+            ("LD_LIBRARY_PATH", None),
+            ("PATH", Some("/home/a/bin:/usr/bin")),
+        ]
+        .map(|(k, v)| (k.to_string(), v.map(String::from)));
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn hooks_point_at_the_appimage_not_its_temporary_mount() {

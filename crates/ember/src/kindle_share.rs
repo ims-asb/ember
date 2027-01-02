@@ -11,7 +11,6 @@
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use ember_core::lapse::{sha256_hex, Frame};
@@ -271,7 +270,7 @@ fn make_video(dir: &Path, count: usize, max_bytes: u64, low_cpu: bool) -> Result
         } else {
             ("ffmpeg".to_string(), args)
         };
-        let done = Command::new(prog).args(args).status().map_err(|_| {
+        let done = store::outside(prog).args(args).status().map_err(|_| {
             "ffmpeg is needed to build the video; install it from ffmpeg.org".to_string()
         })?;
         if !done.success() {
