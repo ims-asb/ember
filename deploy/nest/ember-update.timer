@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for an Ember server update every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

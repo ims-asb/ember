@@ -8,6 +8,8 @@ After=network-online.target
 User=ember
 Group=ember
 EnvironmentFile=/etc/ember/ember.env
+# Written by setup.sh; /version shows it.
+EnvironmentFile=-/etc/ember/commit.env
 WorkingDirectory=/var/lib/ember
 ExecStart=/usr/local/bin/ember-server
 Restart=always

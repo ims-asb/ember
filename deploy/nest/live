@@ -1,0 +1,3 @@
+# The commit the live server should run, when it updates itself (auto-update.sh).
+# Changing this line on main updates the server within about 10 minutes.
+8f148c2899c88bf90af4bd8a1bde3c0cf8fde29b

@@ -6,6 +6,7 @@
 //! - One account can store about 100 MB a day (`PER_ACCOUNT`).
 //! - When the disk is nearly full, uploads get 507. Pages, sign-in and account
 //!   deletion keep working, and SQLite never meets a full disk.
+//! - `GET /version` says which commit is running, when the deploy sets it.
 //! - `GET /healthz` says the server can read its database. `GET /healthz/full`
 //!   also looks at the disk and the newest backup, for the uptime check.
 
@@ -127,7 +128,13 @@ fn backups(dir: &Path) -> Option<&'static str> {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/version", get(version))
         .route("/healthz/full", get(healthz_full))
+}
+
+/// The commit this server was built from, as `deploy/nest/setup.sh` noted it.
+async fn version() -> String {
+    std::env::var("EMBER_COMMIT").unwrap_or_else(|_| "unknown".to_string())
 }
 
 async fn healthz(State(s): State<AppState>) -> Response {

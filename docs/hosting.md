@@ -200,6 +200,24 @@ The settings in `/etc/ember/ember.env` (the Hack Club client secret among them) 
 in a backup. Keep a copy of that file too. To bring a lost server back: run the fast
 path, put `ember.env` back, upload the backup and restore it (below).
 
+## Updates without logging in
+
+Turn it on once, on the server:
+
+```
+curl -fsSL https://raw.githubusercontent.com/ims-asb/ember/main/deploy/nest/setup.sh | EMBER_AUTO_UPDATE=1 bash -s -- https://YOUR-PUBLIC-ADDRESS
+```
+
+Every 10 minutes the server reads `deploy/nest/live` on main. When that names a
+newer commit, it runs `setup.sh` for it: a backup, a build, a restart and a
+health check. If the new server doesn't answer, the one before it is put back and
+that commit isn't tried again. `GET /version` shows what is running, and
+`journalctl -u ember-update` shows what happened. Turn it off with
+`systemctl disable --now ember-update.timer`.
+
+Whoever can change main on the repository it follows can then change what your
+server runs. Only turn it on if you trust that.
+
 ## Restore a backup
 
 ```

@@ -14,8 +14,11 @@ apt-get install -y -qq build-essential git curl ca-certificates sqlite3 >/dev/nu
 . "$HOME/.cargo/env"
 
 SRC=/opt/ember
-if [ -d "$SRC/.git" ]; then git -C "$SRC" pull -q --ff-only; else git clone -q https://github.com/ims-asb/ember "$SRC"; fi
+[ -d "$SRC/.git" ] || git clone -q https://github.com/ims-asb/ember "$SRC"
 cd "$SRC"
+# EMBER_REF is the commit auto-update.sh asks for. By hand, it is the newest main.
+if [ -n "${EMBER_REF:-}" ]; then git fetch -q origin; git checkout -q --detach "$EMBER_REF"
+else git checkout -q main; git pull -q --ff-only; fi
 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" cargo build --profile server --locked -p ember-server
 
 id ember >/dev/null 2>&1 || useradd --system --home-dir /var/lib/ember --shell /usr/sbin/nologin ember
@@ -41,7 +44,10 @@ if [ ! -f /etc/ember/ember.env ]; then
   install -m 600 deploy/nest/ember.env.example /etc/ember/ember.env
   sed -i "s#^EMBER_PUBLIC_URL=.*#EMBER_PUBLIC_URL=$URL#" /etc/ember/ember.env
 fi
-cp deploy/nest/ember.service deploy/nest/ember-backup.service deploy/nest/ember-backup.timer /etc/systemd/system/
+echo "EMBER_COMMIT=$(git rev-parse HEAD)" >/etc/ember/commit.env
+cp deploy/nest/ember.service deploy/nest/ember-backup.service deploy/nest/ember-backup.timer \
+  deploy/nest/ember-update.service deploy/nest/ember-update.timer /etc/systemd/system/
+install -m 755 deploy/nest/auto-update.sh /usr/local/bin/ember-update
 systemctl daemon-reload
 systemctl enable --now ember-backup.timer ember.service
 systemctl restart ember.service
@@ -58,6 +64,7 @@ if [ "$health" != ok ]; then
   exit 1
 fi
 echo "healthz: ok"
+if [ "${EMBER_AUTO_UPDATE:-}" = 1 ]; then systemctl enable -q --now ember-update.timer; echo "updates: on"; fi
 # Make one backup the way the timer does, so a broken one shows up now.
 if systemctl start ember-backup.service; then echo "backups: ok, every 6 hours"
 else echo "The backup failed. Look at: journalctl -u ember-backup -n 20" >&2; fi
