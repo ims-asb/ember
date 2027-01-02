@@ -769,6 +769,16 @@ fn time_approved_then_rejected_counts_for_a_new_account() {
     assert!(s.verified("ada-again") > 2_000);
 }
 
+/// A prompt of its own length, as a person's are.
+fn asked(k: i64) -> EventKind {
+    let words = 6 + (k * k * 5 % 47) as u32;
+    EventKind::Prompt(ember_core::PromptStats {
+        chars: words * 5,
+        words,
+        ..Default::default()
+    })
+}
+
 /// Five and a half hours of keyboard and mouse use, with a test run now and then.
 fn active_log(from: i64, ai: bool) -> Vec<Entry> {
     let mut events = Vec::new();
@@ -785,6 +795,7 @@ fn active_log(from: i64, ai: bool) -> Vec<Entry> {
             })
         };
         if ai && m % 21 == 0 {
+            add(ts + 1, "claude-code", asked(m / 21), None);
             add(ts + 1, "claude-code", EventKind::AgentStop, None);
         }
         if m % 24 == 0 {
@@ -817,4 +828,234 @@ fn active_time_with_no_ai_near_it_is_held_for_a_reviewer() {
         let notes = v["review"]["notes"].to_string();
         assert!(notes.contains("logged actions"), "{notes}");
     }
+}
+
+/// Coding by hand in `p` while the AI is used in `q`, for 330 minutes.
+fn ai_in_q(from: i64) -> Vec<Entry> {
+    let mut events: Vec<Event> = active_log(from, false)
+        .into_iter()
+        .map(|e| e.event)
+        .collect();
+    for i in 0..16 {
+        for kind in [asked(i), EventKind::AgentStop] {
+            events.push(Event {
+                ts: from + 5 + i * 1_260,
+                project: "q".into(),
+                tool: "claude-code".into(),
+                kind,
+                diff: None,
+                session: None,
+            });
+        }
+    }
+    // Something of theirs in q, so that it has time to put on a receipt.
+    for i in 0..3 {
+        events.push(measured(from + 7 + i * 20, "q"));
+    }
+    events.sort_by_key(|e| e.ts);
+    chain(events)
+}
+
+/// The AI's work in another project counts for a hold only when the server saw it
+/// as it happened, in the same log, on a receipt that isn't held itself.
+#[test]
+fn only_witnessed_ai_use_elsewhere_lifts_a_hold() {
+    let s = start();
+    let from = now() - 330 * 60;
+    let log = ai_in_q(from);
+    let says = |v: &Value| v["review"]["flags"].to_string().contains("no AI tool used");
+    let q = |log: &[Entry]| receipt::build(log, "q", from, now(), vec![]);
+
+    let t = s.signup("honest");
+    s.sync_log(&t, &log);
+    let first = submit_window(&s, &t, &log, from, now());
+    assert!(says(&first), "{first}");
+    let (code, body) = s.submit(&t, &q(&log));
+    assert_eq!((code, &body["held"]), (201, &json!(false)), "{body}");
+    let again = submit_window(&s, &t, &log, from, now());
+    assert_eq!(again["held"], false, "{again}");
+    assert!(s.verified("honest") > 0);
+
+    // A second log, made up afterwards and never synced.
+    let plain = chain(
+        active_log(from, false)
+            .into_iter()
+            .map(|e| e.event)
+            .collect(),
+    );
+    let t = s.signup("unsynced");
+    s.sync_log(&t, &plain);
+    assert_eq!(s.submit(&t, &q(&log)).0, 201);
+    assert!(says(&submit_window(&s, &t, &plain, from, now())));
+
+    // The same, sent as another computer's log, and synced as that.
+    let t = s.signup("elsewhere");
+    let mut other = q(&log);
+    other.device = "laptop".into();
+    let head = &log.last().unwrap().hash;
+    let sync =
+        json!({"ledger_entries": log.len(), "ledger_head": head, "days": [], "device": "laptop"});
+    assert_eq!(s.req("POST", "/api/sync", Some(&t), Some(sync)).0, 200);
+    assert_eq!(s.submit(&t, &other).0, 201);
+    assert!(says(&submit_window(&s, &t, &plain, from, now())));
+
+    // The other receipt is held for something of its own.
+    let t = s.signup("heldtoo");
+    s.sync_log(&t, &log);
+    let mut greedy = q(&log);
+    greedy.claimed_secs += 3_600;
+    assert_eq!(s.submit(&t, &greedy).1["held"], true);
+    assert!(says(&submit_window(&s, &t, &log, from, now())));
+}
+
+/// Projects worked on side by side share one stretch of the log. Each receipt
+/// lists the others' entries without saying what they are, and they are still
+/// judged together.
+#[test]
+fn projects_side_by_side_in_one_log_are_judged_together() {
+    let s = start();
+    let t = s.signup("sam");
+    let from = now() - 3 * 3_600;
+    let names = ["p0", "p1", "p2", "p3", "p4", "p5"];
+    let same = |i: i64| {
+        let stats = ember_core::PromptStats {
+            chars: 60,
+            words: 12,
+            sim: Some(0x1234_5678_9abc_def0),
+            bag: Some([7; 16]),
+            ..Default::default()
+        };
+        Event {
+            ts: from + i * 300 + i * i * 13 % 97,
+            project: names[i as usize % names.len()].into(),
+            tool: "claude-code".into(),
+            kind: EventKind::Prompt(stats),
+            diff: None,
+            session: None,
+        }
+    };
+    let log = chain((0..30).map(same).collect());
+    assert_eq!(s.sync_log(&t, &log).0, 200);
+    let held: Vec<bool> = names
+        .iter()
+        .map(|p| {
+            let r = receipt::build(&log, p, from, now(), vec![]);
+            let (code, body) = s.submit(&t, &r);
+            assert_eq!(code, 201, "{body}");
+            body["review"]["flags"]
+                .to_string()
+                .contains("near-duplicates")
+        })
+        .collect();
+    // Five prompts each: too few to judge until there are enough together.
+    assert_eq!(held, [false, false, false, true, true, true]);
+}
+
+/// Entries of the receipt's own project that an earlier receipt shows can't be
+/// passed off as another project's in the next one.
+#[test]
+fn a_receipt_can_not_hide_entries_an_earlier_one_shows() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 2 * 3_600;
+    let log = honest_log(from, now());
+    let first = submit_window(&s, &t, &log, from, from + 3_600);
+    assert_eq!(first["held"], false, "{first}");
+    // A later window hides the first one's entries, as it should: no hold.
+    let next = submit_window(&s, &t, &log, from + 3_000, now());
+    assert_eq!(next["held"], false, "{next}");
+    let mut r = receipt::build(&log, "p", from, now(), vec![]);
+    for i in [10, 20, 30] {
+        r.entries[i] = ember_core::SegmentEntry::redact(&log[i]);
+    }
+    r.claimed_secs = receipt::recompute(&r).credited;
+    let body = s.submit(&t, &r).1;
+    assert_eq!(body["held"], true, "{body}");
+    assert!(
+        body.to_string().contains("3 entries of this project"),
+        "{body}"
+    );
+}
+
+/// Held time sent again from another log, another computer's or a rebuilt one, waits
+/// for a reviewer too. The same log sent again is judged as it was.
+#[test]
+fn held_time_is_not_verified_from_another_log() {
+    let says = |v: &Value| v.to_string().contains("made from another log");
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 4 * 3_600;
+    let end = from + 5_400;
+    let steady = chain((0..90).map(|i| measured(from + i * 60, "p")).collect());
+    let held = submit_window(&s, &t, &steady, from + 60, end);
+    assert_eq!(held["held"], true, "{held}");
+    // One log, sent again with a wider window: this hold isn't added.
+    let wider = submit_window(&s, &t, &steady, from, end);
+    assert!(!says(&wider), "{wider}");
+    // Another computer.
+    let device = "ab".repeat(16);
+    let log = honest_log(from + 7, end);
+    let sync = json!({"ledger_entries": log.len(), "ledger_head": log.last().unwrap().hash,
+                      "days": [], "device": device});
+    assert_eq!(s.req("POST", "/api/sync", Some(&t), Some(sync)).0, 200);
+    let mut r = receipt::build(&log, "p", from, end, vec![]);
+    r.device = device;
+    let again = s.submit(&t, &r).1;
+    assert!(again["held"] == true && says(&again), "{again}");
+    // The same computer, its log rebuilt so that no earlier sync is in the window.
+    let older = (0..200).map(|i| measured(from - 40_000 + i * 9, "p"));
+    let newer = log.into_iter().map(|e| e.event);
+    let rebuilt = chain(older.chain(newer).collect());
+    let again = submit_window(&s, &t, &rebuilt, from, end);
+    assert!(again["held"] == true && says(&again), "{again}");
+    assert_eq!(s.verified("mallory"), 0);
+}
+
+/// The reviewer hears when the server saw most of the work only hours later.
+#[test]
+fn a_log_synced_hours_late_gets_a_note() {
+    let s = start();
+    let t = s.signup("ada");
+    let from = now() - 4 * 3_600;
+    let log = honest_log(from, now());
+    let late = submit_window(&s, &t, &log, from, now());
+    assert_eq!(late["held"], false, "{late}");
+    assert!(
+        late["review"]["notes"]
+            .to_string()
+            .contains("over an hour after"),
+        "{late}"
+    );
+    let t = s.signup("bea");
+    let recent = honest_log(now() - 3_000, now());
+    let live = submit_window(&s, &t, &recent, now() - 3_000, now());
+    assert!(
+        !live["review"]["notes"]
+            .to_string()
+            .contains("over an hour after"),
+        "{live}"
+    );
+}
+
+/// Held work rewritten under a new computer id, with the first entry kept as it was.
+#[test]
+fn held_time_from_a_log_that_shares_its_first_entries_is_held_too() {
+    let s = start();
+    let t = s.signup("mallory");
+    let from = now() - 4 * 3_600;
+    let end = from + 5_400;
+    let steady = chain((0..90).map(|i| measured(from + i * 60, "p")).collect());
+    let held = submit_window(&s, &t, &steady, from, end);
+    assert_eq!(held["held"], true, "{held}");
+    let device = "ab".repeat(16);
+    let first = steady[0].event.clone();
+    let rest = honest_log(from + 7, end).into_iter().map(|e| e.event);
+    let log = chain(std::iter::once(first).chain(rest).collect());
+    let sync = json!({"ledger_entries": log.len(), "ledger_head": log.last().unwrap().hash,
+                      "days": [], "device": device});
+    assert_eq!(s.req("POST", "/api/sync", Some(&t), Some(sync)).0, 200);
+    let mut r = receipt::build(&log, "p", from, end, vec![]);
+    r.device = device;
+    let again = s.submit(&t, &r).1;
+    assert_eq!(again["held"], true, "{again}");
 }

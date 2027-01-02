@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import ember.jetbrains.EmberCli.HandEdits;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,12 +60,66 @@ class EmberCliTest {
     }
 
     @Test
-    void readsWhetherEmberWatchesTheFiles() {
-        assertEquals(HandEdits.ON, EmberCli.readHandEdits("claude  on\nhand-edits   on   30 min after an AI tool\n"));
-        assertEquals(HandEdits.OFF, EmberCli.readHandEdits("claude  on\r\n  hand-edits  off  ember auto on hand-edits\r\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits("claude  on\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits("hand-edits  sometimes\n"));
-        assertEquals(HandEdits.UNKNOWN, EmberCli.readHandEdits(null));
+    void leavesAnEditToTheWatcherOnlyWhereItIsWatching() throws IOException {
+        Path data = Files.createDirectories(home.resolve(".ember"));
+        Path game = Files.createDirectories(home.resolve("game/.git")).getParent();
+        Path src = Files.createDirectories(game.resolve("src"));
+        Files.writeString(data.resolve("control.json"), "{\"paused\":false,\"hand_told\":true}");
+        // Switched on, but no AI tool was used here: the watcher isn't looking.
+        assertFalse(watched(src, 10_000));
+        Path notes = Files.createDirectories(data.resolve("hand-edits"));
+        String root = game.toString().replace("\\", "\\\\");
+        Files.writeString(notes.resolve("a.json"), "{\"root\":\"" + root + "\",\"project\":\"game\",\"last_ai\":10000}");
+        assertTrue(watched(src, 10_000));
+        assertFalse(watched(src, 10_000 + 30 * 60));
+        assertFalse(watched(home, 10_000));
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"hand_edits\":false}");
+        assertFalse(watched(src, 10_000));
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":false,\"hand_edits\":null}");
+        assertFalse(watched(src, 10_000));
+        // Where the data is can be chosen.
+        Files.writeString(data.resolve("control.json"), "{\"hand_edits\":true}");
+        assertTrue(EmberCli.watched(Map.of("EMBER_DIR", data.toString()), "nowhere", src, 10_000));
+    }
+
+    @Test
+    void leavesTheProjectsYouCodeInWithoutAiToTheWatcherToo() throws IOException {
+        Path game = Files.createDirectories(home.resolve("game"));
+        Files.createDirectory(game.resolve(".git"));
+        Path data = Files.createDirectories(home.resolve(".ember"));
+        Path notes = Files.createDirectories(data.resolve("hand-edits"));
+        long now = 1_700_000_000;
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"activity_told\":true}");
+        note(notes, game, now - 86_400);
+        // Nothing says that you use a coding app.
+        assertFalse(watched(game, now));
+        Files.writeString(data.resolve("activity_at_work"), "" + (now - 10));
+        assertTrue(watched(game, now));
+        // It takes only what is saved within a minute of that.
+        assertFalse(watched(game, now + 51));
+        for (String off : List.of("hand_edits", "hand_coding", "activity")) {
+            Files.writeString(
+                    data.resolve("control.json"),
+                    "{\"hand_told\":true,\"activity_told\":true,\"" + off + "\":false}");
+            assertFalse(watched(game, now), off);
+        }
+        Files.writeString(data.resolve("control.json"), "{\"hand_told\":true,\"activity_told\":true}");
+        // It looks at five, the ones used last.
+        for (int i = 0; i < 5; i++) note(notes, home.resolve("other" + i), now - 60);
+        assertFalse(watched(game, now));
+        note(notes, game, now - 31 * 86_400);
+        assertFalse(watched(game, now));
+    }
+
+    private static void note(Path notes, Path root, long lastYou) throws IOException {
+        String path = root.toString().replace("\\", "\\\\");
+        Files.writeString(
+                notes.resolve(root.getFileName() + ".json"),
+                "{\"root\":\"" + path + "\",\"project\":\"x\",\"last_ai\":0,\"last_you\":" + lastYou + "}");
+    }
+
+    private boolean watched(Path folder, long now) {
+        return EmberCli.watched(Map.of(), home.toString(), folder, now);
     }
 
     @Test

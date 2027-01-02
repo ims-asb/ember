@@ -9,11 +9,13 @@
 //! `ember report`, so the app and the command line cannot disagree.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use ember_core::{BlockKind, Event, EventKind, Filing, Rules};
 use serde::Serialize;
 
-use crate::{control, store, sync, tz};
+use crate::follow::Follower;
+use crate::{control, goals, store, sync, tz};
 
 const DAY: i64 = 86_400;
 /// An agent with no sign of life for this long no longer counts as running.
@@ -57,11 +59,31 @@ pub struct ToolTime {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectTime {
+    pub project: String,
+    pub you: i64,
+    pub ai: i64,
+}
+
+/// A goal and how far along it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GoalNow {
+    pub period: goals::Period,
+    pub project: Option<String>,
+    pub secs: i64,
+    pub done: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Snapshot {
     pub now: i64,
     pub paused: bool,
+    /// When a pause ends on its own.
+    pub resume_at: Option<i64>,
     /// Whether to tell the person about active time before it starts.
     pub tell_activity: bool,
+    /// Whether they still have to be told that Hackatime joins the total.
+    pub tell_hackatime: bool,
     /// Nothing set up or recorded yet: open on the welcome screen.
     pub first_run: bool,
     pub signed_in: bool,
@@ -71,6 +93,9 @@ pub struct Snapshot {
     pub today: Vec<Piece>,
     pub week: Vec<DayTotal>,
     pub tools: Vec<ToolTime>,
+    /// Today's time per project, most first.
+    pub projects: Vec<ProjectTime>,
+    pub goals: Vec<GoalNow>,
     /// Actions logged in the last 7 days: tells "nothing yet" from "no time yet".
     pub actions: usize,
     /// The tools that are hooked up or read on their own. Only filled in when
@@ -157,6 +182,7 @@ pub fn build<E: Filing + Clone>(
         })
         .collect();
     let mut tool_secs: BTreeMap<String, i64> = BTreeMap::new();
+    let mut projects: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut pieces = Vec::new();
     for b in &all {
         let who = if b.kind == BlockKind::Agent {
@@ -182,8 +208,12 @@ pub fn build<E: Filing + Clone>(
                     who,
                     tool: b.tool.clone(),
                 });
-                if who == "you" || who == "ai" {
-                    *tool_secs.entry(b.tool.clone()).or_default() += e - s;
+                *tool_secs.entry(b.tool.clone()).or_default() += e - s;
+                let p = projects.entry(b.project.clone()).or_default();
+                if who == "you" {
+                    p.0 += e - s;
+                } else {
+                    p.1 += e - s;
                 }
             }
         }
@@ -212,11 +242,19 @@ pub fn build<E: Filing + Clone>(
     }
     tools.sort_by_key(|t| (-t.secs, -i64::from(t.commits)));
 
+    let mut projects: Vec<ProjectTime> = projects
+        .into_iter()
+        .map(|(project, (you, ai))| ProjectTime { project, you, ai })
+        .collect();
+    projects.sort_by_key(|p| (-p.you, -p.ai));
+
     let t = &week[6];
     Snapshot {
         now,
         paused: control.paused,
+        resume_at: control.resume_at.filter(|_| control.paused),
         tell_activity: crate::activity::must_tell(control),
+        tell_hackatime: crate::hackatime::must_tell(control, signed_in),
         first_run: false,
         signed_in,
         you: t.you,
@@ -225,6 +263,8 @@ pub fn build<E: Filing + Clone>(
         today: pieces,
         week,
         tools,
+        projects,
+        goals: Vec::new(),
         actions: recent.len(),
         connected: Vec::new(),
     }
@@ -232,18 +272,36 @@ pub fn build<E: Filing + Clone>(
 
 /// The snapshot for right now, from the local log.
 pub fn snapshot() -> Result<Snapshot, String> {
+    // The app asks every few seconds, so what was read is kept.
+    static LOG: Mutex<Option<Follower>> = Mutex::new(None);
     let dir = store::data_dir()?;
     let c = control::load(&dir)?;
-    let events = store::load_filed()?;
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    // Nothing on the screen goes further back than the week shown.
+    let events = log
+        .get_or_insert_with(Follower::default)
+        .read(&dir.join("ledger.jsonl"), store::now() - 8 * DAY)?;
     crate::activity::start_if_wanted(events.iter().map(|e| &e.event), store::now());
+    crate::relay::start_if_wanted();
     let offset = i64::from(tz::utc_offset_minutes()) * 60;
     let mut snap = build(
-        &events,
+        events,
         &c,
         sync::load_config().is_ok(),
         store::now(),
         offset,
     );
+    // A damaged goals file is no reason to show no time: `ember goal` says so.
+    snap.goals = goals::load(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| GoalNow {
+            done: goals::progress(&g, events, snap.now, offset),
+            period: g.period,
+            project: g.project,
+            secs: g.secs,
+        })
+        .collect();
     if snap.actions == 0 {
         snap.connected = crate::appctl::connected()?;
         let tools = crate::appctl::tools_at(&crate::setup::home()?, &store::self_path());
@@ -319,6 +377,8 @@ mod tests {
         assert_eq!(s.week.len(), 7);
         assert!(s.you > 0, "you {}", s.you);
         assert_eq!(s.you, s.week[6].you);
+        assert_eq!(s.projects.len(), 1);
+        assert_eq!((s.projects[0].you, s.projects[0].ai), (s.you, s.ai));
         assert!(s.tools.iter().any(|t| t.tool == "git" && t.commits == 1));
         assert!(!s.paused && !s.signed_in);
         assert!(s.today.iter().all(|p| p.start + p.len <= DAY));

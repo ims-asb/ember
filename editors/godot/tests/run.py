@@ -53,7 +53,7 @@ def main() -> int:
         subprocess.run(["git", "init", "-q", str(game)], env=env, check=True)
 
         def run(name: str, seconds: int, *extra: str) -> bool:
-            headless = [] if options.window and name == "editor" else ["--headless"]
+            headless = ["--rendering-driver", "opengl3"] if options.window and name == "editor" else ["--headless"]
             done = subprocess.run(
                 [godot, *headless, "--path", str(game), *extra],
                 cwd=game,

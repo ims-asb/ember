@@ -36,7 +36,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 git clone https://github.com/ims-asb/ember
 cd ember
-cargo build --release --locked -p ember-server
+cargo build --profile server --locked -p ember-server
 ```
 
 This takes a few minutes. If it is killed for lack of memory, run it again with
@@ -49,7 +49,7 @@ The server runs as its own user, `ember`, not as root.
 ```
 useradd --system --home-dir /var/lib/ember --shell /usr/sbin/nologin ember
 install -d -o ember -g ember -m 750 /var/lib/ember /var/lib/ember/backups
-install -m 755 target/release/ember-server /usr/local/bin/ember-server
+install -m 755 target/server/ember-server /usr/local/bin/ember-server
 ```
 
 ## 4. Fill in the settings
@@ -116,6 +116,15 @@ allowance.
 4. `systemctl restart ember`. The start-up line in `journalctl -u ember` now says
    `X-Forwarded-For from trusted proxies`.
 
+## Before a program starts
+
+- Do step 9. Without it a whole program shares one person's rate limit.
+- Set up the outside uptime monitor ([When something is wrong](#when-something-is-wrong)).
+- Copy a backup to another computer now and then ([Backups](#backups)).
+- Disk: a receipt takes about 30 KB of database for each hour of work in it, so 1,000
+  people with 50 hours each is about 1.5 GB. Backups are full copies; the oldest go
+  early when the disk gets short, and the newest two always stay.
+
 ## The website (optional)
 
 `web/` can run beside the server, on its own address and port, without touching
@@ -149,8 +158,8 @@ By hand instead (take a backup first, see below):
 ```
 cd ember
 git pull
-cargo build --release --locked -p ember-server
-install -m 755 target/release/ember-server /usr/local/bin/ember-server
+cargo build --profile server --locked -p ember-server
+install -m 755 target/server/ember-server /usr/local/bin/ember-server
 systemctl restart ember
 ```
 
@@ -159,8 +168,8 @@ systemctl restart ember
 `ember-backup.timer` runs every 6 hours. Each time it writes a copy of the database to
 `/var/lib/ember/backups/` (`ember-YYYY-MM-DD-HHMMSS.db`, times in UTC), checks it, and
 tidies: it keeps everything from the last two days, then one a day, and nothing older
-than 14 days. When the disk is nearly full it deletes the oldest ones first, but
-never the newest two. Ember's database is in WAL mode, so never copy the live file
+than 14 days. When the disk is nearly full it deletes the oldest ones first, so that
+the server keeps `EMBER_MIN_FREE_MB` to take uploads in, but never the newest two. Ember's database is in WAL mode, so never copy the live file
 with `cp`: you would get a broken copy.
 
 Check it:
@@ -186,6 +195,10 @@ one to your own computer, and keep it as private as the server:
 ```
 ssh USERNAME@hackclub.app 'cat "$(ls -t /var/lib/ember/backups/ember-*.db | head -1)"' > ember-backup.db
 ```
+
+The settings in `/etc/ember/ember.env` (the Hack Club client secret among them) are not
+in a backup. Keep a copy of that file too. To bring a lost server back: run the fast
+path, put `ember.env` back, upload the backup and restore it (below).
 
 ## Restore a backup
 
@@ -243,6 +256,14 @@ One account can store about 100 MB a day in receipts, heartbeats and
 new synced rows (sending the same days again costs nothing). When less than
 `EMBER_MIN_FREE_MB` (500) is free, all uploads get a 507 until there is room; pages, sign-in
 and account deletion keep working.
+
+Timelapse links (`ember kindle share`) are off until you set `EMBER_TIMELAPSE_MB`, the
+space all shared videos may use together; `2000` is plenty on Nest's 16 GB disk. Each is at
+most 50 MB, 5 per account, and deleted after at most 30 days. They live in `timelapses/`
+next to the database and are left out of backups. People can show anything in a video, so
+have someone who can answer a report before you turn it on
+([how to remove one](api.md#moderation-for-whoever-runs-the-server)).
+If a proxy in front limits request sizes, allow 50 MB for `/api/timelapses`.
 
 ## Look after accounts
 

@@ -142,8 +142,13 @@ pub fn append_seal(dir: &Path, seal: &Seal) -> Result<(), String> {
         .append(true)
         .open(&path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let line = serde_json::to_string(seal).expect("seals serialize");
-    writeln!(file, "{line}").map_err(|e| e.to_string())
+    let line = serde_json::to_string(seal).expect("seals serialize") + "\n";
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.write_all(line.as_bytes()).map_err(|e| {
+        // The disk is full: half a line would spoil the next seal too.
+        let _ = store::shorten(&path, len);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 /// Every seal saved so far. Damaged lines are skipped.
@@ -433,7 +438,32 @@ pub(crate) fn delete_external(cfg: &Config) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Report time that is missing (`missing.rs`).
+pub(crate) fn send_missing(cfg: &Config, report: &serde_json::Value) -> Result<(), String> {
+    match post(cfg, "/api/missing", report) {
+        Err(e) if e.starts_with("server said 404") => {
+            Err("this server is too old to take reports".into())
+        }
+        other => other.map(|_| ()),
+    }
+}
+
+/// The reports this account sent, newest first. None on an older server.
+pub(crate) fn missing_sent(cfg: &Config) -> Result<Vec<crate::missing::Sent>, String> {
+    match request(cfg, "GET", "/api/missing", &serde_json::Value::Null) {
+        Ok(text) => {
+            let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            serde_json::from_value(v["reports"].clone()).map_err(|e| e.to_string())
+        }
+        Err(e) if e.starts_with("server said 404") => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 const TOTAL: &str = "/api/hackatime";
+
+/// When Ember was paused, with no end while it still is.
+pub(crate) type Pause = (i64, Option<i64>);
 
 /// How the server's own reading of Hackatime stands: `{on, status, ...}`.
 /// `None` when this server can't do that.
@@ -447,10 +477,17 @@ pub(crate) fn hackatime_total(cfg: &Config) -> Result<Option<serde_json::Value>,
     }
 }
 
-/// Ask the server to add this account's Hackatime time to its total. Nothing
-/// from this computer is sent.
-pub(crate) fn hackatime_total_on(cfg: &Config) -> Result<(), String> {
-    put(cfg, TOTAL, &serde_json::json!({})).map(|_| ())
+/// Ask the server to add this account's Hackatime time to its total. `names`:
+/// whether the profile may name projects that only Hackatime has.
+pub(crate) fn hackatime_total_on(cfg: &Config, names: bool) -> Result<(), String> {
+    put(cfg, TOTAL, &serde_json::json!({ "names": names })).map(|_| ())
+}
+
+/// Tell the server when Ember was paused, so it leaves out what Hackatime has
+/// from then.
+pub(crate) fn hackatime_pauses(cfg: &Config, pauses: &[Pause]) -> Result<(), String> {
+    let body = serde_json::json!({ "pauses": pauses });
+    put(cfg, &format!("{TOTAL}/pauses"), &body).map(|_| ())
 }
 
 /// Ask the server to stop, and forget everything it read.
@@ -459,6 +496,50 @@ pub(crate) fn hackatime_total_off(cfg: &Config) -> Result<(), String> {
         Err(e) if !e.starts_with("server said 404") => Err(e),
         _ => Ok(()),
     }
+}
+
+const SEND: &str = "/api/hackatime/send";
+
+fn json(text: Result<String, String>) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&text?).map_err(|_| "the server's answer made no sense".into())
+}
+
+/// The projects this account sends to Hackatime and what may be sent now.
+/// `None` when this server is too old for that.
+pub(crate) fn hackatime_send(cfg: &Config) -> Result<Option<serde_json::Value>, String> {
+    match request(cfg, "GET", SEND, &serde_json::Value::Null) {
+        Err(e) if e.starts_with("server said 404") => Ok(None),
+        other => json(other).map(Some),
+    }
+}
+
+pub(crate) fn hackatime_send_on(cfg: &Config, project: &str) -> Result<(), String> {
+    put(cfg, SEND, &serde_json::json!({ "project": project })).map(|_| ())
+}
+
+/// Stop one project, or all of them. The answer lists the ones still on.
+pub(crate) fn hackatime_send_off(
+    cfg: &Config,
+    project: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let body = match project {
+        Some(p) => serde_json::json!({ "project": p }),
+        None => serde_json::Value::Null,
+    };
+    json(request(cfg, "DELETE", SEND, &body))
+}
+
+/// Tell the server which parts will be sent. It answers with all there is to send.
+pub(crate) fn hackatime_send_claim(
+    cfg: &Config,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    json(request(cfg, "POST", &format!("{SEND}/claim"), body))
+}
+
+pub(crate) fn hackatime_send_done(cfg: &Config, stretches: &[(i64, i64)]) -> Result<(), String> {
+    let body = serde_json::json!({ "stretches": stretches });
+    request(cfg, "POST", &format!("{SEND}/done"), &body).map(|_| ())
 }
 
 /// Seconds between automatic syncs started by hooks.
@@ -498,7 +579,7 @@ pub fn auto_sync_days(last_sync: Option<i64>, now: i64, offset_secs: i64) -> i64
 }
 
 /// When the last sync that worked happened, if one has.
-fn last_sync_time(dir: &Path) -> Option<i64> {
+pub(crate) fn last_sync_time(dir: &Path) -> Option<i64> {
     std::fs::read_to_string(dir.join("last_sync"))
         .ok()?
         .trim()
@@ -640,18 +721,58 @@ fn start_auto_sync() -> Option<std::process::Child> {
 /// Sign in through the browser: ask the server for a pairing, open the
 /// sign-in page, and wait for the token. Nothing secret is in the URL.
 pub fn browser_login(server: &str) -> Result<String, String> {
+    browser_login_while(server, &|| true)
+}
+
+/// Like [`browser_login`], and stops waiting once `wanted` says no.
+pub(crate) fn browser_login_while(
+    server: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    browser_login_with(server, wanted, open_in_browser)
+}
+
+/// An answer that says nothing about this sign-in: the server is busy (many
+/// people on one network at once) or restarting. Asking again can still work.
+fn passing(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
+}
+
+/// How long to wait before asking a busy server again, in seconds.
+const BUSY_WAIT: u64 = 5;
+
+fn browser_login_with(
+    server: &str,
+    wanted: &dyn Fn() -> bool,
+    open: impl Fn(&str),
+) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();
-    let mut res = agent
-        .post(format!("{server}/api/device/start"))
-        .send_json(serde_json::json!({}))
-        .map_err(|e| format!("could not reach {server}: {e}"))?;
-    let status = res.status();
-    let body = res.body_mut().read_to_string().unwrap_or_default();
-    if !status.is_success() {
+    let wait = |secs| std::thread::sleep(std::time::Duration::from_secs(secs));
+    let mut tries = 0;
+    let (status, body) = loop {
+        let mut res = agent
+            .post(format!("{server}/api/device/start"))
+            .send_json(serde_json::json!({}))
+            .map_err(|e| format!("could not reach {server}: {e}"))?;
+        let status = res.status().as_u16();
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        tries += 1;
+        if !passing(status) || tries == 12 {
+            break (status, body);
+        }
+        if tries == 1 {
+            println!("The server is busy. Trying again for up to a minute.");
+        }
+        wait(BUSY_WAIT);
+        if !wanted() {
+            return Err("sign-in stopped".into());
+        }
+    };
+    if !(200..300).contains(&status) {
         return Err(format!("{server} said {status}: {}", body.trim()));
     }
     let v: serde_json::Value =
@@ -666,19 +787,35 @@ pub fn browser_login(server: &str) -> Result<String, String> {
     let expires = v["expires_in"].as_u64().unwrap_or(600);
 
     println!("Opening your browser to sign in. If it does not open, go to:\n  {url}");
-    open_in_browser(url);
+    open(url);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
+    let mut pause = interval;
+    // What last stopped a poll, to say if time runs out.
+    let mut trouble = None;
     while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(interval));
-        let mut res = agent
+        wait(pause);
+        pause = interval;
+        if !wanted() {
+            return Err("sign-in stopped".into());
+        }
+        let res = agent
             .post(format!("{server}/api/device/poll"))
-            .send_json(serde_json::json!({ "device_code": device }))
-            .map_err(|e| format!("could not reach {server}: {e}"))?;
+            .send_json(serde_json::json!({ "device_code": device }));
+        let mut res = match res {
+            Ok(res) => res,
+            Err(e) => {
+                // The network blinked. The person may be half-way through
+                // signing in, so keep waiting.
+                trouble = Some(format!("could not reach {server}: {e}"));
+                pause = BUSY_WAIT;
+                continue;
+            }
+        };
         let status = res.status().as_u16();
         let body = res.body_mut().read_to_string().unwrap_or_default();
         match status {
-            202 => continue,
+            202 => trouble = None,
             200 => {
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 return v["token"]
@@ -686,33 +823,45 @@ pub fn browser_login(server: &str) -> Result<String, String> {
                     .map(String::from)
                     .ok_or_else(|| "the server's reply was not understood".into());
             }
+            _ if passing(status) => {
+                trouble = Some(format!("{server} said {status}: {}", body.trim()));
+                pause = BUSY_WAIT;
+            }
             _ => return Err(format!("sign-in failed: {}", body.trim())),
         }
     }
-    Err("sign-in timed out. Run `ember login --browser` again.".into())
+    let last = trouble.map_or_else(String::new, |t| format!(" (last problem: {t})"));
+    Err(format!(
+        "sign-in timed out{last}. Run `ember login --browser` again."
+    ))
 }
 
 /// Best effort: the URL is printed too, so a failure here is fine.
 pub fn open_in_browser(url: &str) {
-    use std::process::{Command, Stdio};
+    use crate::store::outside;
+    use std::process::Stdio;
     let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
+        let mut c = outside("open");
         c.arg(url);
         c
     } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
+        let mut c = outside("rundll32");
         c.args(["url.dll,FileProtocolHandler", url]);
         c
     } else {
-        let mut c = Command::new("xdg-open");
+        let mut c = outside("xdg-open");
         c.arg(url);
         c
     };
-    let _ = cmd
+    if let Ok(child) = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // The app runs for days: without this, each click leaves a dead process.
+        reap(child);
+    }
 }
 
 #[cfg(test)]
@@ -966,6 +1115,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_busy_server_does_not_end_a_sign_in() {
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "200 OK",
+                r#"{"device_code":"d","verification_url":"u","interval":1}"#,
+            ),
+            ("429 Too Many Requests", "Too many requests."),
+            ("502 Bad Gateway", ""),
+            ("200 OK", r#"{"status":"done","token":"newtoken"}"#),
+        ]);
+        assert_eq!(
+            browser_login_with(&url, &|| true, |_| {}).unwrap(),
+            "newtoken"
+        );
+        assert_eq!(seen.join().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn an_expired_sign_in_still_ends_at_once() {
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "200 OK",
+                r#"{"device_code":"d","verification_url":"u","interval":1}"#,
+            ),
+            ("410 Gone", "This sign-in expired."),
+        ]);
+        let err = browser_login_with(&url, &|| true, |_| {}).unwrap_err();
+        assert!(err.contains("expired"), "{err}");
+        assert_eq!(seen.join().unwrap().len(), 2);
+    }
+
+    #[test]
     fn rotating_asks_the_server_and_returns_the_new_token() {
         let (url, seen) = fake_server("200 OK", r#"{"token":"newtoken"}"#);
         assert_eq!(rotate_token(&cfg(&url)).unwrap(), "newtoken");
@@ -1015,6 +1196,37 @@ pub(crate) mod tests {
         // Port 1 on localhost refuses connections.
         let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
         assert!(err.contains("could not reach"), "{err}");
+    }
+
+    const PAIRING: &str =
+        r#"{"device_code":"d","verification_url":"http://127.0.0.1/x","interval":1}"#;
+
+    #[test]
+    fn a_dropped_answer_does_not_end_the_sign_in() {
+        let (url, server) = fake_server_seq(vec![
+            ("200 OK", PAIRING),
+            // Hung up without an answer.
+            ("", ""),
+            ("200 OK", r#"{"token":"t"}"#),
+        ]);
+        let opened = std::cell::Cell::new(0);
+        let open = |_: &str| opened.set(opened.get() + 1);
+        assert_eq!(browser_login_with(&url, &|| true, open), Ok("t".into()));
+        assert_eq!(opened.get(), 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_nobody_waits_for_ends() {
+        let stopped = Err("sign-in stopped".into());
+        let (url, server) = fake_server_seq(vec![("200 OK", PAIRING)]);
+        assert_eq!(browser_login_with(&url, &|| false, |_| {}), stopped);
+        server.join().unwrap();
+
+        // Also while a busy server has not started it yet.
+        let (url, server) = fake_server_seq(vec![("429 Too Many Requests", "")]);
+        assert_eq!(browser_login_with(&url, &|| false, |_| {}), stopped);
+        server.join().unwrap();
     }
 
     #[test]

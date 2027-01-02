@@ -31,6 +31,14 @@ jobs:
       # Includes crates/ember/tests/e2e.rs, which builds and runs the real
       # ember and ember-server binaries against each other on localhost.
       - run: cargo test --workspace --locked
+      # The kit's tests start the ember-server built above. Neither these nor the VS Code
+      # plugin's need anything installed: the runner has Node and Python.
+      - if: runner.os == 'Linux'
+        run: cargo build -p ember-server --locked && npm test
+        working-directory: kit
+      - if: runner.os == 'Linux'
+        run: npm test
+        working-directory: editors/vscode
 
   lint:
     runs-on: ubuntu-latest
@@ -56,7 +64,7 @@ jobs:
       - run: python3 scripts/accuracy/run.py --check
 
   # The desktop app is its own workspace (app/) because it needs system web
-  # libraries. This only lints it; release.yml builds the installers for all three.
+  # libraries. This lints and tests it; release.yml builds the installers for all three.
   app:
     runs-on: ubuntu-latest
     steps:
@@ -68,7 +76,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       - run: cargo fmt --check
         working-directory: app
-      - run: cargo clippy --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: app
+      - run: cargo test --locked
+        working-directory: app
+      - run: node --test tests/ui.test.mjs
         working-directory: app
 
   # Dependency licenses (must stay AGPL-compatible, see deny.toml) and advisories.

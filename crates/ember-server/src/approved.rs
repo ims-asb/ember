@@ -222,21 +222,39 @@ fn code_key(url: &str) -> Option<String> {
     (host.contains('.') && !path.is_empty()).then(|| format!("{host}/{path}"))
 }
 
-/// Read a downloaded list of projects: an array of objects, or an object that
-/// holds one. Field names differ between the public copies (and Airtable puts
-/// them under `fields`), so they are matched by letters and digits alone.
+/// Read a downloaded list of projects: an array of objects, an object that
+/// holds one, or one object on each line (the export of ships.hackclub.com).
+/// Field names differ between the public copies (and Airtable puts them under
+/// `fields`), so they are matched by letters and digits alone.
 fn db_rows(text: &str) -> Result<Vec<DbRow>, String> {
-    let json: Value = serde_json::from_str(text).map_err(|e| format!("--db: not JSON: {e}"))?;
-    let items = json
-        .as_array()
-        .or_else(|| {
-            json.as_object()?
-                .values()
-                .find_map(|v| v.as_array().filter(|a| !a.is_empty()))
-        })
-        .ok_or("--db: no list of projects in that file")?;
+    let lines: Result<Vec<Value>, _> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect();
+    let items = match lines {
+        // Two lines or more that are each JSON are not one JSON document.
+        Ok(lines) if lines.len() > 1 => lines,
+        _ => {
+            let json: Value =
+                serde_json::from_str(text).map_err(|e| format!("--db: not JSON: {e}"))?;
+            match json {
+                Value::Array(items) => items,
+                Value::Object(map) if map.values().any(|v| v.is_array()) => map
+                    .into_iter()
+                    .find_map(|(_, v)| match v {
+                        Value::Array(a) if !a.is_empty() => Some(a),
+                        _ => None,
+                    })
+                    .ok_or("--db: no list of projects in that file")?,
+                // An export with a single line.
+                one @ Value::Object(_) => vec![one],
+                _ => return Err("--db: no list of projects in that file".into()),
+            }
+        }
+    };
     let mut out = Vec::new();
-    for item in items {
+    for item in &items {
         let fields = item.get("fields").unwrap_or(item);
         let Some(fields) = fields.as_object() else {
             continue;
@@ -259,6 +277,12 @@ fn db_rows(text: &str) -> Result<Vec<DbRow>, String> {
         let show = |v: Option<&Value>| match v {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Number(n)) => n.to_string(),
+            // ships.hackclub.com gives the program as {"id": .., "name": ..}.
+            Some(Value::Object(o)) => o
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             _ => String::new(),
         };
         let Some(key) = get(&["codeurl", "codelink", "code"])
@@ -345,6 +369,15 @@ mod tests {
                 ("Terra", "4.5")
             );
             assert_eq!(rows[0].approved, "2026-12-04");
+        }
+        // The export of ships.hackclub.com, unzipped.
+        let line = r#"{"id":"rec1","program":{"id":"p1","name":"Terra"},"code_url":"https://github.com/a/b","hours":4.5,"approved_at":"2026-12-04T10:00:00.000Z"}"#;
+        let other = r#"{"id":"rec2","program":null,"code_url":null,"hours":null}"#;
+        for text in [format!("{line}\n{other}\n"), line.to_string()] {
+            let rows = db_rows(&text).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].program, "Terra");
+            assert_eq!(rows[0].approved, "2026-12-04T10:00:00.000Z");
         }
         for bad in ["{}", "[]", "not json", r#"[{"name":"x"}]"#] {
             assert!(db_rows(bad).is_err(), "{bad}");

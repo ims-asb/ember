@@ -17,6 +17,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
+use ember_core::pushed::is_pushed;
 use serde::{Deserialize, Serialize};
 
 use crate::sync::Config;
@@ -77,6 +78,15 @@ pub struct HtError {
     pub retry_after: Option<u64>,
 }
 
+impl HtError {
+    pub(crate) fn new(msg: impl Into<String>) -> HtError {
+        HtError {
+            msg: msg.into(),
+            retry_after: None,
+        }
+    }
+}
+
 impl fmt::Display for HtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.msg)
@@ -84,10 +94,7 @@ impl fmt::Display for HtError {
 }
 
 fn err(msg: impl Into<String>) -> HtError {
-    HtError {
-        msg: msg.into(),
-        retry_after: None,
-    }
+    HtError::new(msg)
 }
 
 fn clean_key(key: &str) -> bool {
@@ -109,14 +116,16 @@ pub fn source_from(
     let mut url = wakatime::get(text, "api_url").filter(|v| !v.is_empty())?;
     let mut key = wakatime::get(text, "api_key").unwrap_or_default();
     let mut from_backup = false;
-    if let Some(c) = cfg {
-        if url.trim_end_matches('/') == wakatime::api_url(&c.server) {
-            // `ember wakatime on` is active: the real settings are in the backup.
-            let v: serde_json::Value = serde_json::from_str(backup_text?).ok()?;
-            url = v["api_url"].as_str().filter(|u| !u.is_empty())?.to_string();
-            key = v["api_key"].as_str().unwrap_or_default().to_string();
-            from_backup = true;
-        }
+    let backup: serde_json::Value = backup_text
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
+    let server = cfg.map(|c| wakatime::api_url(&c.server));
+    if backup["relay"] == url.as_str() || server.as_deref() == Some(url.trim_end_matches('/')) {
+        // `ember wakatime on` is active: the real settings are in the backup.
+        let old = |k: &str| backup[k].as_str().map(str::to_string);
+        url = old("api_url").filter(|u| !u.is_empty())?;
+        key = old("api_key").unwrap_or_default();
+        from_backup = true;
     }
     let url = url.trim_end_matches('/').to_string();
     let host = wakatime::host_of(&url);
@@ -183,18 +192,36 @@ struct Reply {
     retry_after: Option<u64>,
 }
 
-fn http_get(url: &str, key: Option<&str>, timeout: Duration) -> Result<Reply, String> {
+fn http(
+    url: &str,
+    key: Option<&str>,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<Reply, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .build()
         .into();
-    let mut req = agent.get(url);
-    if let Some(k) = key {
-        req = req.header("Authorization", format!("Bearer {k}"));
-    }
-    let mut res = req.call().map_err(|e| e.to_string())?;
+    let auth = key.map(|k| format!("Bearer {k}"));
+    let sent = match body {
+        None => {
+            let mut req = agent.get(url);
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req.call()
+        }
+        Some(body) => {
+            let mut req = agent.post(url);
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req.send_json(body)
+        }
+    };
+    let mut res = sent.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     let retry_after = res
         .headers()
@@ -240,7 +267,30 @@ fn failure(src: &Source, r: &Reply) -> HtError {
 }
 
 fn send(src: &Source, url: &str, timeout: Duration) -> Result<Reply, HtError> {
-    let r = http_get(url, Some(&src.key), timeout).map_err(|e| {
+    exchange(src, url, None, timeout)
+}
+
+/// Ask Hackatime with the person's own key: a POST of `body`, or a GET without
+/// one. `path` starts after the host, and the answer has to be JSON.
+pub(crate) fn ask(
+    src: &Source,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<serde_json::Value, HtError> {
+    let base = src.api_url.strip_suffix(SUFFIX).unwrap_or(&src.api_url);
+    let r = exchange(src, &format!("{base}{path}"), body, timeout)?;
+    serde_json::from_str(&r.body)
+        .map_err(|_| err(format!("{} did not answer like Hackatime", src.host())))
+}
+
+fn exchange(
+    src: &Source,
+    url: &str,
+    body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<Reply, HtError> {
+    let r = http(url, Some(&src.key), body, timeout).map_err(|e| {
         err(redact(
             &format!("could not reach {}: {}", src.host(), tidy(&e, 200)),
             &src.key,
@@ -348,7 +398,8 @@ pub fn fetch_days(
 /// because with the person's own key Hackatime answers 200 either way.
 pub fn public_stats_off(src: &Source, id: &str, timeout: Duration) -> Option<bool> {
     let base = src.api_url.strip_suffix(SUFFIX)?;
-    let r = http_get(&format!("{base}/api/v1/users/{id}/stats"), None, timeout).ok()?;
+    let url = format!("{base}/api/v1/users/{id}/stats");
+    let r = http(&url, None, None, timeout).ok()?;
     match r.status {
         200 => Some(false),
         403 => {
@@ -435,6 +486,15 @@ pub struct State {
     /// The server reads Hackatime itself and adds it to the total.
     #[serde(default)]
     pub total: bool,
+    /// The total came by itself, not by `ember auto on hackatime`.
+    #[serde(default)]
+    pub by_default: bool,
+    /// It was turned off again because a folder was excluded.
+    #[serde(default)]
+    pub off_for_excluded: bool,
+    /// The pauses the server already has.
+    #[serde(default)]
+    pub pauses_sent: Vec<sync::Pause>,
 }
 
 pub fn load_state(dir: &Path) -> State {
@@ -450,7 +510,7 @@ fn save_state(dir: &Path, st: &State) {
     }
 }
 
-fn ago(now: i64, then: i64) -> String {
+pub(crate) fn ago(now: i64, then: i64) -> String {
     let m = ((now - then).max(0) + 30) / 60;
     if m < 1 {
         "just now".into()
@@ -463,6 +523,135 @@ fn ago(now: i64, then: i64) -> String {
 fn forget(cfg: &Config) -> Result<(), String> {
     sync::delete_external(cfg)?;
     sync::hackatime_total_off(cfg)
+}
+
+/// You have this long to say no after you were told.
+const DEFAULT_AFTER: i64 = 86_400;
+const DEFAULT_RETRY: i64 = 6 * 3_600;
+
+fn due_by_default(c: &control::Control, now: i64) -> bool {
+    !c.paused && may_start(c) && c.hackatime_told.is_some_and(|t| now - t >= DEFAULT_AFTER)
+}
+
+/// Whether the total may still come by itself. Not while a folder is excluded:
+/// the server can't leave out its time on Hackatime, because the list of
+/// excluded folders never leaves this computer.
+fn may_start(c: &control::Control) -> bool {
+    c.hackatime.is_none() && c.excluded.is_empty()
+}
+
+/// Turn the one total on for someone who was told and didn't say no. Says
+/// whether it is on by default, not by a choice made on another computer.
+fn total_by_default(cfg: &Config, dir: &Path) -> Result<bool, String> {
+    let said = sync::hackatime_total(cfg)?.ok_or("this server can't read Hackatime")?;
+    let names = said["names"]
+        .as_bool()
+        .ok_or("this server can't hide Hackatime project names yet")?;
+    // They may have said no, or excluded a folder, while the server was asked.
+    if !may_start(&control::load(dir)?) {
+        return Err("you chose meanwhile".into());
+    }
+    if said["on"] == false {
+        sync::hackatime_total_on(cfg, false)?;
+    }
+    control::set_hackatime(dir, true)?;
+    Ok(!names)
+}
+
+/// Bring the server's list of pauses up to date. What failed is sent with the
+/// next sync.
+fn send_pauses(cfg: &Config, dir: &Path, st: &mut State) -> Result<(), String> {
+    let now = crate::remote::pauses(dir);
+    if now.is_empty() || now == st.pauses_sent {
+        return Ok(());
+    }
+    sync::hackatime_pauses(cfg, &now)?;
+    st.pauses_sent = now;
+    save_state(dir, st);
+    Ok(())
+}
+
+/// Right after `ember pause` or `ember resume`: the Hackatime part of the total
+/// stops with everything else. Returns what to say if the server wasn't told.
+pub fn pause_changed(cfg: Option<&Config>, dir: &Path) -> Option<String> {
+    let mut st = load_state(dir);
+    if !st.total || control::load(dir).ok()?.hackatime != Some(true) {
+        return None;
+    }
+    send_pauses(cfg?, dir, &mut st).err().map(|_| {
+        "Couldn't reach the server. Until the next sync, your total may still add Hackatime \
+         time from the pause."
+            .into()
+    })
+}
+
+/// Right after a folder was excluded. A total that came by itself stops, since
+/// the server can't leave the folder's time out of it. One you turned on stays.
+pub fn folder_excluded(cfg: Option<&Config>, dir: &Path) -> Option<String> {
+    let st = load_state(dir);
+    if !st.total || control::load(dir).ok()?.hackatime != Some(true) {
+        return None;
+    }
+    if !st.by_default {
+        return Some(
+            "Your total still adds what Hackatime has for it, because you turned that on. \
+             To stop: ember auto off hackatime"
+                .into(),
+        );
+    }
+    if let Err(e) = auto_off(cfg, dir) {
+        return Some(format!("The Hackatime total is still on: {e}"));
+    }
+    let st = State {
+        off_for_excluded: true,
+        ..load_state(dir)
+    };
+    save_state(dir, &st);
+    let when = if st.delete_pending {
+        "goes off with the next sync (the server didn't answer)"
+    } else {
+        "is now off too"
+    };
+    Some(format!(
+        "The Hackatime part of your total {when}: Ember's server can't leave out one \
+         folder. To have it anyway: ember auto on hackatime"
+    ))
+}
+
+/// Whether someone still has to be told that the one total comes by itself.
+pub fn must_tell(c: &control::Control, signed_in: bool) -> bool {
+    signed_in && may_start(c) && c.hackatime_told.is_none()
+}
+
+/// Say it once, at a terminal. It starts a day later.
+pub fn tell() {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    let (Ok(cfg), Ok(dir)) = (sync::load_config(), store::ensure_dir()) else {
+        return;
+    };
+    if !control::load(&dir).is_ok_and(|c| must_tell(&c, true)) {
+        return;
+    }
+    println!(
+        "\nNew: one total with Hackatime. From tomorrow, {}",
+        total_facts(&wakatime::host_of(&cfg.server), false)
+    );
+    if let Err(e) = control::set_hackatime_told(&dir, store::now()) {
+        eprintln!("ember: {e}");
+    }
+}
+
+/// The desktop app's answer to the same notice.
+pub fn told(ok: bool) -> Result<(), String> {
+    let dir = store::ensure_dir()?;
+    if ok {
+        control::set_hackatime_told(&dir, store::now())
+    } else {
+        auto_off(sync::load_config().ok().as_ref(), &dir).map(|_| ())
+    }
 }
 
 /// At each sync, after the sync itself worked. Never fails and never slows
@@ -482,8 +671,39 @@ pub fn sync_step(
         }
         return;
     }
-    let Ok(c) = control::load(dir) else { return };
-    if c.hackatime != Some(true) || c.paused || st.total {
+    let Ok(mut c) = control::load(dir) else {
+        return;
+    };
+    if due_by_default(&c, now) && !st.total && st.retry_until.is_none_or(|t| now >= t) {
+        match total_by_default(cfg, dir) {
+            Ok(by_default) => {
+                st = State {
+                    total: true,
+                    by_default,
+                    ..State::default()
+                };
+                save_state(dir, &st);
+            }
+            // Asked again later: the server may be old, or not answer now.
+            Err(e) => {
+                st.last_error = Some(e);
+                st.retry_until = Some(now + DEFAULT_RETRY);
+                save_state(dir, &st);
+            }
+        }
+        c = control::load(dir).unwrap_or(c);
+    }
+    if c.hackatime == Some(true) && st.total {
+        // Also here, for a folder excluded or a pause noted without network.
+        if st.by_default && !c.excluded.is_empty() {
+            folder_excluded(Some(cfg), dir);
+        } else if let Err(e) = send_pauses(cfg, dir, &mut st) {
+            st.last_error = Some(e);
+            save_state(dir, &st);
+        }
+        return;
+    }
+    if c.hackatime != Some(true) || c.paused {
         return;
     }
     if st.last_read.is_some_and(|t| now - t < READ_EVERY) || st.retry_until.is_some_and(|t| now < t)
@@ -539,6 +759,7 @@ pub fn sync_step(
     };
     let rows: Vec<_> = days
         .iter()
+        .filter(|d| !is_pushed(&d.project))
         .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
         .map(|d| serde_json::json!({"date": d.date, "project": d.project, "secs": d.secs}))
         .collect();
@@ -604,6 +825,7 @@ fn history_step(
     let mut by_day: std::collections::BTreeMap<String, Vec<&Day>> = Default::default();
     for d in days
         .iter()
+        .filter(|d| !is_pushed(&d.project))
         .filter(|d| !c.excluded.iter().any(|x| x.project == d.project))
     {
         by_day.entry(d.date.clone()).or_default().push(d);
@@ -661,6 +883,8 @@ pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> St
             (None, None) => "Hackatime: on, not read yet".into(),
         },
         _ => match source(cfg) {
+            _ if starts(c).is_some() => starts(c).unwrap_or_default(),
+            _ if st.off_for_excluded => format!("Hackatime: {OFF_FOR_EXCLUDED}"),
             Some(_) if c.hackatime.is_none() => {
                 "Hackatime: key found, off. Turn on: ember auto on hackatime".into()
             }
@@ -668,6 +892,17 @@ pub fn status_line(dir: &Path, c: &control::Control, cfg: Option<&Config>) -> St
             None => "Hackatime: not found".into(),
         },
     }
+}
+
+const OFF_FOR_EXCLUDED: &str =
+    "off, because a folder is excluded. To have it anyway: ember auto on hackatime";
+
+/// Told about it, and not on yet.
+fn starts(c: &control::Control) -> Option<String> {
+    (may_start(c) && c.hackatime_told.is_some()).then(|| {
+        "Hackatime: joins your total within a day or so. To stop that: ember auto off hackatime"
+            .into()
+    })
 }
 
 /// `ember auto`, `ember auto on hackatime`, `ember auto off hackatime`.
@@ -713,7 +948,10 @@ pub fn auto_run(rest: &[&str]) -> Result<(), String> {
             println!("{}", auto_off(cfg.as_ref(), &dir)?);
             Ok(())
         }
-        _ => Err("usage: ember auto [on|off activity|hackatime|hand-edits] [--yes]".into()),
+        _ => Err(
+            "usage: ember auto [on|off activity|hackatime|hand-coding|hand-edits|servers] [--yes]"
+                .into(),
+        ),
     }
 }
 
@@ -781,15 +1019,24 @@ fn auto_list(
                 None => format!("on    reading daily totals from {host}, not read yet{history}"),
             }
         }
+        _ if starts(&c).is_some() => {
+            "off   joins your total within a day or so. To stop that: ember auto off hackatime"
+                .to_string()
+        }
+        _ if st.off_for_excluded => OFF_FOR_EXCLUDED.replacen("off, ", "off   ", 1),
         (_, Some(_)) => format!("off   key found for {host}. Turn on: ember auto on hackatime"),
         (_, None) => "not found  no Hackatime key on this computer".to_string(),
     };
     out.push_str(&format!("hackatime   {line}\n"));
     if src.as_ref().is_some_and(|s| s.from_backup) {
-        out.push_str("Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off\n");
+        if let Some(line) = wakatime::line(cfg) {
+            out.push_str(&format!("{line}\n"));
+        }
     }
+    out.push_str(&crate::hackatime_send::auto_line(dir, now));
     out.push_str(&crate::activity::auto_line(dir));
     out.push_str(&crate::handedits::auto_line(dir));
+    out.push_str(&crate::ssh_seen::auto_line(dir));
     out.push_str("Turn one off:  ember auto off NAME\n");
     out
 }
@@ -799,11 +1046,28 @@ fn total_consent(server_host: &str) -> String {
         "Ember can add your Hackatime time to your Ember total, so code you type by\n\
          hand counts too.\n\
          \n\
-         If you turn this on, {server_host} will:\n\
+         If you turn this on, {}",
+        total_facts(server_host, true)
+    )
+}
+
+/// `names`: whether project names only Hackatime has will show.
+fn total_facts(server_host: &str, names: bool) -> String {
+    let who_sees = if names {
+        "Anyone can see on your profile: your Hackatime hours per project. To hide\n\
+         a project's name: ember private on NAME (`ember exclude` doesn't hide it).\n"
+    } else {
+        "Anyone can see on your profile: your Hackatime hours. Projects that only\n\
+         Hackatime has show as \"Private project\", until you choose to show their\n\
+         names: ember auto on hackatime\n"
+    };
+    format!(
+        "{server_host} will:\n\
          \x20 ask Hackatime for your public time, by your Slack id, now and then\n\
          \x20   (the last year, then what is new)\n\
          \x20 add only the time Ember didn't see. No minute is counted twice\n\
-         \x20 leave out what Hackatime calls AI coding\n\
+         \x20 leave out what Hackatime calls AI coding, and time while Ember is paused\n\
+         \x20   (it is told when you pause and resume)\n\
          \x20 show your Ember and Hackatime hours, and the sum, on your profile and\n\
          \x20   to programs that ask for both\n\
          \n\
@@ -812,8 +1076,7 @@ fn total_consent(server_host: &str) -> String {
          \x20 change anything in Hackatime or in your editor\n\
          \x20 count Hackatime hours as verified, or put them on leaderboards\n\
          \n\
-         Anyone can see on your profile: your Hackatime hours per project. To hide\n\
-         a project's name: ember private on NAME (`ember exclude` doesn't hide it).\n\
+         {who_sees}\
          Your Hackatime public stats must be on.\n\
          \n\
          Turn off: ember auto off hackatime (also deletes it from {server_host})\n"
@@ -837,15 +1100,15 @@ fn total_on(
     ) {
         return Ok(());
     }
-    sync::hackatime_total_on(cfg)?;
+    sync::hackatime_total_on(cfg, true)?;
     control::set_hackatime(dir, true)?;
-    save_state(
-        dir,
-        &State {
-            total: true,
-            ..State::default()
-        },
-    );
+    let mut st = State {
+        total: true,
+        ..State::default()
+    };
+    save_state(dir, &st);
+    // The next sync tries again.
+    let _ = send_pauses(cfg, dir, &mut st);
     let _ = writeln!(
         out,
         "On. Your profile shows one total in a few minutes. See how it went: ember auto"
@@ -853,7 +1116,7 @@ fn total_on(
     Ok(())
 }
 
-fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
+pub(crate) fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
     if yes || tty {
         return Ok(());
     }
@@ -865,7 +1128,12 @@ fn can_ask(yes: bool, tty: bool) -> Result<(), String> {
 }
 
 /// Show what will happen and ask. Only a clear yes counts.
-fn agreed(text: &str, yes: bool, input: &mut dyn BufRead, out: &mut dyn std::io::Write) -> bool {
+pub(crate) fn agreed(
+    text: &str,
+    yes: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+) -> bool {
     let _ = write!(out, "{text}");
     if yes {
         return true;
@@ -942,10 +1210,9 @@ fn auto_on(
     );
     let _ = writeln!(out, "On. Ember reads your Hackatime totals at each sync.");
     if src.from_backup {
-        let _ = writeln!(
-            out,
-            "Editor time goes to: Ember, not Hackatime. Undo: ember wakatime off"
-        );
+        if let Some(line) = wakatime::line(Some(cfg)) {
+            let _ = writeln!(out, "{line}");
+        }
     }
     Ok(())
 }
@@ -1524,6 +1791,156 @@ mod tests {
         assert!(sent[0].starts_with("DELETE /api/external/hackatime "));
         assert!(sent[1].starts_with("DELETE /api/hackatime "));
         assert!(!load_state(&r.dir).total);
+    }
+
+    #[test]
+    fn the_total_comes_a_day_after_you_were_told_unless_you_said_no() {
+        let dir = rig("default").dir;
+        let step = |answers: Vec<(&'static str, &'static str)>, now| {
+            let (url, h) = fake_server_seq(answers);
+            let cfg = Config {
+                server: url,
+                token: "t".into(),
+            };
+            sync_step(&cfg, &dir, now, quick(), |_| None);
+            h.join().unwrap()
+        };
+        let choice = || control::load(&dir).unwrap().hackatime;
+        let day = DEFAULT_AFTER;
+        assert!(must_tell(&control::load(&dir).unwrap(), true));
+        assert!(!must_tell(&control::load(&dir).unwrap(), false));
+        // Not told, then told less than a day ago: nothing is asked.
+        assert!(step(vec![], NOW).is_empty());
+        control::set_hackatime_told(&dir, NOW).unwrap();
+        assert!(!must_tell(&control::load(&dir).unwrap(), true));
+        assert!(step(vec![], NOW + day - 1).is_empty());
+        // An old server is asked again hours later, not at every sync.
+        assert_eq!(step(vec![("404 Not Found", "")], NOW + day).len(), 1);
+        assert!(step(vec![], NOW + day + 300).is_empty());
+        assert_eq!(choice(), None);
+        let later = NOW + day + DEFAULT_RETRY;
+        // Nor does it start on a server that would show the project names.
+        assert_eq!(step(vec![("200 OK", r#"{"on":false}"#)], later).len(), 1);
+        assert_eq!(choice(), None);
+        let later = later + DEFAULT_RETRY;
+        let off = r#"{"on":false,"names":false}"#;
+        // Not while Ember is paused, or a folder is excluded.
+        control::set_paused(&dir, true).unwrap();
+        assert!(step(vec![], later).is_empty());
+        control::set_paused(&dir, false).unwrap();
+        let _ = std::fs::remove_file(dir.join("remote_pauses.json"));
+        let folder = dir.join("secret");
+        std::fs::create_dir_all(&folder).unwrap();
+        control::exclude(&dir, &folder).unwrap();
+        assert!(step(vec![], later).is_empty());
+        assert!(starts(&control::load(&dir).unwrap()).is_none());
+        control::include(&dir, &folder).unwrap();
+        let sent = step(vec![("200 OK", off), ("200 OK", "{}")], later);
+        assert!(sent[1].starts_with("PUT /api/hackatime "), "{sent:?}");
+        assert!(sent[1].contains("\"names\": false"), "{sent:?}");
+        let st = load_state(&dir);
+        assert!(choice() == Some(true) && st.total && st.by_default);
+        // Off before it began means it never does.
+        let _ = std::fs::remove_file(dir.join(STATE_FILE));
+        control::set_hackatime(&dir, false).unwrap();
+        assert!(step(vec![], later + day).is_empty());
+        assert_eq!(choice(), Some(false));
+    }
+
+    #[test]
+    fn a_pause_stops_the_total_too() {
+        let r = rig("pause-total");
+        control::set_hackatime(&r.dir, true).unwrap();
+        save_state(
+            &r.dir,
+            &State {
+                total: true,
+                ..State::default()
+            },
+        );
+        // Nothing to say about someone who never paused.
+        r.step(&fake_src("http://127.0.0.1:1"), NOW);
+        assert_eq!(pause_changed(Some(&r.cfg), &r.dir), None);
+        assert!(r.requests().is_empty());
+
+        control::set_paused(&r.dir, true).unwrap();
+        assert_eq!(pause_changed(Some(&r.cfg), &r.dir), None);
+        let sent = r.requests();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("PUT /api/hackatime/pauses "));
+        assert!(sent[0].contains("null"), "{sent:?}");
+        // Told once, not at every sync.
+        r.step(&fake_src("http://127.0.0.1:1"), NOW + 300);
+        assert!(r.requests().is_empty());
+
+        // Resumed without network: said, and the next sync sends it.
+        control::set_paused(&r.dir, false).unwrap();
+        let gone = Config {
+            server: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+        };
+        assert!(pause_changed(Some(&gone), &r.dir).is_some());
+        r.step(&fake_src("http://127.0.0.1:1"), NOW + 600);
+        let sent = r.requests();
+        assert!(sent.len() == 1 && !sent[0].contains("null"), "{sent:?}");
+    }
+
+    #[test]
+    fn excluding_a_folder_without_network_is_finished_by_the_next_sync() {
+        let r = rig("exclude-offline");
+        control::set_hackatime(&r.dir, true).unwrap();
+        let st = State {
+            total: true,
+            by_default: true,
+            ..State::default()
+        };
+        save_state(&r.dir, &st);
+        let gone = Config {
+            server: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+        };
+        let said = folder_excluded(Some(&gone), &r.dir).unwrap();
+        assert!(said.contains("next sync"), "{said}");
+        r.step(&fake_src("http://127.0.0.1:1"), NOW);
+        let sent = r.requests();
+        assert!(
+            sent.iter().any(|s| s.starts_with("DELETE /api/hackatime ")),
+            "{sent:?}"
+        );
+        assert!(!load_state(&r.dir).delete_pending);
+    }
+
+    #[test]
+    fn excluding_a_folder_stops_a_total_that_came_by_itself() {
+        for by_default in [true, false] {
+            for at_sync in [true, false] {
+                let r = rig(&format!("exclude-{by_default}-{at_sync}"));
+                control::set_hackatime(&r.dir, true).unwrap();
+                let st = State {
+                    total: true,
+                    by_default,
+                    ..State::default()
+                };
+                save_state(&r.dir, &st);
+                let folder = r.dir.join("secret");
+                std::fs::create_dir_all(&folder).unwrap();
+                control::exclude(&r.dir, &folder).unwrap();
+                if at_sync {
+                    r.step(&fake_src("http://127.0.0.1:1"), NOW);
+                } else {
+                    let said = folder_excluded(Some(&r.cfg), &r.dir).unwrap();
+                    assert_eq!(said.contains("now off"), by_default, "{said}");
+                }
+                let c = control::load(&r.dir).unwrap();
+                let sent = r.requests();
+                assert!(!sent.iter().any(|s| s.contains("secret")), "{sent:?}");
+                assert_eq!(c.hackatime, Some(!by_default));
+                let deleted = sent.iter().any(|s| s.starts_with("DELETE /api/hackatime "));
+                assert_eq!(deleted, by_default, "{sent:?}");
+                let line = status_line(&r.dir, &c, None);
+                assert_eq!(line.contains("a folder is excluded"), by_default, "{line}");
+            }
+        }
     }
 
     #[test]

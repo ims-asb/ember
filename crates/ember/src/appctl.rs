@@ -6,13 +6,17 @@
 //! `login --browser`, `exclude`), so the two cannot drift apart.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
 use crate::apps;
 use crate::control::{self, Excluded};
 use crate::setup::{self, Install};
-use crate::{cli, cline_cli, codex, freebuff, hermes, pi, remote, store, sync, taskui};
+use crate::{
+    cli, cline_cli, codex, freebuff, hackatime, hermes, pi, plugins, remote, server_setup,
+    ssh_seen, store, sync, taskui,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolSetup {
@@ -21,6 +25,9 @@ pub struct ToolSetup {
     pub found: bool,
     /// `on` (hook installed), `stale` (points at an old ember) or `off`.
     pub state: &'static str,
+    /// What to call it, when the tool's name isn't enough.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,7 +37,6 @@ pub struct Settings {
     pub auto: Vec<&'static str>,
     /// The one you're signed in to, or the usual one.
     pub server: String,
-    pub username: Option<String>,
     pub excluded: Vec<Excluded>,
     /// Whether to say when a newer version is out.
     pub update_notices: bool,
@@ -40,12 +46,13 @@ pub struct Settings {
     pub move_first: bool,
 }
 
-/// Hook state of every tool `ember setup all` knows, under `home`.
+/// Hook state of every tool `ember setup all` knows, under `home`, and whether
+/// the editors you use have Ember's plugin.
 pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
     cli::DETECTED_TOOLS
         .iter()
         .map(|(tool, dirs)| {
-            let found = cli::detected(home, dirs);
+            let found = cli::detected(home, tool, dirs);
             let text =
                 std::fs::read_to_string(setup::hook_file_under(home, tool)).unwrap_or_default();
             let state = match match *tool {
@@ -60,8 +67,19 @@ pub fn tools_at(home: &Path, exe: &str) -> Vec<ToolSetup> {
                 tool: (*tool).to_string(),
                 found,
                 state,
+                label: None,
             }
         })
+        .chain(
+            plugins::found(&plugins::Places::here(home))
+                .into_iter()
+                .map(|p| ToolSetup {
+                    tool: p.target.to_string(),
+                    found: true,
+                    state: if p.installed { "on" } else { "off" },
+                    label: Some(format!("plugin for {}", p.editors.join(", "))),
+                }),
+        )
         .collect()
 }
 
@@ -104,34 +122,116 @@ pub fn connected() -> Result<Vec<String>, String> {
     Ok(on)
 }
 
+/// A server you use over SSH whose AI tools aren't counted yet, and what a yes
+/// to it allows. Looking connects to nothing.
+#[derive(Debug, Serialize)]
+pub struct ServerOffer {
+    pub host: String,
+    pub steps: Vec<String>,
+    pub limits: &'static str,
+    pub shared: &'static str,
+}
+
+pub fn server_offer() -> Result<Option<ServerOffer>, String> {
+    let first = ssh_seen::offers(&store::data_dir()?).into_iter().next();
+    Ok(first.map(|s| ServerOffer {
+        steps: server_setup::steps(&s.host),
+        host: s.host,
+        limits: server_setup::LIMITS,
+        shared: server_setup::SHARED,
+    }))
+}
+
+/// You pressed yes to that offer. Any other name is refused, so the page can't
+/// choose where Ember connects. Returns what happened, as text.
+pub fn set_up_server(host: &str) -> Result<String, String> {
+    if !ssh_seen::offers(&store::data_dir()?)
+        .iter()
+        .any(|s| s.host == host)
+    {
+        return Err(format!("{host} is no longer offered"));
+    }
+    let mut last = String::new();
+    server_setup::set_up(host, &mut |line| {
+        if line.starts_with("Done.") {
+            last = line.to_string();
+        }
+    })?;
+    Ok(last)
+}
+
+pub fn skip_server(host: &str) -> Result<(), String> {
+    ssh_seen::refuse(host)
+}
+
 /// What the app does in the background, so its numbers move without anyone
 /// running a command: read new Codex, Cline and similar sessions, then send
 /// totals if you're signed in (at most every few minutes).
 pub fn catch_up() {
     cli::import_local();
+    crate::wsl::read_quietly();
     remote::pull_quietly();
     sync::maybe_auto_sync_and_reap();
 }
 
-/// Everything the setup screen shows. Asks the server who you are, so it can
-/// take a few seconds when the server is slow; the app calls it on demand only.
+/// Who the setup screen says you are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Account {
+    /// This computer has a sign-in, and the server didn't refuse it.
+    pub signed_in: bool,
+    pub username: Option<String>,
+    /// Why there is no username, though this computer has a sign-in.
+    pub problem: Option<String>,
+}
+
+/// Asks the server who you are, so it can take a few seconds when the server is
+/// slow; the app calls it on demand only.
+pub fn account() -> Account {
+    let Ok(cfg) = sync::load_config() else {
+        return Account {
+            signed_in: false,
+            username: None,
+            problem: None,
+        };
+    };
+    account_of(
+        &cfg.server,
+        sync::whoami(&cfg, std::time::Duration::from_secs(4)),
+    )
+}
+
+fn account_of(server: &str, who: sync::Who) -> Account {
+    let host = server.trim_start_matches("https://");
+    let (signed_in, username, problem) = match who {
+        sync::Who::User(name) => (true, Some(name), None),
+        sync::Who::Rejected => (
+            false,
+            None,
+            Some(format!("{host} signed this computer out. Your time is still here, and is sent once you sign in again.")),
+        ),
+        sync::Who::Failed(_) => (
+            true,
+            None,
+            Some(format!("Can't reach {host} right now. Your time is kept here and sent later.")),
+        ),
+    };
+    Account {
+        signed_in,
+        username,
+        problem,
+    }
+}
+
+/// Everything the setup screen shows but your account. Asks no server.
 pub fn settings() -> Result<Settings, String> {
     let dir = store::data_dir()?;
     let cfg = sync::load_config().ok();
-    let username =
-        cfg.as_ref().and_then(
-            |c| match sync::whoami(c, std::time::Duration::from_secs(4)) {
-                sync::Who::User(name) => Some(name),
-                _ => None,
-            },
-        );
     let control = control::load(&dir)?;
     Ok(Settings {
         tools: tools_at(&setup::home()?, &store::self_path()),
         auto: read_without_setup(),
         server: cfg.map_or_else(|| sync::DEFAULT_SERVER.to_string(), |c| c.server),
-        username,
-        activity: crate::desk::supported().then(|| crate::activity::is_on(&control)),
+        activity: Some(crate::activity::is_on(&control)),
         excluded: control.excluded,
         update_notices: crate::update::notices_enabled(),
         move_first: temporary_mac_location(&store::self_path()),
@@ -153,7 +253,8 @@ pub fn first_run(
         && tools.iter().all(|t| t.state == "off")
 }
 
-/// Install Ember's hook into every found tool that doesn't have a current one.
+/// Install Ember's hook into every found tool that doesn't have a current one,
+/// and its plugin into editors that lack it.
 /// Returns the tools it installed. Codex needs nothing; git is per repository.
 /// One tool's broken settings file doesn't stop the others.
 pub fn setup_all() -> Result<Vec<String>, String> {
@@ -167,7 +268,7 @@ pub fn setup_all() -> Result<Vec<String>, String> {
     let mut failed = Vec::new();
     for t in tools_at(&setup::home()?, &exe) {
         if t.found && t.state != "on" {
-            match cli::run_setup(&t.tool, true, false) {
+            match cli::run_setup(&t.tool, true, cli::Say::Change) {
                 Ok(()) => done.push(t.tool),
                 Err(e) => failed.push(format!("{}: {e}", t.tool)),
             }
@@ -228,11 +329,18 @@ pub fn clean_server(input: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+/// Counts the presses of the sign-in button.
+static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+
 /// Sign in with Hack Club in the browser, like `ember login --browser`.
-/// Blocks until sign-in finishes or times out; returns your username.
+/// Blocks until sign-in finishes or times out; returns your username. Calling it
+/// again, because you closed the browser's tab, ends the call before it.
 pub fn sign_in(server: &str) -> Result<String, String> {
     let server = clean_server(server)?;
-    let token = sync::browser_login(&server)?;
+    let mine = SIGN_INS.fetch_add(1, Ordering::Relaxed) + 1;
+    let latest = || SIGN_INS.load(Ordering::Relaxed) == mine;
+    let token = sync::browser_login_while(&server, &latest)
+        .map_err(|e| e.replace("Run `ember login --browser` again.", "Try again."))?;
     let cfg = sync::Config { server, token };
     sync::save_config(&cfg)?;
     match sync::whoami(&cfg, std::time::Duration::from_secs(10)) {
@@ -293,9 +401,11 @@ pub fn set_art_app(id: &str, on: bool, project: Option<&str>) -> Result<(), Stri
         return apps::turn_off(&dir, id).map(|_| ());
     }
     match apps::turn_on(&dir, id, project)?.2 {
-        None if !crate::desk::supported() => {
-            Err("added, but it can't work here: Ember can't see the app in front on Wayland".into())
-        }
+        None if !crate::desk::supported() => Err(
+            "added, but it can't work yet: Ember can't see the app in front here. On GNOME, \
+                 run `ember auto on activity`"
+                .into(),
+        ),
         None => Ok(()),
         Some(e) => Err(format!(
             "counted, but it won't start with your computer: {e}"
@@ -307,8 +417,67 @@ pub fn open_url(url: &str) {
     sync::open_in_browser(url);
 }
 
-pub fn exclude_folder(folder: &Path) -> Result<Excluded, String> {
-    control::exclude(&store::data_dir()?, folder).map(|(_, x)| x)
+/// What the app shows after a folder was excluded.
+#[derive(Debug, Serialize)]
+pub struct Exclusion {
+    #[serde(flatten)]
+    pub folder: Excluded,
+    /// What it means for the Hackatime total, if anything.
+    pub note: Option<String>,
+}
+
+pub fn exclude_folder(folder: &Path) -> Result<Exclusion, String> {
+    let dir = store::data_dir()?;
+    let (added, folder) = control::exclude(&dir, folder)?;
+    let note = added
+        .then(|| hackatime::folder_excluded(sync::load_config().ok().as_ref(), &dir))
+        .flatten();
+    Ok(Exclusion { folder, note })
+}
+
+/// The app's pause button. The server is told in the background, so the button
+/// answers at once; a sync tries again if that fails.
+pub fn set_paused(paused: bool) -> Result<bool, String> {
+    let dir = store::data_dir()?;
+    let changed = control::set_paused(&dir, paused)?;
+    pause_noted(changed, dir);
+    Ok(changed)
+}
+
+/// Whether today's time is shown beside the tray icon.
+pub fn tray_time() -> bool {
+    store::data_dir()
+        .and_then(|d| control::load(&d))
+        .is_ok_and(|c| c.tray_time)
+}
+
+pub fn set_tray_time(on: bool) -> Result<(), String> {
+    control::change(&store::data_dir()?, |c| {
+        c.tray_time = on;
+        Ok(())
+    })
+}
+
+/// Pause for some time: `1h`, `90m` or `tomorrow`.
+pub fn pause_for(how_long: &str) -> Result<i64, String> {
+    let dir = store::data_dir()?;
+    let at = control::pause_end(
+        how_long,
+        store::now(),
+        i64::from(crate::tz::utc_offset_minutes()) * 60,
+    )?;
+    let changed = control::pause_until(&dir, at)?;
+    pause_noted(changed, dir);
+    Ok(at)
+}
+
+/// Tell the Hackatime part of the total, off the caller's thread.
+fn pause_noted(changed: bool, dir: std::path::PathBuf) {
+    if changed {
+        std::thread::spawn(move || {
+            hackatime::pause_changed(sync::load_config().ok().as_ref(), &dir);
+        });
+    }
 }
 
 pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {
@@ -319,6 +488,20 @@ pub fn include_folder(folder: &Path) -> Result<Option<Excluded>, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_server_that_is_down_does_not_look_like_signed_out() {
+        let of = |who| account_of("https://ember.example.com", who);
+        let down = of(sync::Who::Failed("502".into()));
+        assert!(down.signed_in && down.username.is_none());
+        assert!(down.problem.unwrap().contains("ember.example.com"));
+        // This one has to sign in again, and is told why.
+        let out = of(sync::Who::Rejected);
+        assert!(!out.signed_in && out.problem.is_some());
+        let fine = of(sync::Who::User("sam".into()));
+        assert_eq!(fine.username.as_deref(), Some("sam"));
+        assert_eq!(fine.problem, None);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ember-appctl-{name}-{}", std::process::id()));
@@ -359,6 +542,7 @@ mod tests {
             tool: "claude-code".into(),
             found: true,
             state,
+            label: None,
         };
         assert!(first_run(0, false, &new, &[tool("off")]));
         assert!(!first_run(1, false, &new, &[tool("off")]));

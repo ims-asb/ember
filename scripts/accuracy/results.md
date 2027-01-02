@@ -123,7 +123,7 @@ How to read and rerun this: [README.md](README.md). Minutes, except the last tab
 | Two agents finish, you answer both | antigravity | 15.0 | 5.0 (-67%) | 15.1 (+1%) |
 | Two different agents in one project | claude-code | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
 | Two agents, and only one commit | claude-code | 23.8 | 22.1 (-7%) | 23.8 (+0%) |
-| You type ahead while it works | claude-code | 14.0 | 1.3 (-90%) | 8.3 (-40%) |
+| You type ahead while it works | claude-code | 14.0 | 1.3 (-90%) | 12.3 (-12%) |
 | It crashes or is killed | claude-code | 7.7 | 6.0 (-22%) | 7.7 (+0%) |
 | It crashes or is killed | copilot | 7.7 | 6.0 (-22%) | 7.7 (+0%) |
 | It crashes or is killed | gemini | 7.7 | 6.0 (-22%) | 7.7 (+0%) |
@@ -140,35 +140,35 @@ Average miss: how far a session's number is from the truth, as a share of the tr
 | Tool | Version | Average miss | Worst session | Total | Counted while you were away |
 | --- | --- | --- | --- | --- | --- |
 | claude-code | v0.1.1 | 41% | 72% | -42% | 20% |
-| claude-code | this version | 6% | 23% | +6% | 8% |
+| claude-code | this version | 5% | 19% | +3% | 6% |
 | codex | v0.1.1 | 34% | 67% | -35% | 15% |
-| codex | this version | 8% | 23% | +7% | 10% |
+| codex | this version | 7% | 15% | +6% | 9% |
 | copilot | v0.1.1 | 39% | 76% | -38% | 25% |
-| copilot | this version | 8% | 20% | +7% | 9% |
+| copilot | this version | 8% | 20% | +6% | 9% |
 | opencode | v0.1.1 | 28% | 55% | -28% | 17% |
-| opencode | this version | 6% | 16% | +5% | 8% |
+| opencode | this version | 5% | 12% | +4% | 7% |
 | gemini | v0.1.1 | 46% | 75% | -49% | 16% |
-| gemini | this version | 9% | 23% | +9% | 11% |
+| gemini | this version | 9% | 24% | +8% | 10% |
 | qwen | v0.1.1 | 39% | 70% | -39% | 10% |
-| qwen | this version | 5% | 16% | +4% | 7% |
+| qwen | this version | 4% | 15% | +3% | 6% |
 | all | v0.1.1 | 38% | 76% | -39% | 17% |
-| all | this version | 7% | 23% | +6% | 9% |
+| all | this version | 6% | 24% | +5% | 8% |
 
 **AI alone**
 
 | Tool | Version | Average miss | Worst session | Total |
 | --- | --- | --- | --- | --- |
 | claude-code | v0.1.1 | 19% | 51% | +18% |
-| claude-code | this version | 2% | 4% | -2% |
+| claude-code | this version | 0% | 0% | +0% |
 | codex | v0.1.1 | 5% | 15% | -2% |
-| codex | this version | 1% | 5% | -1% |
+| codex | this version | 0% | 0% | +0% |
 | copilot | v0.1.1 | 22% | 31% | -15% |
-| copilot | this version | 2% | 6% | -1% |
+| copilot | this version | 1% | 4% | -1% |
 | opencode | v0.1.1 | 15% | 41% | -7% |
-| opencode | this version | 1% | 4% | -1% |
+| opencode | this version | 0% | 0% | +0% |
 | gemini | v0.1.1 | 15% | 30% | -8% |
-| gemini | this version | 6% | 44% | +4% |
+| gemini | this version | 5% | 44% | +4% |
 | qwen | v0.1.1 | 21% | 38% | +20% |
-| qwen | this version | 1% | 2% | -1% |
+| qwen | this version | 0% | 0% | +0% |
 | all | v0.1.1 | 16% | 51% | +2% |
-| all | this version | 2% | 44% | -0% |
+| all | this version | 1% | 44% | +0% |

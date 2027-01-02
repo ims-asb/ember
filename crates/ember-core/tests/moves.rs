@@ -146,6 +146,7 @@ fn a_move_never_creates_or_loses_time() {
             .collect();
         assert_eq!(ember_core::verify(&text.join("\n")).unwrap(), log);
         let events = filed(&log);
+        assert_eq!(moves::into_filed(log.clone()), events, "seed {seed}");
         let days: i64 = credit_by_day(&events, Rules::default())
             .values()
             .map(|t| t.credited)

@@ -27,7 +27,8 @@ runs `--check` on every pull request.
    tool's name ([agent.py](agent.py)), which is really killed in "It crashes or is killed".
 4. [desk.py](desk.py) stands in for the keyboard, the mouse and the screen, for versions of
    Ember that look at them. The real background process runs with its real rules. While the person
-   is there, a key or the mouse is used every 10 seconds in a coding app.
+   is there, a key or the mouse is used every 10 seconds in a coding app. Hand edits and coding with no
+   AI around are turned off: they need files that change on the real clock.
 5. [run.py](run.py) builds each version of Ember from its own source, runs its own
    `ember setup`, and gives it only the hooks that setup asked for. Then it reads
    `ember report`.
@@ -42,6 +43,41 @@ time from the session instead of the clock, it prints whole seconds, and it asks
 ([mess.py](mess.py)): switching windows, a video or chat while the AI works, a bumped mouse, breaks with the
 window still open, two screens, reading without touching anything, and closing the laptop. Its result is only
 printed, and CI doesn't check it.
+
+`--messier` does the same with [messier.py](messier.py): a screen split between shorts and the coding
+tool, flipping between the two every few seconds, a phone in the hand, a game while the AI works,
+prompts said out loud or written in a notes app, and trying the project on another device.
+
+`--chaos` does the same with [chaos.py](chaos.py): a new window every 5 to 10 seconds, mid-prompt too, two
+screens for most people (where they can look or scroll without bringing anything to the front), and games.
+
+Average miss, 2026-12-29, on days no rule was chosen on (seed 90210), before and after the fixes that came out of
+the [real tools lab](../real-lab/README.md):
+
+| Days | Your time | Counted, but not your time | AI alone |
+| --- | --- | --- | --- |
+| messy | 9% → 8% | 16% → 14% | 6% → 5% |
+| messier | 15% → 15% | 24% → 23% | 7% → 6% |
+| chaos | 9% → 9% | 21% → 20% | 8% → 8% |
+
+Average miss on your time, 2026-12-27, on days no rule was chosen on (seed 52000):
+
+| Days | Before | With "a use over another app while the AI works doesn't count" |
+| --- | --- | --- |
+| messy | 9% | 9% |
+| messier | 18% | 16% |
+| chaos | 12% | 9% |
+| chaos, people with two screens | 13% | 9% |
+
+Average miss on your time, 2026-12-25, on days no rule was chosen on (seed 41000):
+
+| Days | Before | With the app under the mouse and short browser trips |
+| --- | --- | --- |
+| messy | 10% | 9% |
+| messier | 30% | 19% |
+
+What is left on the messier days is mostly shorts and videos in the minutes before a prompt, which rule 3 takes for
+reading, and reading with the hands off.
 
 - Only watching the AI work is not your time here. That is a choice, and it moves the numbers a lot.
 - The mess is a guess about people, written down before any score was seen. Don't change it to get a better one.

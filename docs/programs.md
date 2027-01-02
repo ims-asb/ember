@@ -34,9 +34,34 @@ line ("Also on Hackatime"), for the reviewer to judge.
 `approved_total_secs` is `approved_secs + manual_secs`. Manual hours are never added
 to credited or verified time. All numbers are in seconds; divide by 3600 for hours.
 
-## Setting up (you, on the server)
+## Getting a program key
 
-These commands run on the machine that runs `ember-server`.
+If the server takes requests, you don't need whoever runs it to type anything:
+
+1. Open `/programs` on the server and sign in with Hack Club. This makes no Ember account,
+   and if you have one, it leaves your `ember login` token alone.
+2. Give the program's name, a short name for its address (`/p/<short name>`), a link to a page
+   about it, and what you'll use the key for. One request can wait at a time.
+3. Send the people the page names a link to it on Slack. Ember doesn't message them. They see
+   your request and your Slack id, and press **Approve** or **Decline**.
+4. Back on `/programs`, press **Make your key**. It is shown once, to you only: the people who
+   approved you never see it. You can have five working keys, and revoke any of them there.
+
+Why someone has to say yes: a key reads the exact times of **anyone** on that server, not only
+of your roster. The people who run the server can also turn a program off, which stops all its
+keys and reviewer sessions at once. Turning it on again needs new keys.
+
+### Taking requests (whoever runs the server)
+
+Set `EMBER_PROGRAM_APPROVERS` to the Slack member ids of who may approve, separated by commas
+(in Slack: a profile, the three dots, **Copy member ID**), and restart. Hack Club sign-in must
+be on. With it unset, `/programs` takes no requests and only the commands below make keys.
+Every approval, key and revoked key is in `ember-server users log`.
+
+## Setting up on the server
+
+These commands run on the machine that runs `ember-server`. They work with or without requests.
+A weekly cap is only set here.
 
 ```
 ember-server programs create afterglow "Afterglow"
@@ -181,15 +206,15 @@ Ember may need to show which projects were tracked with it. Whoever runs the ser
 can write every approved project to a CSV file:
 
 ```
-curl -o projects.json https://ships.hackclub.com/api/v1/ysws_entries
-EMBER_PUBLIC_URL=https://ember.example ember-server programs approved --db projects.json > approved.csv
+curl -sSf https://ships.hackclub.com/api/v2/exports/ships.ndjson.gz | gunzip > ships.ndjson
+EMBER_PUBLIC_URL=https://ember.example ember-server programs approved --db ships.ndjson > approved.csv
 ```
 
 One row per person, project and program: Ember's verified hours, the hours approved,
 what kind of receipts they were, the receipt links, the linked repo, and whether that
 code link is in the copy of the Unified DB you gave it (with that entry's program,
-hours and date). `--db` is optional, and takes a JSON array of objects with a
-`code_url` (or an Airtable export with "Code URL").
+hours and date). `--db` is optional, and takes the Ships export above unzipped, a
+JSON array of objects with a `code_url`, or an Airtable export with "Code URL".
 
 - A code link in the DB only shows the project is there. The receipts in the same row
   are what show Ember tracked it.
@@ -220,22 +245,31 @@ cap, suspended accounts, and the audit table.
   sign-ins.
 - `/p/<slug>`: every receipt waiting for a decision, from any week, oldest first.
   Show all, only those with no holds or notes, with notes, or held; search by
-  name, project or crew; pick a crew or a week; sort by age, hours or crew. Each
-  row has the verified and claimed hours, the first hold or note, and the repo.
-- `/p/<slug>/review/<id>`: one receipt. Its holds and notes, the person's time
-  next to the time the AI ran alone, the reviewer card, the commits, their other
-  receipts, and what is left of the weekly cap. Approve or reject with a note
-  (hours start at the verified time; your last notes are offered as you type).
-  Approving above the verified time needs a reason, as in the API. Deciding opens
-  the next receipt in the same list. If another reviewer decided it after you
-  opened it, yours is not saved and the page shows theirs.
+  name, project or crew; under "Crew, week and sort", narrow or reorder the list.
+  Each row has the verified hours (and the claimed ones when they differ), the
+  first hold or note, and the repo.
+- `/p/<slug>/review/<id>`: one receipt. The verified time, holds and notes, then
+  the decision, then the reviewer card, the commits and their other receipts.
+  A receipt with no holds or notes is approved in one press. A note is needed to
+  reject, to approve other hours, to change a decision, and for any receipt with a
+  hold or note (your last notes are offered as you type). The Approve button names
+  the hours it records: the verified time, or what is left of the weekly cap if
+  that is less. "Approve different hours" takes another number; above the verified
+  time it needs a reason, as in the API. Deciding opens the next receipt in the
+  same list. If another reviewer decided it after you opened it, yours is not
+  saved and the page shows theirs.
   A held receipt has a "Release hold" form with a reason, or says why it can't be released.
   A released one has an "Undo release" form, also after it was decided.
-- "No holds or notes" also has tick boxes: tick receipts, write one note, and
-  approve them together at their verified hours. Each one still goes through the
-  weekly cap and is saved as its own decision. One that was held, decided or
-  changed since the page loaded is left out, and the page says which.
-- `/p/<slug>/decided`: the week's decisions, and a CSV of the approved ones
+- "No holds or notes" also has tick boxes: tick receipts and approve them together
+  at their verified hours. The note is optional there, and "No holds or notes." is
+  saved if you write none. Each one still goes through the weekly cap and is saved
+  as its own decision. One that was held, decided or changed since the page loaded
+  is left out, and the page says which.
+- `/p/<slug>/person/<username>`: one member. Their counted, verified, approved and
+  hardware hours by week (the last 8 with anything in them), and every receipt for
+  their linked project with what was decided. Names on the totals page link here.
+- `/p/<slug>/decided`: a week's decisions (with no week picked, this week's, or the
+  week of the latest decision if this week has none), and a CSV of the approved ones
   (`/p/<slug>/approved.csv?week=YYYY-MM-DD`) with the hours as a decimal and the
   text for "Optional - Override Hours Spent Justification". A receipt that is
   still held has no text, and a private project's name and repo are left out.

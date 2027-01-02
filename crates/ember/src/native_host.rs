@@ -10,6 +10,7 @@
 //! seconds whatever the page. With no `site` it is a localhost page (tool
 //! `browser`, `project` optional). `"site":"chatgpt"` or `"claude"` is a web
 //! chat (tool `chatgpt-web` or `claude-web`) and must name a `project`.
+//! The answer has `"off":true` while Ember is paused or that project is excluded.
 //! `{"type":"projects"}` lists recent project names for the popup. No URL,
 //! title or page text can arrive: other fields are ignored, not stored.
 
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use ember_core::{Event, EventKind};
 use serde_json::{json, Value};
 
-use crate::{setup, store};
+use crate::{control, setup, store};
 
 pub const HOST_NAME: &str = "dev.ember.host";
 /// Fixed by the `key` in `extension/manifest.json`.
@@ -97,6 +98,15 @@ fn judge(msg: &Value, now: i64, last: Option<i64>) -> Result<bool, String> {
     Ok(last.is_none_or(|l| now - l >= MIN_GAP_SECS || now < l))
 }
 
+/// What became of a tick.
+#[derive(PartialEq)]
+enum Tick {
+    Logged,
+    TooSoon,
+    /// Ember is paused, or the project is excluded.
+    Off,
+}
+
 fn last_path() -> Result<PathBuf, String> {
     Ok(store::data_dir()?.join("browser_last"))
 }
@@ -107,41 +117,63 @@ fn handle(msg: &Value) -> Result<Value, String> {
         let names = recent_projects(entries.iter().rev().map(|e| e.event.project.as_str()));
         return Ok(json!({"ok": true, "projects": names}));
     }
-    Ok(json!({"ok": true, "logged": ping(msg)?}))
+    Ok(match ping(msg)? {
+        Tick::Off => json!({"ok": true, "logged": false, "off": true}),
+        tick => json!({"ok": true, "logged": tick == Tick::Logged}),
+    })
 }
 
-fn ping(msg: &Value) -> Result<bool, String> {
+/// The project of the newest event. The browser asks every minute, so this looks
+/// at the end of the log before reading all of it.
+fn last_project() -> Result<Option<String>, String> {
+    let newest = store::recent(64 * 1024)?
+        .into_iter()
+        .rev()
+        .find(|e| !e.kind.is_move());
+    Ok(match newest {
+        Some(e) => Some(e.project),
+        None => store::load()?
+            .into_iter()
+            .rev()
+            .find(|e| !e.event.kind.is_move())
+            .map(|e| e.event.project),
+    })
+}
+
+fn ping(msg: &Value) -> Result<Tick, String> {
     let now = store::now();
     let last = last_path()
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| t.trim().parse().ok());
     if !judge(msg, now, last)? {
-        return Ok(false);
+        return Ok(Tick::TooSoon);
     }
     let tool = tool_for(msg)?;
     let project = match requested_project(msg) {
         Some(p) => p,
         // A chat could be about anything, so it never guesses a project.
         None if tool != "browser" => return Err("pick a project for AI chats".into()),
-        None => store::load()?
-            .iter()
-            .rev()
-            .find(|e| !e.event.kind.is_move())
-            .map(|e| e.event.project.clone())
-            .ok_or("no project yet: use an AI tool or `ember event` once first")?,
+        None => {
+            last_project()?.ok_or("no project yet: use an AI tool or `ember event` once first")?
+        }
     };
-    store::append(Event {
+    let event = Event {
         ts: now,
         project,
         tool: tool.into(),
         kind: EventKind::TestRun,
         diff: None,
         session: None,
-    })?;
+    };
+    let kept = control::filter(&store::data_dir()?, vec![event], true)?;
+    if kept.is_empty() {
+        return Ok(Tick::Off);
+    }
+    store::append_all(kept)?;
     store::ensure_dir()?;
     store::write_private(&last_path()?, &now.to_string())?;
-    Ok(true)
+    Ok(Tick::Logged)
 }
 
 /// `ember native-host`: serve the browser until it closes the pipe.

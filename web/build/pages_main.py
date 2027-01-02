@@ -1,7 +1,7 @@
 """Start here, Privacy, Organizers and FAQ pages."""
 from layout import cmd, os_tabs, page
 
-# The public server. Main has it built in (crates/ember, DEFAULT_SERVER); v0.1.2 needs it typed.
+# The public server. Ember has it built in from v0.1.3 (crates/ember, DEFAULT_SERVER).
 SERVER = "https://ember.luke1i.hackclub.app"
 LOGIN = f"ember login --server {SERVER} --browser"
 
@@ -33,7 +33,7 @@ def start():
 {install}
 <p>Check that it worked:</p>
 {cmd("ember --version")}
-<p class="out">You should see <code>ember 0.1.2</code> or newer.</p>
+<p class="out">You should see <code>ember 0.1.4</code> or newer.</p>
 <p>Release builds exist for Mac (Apple chips and Intel), Windows (x64) and Linux (x64 and ARM64). On anything else, build it yourself with Rust:</p>
 {cmd("cargo install --git https://github.com/ims-asb/ember ember")}
 <div class="note"><p><b>Want it somewhere else?</b> Set <code>EMBER_INSTALL_DIR</code> before you run the installer.</p></div>
@@ -117,7 +117,7 @@ def privacy():
 
 <h2 id="never" style="margin-top:28px">What Ember never collects</h2>
 <p>Prompt text, AI replies, code, file contents, file names, folder paths, window titles and keystrokes. When you send a prompt, the hook reads it once to count its words and letters, then throws it away.</p>
-<p>One exception you start yourself: <code>ember kindle</code> takes screenshots, and keeps them only on your computer. <a href="#kindle">More below</a>.</p>
+<p>One exception you start yourself: <code>ember kindle</code> takes screenshots. They stay on your computer unless you choose to share the video. <a href="#kindle">More below</a>.</p>
 
 <h2 id="local">What stays on your computer</h2>
 <p>Everything lives in one folder: <code>~/.ember</code> (on Windows, <code>%USERPROFILE%\\.ember</code>). Set <code>EMBER_DIR</code> to use another folder.</p>
@@ -133,18 +133,19 @@ def privacy():
 <tr><td><code>reminder.json</code></td><td>Whether the desktop app's streak reminder is off, and the day it last reminded you.</td></tr>
 <tr><td><code>remotes.json</code></td><td>Servers you added with <code>ember remote add</code>.</td></tr>
 <tr><td><code>kindle/</code></td><td>Timelapse screenshots and videos, if you used <code>ember kindle</code>.</td></tr>
-<tr><td><code>hand-edits/</code></td><td>Only if you ran <code>ember auto on hand-edits</code>: for each git repo you used an AI tool in lately, its folder, project name and when the AI was last active. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
+<tr><td><code>hand-edits/</code></td><td>For each git repo you used lately: its folder, project name, and when you and the AI were last active in it. On by default once Ember has told you. The code itself is only read, as hashes of lines kept in memory, and never written down or sent.</td></tr>
 <tr><td>Small bookkeeping files</td><td>Where Ember got up to in each tool's logs, pause and excluded-folder settings, locks.</td></tr>
 </tbody></table></div>
 <p>Ember also edits your AI tools' settings files when you run <code>ember setup … --write</code>, and keeps a <code>.ember-backup</code> copy of each one.</p>
 <div class="note"><p><b>Pick project names you're happy to show.</b> The project name is your folder's name, and it shows on your public profile once you sync. To hide it, run <code>ember private on</code> in that folder.</p></div>
 
 <h2 id="activity">Keyboard and mouse use</h2>
-<p>This is how reading and coding by hand count, and it is <b>on by default</b>. While you use an AI tool, and for 30 minutes after, a process on your computer asks the system every 5 seconds how long ago the keyboard or mouse was last used, and which app is in front.</p>
+<p>This is how reading and coding by hand count, and it is <b>on by default</b>. While you use an AI tool, and for 30 minutes after, a process on your computer asks the system every 2 seconds how long ago the keyboard or mouse was last used, and which app is in front. With no AI tool in use, time counts only within 10 minutes after a change you saved or a commit, in a git repo Ember knows. For that, Ember starts with your computer.</p>
 <ul>
-<li>It doesn't see which keys you press or where the mouse is. The app's name is compared with a built-in list of terminals, editors and AI coding apps, then dropped. No window titles.</li>
+<li>It doesn't see which keys you press. It checks which app the mouse is over, not where it is. The app's name is compared with a built-in list of terminals, editors, AI coding apps and web browsers, then dropped. No window titles.</li>
+<li>It also reads where the program in front is stored and, for Python, Node and the like, which file it was told to run. That is how trying your own game or app counts. Both are compared with your project folders, then dropped. On Windows only where the program is stored is read, and on Wayland nothing.</li>
 <li>Your log gets stretches like "active for 60 seconds, project my-game". They're synced and put on receipts like your other events.</li>
-<li>Nothing is looked at until <code>ember setup</code>, <code>ember report</code>, <code>ember status</code> or the desktop app has told you. <code>ember auto off activity</code> turns it off.</li>
+<li>Nothing is looked at until <code>ember setup</code>, <code>ember report</code>, <code>ember status</code> or the desktop app has told you. <code>ember auto off activity</code> turns it off. <code>ember auto off hand-coding</code> turns off only the part with no AI.</li>
 </ul>
 
 <h2 id="sent">What gets sent, and when</h2>
@@ -168,12 +169,12 @@ def privacy():
 <li>the seals from your earlier syncs.</li>
 </ul>
 <p>Receipts are public to anyone with the link.</p>
-<h3 id="other-sends">Other things you turn on yourself</h3>
+<h3 id="other-sends">Other things that get sent</h3>
 <ul>
 <li><code>ember link</code> sends the GitHub URL you give it.</li>
-<li><code>ember wakatime on</code> points your editor's WakaTime plugin at your Ember server. The plugin sends file paths and line numbers; the server throws those away and keeps only the time, project, category and whether you saved.</li>
-<li><code>ember auto on hackatime</code> lets the server ask Hackatime for your public time, by the Slack ID you signed in with. With an older server, your computer reads and sends your daily Hackatime totals instead. Your Hackatime key only ever goes to Hackatime.</li>
-<li>Once a day at most, Ember asks GitHub whether a newer release is out. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops it.</li>
+<li><code>ember wakatime on</code> sends your editor's WakaTime plugin data to your Ember server, and still to Hackatime or wherever it went before. It has file paths and line numbers in it; the Ember server throws those away and keeps only the time, project, category and whether you saved. Your Hackatime key stays on your computer and only goes to Hackatime. <code>ember pause</code> and <code>ember exclude</code> keep that time from the Ember server, not from Hackatime.</li>
+<li>If you're signed in, the server asks Hackatime for your public time, by the Slack ID you signed in with. It starts a day after Ember tells you, and <code>ember auto off hackatime</code> stops it and deletes that time. Projects only Hackatime has show as "Private project" unless you run <code>ember auto on hackatime</code>. With an older server, your computer reads and sends your daily Hackatime totals instead. Your Hackatime key only ever goes to Hackatime.</li>
+<li>Once a day at most, Ember asks GitHub whether a newer release is out, and the command line installs it a day after it came out. <code>ember update --auto off</code> stops the installing. <code>ember update --notices off</code> or <code>EMBER_NO_UPDATE_CHECK=1</code> stops both.</li>
 </ul>
 <h3 id="remote-data">Servers you read over SSH</h3>
 <p><code>ember remote</code> copies the server's Ember events into your laptop's own log over your own <code>ssh</code>. They then sync like any other time, so nothing new leaves your laptop. The server itself never signs in. <a href="tools/ssh.html">More</a>.</p>
@@ -206,8 +207,10 @@ def privacy():
 <p><b>Just stop using a sign-in:</b> <code>ember logout</code> forgets it here. <code>ember logout --revoke</code> also switches it off on the server. <code>ember token rotate</code> swaps it for a new one.</p>
 
 <h2 id="kindle">Kindle timelapse</h2>
-<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. The pictures and video never leave your computer. Make sure everyone who could be on camera is okay with it.</p>
-<p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for the video.</p>
+<p><code>ember kindle record</code> takes a screenshot every few seconds and saves it in <code>~/.ember/kindle</code>. With <code>--camera</code> it takes a camera picture each time too. The pictures and video stay on your computer unless you share the video yourself. Make sure everyone who could be on camera is okay with it.</p>
+<p><code>ember kindle share</code> puts the video behind a link, if your Ember server has that switched on. It plays the video for you first, and sends nothing until you type <code>share</code>. The camera pictures aren't in it. Anyone with the link can watch it and save a copy, so check it for messages, names and faces. The server deletes it after 14 days (you can pick 1 to 30), or sooner if you run <code>ember kindle unshare</code>.</p>
+<p>The desktop app can start a timelapse by itself while you work in a creative app like Blender or Krita. It asks you once and is off until you say yes. A picture shows everything on your screen, and Ember can't tell which file is open, so files from folders you excluded are pictured too. Pause Ember first. The pictures can take up to 5 GB.</p>
+<p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for it.</p>
 
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>
@@ -372,7 +375,7 @@ FAQ = [
         ("The installer says it couldn't download, or has no build for my computer",
          "<p>Build Ember yourself instead. You need <a href=\"https://rustup.rs\">Rust</a> first, then run <code>cargo install --git https://github.com/ims-asb/ember ember</code>. This also gets you the newest code from <code>main</code>.</p>"),
         ("How do I update?",
-         "<p><code>ember update</code>. It downloads the newest release and checks its hash before replacing itself. <code>ember update --check</code> only looks. Ember also tells you when a newer release is out, at most once a day.</p>"),
+         "<p><code>ember update</code>. It downloads the newest release and checks its hash before replacing itself. <code>ember update --check</code> only looks. From v0.1.4 the command line also updates itself about once a day, after it has told you. <code>ember update --auto off</code> stops that. The desktop app needs its new installer.</p>"),
     ]),
     ("Nothing is being tracked", [
         ("ember report says \"No tracked time yet\"",
@@ -396,7 +399,7 @@ FAQ = [
         ("My time is under the wrong project",
          "<p><code>ember move --from OLD --to NEW</code> puts it under the right one, and <code>ember move undo</code> takes that back. It works on time that isn't on a submitted receipt yet. <a href=\"time.html#move\">How</a>.</p>"),
         ("Can I add time Ember missed?",
-         "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or point a WakaTime plugin at your server (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
+         "<p>Not to Ember's count. Hand work in an editor counts if you log it with <code>ember event human_edit</code> or send your WakaTime plugin's time there too (<code>ember wakatime on</code>). Program reviewers can add hardware hours by hand.</p>"),
     ]),
     ("Signing in and receipts", [
         ("What's my server URL?",

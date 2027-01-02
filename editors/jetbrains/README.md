@@ -7,12 +7,14 @@ counted](../../docs/how-time-is-counted.md)) decide what that earns. The plugin
 has no rules of its own.
 
 Needs version 2024.2 or newer and [Ember](../../README.md) installed. It uses
-only parts that all JetBrains editors share, but it has been tried in IntelliJ
-IDEA alone, on Linux.
+only parts that all JetBrains editors share. It has been tested in IntelliJ IDEA
+(2024.2 on Linux and Windows, 2025.3 on Linux) and PyCharm Community (2024.2 and
+2026.3 on Linux). Not on a Mac, and not in WebStorm, CLion, Rider or the others.
 
 ## Install
 
-It isn't in JetBrains Marketplace. Build it with Java 21. The first time, that
+From v0.2.0, `ember setup` adds it for you: restart the editor.
+It isn't in JetBrains Marketplace. To build it yourself, use Java 21. The first time, that
 downloads IntelliJ IDEA 2024.2:
 
 ```sh
@@ -43,9 +45,11 @@ repository, as it does everywhere. Only when there is no repository does the
 plugin pass a name: the one of the folder you opened. `ember pause` and `ember
 exclude` work as usual, because `ember` itself obeys them.
 
-**With `ember auto on hand-edits` on, the plugin sends no edits,** only runs. Ember
-watches the files itself then, and the same edit would be logged twice. If the
-plugin can't tell whether it is on, it sends no edits either.
+**Where `ember auto on hand-edits` is watching, the plugin sends no edits,** only
+runs: the same edit would be logged twice. That is in a repository where an AI
+tool was used in the last 30 minutes, and in the five you used last without one,
+if coding with no AI around counts on your computer. Everywhere else the plugin
+sends them.
 
 **Edits carry no size.** `ember event human_edit` measures everything that changed
 in the repository since the last edit, including lines an AI tool wrote, and would
@@ -101,7 +105,7 @@ cargo build -p ember
 python3 tests/run.py --ide /path/to/idea --ember ../../target/debug/ember
 ```
 
-The last one opens a real IntelliJ IDEA on Linux in a temporary project with its
+The last one opens a real IntelliJ IDEA or PyCharm, on Linux or Windows, in a temporary project with its
 own home folder, presses real keys and buttons, plays the part of an AI tool, and
 reads what the real `ember` wrote to its ledger. It needs the keyboard and mouse
 to itself. To keep it off your screen, give it one of its own with a small window

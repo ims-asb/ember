@@ -56,6 +56,12 @@ fn load_submitted(dir: &Path) -> Vec<Submitted> {
         .collect()
 }
 
+/// The end of the last receipt for `project` sent from this computer.
+pub fn submitted_until(dir: &Path, project: &str) -> Option<i64> {
+    let sent = load_submitted(dir).into_iter();
+    sent.filter(|s| s.project == project).map(|s| s.to).max()
+}
+
 /// Every receipt that could hold this computer's time.
 fn all_submitted() -> Result<Vec<Submitted>, String> {
     let mut all = load_submitted(&store::data_dir()?);
@@ -94,7 +100,7 @@ fn local(ts: i64, offset: i64) -> String {
 }
 
 /// `HH:MM` as seconds into the day. `24:00` is the day's end.
-fn clock(text: &str) -> Result<i64, String> {
+pub(crate) fn clock(text: &str) -> Result<i64, String> {
     let bad = || format!("times look like 14:30, got `{text}`");
     let (h, m) = text.split_once(':').ok_or_else(bad)?;
     let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());

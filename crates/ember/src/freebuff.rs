@@ -33,6 +33,7 @@ pub fn roots() -> Vec<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| home().map(|h| h.join(".config/manicode")))
         .into_iter()
+        .filter(|p| crate::wsl::may_read(p))
         .collect()
 }
 
@@ -95,8 +96,7 @@ pub fn import() -> Result<usize, String> {
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();
-        store::append_imported(events)?;
-        logread::save_state("freebuff", &progress)?;
+        logread::append_and_save(events, "freebuff", &progress)?;
         Ok(n)
     })
 }

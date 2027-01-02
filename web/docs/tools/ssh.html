@@ -47,6 +47,10 @@
 <p><a href="index.html">All tools</a></p><h1>AI on a server (SSH)</h1>
 <p class="lead">If you run Claude Code, Codex or another AI tool on a server over SSH, Ember on your laptop can count that time too, in the same log as everything else.</p>
 <h2 id="setup" style="margin-top:28px">Set it up</h2>
+<p>From v0.1.4, Ember can do it for you. It lists each step and asks before it connects:</p>
+<div class="cmd"><pre><code>ember remote add me@devbox --install</code></pre><button type="button" aria-label="Copy command">Copy</button></div>
+<p>Say no if other people use the same account on the server, because their AI time would count as yours. Ember also offers this when it notices you using a server. <code>ember auto off servers</code> stops that. To undo the setup, run <code>ember remote remove me@devbox --uninstall</code>.</p>
+<h3 id="by-hand">Or by hand</h3>
 <ol class="steps">
 <li><b>Install Ember on the server</b><p>Use the <a href="../../download.html">Linux or Mac install</a>. Don't sign in on the server.</p></li>
 <li><b>Add the server from your laptop</b><p>Use what you normally type after <code>ssh</code>:</p><div class="cmd"><pre><code>ember remote add me@devbox --setup</code></pre><button type="button" aria-label="Copy command">Copy</button></div><p><code>--setup</code> also runs <code>ember setup all --write</code> on the server, which connects the AI tools it finds there. Leave it out to do that yourself.</p></li>

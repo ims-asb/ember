@@ -98,6 +98,11 @@ pub const CATALOG: &[App] = &[
     app!("freecad", "FreeCAD", "freecad", "org.freecad.freecad"),
 ];
 
+/// Every name an app in the list goes by.
+pub fn every_alias() -> Vec<&'static str> {
+    CATALOG.iter().flat_map(|a| a.aliases).copied().collect()
+}
+
 /// The app with this id.
 pub fn by_id(id: &str) -> Option<&'static App> {
     CATALOG.iter().find(|a| a.id.eq_ignore_ascii_case(id))
@@ -160,29 +165,24 @@ fn clean_project(name: &str) -> Result<String, String> {
 pub fn add(dir: &Path, id: &str, project: Option<&str>) -> Result<(&'static App, String), String> {
     let app = by_id(id).ok_or_else(|| unknown(id))?;
     let project = project.map(clean_project).transpose()?;
-    let mut c = control::load(dir)?;
-    let entry = c.apps.entry(app.id.to_string()).or_default();
-    if let Some(p) = project {
-        *entry = p;
-    }
-    let shown = if entry.is_empty() {
-        app.name.to_string()
-    } else {
-        entry.clone()
-    };
-    control::save(dir, &c)?;
-    Ok((app, shown))
+    control::change(dir, |c| {
+        let entry = c.apps.entry(app.id.to_string()).or_default();
+        if let Some(p) = project {
+            *entry = p;
+        }
+        let shown = if entry.is_empty() {
+            app.name.to_string()
+        } else {
+            entry.clone()
+        };
+        Ok((app, shown))
+    })
 }
 
 /// Stop counting an app. False if it wasn't chosen. Time already logged stays.
 pub fn remove(dir: &Path, id: &str) -> Result<bool, String> {
     let app = by_id(id).ok_or_else(|| unknown(id))?;
-    let mut c = control::load(dir)?;
-    let had = c.apps.remove(app.id).is_some();
-    if had {
-        control::save(dir, &c)?;
-    }
-    Ok(had)
+    control::change(dir, |c| Ok(c.apps.remove(app.id).is_some()))
 }
 
 /// What `ember status` says about art apps, if any are chosen.
@@ -219,8 +219,15 @@ pub fn turn_on(
 /// Stop counting an app; with the last one gone, stop starting with the computer.
 pub fn turn_off(dir: &Path, id: &str) -> Result<bool, String> {
     let had = remove(dir, id)?;
-    if had && control::load(dir)?.apps.is_empty() {
-        autostart::remove(&setup::home()?)?;
+    if had {
+        let c = control::load(dir)?;
+        if !autostart::is_needed(dir, &c) {
+            autostart::remove(&setup::home()?)?;
+        }
+        // Nothing left to ask GNOME for.
+        if c.apps.is_empty() && !activity::is_on(&c) {
+            crate::desk::remove_gnome_extension();
+        }
     }
     Ok(had)
 }
@@ -246,6 +253,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         ["start"] => {
             activity::start();
+            crate::relay::start_if_wanted();
             Ok(())
         }
         ["add", id] => {
@@ -266,8 +274,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             }
             if !desk::supported() {
                 println!(
-                    "It can't work here: Ember can't see the app in front on Wayland, over SSH \
-                     or with no screen."
+                    "It can't work yet: Ember can't see the app in front here. On GNOME run \
+                     `ember auto on activity`; over SSH or with no screen it can't."
                 );
             }
             Ok(())

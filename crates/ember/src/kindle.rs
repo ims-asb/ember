@@ -3,7 +3,8 @@
 
 //! `ember kindle`: a local timelapse. A screenshot every few seconds, each one
 //! chained to the last, stitched into a video on your own computer. Nothing is
-//! uploaded. Screenshots come from the tools your system already has, so Ember
+//! uploaded, unless you run `ember kindle share`, watch the video and say yes
+//! (`kindle_share.rs`). Screenshots come from the tools your system already has, so Ember
 //! needs no extra libraries.
 
 use std::fs;
@@ -12,12 +13,13 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ember_core::lapse::{self, Frame};
 use ember_core::receipt::Timelapse;
 
-use crate::kindle_app;
 use crate::store;
+use crate::{kindle_app, kindle_share};
 
 const HELP: &str =
     "ember kindle record [--name N] [--every SECS] [--count N] [--low-cpu] [--camera DEVICE] [--app NAMES]
@@ -25,9 +27,13 @@ ember kindle review [--name N]
 ember kindle pause|resume [--name N]
 ember kindle verify [--name N] [--every SECS]
 ember kindle receipt [--name N] [--every SECS]
-ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]";
+ember kindle stitch [--name N] [--fps N] [--out FILE] [--low-cpu]
+ember kindle share [--name N] [--days N] [--low-cpu]
+ember kindle links
+ember kindle unshare [--name N | --link ID | --all]
+ember kindle auto [on|off]";
 
-fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn flag<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
     match args.iter().position(|a| *a == name) {
         Some(i) => args
             .get(i + 1)
@@ -49,7 +55,7 @@ fn number(args: &[&str], name: &str, default: i64) -> Result<i64, String> {
     }
 }
 
-fn session_dir(args: &[&str]) -> Result<PathBuf, String> {
+pub(crate) fn session_dir(args: &[&str]) -> Result<PathBuf, String> {
     let name = flag(args, "--name")?.unwrap_or("default");
     if name.is_empty()
         || !name
@@ -68,8 +74,12 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         Some((&"receipt", rest)) => receipt_cmd(rest),
         Some((&"stitch", rest)) => stitch_cmd(rest),
         Some((&"review", rest)) => review_cmd(rest),
+        Some((&"share", rest)) => kindle_share::share(rest),
+        Some((&"links", rest)) => kindle_share::links(rest),
+        Some((&"unshare", rest)) => kindle_share::unshare(rest),
         Some((&"pause", rest)) => pause_cmd(rest, true),
         Some((&"resume", rest)) => pause_cmd(rest, false),
+        Some((&"auto", rest)) => auto::auto_cmd(rest),
         _ => Err(format!("usage:\n{HELP}")),
     }
 }
@@ -138,30 +148,37 @@ struct Lock {
     path: PathBuf,
 }
 
+/// Whether some process is recording this folder: its lock is still being touched,
+/// and the program that took it hasn't gone.
+fn being_recorded(dir: &Path, every: i64) -> bool {
+    let path = dir.join("record.lock");
+    let fresh = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < (every * 5).max(60) as u64);
+    // After a crash or a power cut the time alone would still say yes for a while.
+    fresh && !store::holder_gone(&path)
+}
+
 impl Lock {
     fn take(dir: &Path, every: i64) -> Result<Lock, String> {
         let path = dir.join("record.lock");
-        let stale = std::time::Duration::from_secs((every * 5).max(60) as u64);
         for _ in 0..2 {
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => return Ok(Lock { path }),
+                Ok(mut file) => {
+                    let _ = write!(file, "{} {}", std::process::id(), store::now());
+                    return Ok(Lock { path });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok());
-                    match age {
-                        Some(a) if a < stale => {
-                            return Err("this session is already being recorded (another `ember kindle record` is running). Stop it first, or use another --name".into())
-                        }
-                        _ => {
-                            let _ = fs::remove_file(&path);
-                        }
+                    if being_recorded(dir, every) {
+                        return Err("this session is already being recorded (another `ember kindle record` is running). Stop it first, or use another --name".into());
                     }
+                    let _ = fs::remove_file(&path);
                 }
                 Err(e) => return Err(format!("cannot lock the session: {e}")),
             }
@@ -170,7 +187,11 @@ impl Lock {
     }
 
     fn touch(&self) {
-        let _ = fs::write(&self.path, b"");
+        // Only the time changes. The file keeps saying who took it.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
 }
 
@@ -269,6 +290,33 @@ pub fn camera_args(device: &str, out: &Path) -> Result<Vec<String>, String> {
     Ok(a)
 }
 
+/// A command that opens no console window of its own on Windows, where the
+/// desktop app has none for it to share.
+fn quiet(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = store::outside(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
+/// `ffmpeg`, also where Homebrew puts it: an app opened from the Finder doesn't
+/// see the folders your terminal searches.
+fn ffmpeg_path() -> String {
+    if cfg!(target_os = "macos") {
+        for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+            if Path::new(p).exists() {
+                return p.to_string();
+            }
+        }
+    }
+    "ffmpeg".to_string()
+}
+
 pub fn grab_camera(path: &Path, device: &str, low_cpu: bool) -> Result<(), String> {
     let args = camera_args(device, path)?;
     let (prog, args) = if low_cpu && cfg!(unix) {
@@ -276,7 +324,7 @@ pub fn grab_camera(path: &Path, device: &str, low_cpu: bool) -> Result<(), Strin
     } else {
         ("ffmpeg".to_string(), args)
     };
-    let out = Command::new(prog)
+    let out = store::outside(prog)
         .args(args)
         .output()
         .map_err(|_| "ffmpeg is needed for the camera; install it from ffmpeg.org".to_string())?;
@@ -343,7 +391,7 @@ pub fn grab_screen_with(path: &Path, low_cpu: bool) -> Result<(), String> {
             vec![(cmd.to_string(), args.clone())]
         };
         for (c, a) in attempts {
-            if let Ok(st) = Command::new(&c).args(&a).output() {
+            if let Ok(st) = quiet(&c).args(&a).output() {
                 if st.status.success() && path.exists() {
                     return Ok(());
                 }
@@ -382,10 +430,6 @@ fn every_for(args: &[&str], dir: &Path) -> Result<i64, String> {
 /// (`ember pause`).
 /// A damaged `control.json` is an error, not "not paused": Kindle takes
 /// screenshots, so it must not record when it can't tell if you paused Ember.
-fn is_paused(dir: &Path) -> Result<bool, String> {
-    paused_in(dir, &store::data_dir()?)
-}
-
 fn paused_in(dir: &Path, data: &Path) -> Result<bool, String> {
     if dir.join("paused").exists() {
         return Ok(true);
@@ -414,7 +458,7 @@ fn pause_cmd(args: &[&str], on: bool) -> Result<(), String> {
 }
 
 /// The apps a session is limited to, if it was recorded with `--app`.
-fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
+pub(crate) fn saved_apps(dir: &Path) -> Result<Option<Vec<String>>, String> {
     match fs::read_to_string(dir.join("apps")) {
         Ok(t) => kindle_app::parse_apps(t.trim()).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -494,55 +538,109 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     );
     let low = args.contains(&"--low-cpu");
     let mut grab = |p: &Path| match &apps {
-        Some(a) => kindle_app::grab(a, p, low),
+        Some(a) => kindle_app::grab(a, p),
         None => grab_screen_with(p, low),
     };
     let mut grab_cam = |p: &Path| grab_camera(p, camera.unwrap_or("default"), low);
-    let mut n = 0;
+    let never = AtomicBool::new(false);
+    let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
+    let data = store::data_dir()?;
+    let mut say = |line: &str| println!("{line}");
+    let n = record_loop(
+        &data, &dir, every, count, 0, &never, &lock, &mut grab, cam, &mut say,
+    )?;
+    println!("Saved {n} frames.");
+    Ok(())
+}
+
+/// How many seconds in a row the screen may refuse to be pictured before a
+/// recording ends. A lock screen or a permission prompt can do that for a moment.
+const GIVE_UP: i64 = 10 * 60;
+
+/// Take pictures until `count` is reached or `stop` is set. The command line
+/// and the desktop app both record through this. `taken` is how many pictures
+/// this run has already saved: the first one has to work.
+#[allow(clippy::too_many_arguments)]
+fn record_loop(
+    data: &Path,
+    dir: &Path,
+    every: i64,
+    count: Option<i64>,
+    taken: i64,
+    stop: &AtomicBool,
+    lock: &Lock,
+    grab: &mut Grab,
+    mut cam: Option<&mut Grab>,
+    say: &mut dyn FnMut(&str),
+) -> Result<i64, String> {
+    let second = std::time::Duration::from_secs(1);
+    let stopped = || stop.load(Ordering::Relaxed);
+    let mut n = taken;
+    // Adds up the waits after failed pictures. A clock would also count the time
+    // you were paused, in another app or had the computer asleep.
+    let mut failing = 0;
     let mut announced = false;
     let mut waiting = false;
-    while count.is_none_or(|c| n < c) {
+    while !stopped() && count.is_none_or(|c| n < c) {
         lock.touch();
-        if is_paused(&dir)? {
+        if paused_in(dir, data)? {
             if !announced {
-                println!("Paused. Run `ember kindle resume` (or `ember resume`) to carry on.");
+                say("Paused. Run `ember kindle resume` (or `ember resume`) to carry on.");
                 announced = true;
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(second);
             continue;
         }
         if announced {
-            println!("Resumed.");
+            say("Resumed.");
             announced = false;
         }
-        let cam: Option<&mut Grab> = camera.map(|_| &mut grab_cam as &mut Grab);
-        match capture_frame(&dir, store::now(), &mut grab, cam) {
-            Ok(_) => {}
+        let cam = cam.as_mut().map(|c| &mut **c as &mut Grab);
+        let mut refused = false;
+        let mut once = |p: &Path| {
+            let got = grab(p);
+            refused = got.is_err();
+            got
+        };
+        match capture_frame(dir, store::now(), &mut once, cam) {
+            Ok(_) => {
+                n += 1;
+                failing = 0;
+            }
             Err(e) if e == kindle_app::SKIPPED => {
                 if !waiting {
-                    println!("Waiting for the chosen app to be in front.");
+                    say("Waiting for the chosen app to be in front.");
                     waiting = true;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(second);
                 continue;
             }
-            Err(e) => return Err(e),
+            // One picture that couldn't be taken doesn't end the timelapse.
+            Err(e) => {
+                let gone = !dir.join("frames").is_dir();
+                if !refused || n == 0 || gone || failing >= GIVE_UP {
+                    return Err(e);
+                }
+                failing += every;
+                say(&format!("{e} Trying again in {every}s."));
+            }
         }
         waiting = false;
-        n += 1;
         if count.is_none_or(|c| n < c) {
-            // Wait in one-second steps so a pause takes effect quickly.
+            // Wait in one-second steps so a pause or stop takes effect quickly.
             for _ in 0..every {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                if stopped() {
+                    break;
+                }
+                std::thread::sleep(second);
                 lock.touch();
-                if is_paused(&dir)? {
+                if paused_in(dir, data)? {
                     break;
                 }
             }
         }
     }
-    println!("Saved {n} frames.");
-    Ok(())
+    Ok(n)
 }
 
 fn report_for(dir: &Path, every: i64) -> Result<lapse::Report, String> {
@@ -678,30 +776,37 @@ pub fn stitch_args(
     v
 }
 
+/// A video is made only from pictures that nobody changed.
+fn passed(report: lapse::Report) -> Result<lapse::Report, String> {
+    if report.problems.is_empty() {
+        return Ok(report);
+    }
+    for p in &report.problems {
+        println!("problem: {p}");
+    }
+    Err("this timelapse did not pass `ember kindle verify`, so no video was made".into())
+}
+
+pub(crate) fn checked_report(dir: &Path) -> Result<lapse::Report, String> {
+    passed(report_for(dir, saved_every(dir).unwrap_or(10))?)
+}
+
 fn stitch_cmd(args: &[&str]) -> Result<(), String> {
     let dir = session_dir(args)?;
     let fps = number(args, "--fps", 24)?;
     let out = flag(args, "--out")?
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("timelapse.mp4"));
-    let report = report_for(&dir, every_for(args, &dir)?)?;
-    if !report.problems.is_empty() {
-        for p in &report.problems {
-            println!("problem: {p}");
-        }
-        return Err(
-            "this timelapse did not pass `ember kindle verify`, so no video was made".into(),
-        );
-    }
+    let report = passed(report_for(&dir, every_for(args, &dir)?)?)?;
     let low = args.contains(&"--low-cpu");
     let fit = saved_apps(&dir)?.is_some();
     let ff_args = stitch_args(&dir, fps, report.frames, low, fit, &out);
     let (prog, ff_args) = if low && cfg!(unix) {
-        low_priority("ffmpeg", &ff_args)
+        low_priority(&ffmpeg_path(), &ff_args)
     } else {
-        ("ffmpeg".to_string(), ff_args)
+        (ffmpeg_path(), ff_args)
     };
-    let st = Command::new(prog).args(ff_args).status().map_err(|_| {
+    let st = quiet(&prog).args(ff_args).status().map_err(|_| {
         "ffmpeg is needed to build the video; install it from ffmpeg.org".to_string()
     })?;
     if !st.success() {
@@ -720,11 +825,11 @@ fn stitch_cmd(args: &[&str]) -> Result<(), String> {
         ));
         let cam_args = camera_stitch_args(&list, low, &cam_out);
         let (prog, cam_args) = if low && cfg!(unix) {
-            low_priority("ffmpeg", &cam_args)
+            low_priority(&ffmpeg_path(), &cam_args)
         } else {
-            ("ffmpeg".to_string(), cam_args)
+            (ffmpeg_path(), cam_args)
         };
-        let st = Command::new(prog)
+        let st = quiet(&prog)
             .args(cam_args)
             .status()
             .map_err(|e| e.to_string())?;
@@ -809,6 +914,11 @@ fn review_cmd(args: &[&str]) -> Result<(), String> {
     println!("Open it in a browser. It reads the pictures from the same folder.");
     Ok(())
 }
+
+mod auto;
+pub use auto::*;
+mod desktop;
+pub use desktop::*;
 
 #[cfg(test)]
 mod tests {
@@ -917,6 +1027,71 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_whose_program_has_gone_is_over_at_once() {
+        let d = temp("gone");
+        let held = Lock::take(&d, 10).unwrap();
+        held.touch();
+        assert!(being_recorded(&d, 10));
+        // No process can have this id.
+        fs::write(
+            d.join("record.lock"),
+            format!("{} {}", u32::MAX, store::now()),
+        )
+        .unwrap();
+        assert!(!being_recorded(&d, 10));
+        assert!(Lock::take(&d, 10).is_ok());
+        // An older Ember leaves it empty, and only the time counts.
+        fs::write(d.join("record.lock"), "").unwrap();
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(d.join("record.lock"))
+            .unwrap();
+        let ago = |s| std::time::SystemTime::now() - std::time::Duration::from_secs(s);
+        f.set_modified(ago(45)).unwrap();
+        assert!(being_recorded(&d, 10));
+        f.set_modified(ago(90)).unwrap();
+        assert!(!being_recorded(&d, 10));
+    }
+
+    #[test]
+    fn a_picture_that_fails_does_not_end_the_recording() {
+        let d = temp("refused");
+        private_dirs(&d.join("frames")).unwrap();
+        let lock = Lock::take(&d, 1).unwrap();
+        let go = |taken, refuse: std::ops::Range<i32>| {
+            let mut tries = 0;
+            let mut grab = |p: &Path| {
+                tries += 1;
+                if refuse.contains(&tries) {
+                    return Err("the screen is locked".to_string());
+                }
+                fs::write(p, format!("picture {tries}")).map_err(|e| e.to_string())
+            };
+            let never = AtomicBool::new(false);
+            let mut quiet = |_: &str| {};
+            record_loop(
+                &d,
+                &d,
+                1,
+                Some(2),
+                taken,
+                &never,
+                &lock,
+                &mut grab,
+                None,
+                &mut quiet,
+            )
+        };
+        assert_eq!(go(0, 2..3), Ok(2));
+        assert_eq!(read_frames(&d).unwrap().len(), 2);
+        // A computer that can't take the first one says so now.
+        assert_eq!(go(0, 1..2), Err("the screen is locked".into()));
+        // With its folder deleted, there is nothing to wait for.
+        fs::remove_dir_all(d.join("frames")).unwrap();
+        assert!(go(1, 1..99).is_err());
+    }
+
+    #[test]
     fn a_half_written_last_line_is_ignored_and_repaired() {
         let d = temp("torn");
         fake(4, &d, 10);
@@ -946,7 +1121,7 @@ mod tests {
         let d = temp("pause");
         assert!(!d.join("paused").exists());
         fs::write(d.join("paused"), b"").unwrap();
-        assert!(is_paused(&d).unwrap());
+        assert!(paused_in(&d, &d).unwrap());
         fs::remove_file(d.join("paused")).unwrap();
     }
 

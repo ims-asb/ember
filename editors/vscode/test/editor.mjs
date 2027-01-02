@@ -27,6 +27,14 @@ export const EMBER = path.resolve(process.env.EMBER_BIN ?? path.join(target, 'de
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** The keys as this system has them: a Mac uses Command, and has no Ctrl+Home or Ctrl+End. */
+export function key(name, mac = process.platform === 'darwin') {
+  if (!mac) return name;
+  return name.replace(/Control\+((?:Shift\+)?)Home$/, 'Meta+$1ArrowUp')
+    .replace(/Control\+((?:Shift\+)?)End$/, 'Meta+$1ArrowDown')
+    .replace('Control+', 'Meta+');
+}
+
 /** Wait until `look` gives something, or fail with `what`. */
 export async function until(what, look, ms = 15_000) {
   const end = Date.now() + ms;
@@ -115,9 +123,17 @@ export class Home {
   }
 
   remove() {
-    fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      // Windows keeps VS Code's own files locked for a while after it closes.
+      if (process.platform !== 'win32') throw error;
+    }
   }
 }
+
+/** The windows start side by side, and two downloads of VS Code at once spoil each other. */
+let download;
 
 /** One VS Code window. */
 export class Editor {
@@ -183,11 +199,17 @@ export class Editor {
 
   async #desktop(user, extensions, env) {
     const { downloadAndUnzipVSCode } = await import('@vscode/test-electron');
-    const executablePath = await downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable');
+    download ??= downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable');
+    let executablePath = await download;
+    // VS Code on a Mac renamed its program from Electron to Code, which this downloader doesn't know yet.
+    if (process.platform === 'darwin' && !fs.existsSync(executablePath)) {
+      executablePath = path.join(path.dirname(executablePath), 'Code');
+    }
     this.app = await _electron.launch({
       executablePath,
       env,
-      args: ['--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
+      // On a Mac, VS Code would otherwise stop at a question about the keychain.
+      args: [...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), '--no-sandbox', '--disable-gpu-sandbox', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
         `--user-data-dir=${user}`, `--extensions-dir=${extensions}`, `--extensionDevelopmentPath=${extension}`,
         `--extensionDevelopmentPath=${path.join(here, 'fake-ai')}`, this.folder],
     });
@@ -212,13 +234,13 @@ export class Editor {
 
   /** Open a file and put the cursor at its end. */
   async file(name) {
-    await this.page.keyboard.press('Control+p');
+    await this.page.keyboard.press(key('Control+p'));
     const input = this.page.locator('.quick-input-widget input').first();
     await input.waitFor({ state: 'visible' });
     await input.fill(name);
     // The list still shows other files for a moment, so choose by name and folder.
     const base = path.posix.basename(name);
-    const dir = path.posix.dirname(name);
+    const dir = path.posix.dirname(name).replaceAll('/', path.sep); // As the list shows it.
     const row = this.page.locator('.quick-input-list .monaco-list-row', { has: this.page.getByText(base, { exact: true }) });
     await (dir === '.' ? row : row.filter({ hasText: dir })).first().click();
     await input.waitFor({ state: 'hidden' });
@@ -228,7 +250,7 @@ export class Editor {
   }
 
   async end() {
-    await this.page.keyboard.press('Control+End');
+    await this.page.keyboard.press(key('Control+End'));
     await sleep(100);
   }
 
@@ -240,14 +262,14 @@ export class Editor {
   }
 
   async press(...keys) {
-    for (const key of keys) {
-      await this.page.keyboard.press(key);
+    for (const name of keys) {
+      await this.page.keyboard.press(key(name));
       await sleep(80);
     }
   }
 
   async save() {
-    await this.page.keyboard.press('Control+s');
+    await this.page.keyboard.press(key('Control+s'));
     await until('the save', async () => (await this.page.locator('.tab.active.dirty').count()) === 0);
   }
 

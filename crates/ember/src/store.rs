@@ -11,15 +11,38 @@ use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ember_core::{Entry, Event, Filed};
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now = SystemTime::now();
+    FIRST_NOW.get_or_init(|| (now, Instant::now()));
+    now.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// The first time this command told, for [`clock_jump`].
+static FIRST_NOW: OnceLock<(SystemTime, Instant)> = OnceLock::new();
+
+/// How far the clock was moved (seconds) since a short command first looked at
+/// it. A command that runs longer than a hook does can't tell a clock that was
+/// set right from a computer that slept, so it gets 0.
+pub(crate) fn clock_jump() -> i64 {
+    let Some((then, at)) = FIRST_NOW.get() else {
+        return 0;
+    };
+    let ran = at.elapsed();
+    if ran > Duration::from_secs(10) {
+        return 0;
+    }
+    let now = SystemTime::now();
+    match now.duration_since(*then + ran) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
 }
 
 /// The path to write into hooks and to run ourselves again.
@@ -27,11 +50,85 @@ pub fn self_path() -> String {
     std::env::current_exe()
         .map(|exe| {
             let var = |k| std::env::var_os(k).map(PathBuf::from);
-            stable_path(exe, var("APPIMAGE"), var("APPDIR"))
+            stable_path(replaced(exe), var("APPIMAGE"), var("APPDIR"))
                 .to_string_lossy()
                 .into_owned()
         })
         .unwrap_or_else(|_| "ember".into())
+}
+
+/// Run a program that is not part of Ember. The desktop app's AppImage comes with
+/// its own copies of system libraries and points these variables at them; a
+/// browser or screenshot tool started with them may load the wrong copy and stop.
+pub fn outside(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    for (name, value) in appimage_vars() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+}
+
+/// The same for all this process starts. Only for a command: the app's window
+/// needs these variables itself. Call it before any thread starts.
+pub fn leave_appimage() {
+    for (name, value) in appimage_vars() {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+/// What to change in the environment: nothing outside the app's AppImage.
+fn appimage_vars() -> Vec<(String, Option<String>)> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    match (std::env::current_exe(), std::env::var_os("APPDIR")) {
+        // Another AppImage (an editor, say) passes its APPDIR on to its terminal.
+        (Ok(exe), Some(dir)) if exe.starts_with(&dir) => {
+            let text = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            without_appdir(text, &PathBuf::from(dir))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Take the places inside `dir` out of the variables. `APPDIR` itself stays:
+/// [`self_path`] needs it.
+fn without_appdir(
+    vars: impl Iterator<Item = (String, String)>,
+    dir: &std::path::Path,
+) -> Vec<(String, Option<String>)> {
+    vars.filter_map(|(name, value)| {
+        // Its start script sets one theme for the window, whatever yours is.
+        if name == "GTK_THEME" {
+            return Some((name, None));
+        }
+        let inside = |p: &&str| std::path::Path::new(p).starts_with(dir);
+        if name == "APPDIR" || !value.split(':').any(|p| inside(&p)) {
+            return None;
+        }
+        let left: Vec<&str> = value
+            .split(':')
+            .filter(|p| !p.is_empty() && !inside(p))
+            .collect();
+        Some((name, (!left.is_empty()).then(|| left.join(":"))))
+    })
+    .collect()
+}
+
+/// After an update renames a new binary over a running one, Linux names the
+/// running one `<path> (deleted)`. The path to use is the new binary's.
+fn replaced(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(path) if std::path::Path::new(path).is_file() => path.into(),
+        _ => exe,
+    }
 }
 
 /// Inside an AppImage the running binary sits in a temporary mount that is gone
@@ -73,22 +170,88 @@ pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 /// Write a private file: on Unix only you can read it (mode 0600), even if it
 /// already existed with looser rights.
+///
+/// The old text stays until all of the new one is on disk, so a full disk or a
+/// crash never leaves half a file, and another Ember never reads one.
 pub fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
+    Staged::new(path, text)?.commit()
+}
+
+/// New text for a file, on disk already but not in its place yet.
+struct Staged<'a> {
+    path: &'a std::path::Path,
+    text: &'a str,
+    /// Where the text waits. `None` when it has to be written straight over.
+    temp: Option<PathBuf>,
+}
+
+impl<'a> Staged<'a> {
+    fn new(path: &'a std::path::Path, text: &'a str) -> Result<Staged<'a>, String> {
+        let straight = Staged {
+            path,
+            text,
+            temp: None,
+        };
+        // Through a link, and into whatever isn't a plain file, the write goes
+        // straight to the target: a rename would replace the link itself.
+        let plain = fs::symlink_metadata(path).map_or(true, |m| m.is_file());
+        let (Some(name), true) = (path.file_name(), plain) else {
+            return Ok(straight);
+        };
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut temp = std::ffi::OsString::from(".");
+        temp.push(name);
+        temp.push(format!(".{}-{n}.tmp", std::process::id()));
+        let temp = path.with_file_name(temp);
+        if let Err(e) = write_over(&temp, text) {
+            if !temp.exists() {
+                // No new file may be made in this folder, but the old one may
+                // still take the text.
+                return Ok(straight);
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(format!("cannot write {}: {e}", path.display()));
+        }
+        Ok(Staged {
+            temp: Some(temp),
+            ..straight
+        })
+    }
+
+    fn commit(mut self) -> Result<(), String> {
+        if let Some(temp) = &self.temp {
+            if fs::rename(temp, self.path).is_ok() {
+                self.temp = None;
+                return Ok(());
+            }
+            // On Windows another program may hold the file open.
+        }
+        write_over(self.path, self.text)
+            .map_err(|e| format!("cannot write {}: {e}", self.path.display()))
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if let Some(temp) = &self.temp {
+            let _ = fs::remove_file(temp);
+        }
+    }
+}
+
+fn write_over(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options
-        .open(path)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let mut file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     file.write_all(text.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// The secret that salts prompt SimHashes: 16 random bytes in `simhash_salt`,
@@ -167,6 +330,17 @@ pub fn append_imported(events: Vec<Event>) -> Result<(), String> {
     append_checked(events, false)
 }
 
+/// Add what an import found, and remember in `<data dir>/<name>` how far it got.
+/// The place is on disk before the events go into the log and put in effect
+/// after: with no room for it nothing is added, so a full disk can't make the
+/// next import add the same events again.
+pub fn append_and_remember(events: Vec<Event>, name: &str, place: &str) -> Result<(), String> {
+    let path = data_dir()?.join(name);
+    let place = Staged::new(&path, place)?;
+    append_imported(events)?;
+    place.commit()
+}
+
 fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     if events.is_empty() {
         return Ok(());
@@ -174,11 +348,12 @@ fn append_checked(events: Vec<Event>, here: bool) -> Result<(), String> {
     let dir = ensure_dir()?;
     // `ember pause` and `ember exclude` are honoured here, for every source.
     let events = crate::control::filter(&dir, events, here)?;
-    if events.is_empty() {
-        return Ok(());
+    if !events.is_empty() {
+        let _lock = Lock::take(dir.join("ledger.lock"))?;
+        write_locked(&dir, events)?;
     }
-    let _lock = Lock::take(dir.join("ledger.lock"))?;
-    write_locked(&dir, events)
+    crate::wsl_link::mirror_quietly(&dir);
+    Ok(())
 }
 
 /// Append what `make` builds from the whole log, with nothing able to be
@@ -202,16 +377,24 @@ fn write_locked(dir: &std::path::Path, events: Vec<Event>) -> Result<(), String>
         .append(true)
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut last = last_link(&mut file, len, read_head(dir).as_ref())?;
+    let head = read_head(dir);
+    let (len, unended) = drop_cut_line(&path, &mut file, head.as_ref())?;
+    let mut last = last_link(&mut file, len, head.as_ref())?;
     let mut text = String::new();
+    if unended {
+        text.push('\n');
+    }
     for event in events {
         let entry = Entry::after(last.as_ref().map(|(s, h)| (*s, h.as_str())), event);
         text.push_str(&serde_json::to_string(&entry).map_err(|e| e.to_string())?);
         text.push('\n');
         last = Some((entry.seq, entry.hash));
     }
-    file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    if let Err(e) = file.write_all(text.as_bytes()) {
+        // The disk is full: take back what did fit, or the log ends in half a line.
+        let _ = shorten(&path, len);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
     // The log is written first. If we crash before this, `head.json` is just
     // out of date (its length no longer matches) and the next append rebuilds it.
     if let Some((seq, hash)) = last {
@@ -225,6 +408,51 @@ fn write_locked(dir: &std::path::Path, events: Vec<Event>) -> Result<(), String>
         );
     }
     Ok(())
+}
+
+/// Cut the log at `path` back to `len` bytes. Opened anew, because Windows
+/// won't shorten a file that is open for adding only.
+pub(crate) fn shorten(path: &std::path::Path, len: u64) -> std::io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.set_len(len)
+}
+
+/// The end of the log that is read to find the last entry.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+fn read_tail(file: &mut fs::File, len: u64) -> Result<Vec<u8>, String> {
+    let mut tail = Vec::new();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .and_then(|_| file.read_to_end(&mut tail))
+        .map_err(|e| e.to_string())?;
+    Ok(tail)
+}
+
+/// Drop a last line that was never finished: the disk filled up, or the
+/// computer went off, while it was written. It was never an entry, and every
+/// later one would be refused because of it. Whole lines are never touched,
+/// whatever they hold. Returns the log's length, and whether its last entry is
+/// there but its line break isn't.
+fn drop_cut_line(
+    path: &std::path::Path,
+    file: &mut fs::File,
+    head: Option<&Head>,
+) -> Result<(u64, bool), String> {
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len == 0 || head.is_some_and(|h| head_matches(file, len, h)) {
+        return Ok((len, false));
+    }
+    let tail = read_tail(file, len)?;
+    let start = tail.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let cut = &tail[start..];
+    if cut.is_empty() || (start == 0 && len > TAIL_BYTES) {
+        return Ok((len, false));
+    }
+    if serde_json::from_slice::<Entry>(cut).is_ok() {
+        return Ok((len, true));
+    }
+    let whole = len - cut.len() as u64;
+    shorten(path, whole).map_err(|e| format!("cannot repair {}: {e}", path.display()))?;
+    Ok((whole, false))
 }
 
 /// `head.json`: where the log ended after the last append. A hint only; the
@@ -315,7 +543,15 @@ pub(crate) fn start_detached(cmd: &mut std::process::Command) -> Option<std::pro
 
 /// Hold a named lock in the data folder while `f` runs.
 pub fn locked<T>(name: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let dir = ensure_dir()?;
+    locked_in(&ensure_dir()?, name, f)
+}
+
+/// [`locked`] for the data folder `dir`, which has to exist.
+pub(crate) fn locked_in<T>(
+    dir: &std::path::Path,
+    name: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let _lock = Lock::take(dir.join(format!("{name}.lock")))?;
     f()
 }
@@ -328,7 +564,7 @@ pub fn load() -> Result<Vec<Entry>, String> {
 /// Load and verify the whole log, with every event under the project its time
 /// belongs to now (see `ember move`). Use this for anything that adds up time.
 pub fn load_filed() -> Result<Vec<Filed>, String> {
-    Ok(ember_core::moves::filed(&load()?))
+    Ok(ember_core::moves::into_filed(load()?))
 }
 
 /// Load and verify the log at `path`, reading it line by line so the file's
@@ -339,11 +575,27 @@ pub fn load_path(path: &std::path::Path) -> Result<Vec<Entry>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
+    let mut file = std::io::BufReader::new(file);
     let mut verifier = ember_core::Verifier::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = file
+            .read_until(b'\n', &mut line)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        let whole = line.ends_with(b"\n");
+        // A last line cut off half way was never written: the next append
+        // drops it (see `drop_cut_line`).
+        if !whole && serde_json::from_slice::<Entry>(&line).is_err() {
+            break;
+        }
+        let text = std::str::from_utf8(&line)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         verifier
-            .push(&line)
+            .push(text.trim_end_matches(['\n', '\r']))
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(verifier.finish())
@@ -384,11 +636,9 @@ fn last_entry(file: &mut fs::File) -> Result<Option<Entry>, String> {
     if len == 0 {
         return Ok(None);
     }
-    let start = len.saturating_sub(64 * 1024);
-    file.seek(SeekFrom::Start(start))
-        .map_err(|e| e.to_string())?;
-    let mut tail = String::new();
-    file.read_to_string(&mut tail).map_err(|e| e.to_string())?;
+    // Lossy, because the tail can start in the middle of a character.
+    let tail = read_tail(file, len)?;
+    let tail = String::from_utf8_lossy(&tail);
     let line = tail
         .lines()
         .rev()
@@ -537,8 +787,18 @@ pub fn lock_is_stale(path: &std::path::Path) -> bool {
     lock_verdict(path).is_some_and(|(stale, _)| stale)
 }
 
+/// Whether a lock file names a process that no longer runs.
+pub(crate) fn holder_gone(path: &std::path::Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| Holder::parse(&text))
+        .and_then(holder_alive)
+        == Some(false)
+}
+
 impl Lock {
     fn take(path: PathBuf) -> Result<Lock, String> {
+        let mut denied = None;
         for _ in 0..200 {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
@@ -561,14 +821,23 @@ impl Lock {
                     }
                 }
                 // Windows answers "access denied" while a just-deleted file is
-                // still held open by another program: try again shortly.
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.exists() => {
+                // still held open by another program: try again shortly. By the time
+                // we look, that file can be gone, so its absence proves nothing.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        && (cfg!(windows) || path.exists()) =>
+                {
+                    denied = Some(e);
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
         }
-        Err("timed out waiting for the log lock".into())
+        Err(match denied {
+            // Never got as far as seeing a lock: the folder can't be written to.
+            Some(e) if !path.exists() => format!("cannot lock {}: {e}", path.display()),
+            _ => "timed out waiting for the log lock".into(),
+        })
     }
 }
 
@@ -590,6 +859,33 @@ pub(crate) fn text_hash(dir: &std::path::Path, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_outside_the_appimage_get_your_own_environment() {
+        let dir = "/tmp/.mount_EmberX";
+        let vars = [
+            ("LD_LIBRARY_PATH", format!("{dir}/usr/lib/:{dir}/lib64/:")),
+            ("PATH", format!("{dir}/usr/bin/:/home/a/bin:/usr/bin")),
+            ("GIO_MODULE_DIR", format!("{dir}//usr/lib/gio/modules")),
+            ("GTK_THEME", "Adwaita:light".into()),
+            ("APPDIR", dir.into()),
+            ("APPIMAGE", "/home/a/Ember.AppImage".into()),
+            ("LANG", "en_US.UTF-8".into()),
+            // Yours, and not in the AppImage.
+            ("PYTHONPATH", "/tmp/.mount_EmberXY::/home/a/py".into()),
+        ];
+        let vars = vars.map(|(k, v)| (k.to_string(), v)).into_iter();
+        let mut got = without_appdir(vars, std::path::Path::new(dir));
+        got.sort();
+        let want = [
+            ("GIO_MODULE_DIR", None),
+            ("GTK_THEME", None),
+            ("LD_LIBRARY_PATH", None),
+            ("PATH", Some("/home/a/bin:/usr/bin")),
+        ]
+        .map(|(k, v)| (k.to_string(), v.map(String::from)));
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn hooks_point_at_the_appimage_not_its_temporary_mount() {
@@ -626,6 +922,25 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_log_of_names_in_any_script_can_always_be_added_to() {
+        // Without `head.json` the last entry is read from the last 64 KB, which
+        // can start in the middle of a character.
+        for shift in 0..3 {
+            let dir = temp(&format!("script-{shift}"));
+            let mut e = event(1);
+            e.project = "プロジェクト".into();
+            let entry = Entry::after(None, e);
+            let line = serde_json::to_string(&entry).unwrap();
+            let text = format!("{}{}\n{line}\n", "プ".repeat(30_000), "x".repeat(shift));
+            let path = dir.join("ledger.jsonl");
+            fs::write(&path, text).unwrap();
+            let mut file = fs::File::open(&path).unwrap();
+            assert_eq!(last_entry(&mut file).unwrap().unwrap().hash, entry.hash);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     /// Append through the same steps `append_all` takes, in a given folder.

@@ -11,7 +11,7 @@ accounts, syncing daily totals, public profiles and receipt pages.
 ## Run it
 
 ```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+EMBER_OPEN_SIGNUP=1 cargo run --profile server -p ember-server   # http://127.0.0.1:8787
 ```
 
 | Variable | Meaning |
@@ -21,8 +21,11 @@ EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:878
 | `EMBER_PUBLIC_URL` | the server's public address |
 | `EMBER_HC_CLIENT_ID`, `EMBER_HC_CLIENT_SECRET` | a Hack Club Auth app |
 | `EMBER_HACKATIME` | `off` stops reading Hackatime and takes its time out of every total at once (nothing is deleted). Unset: people can add their Hackatime time (`ember auto on hackatime`) |
+| `EMBER_HACKATIME_SEND` | `on` lets people send the hours Ember credits them to their own Hackatime (`ember auto on hackatime-send --project NAME`). Unset: off for everyone. Ask Hackatime's Fraud Squad before you turn it on ([why](known-limits.md#sending-hours-to-hackatime)) |
 | `EMBER_TRUSTED_PROXY` | reverse proxies to trust, as IP addresses or CIDR ranges separated by commas, e.g. `10.0.0.1,fd00::/8`. Unset: no forwarded header is trusted |
 | `EMBER_MIN_FREE_MB` | uploads are refused when less free disk than this is left (default 500) |
+| `EMBER_TIMELAPSE_MB` | disk space for shared timelapses, all of them together. Unset or `0`: links are off, and existing ones stop working |
+| `EMBER_PROGRAM_APPROVERS` | Slack member ids, separated by commas, of who may approve a program asked for at `/programs` ([how it works](programs.md#getting-a-program-key)). Unset: no requests are taken |
 | `EMBER_OPEN_SIGNUP` | `1` allows `POST /api/signup`. Local testing only. Never in production |
 
 With the three Hack Club variables set, people sign in at `/auth/login`. Register the
@@ -59,7 +62,10 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/auth/login`, `/auth/callback` | no | Hack Club sign-in |
 | POST | `/api/sync` | token | send daily totals |
 | PUT, DELETE | `/api/external/hackatime` | token | PUT: this computer reports its Hackatime daily totals, `{account, from, to, days: [{date, project, secs}]}`, replacing that window. DELETE: remove them and forget the account. Not checked by the server |
-| GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id. See [events.md](events.md#one-total-with-hackatime) |
+| GET, PUT, DELETE | `/api/hackatime` | token | whether this account's Hackatime time is added to its total: see it, turn it on, or turn it off and delete what was read. PUT answers 409 without a Slack id; `{"names": false}` hides project names only Hackatime has. PUT `/api/hackatime/pauses` says when Ember was paused. See [events.md](events.md#one-total-with-hackatime) |
+| GET, PUT, DELETE | `/api/hackatime/send` | token | the projects whose hours go to the person's own Hackatime, and what may be sent now. PUT `{"project": NAME}` adds one, DELETE stops one, or all with no body. POST `/api/hackatime/send/claim` and `/done` are for the computer that sends. 404 unless `EMBER_HACKATIME_SEND=on`. See [events.md](events.md#sending-hours-to-hackatime) |
+| POST | `/api/missing` | token | report missing time: `{kind, day, from, to, note, facts}`, `kind` one of `missing`, `too_much`, `project`, `other`. 10 a day. Never changes time |
+| GET | `/api/missing` | token | your own last 20 reports with any `answer` |
 | GET | `/api/devices` | token | this account's active computers: `{"devices": [{device, first_seen, last_seen, entries}]}`. Never public |
 | DELETE | `/api/devices/{prefix}` | token | retire the one active computer whose id starts with `prefix` (4+ characters, or `default`); its counted time stays. 404 no match, 409 more than one |
 | POST | `/api/token/rotate` | token | new token; the old one stops working |
@@ -83,6 +89,21 @@ stored, and a bad or old token gets `401`. The CLI wraps these as
 | GET | `/api/submitted` | token | the windows this account has receipts for: `{"submitted": [{project, from, to, created_at, device}]}`. Never public |
 | GET | `/api/submissions/{id}` | no | receipt and its review as JSON, with `held`, `verified_secs`, `witnessed_secs` and the reviewer `card` |
 | GET | `/s/{id}` | no | receipt page for reviewers |
+
+### Timelapse links
+
+Off unless `EMBER_TIMELAPSE_MB` is set. See `ember kindle share`.
+
+| Method | Path | Auth | What |
+| --- | --- | --- | --- |
+| GET | `/api/timelapses` | token | `{enabled, username, max_bytes, max_links, default_days, max_days, links: [{id, bytes, secs, sha256, created_at, expires_at}]}`. Never the links' addresses: the server only has their hashes |
+| POST | `/api/timelapses?days=N&sha256=HEX` | token | the MP4 as the body, with `Content-Type: video/mp4` and a `Content-Length`. 201 `{id, url: "/t/...", expires_at}`, the only time the address is given. 403 off or suspended, 409 too many links, 413 too big, 422 not a plain H.264 MP4 without sound, 429 over 20 a day, 507 no room |
+| DELETE | `/api/timelapses/{id}` | token | delete your own, by id or by the link's last part. Works while links are off or the account is suspended |
+| GET | `/t/{link}` | no | the page with the video |
+| GET | `/t/{link}/video` | no | the video; `Range` works |
+
+A link that expired, was deleted, belongs to a suspended account or never existed
+gets the same 404.
 
 ### GET /.well-known/trackertracker.json
 
@@ -151,7 +172,8 @@ per tool, most first. `verified_secs` is the receipt's verified time now (it dro
 `human_events`, `prompts`, `hand_edits`, `test_runs`, `test_runs_with_evidence`,
 `commit_events`, `days`, `headless_prompts`, `rhythm_checked`, `rhythm_found`,
 `active_secs` and `active_unbacked_secs` (credited only because the keyboard or mouse was in use, and
-the part of it with no edit, test or commit near it), `commit_sizes` (left out for a private project, or when no commit reports a size)
+the part of it with no edit, test or commit near it), `own_program_secs` (credited time in the project's own
+program, by the client's word; 0 from an older client), `commit_sizes` (left out for a private project, or when no commit reports a size)
 and `commit_check` (`hold` or `no_hold`, left out when it could not run). `card` is
 `null` for receipts stored before it existed. `known` is false for a tool name the server doesn't recognise.
 
@@ -162,14 +184,17 @@ Per minute, per client address (and per token where noted):
 | Routes | Address | Token |
 | --- | --- | --- |
 | signup, account export, token rotate and revoke, reviewer sign-in | 10 | |
-| Hack Club sign-in, `/api/me` | 120 | |
-| `/api/device/start` | 30 | |
+| Hack Club sign-in, `/api/me` | 600 | |
+| `/api/device/start` | 200 | |
+| `/api/device/poll` | 6000 | |
 | `/api/sync` | 300 | 30 |
-| `/api/submissions` | 30 | 10 |
+| `/api/submissions` | 120 | 10 |
 | `/api/external/*` | 300 | 10 |
+| `/api/timelapses` | 60 | 20 |
+| `/t/*` | 120 | |
 | everything else | 240 | |
 
-Bodies are capped at 256 KB, receipts at 16 MB. IPv6 visitors are counted by /64. One
+Bodies are capped at 256 KB, receipts at 16 MB, timelapses at 50 MB. IPv6 visitors are counted by /64. One
 account can store about 100 MB a day in receipts, heartbeats and new synced
 rows (then 429). When the
 server's disk is nearly full, uploads get 507 until there is room. Behind Fly, the client address
@@ -181,7 +206,7 @@ other address the header is ignored.
 ## Moderation (for whoever runs the server)
 
 Run these on the server's machine, like `keys`. They open the database, do one
-thing and exit. Nothing is ever deleted.
+thing and exit. Nothing is ever deleted, except by `timelapses remove`.
 
 ```
 ember-server users list [--recent N]     # name, Hack Club yes/no, created, last sync, credited time
@@ -207,6 +232,7 @@ ember-server users log [--recent N]      # what operators did (newest first, def
   `0`, and `GET /api/v1/programs/users/stats` lists it with zero time, no projects and
   `"suspended": true` (other users get `"suspended": false`). The all-users total
   leaves suspended accounts out.
+- Timelapses they shared stop opening. They can still list and delete them.
 - Their data stays in the database. `unsuspend` brings everything back, token included.
 
 `rename` checks the same rules as sign-up (2-32 characters: a-z, 0-9, `-`, `_`), refuses
@@ -216,6 +242,28 @@ so old profile links stop working.
 
 Every action is written to the `admin_log` table with its time, action
 (`suspend`, `unsuspend`, `rename`), target and reason. A refused command is not logged.
+
+**Reports of missing time**
+
+```
+ember-server reports list [--all]          # open ones, oldest first
+ember-server reports answer <id> "TEXT"    # the person sees it in `ember missing` and the app
+ember-server reports close <id>            # without an answer
+```
+
+People send these with `ember missing --send`. They never change anyone's time.
+
+**Shared timelapses**
+
+```
+ember-server timelapses list                          # id, account, size, when it is deleted
+ember-server timelapses remove <id or link> [--reason TEXT]
+ember-server timelapses remove --all [--reason TEXT]
+```
+
+`remove` deletes the video from the disk for good and is written to `admin_log`. Someone
+who reports a video has its link, so that is enough to remove it. To switch links
+off, unset `EMBER_TIMELAPSE_MB` and restart.
 
 ## README badge
 

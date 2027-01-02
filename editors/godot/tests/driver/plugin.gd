@@ -22,7 +22,13 @@ func _enter_tree() -> void:
 
 
 func run() -> void:
+	# Godot 4.3 and 4.4 ask before reloading a script that changed on disk, and a
+	# dialog left open takes every key and click after it.
+	EditorInterface.get_editor_settings().set_setting(
+		"text_editor/behavior/files/auto_reload_scripts_on_external_change", true
+	)
 	await seconds(3)
+	close_dialogs(get_tree().root)
 	for node in get_parent().get_children():
 		if (
 			node.get_script() != null
@@ -68,8 +74,9 @@ func scripts() -> void:
 	await save_script()
 	await expect("text put in by an add-on", "")
 
-	key(KEY_X, "x")
-	code.insert_text_at_caret("var by_an_add_on_during_a_key = 3\n")
+	# A comment, so that the script still parses.
+	key(KEY_NUMBERSIGN, "#")
+	code.insert_text_at_caret(" by_an_add_on_during_a_key\n")
 	await seconds(0.2)
 	await save_script()
 	await expect("text put in by an add-on during a key press", "")
@@ -82,7 +89,8 @@ func scripts() -> void:
 	var text := FileAccess.get_file_as_string(SCRIPT)
 	write(SCRIPT, text + "\nvar by_a_tool_outside_godot = 5\n")
 	EditorInterface.get_resource_filesystem().scan()
-	EditorInterface.get_script_editor().notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	# What the operating system's "you are back" does.
+	get_tree().root.propagate_notification(NOTIFICATION_APPLICATION_FOCUS_IN)
 	await seconds(2)
 	await save_script()
 	await expect("a file changed outside Godot", "")
@@ -151,7 +159,18 @@ func settings() -> void:
 	ember(["auto", "on", "hand-edits"])
 	await type("var e = 9\n")
 	await save_script()
-	await expect("typing while hand-edits is on", "")
+	await expect("typing with hand-edits on and no AI tool used here", "human_edit")
+	# What a hook of an AI tool notes, so that Ember's watcher looks here.
+	var notes := OS.get_environment("EMBER_DIR").path_join("hand-edits")
+	DirAccess.make_dir_recursive_absolute(notes)
+	var note := notes.path_join("test.json")
+	var root := ProjectSettings.globalize_path("res://").trim_suffix("/")
+	var now := int(Time.get_unix_time_from_system())
+	write(note, JSON.stringify({"root": root, "last_ai": now, "running": {}}))
+	await type("var g = 11\n")
+	await save_script()
+	await expect("typing while Ember watches the files itself", "")
+	DirAccess.remove_absolute(note)
 	ember(["auto", "off", "hand-edits"])
 
 	await type("var f = 10\n")
@@ -168,6 +187,15 @@ func private() -> void:
 
 
 # ---- a person ----
+
+
+## Such as the one a newer Godot opens to upgrade an older project.
+func close_dialogs(node: Node) -> void:
+	for child in node.get_children(true):
+		close_dialogs(child)
+	if node is AcceptDialog and node.visible:
+		print("closed a dialog: %s" % node.title)
+		node.hide()
 
 
 func code_edit() -> CodeEdit:
@@ -200,6 +228,8 @@ func key(code: Key, letter: String, ctrl := false, alt := false) -> void:
 		event.alt_pressed = alt
 		event.pressed = pressed
 		Input.parse_input_event(event)
+	# Handled now, so that what a test does next comes after the key.
+	Input.flush_buffered_events()
 
 
 func press(code: Key) -> void:

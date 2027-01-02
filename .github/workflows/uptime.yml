@@ -1,6 +1,6 @@
 # Notices when the public Ember server is down, its disk is nearly full or its
-# backups stopped. It opens one issue per outage (GitHub then tells everyone who
-# watches the repository) and closes it when the server is well again.
+# backups stopped. It opens one issue per outage, assigned to the repository's
+# owner so that GitHub tells them, and closes it when the server is well again.
 #
 # A second look only: GitHub starts scheduled jobs late, by hours in this
 # repository, or skips them. The first alarm is an outside uptime monitor
@@ -52,6 +52,7 @@ jobs:
       - name: Open or close the issue
         env:
           WELL: ${{ steps.ask.outputs.well }}
+          OWNER: ${{ github.repository_owner }}
           CODE: ${{ steps.ask.outputs.code }}
           WHY: ${{ steps.ask.outputs.why }}
         run: |
@@ -60,8 +61,12 @@ jobs:
           if [ "$WELL" = yes ] && [ -n "$open" ]; then
             gh issue close "$open" --comment "The server is well again."
           elif [ "$WELL" = no ] && [ -z "$open" ]; then
-            gh issue create --title "$TITLE" --body "$(printf '%s\n' \
+            url="$(gh issue create --title "$TITLE" --body "$(printf '%s\n' \
               "$URL did not pass its health check for three minutes." "" \
               "Answer: ${CODE:-none} ${WHY}" "" \
-              "What to do: [docs/hosting.md, When something is wrong](https://github.com/$GH_REPO/blob/main/docs/hosting.md#when-something-is-wrong). This issue closes by itself.")"
+              "What to do: [docs/hosting.md, When something is wrong](https://github.com/$GH_REPO/blob/main/docs/hosting.md#when-something-is-wrong). This issue closes by itself.")")"
+            # Nobody has to watch the repository to hear of an issue assigned to
+            # them. An organization can't be assigned, so that may fail.
+            gh api -X POST "repos/$GH_REPO/issues/${url##*/}/assignees" -f "assignees[]=$OWNER" >/dev/null ||
+              echo "could not assign $OWNER"
           fi

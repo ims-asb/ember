@@ -16,6 +16,7 @@ section{padding:16px 18px 6px}
 h2{display:flex;align-items:baseline;font-size:16px;font-weight:800;letter-spacing:-.02em;margin-bottom:10px}
 h2 em{margin-left:auto;font-style:normal;font-size:14px;letter-spacing:0;font-variant-numeric:tabular-nums}
 
+#server-offer ol{margin:8px 0;font-size:13px;padding-left:20px;display:grid;gap:4px}#server-offer li,#server-offer h2{overflow-wrap:anywhere}
 .num{font-size:60px;font-weight:800;letter-spacing:-.04em;line-height:1;margin:-4px 0 16px;font-variant-numeric:tabular-nums}
 .num small{font-size:24px;font-weight:800;letter-spacing:0;margin:0 10px 0 2px}
 .strip{position:relative;height:36px;background:var(--track);border-radius:6px;overflow:hidden}
@@ -59,6 +60,8 @@ details.quiet label{margin-top:4px}
 .row input.project{flex:1;min-width:0;margin-left:auto;padding:4px 8px;font-size:13px}
 .row input.project+.x{margin-left:0}
 
+#empty-account{margin-top:14px}
+
 footer{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px 18px;border-top:2px solid var(--ink);background:var(--cream)}
 .btn{font:700 14px Figtree,system-ui,sans-serif;padding:9px 16px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
 .btn:hover{background:var(--track)}
@@ -85,3 +88,46 @@ input{width:100%;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;bor
 .check{display:flex;align-items:center;gap:10px;margin-bottom:8px;cursor:pointer}
 .check input{flex:none;width:16px;height:16px;padding:0;accent-color:var(--red)}
 #update{display:block;width:calc(100% - 36px);margin:14px 18px 0}
+/* One question at a time: each waits until the ones above it are answered. */
+#tell:not([hidden]) ~ #tell-lapse, #tell-ht:not([hidden]) ~ #tell-lapse,
+#tell:not([hidden]) ~ #server-offer, #tell-ht:not([hidden]) ~ #server-offer, #tell-lapse:not([hidden]) ~ #server-offer { display: none; }
+/* Red bar on every screen for as long as the screen is being recorded. */
+#rec{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;padding:10px 18px;background:var(--red);color:#fff;font-weight:700;font-size:13px}
+#rec-text{margin-right:auto}
+#rec .btn{border-color:#fff;color:#fff}
+#rec .btn.on{background:#fff;border-color:#fff;color:var(--red)}
+#rec.held{background:var(--ink);color:var(--cream)}
+#rec.held .btn{border-color:var(--cream);color:var(--cream)}
+#rec.held .btn.on{background:var(--red);border-color:var(--red);color:#fff}
+#lapse{padding-bottom:20px}
+#lapse-msg:not(:empty){margin-top:10px}
+#lapse-new label{margin:0 0 0 auto}
+select{font:600 13px Figtree,system-ui,sans-serif;padding:5px 8px;border-radius:6px;border:2px solid var(--ink);background:var(--cream);color:var(--ink)}
+.lapse{padding:10px 0;border-top:2px solid var(--track)}
+.lapse .actions{margin-top:8px}
+
+/* The window by the tray icon. */
+#panel{border:2px solid var(--ink);padding:16px 18px;display:flow-root}
+#panel .num{font-size:44px;margin:0 0 12px}
+#panel .strip{height:24px}
+#panel #goal,#panel .rows,#running{margin-top:14px}
+#panel .rows:empty{display:none}
+#panel #err{padding:0 0 8px}
+#held{font-weight:700;font-size:13px;color:var(--red);margin-bottom:6px}
+#how-long{gap:6px;flex-wrap:nowrap}#how-long .btn{padding:5px 9px;white-space:nowrap}
+
+/* The screen that says why time is missing. */
+#gaps{padding-bottom:20px}
+.split .x{margin-left:auto}
+.when{display:flex;gap:10px}
+.when span:first-child{flex:1}
+.when select,.when input{width:100%;height:40px}
+.when span:not(:first-child){width:86px}
+#miss-causes{list-style:none;padding:0;margin-top:14px}
+#miss-causes li{padding:10px 0;border-top:2px solid var(--track);font-weight:600;overflow-wrap:anywhere}
+#miss-causes .msg{margin-top:3px}
+#miss-report p{margin-top:10px}
+#miss-report .next{margin-top:14px}
+#miss-report select{width:100%;height:40px}
+textarea{width:100%;resize:vertical;font:600 14px Figtree,system-ui,sans-serif;padding:9px 12px;border-radius:6px;border:2px solid var(--ink);background:none;color:var(--ink)}
+code{font:600 .92em ui-monospace,Menlo,Consolas,monospace}

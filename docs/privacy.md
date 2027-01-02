@@ -21,8 +21,9 @@ characters and words, then drop it. A test in the repo checks that text from a
 hook does not end up in the log.
 
 The one exception is `ember kindle`, which you start yourself. It takes
-screenshots, but only on your own computer (see [Kindle](#kindle-opt-in-local-only)).
-Ember never uploads a screenshot.
+screenshots and keeps them on your own computer (see [Kindle](#kindle-opt-in)).
+Ember never uploads one by itself. The only way a picture leaves is
+`ember kindle share`, after you have seen the exact video and typed `share`.
 
 ## On your computer
 
@@ -40,11 +41,15 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
   show up in `ember verify`.
 - `config.json`: the server address and your token (file mode is private).
 - `seals.jsonl`: signed notes the server sends back after a sync.
-- `tokens_on`: an empty marker made by `ember tokens on` (see below).
+- `tokens_off`: a marker made by `ember tokens off` (see below).
 - `remotes.json`: servers you added with `ember remote add` (the host name and how
   far each was read), and `remote_pauses.json`: when you paused Ember, so a server's
   events from then are left out. Never uploaded. On such a server,
   `remote_reader.json` holds a hash standing for the computer that reads it.
+- `ssh_hosts.json`: servers Ember noticed you using over SSH, so it can offer to count AI tools
+  there, ones you said no to, and ones it put its program on. It reads the words your running `ssh`
+  programs were started with, never what you type in them. Never uploaded. Turn it off with `ember auto off servers`.
+- `wsl.json` and `wsl/`: WSL distros you added with `ember wsl add` ([wsl.md](wsl.md)). Never uploaded.
 - `codex.json`, `last_auto_sync`, `ledger.lock`, `token_revoked`: bookkeeping.
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
@@ -61,7 +66,7 @@ Ember also edits the hook files of the tools you ask it to set up (for example
 
 ## Art apps (only the ones you choose)
 
-For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+For an app added with `ember apps add`, Ember checks every 2 seconds how long ago you
 last used the keyboard or mouse and whether that app is in front. It logs stretches of
 time with the app's name and your project for it. It never reads keys, window titles,
 file names or what is on screen, and it logs nothing while another app is in front.
@@ -113,19 +118,30 @@ wrote, so read them before you submit.
 
 **Link a repo.** `ember link` sends the GitHub URL you give it.
 
-**Editor time (optional).** If you point a WakaTime-style editor plugin at an
-Ember server, the plugin sends file paths, line numbers and branches. The server
-reads them and throws them away. It keeps only time, project, category and
-whether it was a write.
+**Editor time (optional).** After `ember wakatime on`, your WakaTime-style editor
+plugin sends to a small Ember program on your computer. That sends file paths, line
+numbers and branches to the Ember server, which reads them and throws them away. It
+keeps only time, project, category and whether it was a write.
 
-**Hand edits (optional, off until you turn it on).** With `ember auto on
-hand-edits`, a process on your computer reads the text files of git repositories
-you used an AI tool in during the last 30 minutes, to see which lines changed. It
-keeps only hashes of lines, in memory. The log gets the time, the project and how
-many lines and bytes changed, like any other edit. No file name or code is written
-down or sent.
+The program also sends everything the plugin says, unchanged, to the place it went to
+before, such as Hackatime. That place gets what it got without Ember. Your key for it
+stays on your computer: it goes to that place only, never to the Ember server.
 
-**One total with Hackatime (optional, off until you say yes).** `ember auto on hackatime` lets the Ember server ask Hackatime for your public time, by the Slack id you signed in with. Hackatime learns that this Ember server asked about you. Your Hackatime key isn't used. The server keeps the start, end and project of each stretch from the last year, and shows hours per project and the sum on your profile and to programs that ask for both. Exact times go only to you and to programs with a key; everyone else gets them rounded to 15 minutes. `ember private on NAME` hides a project's name here too, but `ember exclude` doesn't, because that list never leaves your computer. `ember auto off hackatime` deletes all of it. So does turning off public stats on Hackatime, the next time Ember asks (within 6 hours).
+`ember pause` and `ember exclude` cover this too: the Ember server gets no editor time
+from while you were paused, or from a folder you excluded. The other place still gets
+it, as it would without Ember.
+
+**Reports of missing time.** Only when you run `ember missing --send` or press send in the app, and
+`ember missing --send` shows all of it first: the day and times, what you wrote, your Ember version, system
+and connected tools, how many minutes counted, and fixed words for what was found (such as `paused`).
+No project, folder or file names, unless you write them. Whoever runs the server reads it, with your username.
+
+**Hand edits.** The time, the project and how many lines and bytes you changed, like any other edit. No
+file name or code (see [below](#hand-edits-on-by-default)).
+
+**One total with Hackatime (on by default, a day after you were told).** Once you are signed in, `ember report`, `ember status`, `ember login` or the desktop app tells you about it. If you don't say no (`ember auto off hackatime`, or "turn it off" in the app), it starts with a sync a day or more later. Never told means never on. It lets the Ember server ask Hackatime for your public time, by the Slack id you signed in with. Hackatime learns that this Ember server asked about you. Your Hackatime key isn't used. The server keeps the start, end and project of each stretch from the last year, and shows your hours and the sum on your profile and to programs that ask for both. **Project names that only Hackatime has stay hidden**: they show as "Private project" to everyone but you, until you choose to show them with `ember auto on hackatime`. A project Ember already shows keeps its name. Exact times go only to you and to programs with a key; everyone else gets them rounded to 15 minutes. `ember private on NAME` hides a project's name here too. While Ember is paused, Hackatime time isn't added either: your computer sends the server the start and end of each pause for that, and nothing else about it. The list of excluded folders never leaves your computer, so the server can't leave one folder out. Instead, the total doesn't start by itself while a folder is excluded, and stops and is deleted if you exclude one later. If you turned it on yourself, it stays on and still adds that folder's Hackatime time. `ember auto off hackatime` deletes all of it. So does turning off public stats on Hackatime, the next time Ember asks (within 6 hours).
+
+**Sending hours to Hackatime (off by default).** Only if the server allows it and you run `ember auto on hackatime-send --project NAME`. About once an hour your computer reads your own Hackatime heartbeats around the times to send, then sends Hackatime the times Ember credited you, the name `ember - NAME`, and a link to that project's Ember page. No file names, prompts or code. Your Hackatime key goes to Hackatime and nowhere else. The Ember server learns which of those minutes Hackatime already had, and nothing else about them. It keeps a list of what was sent, so nothing is sent twice. Private projects are never sent. `ember auto off hackatime-send` stops it; what Hackatime already has stays there.
 
 **Hackatime totals read by your computer (only with an older server).** If you turn on reading Hackatime, your computer sends each day's seconds per project and your Hackatime user number. They show on your profile as "From Hackatime", marked as reported by your computer and not checked by Ember, and are never added to an Ember total. Turning it off (`ember auto off hackatime`) deletes them from the server. The key stays on your computer and goes only to Hackatime. The first time, your past days back to 2020-01-01 are sent too, a window at a time over several syncs. After that, at most every 10 minutes, a background sync asks Hackatime for the last two days, and once a day checks whether your Hackatime public stats are off (and if so deletes and sends nothing).
 
@@ -133,7 +149,7 @@ down or sent.
 
 Public, no sign-in needed, whether or not you join the leaderboards: your username,
 hours per project and per day, when in the day you worked (rounded to 15 minutes),
-your time zone, your current streak, your last sync time, verified hours, Hackatime hours per project if you turned that on, receipt pages, and the repo URL you linked.
+your time zone, your current streak, your last sync time, verified hours, your Hackatime hours unless you turned that off (their project names only if you chose to show them), receipt pages, and the repo URL you linked.
 Profiles live at `/u/<name>`, receipts at `/s/<id>`, and the same data is
 available as JSON.
 
@@ -160,8 +176,11 @@ available as JSON.
   at the top of a receipt also shows counts of hand edits, test runs, commit
   events, days with activity and non-interactive prompts, for private projects
   too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
-  can read per-user totals and project names (private ones hidden).
-- Nobody can read prompts, code or files, because the server never gets them.
+  can read per-user totals, the exact times you worked and project names (private ones hidden).
+  Whoever runs the server decides which programs get one.
+- Someone with the link to a timelapse you shared sees the video and your username.
+- Nobody can read prompts, code or files, because the server never gets them. (A
+  timelapse you share shows whatever was on your screen.)
 
 ## On the server
 
@@ -188,10 +207,14 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Work blocks (`blocks`: start, end, project, tool) | until you delete the account | other people get the times rounded to 15 minutes |
 | Syncs (time, entry count, head hash) | 400 days, then pruned | the earliest row and the highest-entry row per account always stay (see below) |
 | Heartbeats (time, project, category, is_write) | 45 days | `editor_days` keeps the totals |
-| Hackatime time the server read (`hackatime_links`, `hackatime_spans`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |
+| Hackatime time the server read, and your pauses (`hackatime_links`, `hackatime_spans`, `hackatime_pauses`) | until you turn it off, turn off Hackatime's public stats or delete the account | about the last year is read |
+| Projects you send to Hackatime (`hackatime_send`), and which times were sent (`hackatime_sent`) | the projects until you turn it off, the times until you delete the account | the times stay after you turn it off, so they are never sent twice |
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
+| Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |
+| Reports of missing time you sent, and the answers (`missing_reports`) | until you delete the account | only you and whoever runs the server can see them |
 | Private-project flags, linked repo URLs | until you delete the account | |
+| A program you asked for at `/programs` (`program_requests`: what you wrote, your Hack Club and Slack ids, the decision) | until you delete the account, unless it was approved | an approved program stays, since its reviewers and members still use it |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 | Hashes of the log entries a program approved time for (`paid_entries`; not your other projects' entries) | kept after you delete the account | only the hashes, with no account id, name, project or time, for the same reason |
@@ -227,7 +250,7 @@ ember account delete
 ```
 
 It asks you to type your username (or pass `--yes-delete-<username>`). The server
-then deletes the account and every row tied to it, receipts included, in one
+then deletes the account and every row tied to it, receipts and shared timelapses included, in one
 transaction (program payout records stay, see the table above), and the command removes your saved login. Your local log is kept, so
 you can still run `ember report`. `DELETE /api/me` with `{"confirm": "<username>"}`
 does the same over the API. A deleted username can be signed up for again.
@@ -247,40 +270,81 @@ Many people who use Ember are teenagers. Ember is meant for Hack Club, whose
 members are 18 and under. **TBD:** a Hack Club adult or lawyer should review how
 a minor's data, a public profile, and consent are handled.
 
-## Update notice (on by default)
+## Updates (on by default)
 
 At most once a day, `ember report` (only in a terminal) and the desktop app ask
 `api.github.com` for Ember's latest release, to say when a newer version is out.
 Nothing about you or your work is in the request; GitHub sees your IP address.
-Turn it off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
+The command-line `ember` also updates itself about once a day, downloading the
+release from GitHub the same way. `ember update --auto off` stops that.
+
+Turn both off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
 
 ## Keyboard and mouse use (on by default)
 
-This is how reading and coding by hand count. While you use an AI tool, and for 30 minutes
-after, a process on your computer asks the system two things every 5 seconds:
+This is how reading and coding by hand count, with or without an AI tool in use. While your
+computer is on, a process on it asks the system these things every 2 seconds:
 
-- **How many seconds ago the keyboard or mouse was last used.** Not which key, not where the
-  mouse is.
-- **Which app is in front.** Its name is compared with a list of terminals, editors and AI
-  coding apps built into Ember, then dropped. It is never written down, and neither is a window title.
+- **How many seconds ago the keyboard or mouse was last used.** Not which key.
+- **Which app is in front, and which one the mouse is over.** The second is how a video beside your
+  terminal is told from work. To find it, Ember looks up where the mouse is and drops that at once. Each name is
+  compared with lists of terminals, editors, AI coding apps and web browsers built into Ember, then dropped.
+  Not which page a browser shows. It is never written down, and neither is a window title.
+- **Where the program in front is stored** and, for Python, Node and the like, which file it was told
+  to run, read from its command line. This is how trying your own game or app counts. Both are
+  compared with the folders of your projects, then dropped. On Windows only where the program is
+  stored is read, and on Wayland nothing.
+- **On Wayland** each desktop says it its own way. Sway, Hyprland and similar send every
+  window's app and title to any program that asks for the list; Ember throws the titles
+  away unread. On KDE it loads a small script into KWin while it watches, and on GNOME
+  `ember auto on activity` adds a small extension (removed by `ember auto off activity`).
+  The script and the extension hand over the app's class only. Like any program in your
+  session, others can ask the GNOME extension too. Wayland tells no program where
+  the mouse is, so that isn't looked up there.
 
-Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
-(art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was,
+with two exceptions: art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are named, and time in
+your project's own program is labelled `own-program` (not its name or where it is). A receipt you send
+shows how long that was, so a reviewer can tell testing from coding.
 They go where your other events go: into your daily totals when you sync, and into a receipt you
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
 
+With no AI tool used in the last 30 minutes, time is logged only within 10 minutes after a change
+you saved or a commit, in a git repository Ember knows ([hand edits](#hand-edits-on-by-default)).
+For this, Ember starts with your computer: one entry for your user (a LaunchAgent, an `autostart`
+file or a `Run` value), also used for art apps. It also keeps the time you last used a coding app
+in one small file (`activity_at_work`), which is never sent.
+
 - **You are told first.** Nothing is looked at before `ember setup`, `ember report`,
-  `ember status` or the desktop app has shown you a notice about it, also after an update.
-- **Off switch:** `ember auto off activity`, or the box under setup in the desktop app. `ember pause`
-  stops it too.
+  `ember status` or the desktop app has shown you a notice about it, also after an update. Browsers, the
+  app under the mouse, hand edits and coding with no AI around came later: if you saw an older notice, they
+  don't start until you saw the new one. If you had turned activity off, they don't start at all.
+- **Off switches:** `ember auto off hand-coding` goes back to looking only while you use an AI tool, and for
+  30 minutes after, and takes the startup entry away unless art apps or `ember wakatime on` need it. `ember auto off activity` stops all of this. The box under
+  setup in the desktop app turns off this and hand edits together. `ember pause` stops it too.
 - macOS asks for no permission, because this doesn't read keys or the screen.
 
-## Token stats (opt-in, local only)
+## Hand edits (on by default)
 
-Off by default. `ember tokens on` lets `ember tokens` read the token counts that
+A process on your computer reads the text files of your git repositories every 20 to 50 seconds,
+to see which lines changed. It keeps only hashes of lines, in memory. The log gets the time, the
+project and how many lines and bytes changed. No file name or code is written down or sent.
+
+- **Which repositories:** those you used an AI tool in during the last 30 minutes. With coding
+  without AI on, also those where in the last 30 days you used an AI tool, made a commit with Ember's git
+  hook, saved a change Ember counted, or ran `ember auto on hand-coding`. Those are read only while you are
+  using a coding app. Ember never searches your disk for others, and never reads a folder you excluded.
+- **What it remembers:** the folder, project name and time of last use of each, in `hand-edits/`. Never
+  sent. Deleted after 30 days (30 minutes with coding without AI off), or when you turn hand edits off.
+- **You are told first,** in the same notice as [keyboard and mouse use](#keyboard-and-mouse-use-on-by-default).
+- **Off switch:** `ember auto off hand-edits`. This also stops counting coding with no AI around.
+
+## Token stats (local only)
+
+Nothing is read until you run `ember tokens`, and `ember tokens off` stops that. It reads the token counts that
 Claude Code and Codex already write in their own session logs and add them up
 per model. It reads only the model name, the time and the counts, stores
-nothing, and never uploads or syncs them. `ember tokens off` turns it off.
+nothing, and never uploads or syncs them.
 
 The cost beside each model is an estimate, worked out on your computer from API
 list prices built into Ember, with the date they were read. It is what the same
@@ -310,10 +374,13 @@ popup asks your local `ember` for your recent project names to suggest them.
 The tool name is part of the event, so it goes wherever your events go (a
 receipt you submit shows you used that chat site).
 
-## Kindle (opt-in, local only)
+## Kindle (opt-in)
 
 `ember kindle` is a screen timelapse. It does nothing until you run
-`ember kindle record`. Then it takes a screenshot every few seconds with a tool
+`ember kindle record`, press "start recording" under "timelapse" in the
+desktop app, or say yes to [timelapses that start on their
+own](#timelapses-that-start-on-their-own). In the app, a red bar, the window's title and the tray icon say
+that it is recording, and quitting the app ends it. Then it takes a screenshot every few seconds with a tool
 your system already has (`screencapture`, PowerShell, `grim`, `scrot` and
 similar) and chains each frame to the one before with a hash. `ember kindle
 stitch` builds a video from the frames with `ffmpeg` on your computer.
@@ -335,12 +402,67 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   of an app you named, only while it is in front, and matches the app by its
   window class or program name, never by window title. Depending on your desktop,
   something on top of that window (a pop-up, a notification) can show in the
-  picture or appear as a black patch. This works on Linux with X11 only. On
-  macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
-  whole screen. A session started with `--app` stays limited to those apps.
+  picture or appear as a black patch. Where one window can't be
+  pictured (some Wayland desktops), `--app` refuses to run instead of picturing
+  the whole screen. On GNOME with Wayland it works only for the apps `ember apps`
+  lists, through Ember's GNOME extension: any program on your computer can ask
+  that extension, so it pictures nothing else. A session started with `--app` stays limited to those apps.
   `--app` limits the screen pictures only: `--camera` still sees the room.
-- If a program asks for a timelapse as proof, you share the video yourself. Ember
-  does not do it for you.
+- If a program asks for a timelapse as proof, you can send it the video yourself,
+  or make a link to it with `ember kindle share` (below). Nothing shares it for you.
 - `ember kindle verify` detects a frame that was changed, removed from the middle
   or reordered.
   It cannot tell real frames from made-up ones (see [known limits](known-limits.md)).
+
+### Timelapses that start on their own
+
+Off until you say yes, in the desktop app (it asks once) or with `ember kindle
+auto on`. `ember kindle auto off` turns it off, and stops one that is running.
+
+- It works only while the desktop app is open (the tray is enough). The command
+  line on its own never starts a timelapse.
+- While it is on, the app checks every 5 seconds which app is in front and how
+  long ago you used the keyboard or mouse.
+- A timelapse starts when a creative app, one that [`ember apps`](../README.md)
+  lists, has been in front for about 10 seconds, whether or not you chose it
+  there. Every 15 seconds it takes a picture of that app's window, and keeps it only
+  if that app, or another of them, was in front and you were there both before
+  and after. Nothing is pictured while you are in another app.
+- The rest of the screen is not in the picture. On Linux, something on top of the
+  window (a pop-up, a notification) can be. Up to v0.2 these pictures showed the
+  whole screen.
+- Ember can't tell which file is open, so files from folders you excluded are
+  pictured too. Pause Ember first.
+- No picture is taken while Ember is paused, while your last prompt, edit or
+  commit was in an excluded folder (for 30 minutes), or of an app whose project
+  you excluded. No camera is used.
+- The red bar, the window's title and the tray icon say that it is recording,
+  and a notification says when one starts. "Stop" ends it, and none starts again
+  until you have been out of creative apps for 10 minutes. After 10 minutes
+  away it ends by itself.
+- Pictures stay on your computer like any other timelapse. Sharing one and
+  adding one to a receipt stay your own steps. When these automatic ones take 5
+  GB, no more are made until you delete some.
+
+### Sharing a timelapse as a link
+
+`ember kindle share` puts one timelapse on your Ember server behind a link. It is
+off unless whoever runs the server turned it on.
+
+- It makes the video first, opens it for you, and says who could see it. **Nothing
+  is uploaded until you type `share`** in a terminal. There is no flag to skip that.
+- What goes up: that one video (at most 50 MB, no sound), its hash, and the number
+  of days to keep it. Not the pictures themselves, the camera pictures, the log, the
+  session's name or the app list.
+- **Anyone with the link can watch it**, without signing in, and can save a copy or
+  pass it on. The link can't be guessed. The page shows your username. It asks
+  search engines not to list it.
+- The server deletes the video after 14 days, or the 1 to 30 days you chose with
+  `--days`, even if nobody visits. You can have 5 at once.
+- `ember kindle unshare` deletes it sooner, and the link stops working at once.
+  Copies that someone saved are out of reach. `ember kindle links` lists what you
+  have shared.
+- Videos are never in the server's backups. Whoever runs the server can watch and
+  delete them, like everything else on it.
+- The addresses are kept in `~/.ember/kindle/links.json`, on your computer only.
+  The server stores just a hash of each one.

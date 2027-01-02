@@ -26,7 +26,7 @@ never part of an event.
 | `human_edit` | You edited code yourself | `diff` (when known) | Yes |
 | `test_run` | You ran tests or the app | | Yes |
 | `commit` | You made a git commit | `diff` (from the git hook) | Yes |
-| `active` | You used the keyboard or mouse with a coding app in front, for the `secs` seconds before `ts`. Tool `activity` | `secs` | Only seconds no other rule counted (rule 13) |
+| `active` | You used the keyboard or mouse with a coding app in front (or a browser, for a moment), for the `secs` seconds before `ts`. Tool `activity`, or `own-program` when it was the project's own program (a game or app run from its folder) | `secs` | Only seconds no other rule counted (rule 13) |
 
 `generic` is true for low-effort prompts: 4 words or fewer, with no path,
 `snake_case`, `camelCase`, dotted name, digit or backtick ("continue", "make it
@@ -267,7 +267,8 @@ follows on its own. The server keeps the last one on the account.
 
 - **Logged time:** the CLI cuts its rows at the person's midnight, so a row's
   `date` is a local date. The window it sends starts at the person's midnight
-  too (`window_from`).
+  too (`window_from`). Your time is counted for each day on its own. AI alone time is
+  cut at midnight, so an AI that works all night shows on both days.
 - **Pages and JSON:** "today", the chart's last bar and the status bar use the
   stored offset. The profile JSON shows it as `utc_offset_minutes`, and the
   pages say which zone "today" is in, like "today (UTC+14)".
@@ -401,7 +402,7 @@ The result is a page at `/s/<id>` a reviewer can open. Neither holds nor notes
 are automatic rejections.
 
 The page also has a small table of credited time per tool (`claude-code`,
-`activity`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
+`activity`, `own-program`, `codex`, `copilot`, `cursor`, `gemini`, `git`, `hand-edits`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`). Each credited gap goes to the tool
 of the event that ended it, so the rows add up to the credited total. The tool
 name is whatever the client wrote in the event, so any name the server doesn't
 know is shown as "unknown tool, reported by the client". Names are escaped and
@@ -445,7 +446,7 @@ happened"), because Ember reads Codex's logs after the fact; they are still
 unwitnessed if they were over 6 hours late.
 
 Other checks: timestamps that go backwards by more than 2 minutes as entries go
-up (Codex and the other tools read after the fact, and `@ssh` events, excepted), before 2020 or in the future. Receipts older than
+up (Codex and the other tools read after the fact, and `@ssh` and `@wsl` events, excepted), before 2020 or in the future. Receipts older than
 version 2, or newer than the server knows, are refused.
 
 ### The same time is counted once
@@ -781,7 +782,7 @@ earn credit.
 | --- | --- | --- | --- | --- |
 | GitHub Copilot (VS Code, CLI) | `~/.copilot/hooks/ember.json` (or `$COPILOT_HOME`) | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Gemini CLI | `~/.gemini/settings.json` | `BeforeAgent` | `AfterAgent` | `AfterTool` |
-| opencode | `~/.config/opencode/plugins/ember.js` | `chat.message` | `session.idle` | `tool.execute.after` |
+| opencode | `~/.config/opencode/plugins/ember.js` (or `$XDG_CONFIG_HOME/opencode/plugins`) | `chat.message` | `session.idle` | `tool.execute.after` |
 | Qwen Code | `~/.qwen/settings.json` | `UserPromptSubmit` | `Stop` | `PostToolUse` |
 | Amp | `~/.config/amp/plugins/ember.js` (or `$XDG_CONFIG_HOME/amp/plugins`) | `agent.start` | `agent.end` | `tool.result` |
 | Antigravity | `~/.gemini/config/hooks.json` | `PreInvocation` (first model call of a turn) | `Stop` | `PostToolUse` |
@@ -821,25 +822,54 @@ What this does not cover:
 ## Editor time (WakaTime plugins)
 
 Work you type by hand in an editor leaves no trace in an agent's hooks. If your
-editor has a WakaTime or Hackatime plugin, you can point it at an Ember server
-and that time is counted too. **This replaces Hackatime: that server gets no new editor time while it is on.** `ember wakatime on --yes` does the edit below for you and keeps your old settings so `ember wakatime off` can put them back. The config file can also live at `$WAKATIME_HOME/.wakatime.cfg` or `~/.config/wakatime/wakatime.cfg`. In `~/.wakatime.cfg` (on Windows,
-`%USERPROFILE%\.wakatime.cfg`) set:
+editor has a WakaTime or Hackatime plugin, `ember wakatime on` sends its time to
+your Ember server too. **Hackatime keeps getting it**, or WakaTime, or whichever
+server the plugin sent to before.
 
-```ini
-[settings]
-api_url = https://YOUR-SERVER/api/hackatime/v1
-api_key = YOUR-EMBER-TOKEN
-```
+`on` starts a small program on your computer and points the plugin at it: `api_url`
+and `api_key` in `~/.wakatime.cfg` change (also found at
+`$WAKATIME_HOME/.wakatime.cfg` or `~/.config/wakatime/wakatime.cfg`; on Windows,
+`%USERPROFILE%\.wakatime.cfg`). `off` puts the file back exactly as it was. If you
+changed the file yourself in between, only those two lines go back.
 
-`api_key` is the same token `ember login` uses. The plugin sends it as
-`Authorization: Basic base64(token)`; `Bearer <token>` works too. These paths
-are accepted, with `/users/current/heartbeats` for one heartbeat and
-`/users/current/heartbeats.bulk` for a batch (what wakatime-cli sends when it
-catches up after being offline):
+- **Passed on as it came.** The old place gets the plugin's requests unchanged,
+  bulk ones included, with your own key for it. Ember gets the same body with your
+  Ember token. Neither gets the other's key.
+- **When a place doesn't answer,** its requests wait in `~/.ember/wakatime-queue/`,
+  in order, and are tried again after 5 seconds, then less and less often, up to
+  every 10 minutes. They survive a restart. Each place has its own queue.
+- **The cap** is 20,000 requests or 32 MB for each place. When the queue for the old
+  place is full, the plugin is told to try later and keeps new time in its own file
+  until there is room. When the queue for Ember is full, the oldest goes first.
+  `ember wakatime status` says how much waits, why, and what was dropped.
+- **Refused requests** (`400`, `413` or `422`) are dropped and counted there, as the
+  plugin itself would do. After a wrong key (`401`) the time waits until the key works.
+- **While Ember is paused** (`ember pause`), Ember gets nothing, also not later: a
+  heartbeat the plugin kept and sends after `ember resume` is judged by its own time.
+  What was waiting for Ember before the pause is sent after it. The old place gets
+  everything.
+- **Excluded folders** (`ember exclude`) are left out for Ember in the same way, by the
+  file's path or the project's name, and also out of what was still waiting.
+- **After `off`,** what is still waiting is tried for up to 30 days.
+- `on` stops and changes nothing if the config has `import_cfg` or `proxy` in it. If
+  the key comes from `api_key_vault_cmd` or `WAKATIME_API_KEY`, Ember can't pass time
+  on to the old place, says so, and asks for `--yes`.
+
+**If you ran `ember wakatime on` with Ember 0.1.3 or older,** neither place got your
+editor time: WakaTime's own tool refuses keys that look like Ember's. It kept the
+time on your computer. Run `ember wakatime on` again. Your old address and key come
+from Ember's backup, and the kept time goes to both. `ember status` tells you if this
+is you.
+
+### The routes
+
+Something that isn't a WakaTime plugin can send heartbeats to an Ember server itself.
+The key is the token `ember login` uses, as `Authorization: Basic base64(token)` or
+`Bearer <token>`. These paths are accepted, with `/users/current/heartbeats` for one
+heartbeat and `/users/current/heartbeats.bulk` for a batch:
 
 - `/api/hackatime/v1/users/current/heartbeats[.bulk]`
-- `/api/v1/users/current/heartbeats[.bulk]`, so `api_url = https://YOUR-SERVER/api`
-  works as well.
+- `/api/v1/users/current/heartbeats[.bulk]`
 
 The answers follow Hackatime, which follows WakaTime: `202` for one heartbeat,
 `201` with a `[body, status]` pair for each heartbeat in a bulk request, `400`
@@ -878,7 +908,9 @@ It is also not backed by receipts, so it counts as logged, not verified.
 
 ### Status bar
 
-WakaTime plugins ask the server for the text in the editor's status bar. Ember
+WakaTime plugins ask the server for the text in the editor's status bar. With
+`ember wakatime on`, the place you used before answers, and Ember only if you had none
+or it can't be reached. Ember
 answers `GET /api/hackatime/v1/users/current/statusbar/today` (and the same under
 `/api/v1/`) with the same key as heartbeats, in WakaTime's shape:
 
@@ -901,8 +933,12 @@ per-day editor time that was already worked out stays.
 ## One total with Hackatime
 
 `PUT /api/hackatime` with the account's token turns it on, `DELETE` turns it off and
-deletes everything read, `GET` answers `{"on", "status", "partial", "checked_at",
-"read_back_to"}`. It needs a Slack id from Hack Club sign-in (409 without one).
+deletes everything read, `GET` answers `{"on", "names", "status", "partial", "checked_at",
+"read_back_to"}`. A PUT with `{"names": false}` keeps project names that only Hackatime has
+off public pages and routes (they show as "Private project"). A later PUT without it, or with
+`true`, shows them, and `false` never hides them again. `PUT /api/hackatime/pauses` takes
+`{"pauses": [[start, end], ...]}` in unix seconds, with a null end for a pause still going on,
+and leaves that time out. It never turns the total on. It needs a Slack id from Hack Club sign-in (409 without one).
 A 404 to PUT means this server has it off (`EMBER_HACKATIME=off`) or is too old. The rules are in
 [how-time-is-counted.md](how-time-is-counted.md#one-total-with-hackatime).
 
@@ -933,6 +969,41 @@ profile's `combined` holds `{total_secs, ember_secs, hackatime_secs, projects, s
 partial, checked_at}`, or null when it is off. A project's JSON and a receipt's JSON have
 `hackatime_secs`. When two receipts for a project cover the same time, only the first
 one shows it.
+
+## Sending hours to Hackatime
+
+For programs that read only Hackatime. Off unless the server has
+`EMBER_HACKATIME_SEND=on` **and** the person ran
+`ember auto on hackatime-send --project NAME`. The server says what may be sent; the
+person's computer sends it, with the Hackatime key in its WakaTime config. The key never
+reaches the Ember server.
+
+About once an hour the computer:
+
+1. reads `GET /api/hackatime/send`:
+   `{"available": true, "projects": [{"project", "private", "sent_secs"}], "stretches": [{"project", "start", "end"}]}`
+   (Unix seconds);
+2. reads the person's own heartbeats around those times from Hackatime, and leaves out
+   the minutes it already has;
+3. tells `POST /api/hackatime/send/claim` which parts it will send. The server writes them
+   down **before** anything is sent, and answers with the parts to send;
+4. sends them to Hackatime as heartbeats, then tells `POST /api/hackatime/send/done`.
+
+If the connection drops in between, the same heartbeats are sent again. Hackatime drops
+exact repeats, so they count once.
+
+| Heartbeat field | Value |
+| --- | --- |
+| `project` | `ember - NAME` |
+| `category` | `ai coding`, for all of it |
+| `type`, `entity` | `app`, the project's Ember page |
+| `time` | the first is 120 seconds into the stretch, then every 120 seconds, and one at the end |
+| `user_agent`, `machine` | `ember/1`, `ember` |
+
+Hackatime counts up to 120 seconds *before* each heartbeat, which is why the first one is
+not at the start. Which time is sent is in
+[how time is counted](how-time-is-counted.md#sending-hours-to-hackatime). If you read both
+Ember and Hackatime, skip projects that start with `ember - `, or you count those hours twice.
 
 ## Hackatime totals reported by your computer
 

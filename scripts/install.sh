@@ -7,6 +7,7 @@
 #   EMBER_INSTALL_DIR   where to put `ember` (default: ~/.local/bin)
 #   EMBER_DOWNLOAD_BASE where release files live (default: the latest GitHub release)
 #   EMBER_NO_PATH_EDIT  set to 1 to leave your shell startup file alone
+#   EMBER_NO_SETUP      set to 1 to only install, and run `ember setup` later
 set -eu
 
 base="${EMBER_DOWNLOAD_BASE:-https://github.com/ims-asb/ember/releases/latest/download}"
@@ -56,7 +57,8 @@ fetch() {
 }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+new=
+trap 'rm -rf "$tmp"; if [ -n "$new" ]; then rm -f "$new"; fi' EXIT
 
 echo "Downloading $name..."
 fetch "$base/$name" "$tmp/ember" bar
@@ -86,8 +88,14 @@ if [ "$want" != "$got" ]; then
 fi
 
 mkdir -p "$dir"
-chmod +x "$tmp/ember"
-mv "$tmp/ember" "$dir/ember"
+# The download can be on another disk, where `mv` copies: a full disk or a lost
+# connection would leave half a program in place of a working one. So copy it
+# next to the old one first, and swap them in one step.
+new="$dir/.ember.new.$$"
+cp "$tmp/ember" "$new"
+chmod +x "$new"
+mv -f "$new" "$dir/ember"
+new=
 echo "Installed $dir/ember"
 
 # What to type to run it in this terminal.
@@ -111,9 +119,9 @@ add_to_path() {
       fi
       ;;
     */fish)
-      rc="$HOME/.config/fish/conf.d/ember.fish"
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/ember.fish"
       line='set -gx PATH "$HOME/.local/bin" $PATH # added by Ember'
-      mkdir -p "$HOME/.config/fish/conf.d" 2>/dev/null || return 1
+      mkdir -p "${rc%/*}" 2>/dev/null || return 1
       ;;
     *) rc="$HOME/.profile" ;;
   esac
@@ -136,14 +144,50 @@ case ":$PATH:" in
     ;;
 esac
 
-cat <<NEXT
+# Releases up to v0.1.4 have no one-step `ember setup`, so ask the program.
+guided=
+if "$dir/ember" setup --check >/dev/null 2>&1; then guided=1; fi
+
+# Set up the tools and editors found, and offer to sign in. `ember setup` asks
+# before each step, from your terminal (this script itself may be on stdin).
+if [ -n "$guided" ] && [ -z "${EMBER_NO_SETUP:-}" ] && (exec </dev/tty) 2>/dev/null; then
+  echo
+  EMBER_INSTALLER=1 "$dir/ember" setup </dev/tty || echo "Setup didn't finish. To try again: $run setup"
+  cat <<NEXT
+
+Ember updates itself about once a day. To stop that: $run update --auto off
+NEXT
+  # The PATH line added above only reaches terminals opened from now on.
+  if [ "$run" != ember ]; then
+    cat <<NEXT
+
+This terminal can't find \`ember\` yet. Open a new one, or type $run here:
+  $run report
+NEXT
+  fi
+  exit 0
+fi
+
+if [ -n "$guided" ]; then
+  cat <<NEXT
+
+Next step: set up your AI tools and editors, and sign in if you like:
+  $run setup
+NEXT
+else
+  cat <<NEXT
 
 Next step: connect your AI tools (Codex needs no setup):
   $run setup all --write
 (leave off --write to see what it would change first)
+To sign in (optional):       $run login --browser
+NEXT
+fi
+cat <<NEXT
 Then check that tracking works:
   $run doctor
 
 Later, inside each project:  $run setup git --write
-To sign in (optional):       $run login --server URL --browser
+
+Ember updates itself about once a day. To stop that: $run update --auto off
 NEXT

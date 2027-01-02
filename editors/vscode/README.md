@@ -2,6 +2,7 @@
 
 Counts the time you spend typing, running tests and debugging in VS Code, and
 keeps it apart from time an AI worked alone. You don't need a WakaTime plugin.
+It has been tested in desktop VS Code 1.151 on Linux, Windows and a Mac.
 It uses only standard VS Code extension calls, so it should also run in editors
 that accept VS Code extensions, such as Cursor and Windsurf. Nobody has tried it
 there yet.
@@ -79,9 +80,10 @@ For anyone building an Ember plugin for another editor:
    what git sees on disk, so an unsaved edit would have no size. The wait is
    random because Ember holds receipts whose edits come at regular times.
 3. **One owner for each edit.** `ember auto on hand-edits` watches a project for
-   30 minutes after an AI tool was used there, and keeps a note for each project
-   in `hand-edits/` in Ember's data folder. While that note is fresh, this
-   extension leaves the project's hand edits to it. The check is made at the
+   30 minutes after an AI tool was used there. While you use a coding app, it also
+   watches the five projects you used last with no AI around. It keeps a note for
+   each project in `hand-edits/` in Ember's data folder. While those notes say it
+   is watching, this extension leaves the project's hand edits to it. The check is made at the
    moment of the save. AI tools' hooks log prompts and AI edits, never yours, so
    they don't overlap.
 4. **An AI's lines are not yours.** `ember event human_edit` measures everything
@@ -106,6 +108,9 @@ itself keeps and sends: [privacy](https://github.com/ims-asb/ember/blob/main/doc
 installer puts it.
 
 ## Build and test
+
+`ember setup` adds the extension for you (from v0.2.0). To
+build it yourself:
 
 ```sh
 npm ci

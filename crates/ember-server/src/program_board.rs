@@ -15,7 +15,7 @@
 //! program counts, so running longer earns nothing.
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -211,7 +211,7 @@ async fn board_html(
 fn cached(mut res: Response) -> Response {
     res.headers_mut().insert(
         header::CACHE_CONTROL,
-        "public, max-age=60".parse().expect("valid header"),
+        HeaderValue::from_static("public, max-age=60"),
     );
     res
 }

@@ -55,6 +55,18 @@ const COMMANDS: &[Command] = &[
         switches: &["--all", "--web"],
     },
     Command {
+        name: "missing",
+        positional: &[],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+            ("--kind", "missing|too_much|project|other"),
+            ("--note", "TEXT"),
+        ],
+        switches: &["--send", "--yes"],
+    },
+    Command {
         name: "recap",
         positional: &[],
         valued: &[("--date", "YYYY-MM-DD")],
@@ -98,9 +110,20 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "remote",
-        positional: &["[list|add|remove|pull|watch|release]", "[HOST]"],
+        positional: &["[list|add|skip|remove|pull|watch|release]", "[HOST]"],
         valued: &[("--reader", "ID"), ("--after", "N")],
-        switches: &["--setup", "--claim"],
+        switches: &["--setup", "--install", "--uninstall", "--claim"],
+    },
+    Command {
+        name: "wsl",
+        positional: &["[list|add|remove|read]", "[DISTRO]"],
+        valued: &[
+            ("--user", "NAME"),
+            ("--to", "FOLDER"),
+            ("--home", "FOLDER"),
+            ("--id", "ID"),
+        ],
+        switches: &["--setup"],
     },
     Command {
         name: "link",
@@ -110,9 +133,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "setup",
-        positional: &["<tool|all>"],
+        positional: &["[tool|all]"],
         valued: &[],
-        switches: &["--write", "--remove"],
+        switches: &["--write", "--remove", "--yes", "--check"],
     },
     Command {
         name: "help",
@@ -181,7 +204,10 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "kindle",
-        positional: &["<record|pause|resume|verify|receipt|review|stitch>"],
+        positional: &[
+            "<record|pause|resume|verify|receipt|review|stitch|share|links|unshare|auto>",
+            "[on|off]",
+        ],
         valued: &[
             ("--name", "NAME"),
             ("--every", "SECS"),
@@ -190,13 +216,15 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--camera", "DEVICE"),
             ("--app", "NAMES"),
+            ("--days", "N"),
+            ("--link", "ID"),
         ],
-        switches: &["--low-cpu"],
+        switches: &["--low-cpu", "--all"],
     },
     Command {
         name: "pause",
         positional: &[],
-        valued: &[],
+        valued: &[("--for", "TIME")],
         switches: &[],
     },
     Command {
@@ -214,7 +242,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "auto",
         positional: &["[on|off]", "[NAME]"],
-        valued: &[],
+        valued: &[("--project", "NAME")],
         switches: &["--yes"],
     },
     Command {
@@ -266,6 +294,12 @@ const COMMANDS: &[Command] = &[
         switches: &[],
     },
     Command {
+        name: "wakatime-relay",
+        positional: &[],
+        valued: &[],
+        switches: &[],
+    },
+    Command {
         name: "native-host",
         positional: &["[ORIGIN]", "[EXTENSION]"],
         valued: &[],
@@ -274,7 +308,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         positional: &[],
-        valued: &[("--notices", "on|off")],
+        valued: &[("--notices", "on|off"), ("--auto", "on|off")],
         switches: &["--check"],
     },
 ];
@@ -352,9 +386,55 @@ pub fn check(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The same line with its flags moved behind its arguments, which is how the
+/// commands read them: `setup --write cursor` means `setup cursor --write`.
+/// For a line [`check`] accepted.
+pub fn flags_last<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let Some(cmd) = args
+        .first()
+        .and_then(|name| COMMANDS.iter().find(|c| c.name == *name))
+    else {
+        return args.to_vec();
+    };
+    let mut line = vec![args[0]];
+    let mut flags = Vec::new();
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg.len() > 1 && arg.starts_with('-') {
+            flags.push(*arg);
+            if cmd.valued.iter().any(|(f, _)| f == arg) {
+                flags.extend(rest.next());
+            }
+        } else {
+            line.push(arg);
+        }
+    }
+    line.extend(flags);
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_may_come_before_the_arguments() {
+        let same: &[(&[&str], &[&str])] = &[
+            (
+                &["setup", "--write", "cursor"],
+                &["setup", "cursor", "--write"],
+            ),
+            (
+                &["goal", "--project", "set", "set", "--weekly", "5"],
+                &["goal", "set", "5", "--project", "set", "--weekly"],
+            ),
+            (&["report", "--days", "-1"], &["report", "--days", "-1"]),
+            (&["frob", "--a", "b"], &["frob", "--a", "b"]),
+        ];
+        for (typed, read) in same {
+            assert_eq!(flags_last(typed), *read);
+        }
+    }
 
     #[test]
     fn every_command_rejects_an_unknown_flag() {
@@ -417,8 +497,23 @@ mod tests {
             &["devices", "remove", "abcd1234"],
             &["remote"],
             &["remote", "add", "me@devbox", "--setup"],
+            &["remote", "add", "me@devbox", "--install"],
+            &["remote", "skip", "me@devbox"],
+            &["remote", "remove", "me@devbox", "--uninstall"],
             &["remote", "pull"],
             &["remote", "send", "--reader", "ab", "--after", "3"],
+            &["wsl"],
+            &["wsl", "add", "Ubuntu-24.04", "--user", "me", "--setup"],
+            &[
+                "wsl",
+                "join",
+                "--to",
+                "/mnt/c/a b",
+                "--home",
+                "/mnt/c",
+                "--id",
+                "ab",
+            ],
             &["setup", "git", "--write"],
             &["report", "--days", "7"],
             &["report"],
@@ -467,6 +562,12 @@ mod tests {
             &["kindle", "review", "--name", "t"],
             &["kindle", "record", "--camera", "default", "--low-cpu"],
             &["kindle", "record", "--app", "blender,kicad"],
+            &["kindle", "share", "--name", "t", "--days", "7"],
+            &["kindle", "links"],
+            &["kindle", "unshare", "--link", "0a1b2c3d"],
+            &["kindle", "unshare", "--all"],
+            &["kindle", "auto"],
+            &["kindle", "auto", "off"],
             &["import"],
             &["wakatime", "on"],
             &["wakatime", "on", "--yes"],
@@ -474,12 +575,18 @@ mod tests {
             &["auto", "on", "hackatime"],
             &["auto", "on", "hackatime", "--yes"],
             &["auto", "off", "hackatime"],
+            &["auto", "on", "hackatime-send", "--project", "p", "--yes"],
+            &["auto", "off", "hackatime-send"],
             &["auto", "on", "hand-edits"],
             &["auto", "off", "hand-edits"],
+            &["auto", "on", "hand-coding"],
+            &["auto", "off", "hand-coding"],
             &["auto", "on", "activity"],
             &["auto", "off", "activity"],
+            &["auto", "off", "servers"],
             &["hand-watch"],
             &["activity-watch"],
+            &["wakatime-relay"],
             &["login", "--server", "https://x", "--browser"],
             &["wakatime"],
             &["journal", "--project", "p", "--hours", "3", "--print"],

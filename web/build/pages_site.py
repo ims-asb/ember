@@ -130,7 +130,7 @@ def home():
    <div><h3>Once you sign in</h3>
     <ul class="yes"><li>Time per project, per day</li><li>When each stretch of work started and ended</li><li>How many prompts you sent</li><li>Your time zone and a random device ID</li><li>Commit titles, but only in a receipt</li></ul></div>
    <div><h3>Never</h3>
-    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots</li><li>Which keys you press</li></ul></div>
+    <ul class="no"><li>Your prompts, or what the AI said back</li><li>Your code</li><li>File names and paths</li><li>Screenshots, unless you share a timelapse yourself</li><li>Which keys you press</li></ul></div>
   </div>
   <p class="h-note">If you don't sign in, your log just stays on your computer. Profiles and receipts are public. Run <code>ember export</code> to see exactly what a sync would send, or read the <a href="docs/privacy.html">privacy page</a> for all of it.</p>
  </div>
@@ -344,7 +344,7 @@ V011 = [
         ("Update notices and cost estimates", "Ember tells you, at most once a day, when a newer release is out, and you can turn that off. <code>ember tokens</code> also estimates cost per model at API list prices.", [155]),
     ]),
     ("Kindle timelapse", [
-        ("A screen timelapse that stays on your computer", "<code>ember kindle record</code> takes a screenshot every few seconds, with pause and resume, a low-CPU mode, optional camera pictures, a review page and a video. Nothing is uploaded.", [132, 134, 137, 138, 141]),
+        ("A timelapse of your screen", "<code>ember kindle record</code> takes a screenshot every few seconds, with pause and resume, a low-CPU mode, optional camera pictures, a review page and a video. It all stays on your computer unless you choose to share the video.", [132, 134, 137, 138, 141]),
         ("Only the apps you choose", "<code>--app</code> pictures only the windows of the apps you name. Linux with X11 only for now.", [147]),
         ("A summary on your receipt", "<code>ember receipt --kindle NAME</code> adds the timelapse's times and counts to a receipt, with no pictures. It changes no hours.", [159]),
     ]),
@@ -388,12 +388,16 @@ V012 = [
     ]),
 ]
 
-# Merged after v0.1.2. Move these to a list of their own when the next release is out.
-SINCE_RELEASE = [
+V013 = [
     ("For you", [
-        ("Sign in without typing a URL", "<code>ember login --browser</code> knows the public server, and the desktop app has a welcome screen that sets up your tools and signs you in. A program with its own server still gives you its URL.", [192]),
-        ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192]),
-        ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [192]),
+        ("One-click setup", "The desktop app's welcome screen says what Ember records, then one button sets up your tools and another signs you in with Hack Club. <code>ember login --browser</code> knows the public server; a program with its own server still gives you its URL.", [199]),
+        ("Art apps", "<code>ember apps add blender</code> counts your time in art apps you choose, like Blender, Krita, Aseprite or GIMP. <a href=\"docs/commands.html#apps\">How</a>.", [192, 214]),
+        ("A progress bar", "The installers and <code>ember update</code> show how far the download is.", [199]),
+    ]),
+    ("Fixes", [
+        ("The Windows app no longer freezes", "It could sit on a blank screen for many seconds.", [214]),
+        ("Signing in from the terminal or app", "The Hack Club button now works in Chrome and Edge.", [209]),
+        ("Clear about what is public", "The question at sign-in says that your profile page is public whether or not you join the leaderboard.", [221]),
     ]),
     ("For servers and reviewers", [
         ("Safer to run in public", "Restoring from a backup, limits on storage, and ways to notice when the server is down.", [201, 205]),
@@ -402,6 +406,59 @@ SINCE_RELEASE = [
     ]),
 ]
 
+V014 = [
+    ("Count more of your work", [
+        ("Coding by hand with no AI", "Time counts from your first saved change or commit until 10 minutes after the last one, in git repos Ember knows. It's on by default, but only after Ember has told you. <code>ember auto off hand-coding</code> stops it. <a href=\"docs/time.html#hand\">How</a>.", [224]),
+        ("Windows + WSL", "AI tools you run inside WSL count on the same timeline as Windows, with <code>ember wsl add</code>. <a href=\"docs/commands.html#wsl\">How</a>.", [222]),
+        ("Linux on Wayland", "Reading and coding by hand count on recent versions of KDE Plasma, Sway and labwc. GNOME 45 and newer needs a small extension: <code>ember auto on activity</code>.", [225]),
+        ("Servers over SSH", "Ember notices when you use a server and offers to set it up. It shows what it would do first. <a href=\"docs/tools/ssh.html\">More</a>.", [218]),
+        ("Godot plugin", "Counts script edits, scene edits and plays. <a href=\"https://github.com/ims-asb/ember/tree/main/editors/godot\">The plugin</a>.", [223]),
+    ]),
+    ("Hackatime", [
+        ("Hackatime keeps working next to Ember", "<code>ember wakatime on</code> now sends your editor time to both. If you turned it on in v0.1.3 or older, run it again. <a href=\"docs/tools/wakatime.html\">More</a>.", [220]),
+        ("One total by default", "Adding Hackatime's time starts a day after Ember tells you about it. Projects only Hackatime has show as \"Private project\".", [224]),
+    ]),
+    ("App and updates", [
+        ("Ember updates itself", "About once a day, after it has told you, and only to full releases that have been out for a day. <code>ember update --auto off</code> stops it. The desktop app still updates with its installer.", [228]),
+        ("Timelapses in the desktop app", "Start, pause, watch and make a video. They stay on your computer.", [212]),
+        ("Share a timelapse", "<code>ember kindle share</code> puts the video behind a link, if your Ember server has that switched on.", [217]),
+    ]),
+    ("For reviewers", [
+        ("Projects worked on side by side", "Receipts from projects worked on at the same time are compared with each other.", [227]),
+    ]),
+]
+
+V020 = [
+    ("Set up", [
+        ("One-step setup", "<code>ember setup</code> finds your AI tools and editors, asks, then adds hooks and Ember's editor plugins and offers sign-in. The install script runs it for you.", [238]),
+        ("A clearer first receipt", "Setup says to sign in before you start, and <code>ember receipt</code> says how much of what you sent was verified.", [250]),
+    ]),
+    ("Count more of your work", [
+        ("Trying your own game or app", "After you leave a coding app, a program you run from a repository you've used AI in counts for up to 10 minutes while you use it. Receipts show how much of your time this was.", [271, 273, 277, 279]),
+        ("Looking things up", "While the AI works, up to 30 seconds in the browser counts after you leave your editor or terminal.", [286]),
+        ("More terminals", "Sakura, QTerminal, Tilix, Yakuake and others that counted nothing now count.", [278]),
+        ("Typing in JetBrains and Godot", "Code you type by hand counts. Before, only runs did.", [240]),
+    ]),
+    ("Count it more exactly", [
+        ("Tested against real AI tools", "Eight miscounts fixed. Copilot, Gemini, Qwen, opencode and Kilo need <code>ember setup all --write</code> once more.", [285]),
+        ("Second screen", "Scrolling a chat or video on your other screen while the AI works no longer counts.", [241]),
+        ("A quicker look at what's in front", "Ember now checks every 2 seconds, not 5.", [281]),
+        ("Harder to cheat", "The server holds receipts that leave out or reuse time in ways a cheater would.", [250, 277]),
+    ]),
+    ("App and speed", [
+        ("Timelapses that start by themselves", "The desktop app can record while you work in a creative app like Blender or Krita. It asks you once, and is off until you say yes.", [232]),
+        ("Faster", "The local log reads about three times faster, and the app and leaderboard load faster.", [237, 239, 243]),
+        ("Fixes", "Setup never writes over settings it can't read, a full disk no longer stops tracking for good, and <code>ember exclude</code> covers the projects inside the folder.", [284, 234]),
+    ]),
+    ("For programs and reviewers", [
+        ("Make your own program key", "Organizers can ask for a program at <code>/programs</code> on the server.", [282]),
+        ("Ready for a whole program", "Many people can sign in at once from one network.", [283]),
+    ]),
+]
+
+V014_RELEASE = {"tag": "v0.1.4", "date": "2026-12-25", "url": REPO + "/releases/tag/v0.1.4"}
+V013_RELEASE = {"tag": "v0.1.3", "date": "2026-12-25", "url": REPO + "/releases/tag/v0.1.3"}
+V012_RELEASE = {"tag": "v0.1.2", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.2"}
 V011_RELEASE = {"tag": "v0.1.1", "date": "2026-12-24", "url": REPO + "/releases/tag/v0.1.1"}
 FIRST_RELEASE = {"tag": "v0.1.0", "date": "2026-12-13", "url": REPO + "/releases/tag/v0.1.0"}
 
@@ -420,10 +477,12 @@ def whats_new():
     first = FIRST_RELEASE
     prev = V011_RELEASE
     plain = lambda groups: "".join(f'<div class="wn-block"><h3 class="wn-group">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in groups)
-    since = plain(SINCE_RELEASE)
+    last = V014_RELEASE
+    mid = V012_RELEASE
+    old = V013_RELEASE
     gid = lambda g: "wn-" + "-".join(g.lower().split())
-    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V012)
-    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V012) + f'<a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
+    groups = "".join(f'<div class="wn-block"><h3 class="wn-group" id="{gid(g)}">{g}</h3><ul class="wn-list">{_items(items)}</ul></div>' for g, items in V020)
+    jump = "".join(f'<a href="#{gid(g)}">{g}</a>' for g, _ in V020) + f'<a href="#wn-014">{last["tag"]}</a><a href="#wn-013">{old["tag"]}</a><a href="#wn-012">{mid["tag"]}</a><a href="#wn-011">{prev["tag"]}</a><a href="#wn-010">{first["tag"]}</a>'
     content = f'''<main id="content" class="wn" tabindex="-1">
 <section class="p-top" aria-labelledby="wn-title">
  <div class="p-in">
@@ -433,14 +492,25 @@ def whats_new():
 </section>
 <div class="p-in p-body wn-body">
 <nav class="wn-jump" aria-label="On this page">{jump}</nav>
-<section class="wn-rel" aria-labelledby="wn-main">
- <h2 id="wn-main">Not in a release yet</h2>
- {since}
+<section class="wn-rel" aria-labelledby="wn-020">
+ <h2 id="wn-020">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
+ <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>, then <code>ember setup</code>.</p>
+ {groups}
+</section>
+<section class="wn-rel" aria-labelledby="wn-014">
+ <h2 id="wn-014">{last["tag"]} <span class="wn-date">{last["date"]}</span></h2>
+ <p><a href="{last["url"]}">Release notes</a>.</p>
+ {plain(V014)}
+</section>
+<section class="wn-rel" aria-labelledby="wn-013">
+ <h2 id="wn-013">{old["tag"]} <span class="wn-date">{old["date"]}</span></h2>
+ <p><a href="{old["url"]}">Release notes</a>.</p>
+ {plain(V013)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-012">
- <h2 id="wn-012">{esc(rel["tag"])} <span class="wn-date">{rel["published"][:10]}</span></h2>
- <p><a href="{esc(rel["url"])}">Release notes</a>. Already have Ember? Run <code>ember update</code>.</p>
- {groups}
+ <h2 id="wn-012">{mid["tag"]} <span class="wn-date">{mid["date"]}</span></h2>
+ <p><a href="{mid["url"]}">Release notes</a>.</p>
+ {plain(V012)}
 </section>
 <section class="wn-rel" aria-labelledby="wn-011">
  <h2 id="wn-011">{prev["tag"]} <span class="wn-date">{prev["date"]}</span></h2>
@@ -456,7 +526,7 @@ def whats_new():
 </div>
 </main>'''
     return frame("whats-new.html", "What's new · Ember",
-                 f"What changed in Ember: what's in {rel['tag']}, and what was in {prev['tag']} and {first['tag']}.",
+                 f"What changed in Ember: what's in {rel['tag']}, and what was in {last['tag']}, {old['tag']}, {mid['tag']}, {prev['tag']} and {first['tag']}.",
                  content, share="whats-new", css=("assets/pages.css",), body_class="page-wn")
 
 

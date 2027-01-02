@@ -1,0 +1,80 @@
+# Checks `ember wsl` on real Windows with real WSL distros, version 1 and 2.
+name: wsl
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/wsl/**"
+      - ".github/workflows/wsl.yml"
+      - "crates/ember/src/wsl.rs"
+      - "crates/ember/src/wsl_link.rs"
+      - "crates/ember/src/activity.rs"
+      - "crates/ember/src/handedits.rs"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # The system in the distros is the same, so what is built here runs there.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo build --locked -p ember
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ember-linux
+          path: target/debug/ember
+
+  wsl:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [1, 2]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo build --locked -p ember
+      # Some of these only exist on Windows. ci.yml runs there only after a merge.
+      - if: matrix.version == 2
+        run: cargo test --locked -p ember --lib wsl
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ember-linux
+          path: linux
+      - name: Install two distros
+        shell: pwsh
+        env:
+          WSL_UTF8: "1"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          wsl --update; wsl --version
+          $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
+          Invoke-WebRequest $url -OutFile $env:RUNNER_TEMP\rootfs.tar.gz
+          New-Item -ItemType Directory C:\wsl | Out-Null
+          foreach ($d in 'EmberA', 'EmberB') {
+            wsl --import $d C:\wsl\$d $env:RUNNER_TEMP\rootfs.tar.gz --version ${{ matrix.version }}
+            if ($LASTEXITCODE) { exit 1 }
+            wsl -d $d --exec install -m 755 ./linux/ember /usr/local/bin/ember
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          wsl --list --verbose
+      - name: Check
+        shell: pwsh
+        run: python scripts/wsl/check.py --ember target\debug\ember.exe --version ${{ matrix.version }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: ember-folder-wsl${{ matrix.version }}
+          path: ~/.ember
+          include-hidden-files: true

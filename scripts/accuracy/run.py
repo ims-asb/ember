@@ -6,6 +6,8 @@
     python3 scripts/accuracy/run.py --versions v0.1.1 main .
     python3 scripts/accuracy/run.py --check              # fail if results.md is out of date
     python3 scripts/accuracy/run.py --messy              # the same sessions on messy days, only printed
+    python3 scripts/accuracy/run.py --messier            # and on messier ones: split screens, shorts, phones
+    python3 scripts/accuracy/run.py --chaos              # and on the worst: two screens, new window every few seconds
 """
 import argparse
 import concurrent.futures
@@ -19,8 +21,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+import chaos
 import desk
 import mess
+import messier
 import sessions
 
 HERE = Path(__file__).resolve().parent
@@ -79,6 +83,8 @@ def build(version):
         for path, patches in desk.PATCHES.items():
             text = (src / path).read_text(encoding="utf-8")
             for old, new in patches.items():
+                if ("app_under_mouse" in old or "let own = " in old) and old not in text:
+                    continue  # older versions don't look at that
                 assert text.count(old) == 1, f"{version}: {path} changed; update desk.py"
                 text = text.replace(old, old + new)
             (src / path).write_text(text, encoding="utf-8")
@@ -109,7 +115,7 @@ SETTINGS = {
 }
 
 
-def play(ember, session, tool, seed, messy=None, seconds=False):
+def play(ember, session, tool, seed, messy=None, seconds=False, mess=mess):
     """Play one session through the real `ember` and read its report."""
     root = Path(tempfile.mkdtemp(prefix="ember-accuracy-"))
     programs, watch, plugin = {}, None, None
@@ -161,6 +167,10 @@ def play(ember, session, tool, seed, messy=None, seconds=False):
         # Versions that look at the keyboard and mouse do so once you were told.
         if "activity" in run(sessions.START, "auto"):
             run(sessions.START, "auto", "on", "activity")
+            # They look at files on the real clock, and nobody changes any here.
+            for part in ("hand-coding", "hand-edits"):
+                if part in run(sessions.START, "auto"):
+                    run(sessions.START, "auto", "off", part)
             watch = desk.Desk(ember, day, root, env)
         for t, step in steps:
             if watch:
@@ -290,13 +300,13 @@ def write_up(versions, results):
     return "\n".join(out)
 
 
-def measure_messy(versions, seed):
-    """The mixed sessions again, with a messy person (mess.py) in front of the screen."""
+def measure_messy(versions, seed, mess=mess):
+    """The mixed sessions again, with a messy person (mess.py, messier.py or chaos.py) in front of the screen."""
     embers = {v: build(v) for v in versions}
     jobs = {}
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         for v, ember in embers.items():
-            jobs[v] = [pool.submit(play, ember, sessions.mixed, MESSY_TOOLS[n % len(MESSY_TOOLS)], seed + n, seed + n)
+            jobs[v] = [pool.submit(play, ember, sessions.mixed, MESSY_TOOLS[n % len(MESSY_TOOLS)], seed + n, seed + n, mess=mess)
                        for n in range(MESSY)]
     rows = []
     for v in versions:
@@ -317,7 +327,17 @@ def main():
     ap.add_argument("--check", action="store_true", help="compare with results.md instead of writing it")
     ap.add_argument("--messy", nargs="?", type=int, const=1000, metavar="SEED",
                     help="print the result for messy days instead; another number gives other days")
+    ap.add_argument("--messier", nargs="?", type=int, const=1000, metavar="SEED",
+                    help="the same with split screens, shorts, phones and more")
+    ap.add_argument("--chaos", nargs="?", type=int, const=1000, metavar="SEED",
+                    help="the same with a new window every 5 to 10 seconds, two screens and games")
     args = ap.parse_args()
+    if args.chaos is not None:
+        print(measure_messy(args.versions, args.chaos, chaos))
+        return
+    if args.messier is not None:
+        print(measure_messy(args.versions, args.messier, messier))
+        return
     if args.messy is not None:
         print(measure_messy(args.versions, args.messy))
         return

@@ -14,6 +14,7 @@ client wrote, so any the server doesn't know (anything but `claude-code`, `codex
 `copilot`, `cursor`, `gemini`, `git`, `opencode`, `qwen`, `amp`, `antigravity`, `droid`, `windsurf`, `junie`, `vscode`, `cli`) is marked "unknown tool, reported by the client".
 Treat that as a question to ask, not as proof of anything.
 `@ssh` after a name means it ran on a server the person reached over SSH ([remote-servers.md](remote-servers.md)).
+`@wsl` means it ran inside WSL on the person's Windows computer ([wsl.md](wsl.md)).
 
 The page opens with the verified time, what was claimed, and a strip of the last day.
 Under that is the **reviewer card**: the holds and notes, then one list of
@@ -71,7 +72,7 @@ Neither is a verdict.
 | --- | --- |
 | Log chain broken at entry N | The log was edited or has gaps. Serious. |
 | Events outside the submitted window | Usually imported history. Check the dates. |
-| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code, and any tool ending in `@ssh`) are skipped. |
+| N entries are timestamped earlier than entries before them | The clock went backwards, or the log was put together out of order. Entries from tools read after the fact (Codex, Pi, Hermes, Freebuff, Cline, Roo Code, Kilo Code, and any tool ending in `@ssh` or `@wsl`) are skipped. |
 | Claims X min but the log supports Y min | The claim is higher than the rules allow. |
 | N of M prompts reuse about half of one prompt's subject words | Over half the prompts (10 or more with a bag) each share about half their content words with one prompt: the same request, reworded (salted MinHash). Prompts with under 3 content words, and common words, are ignored. |
 | N prompts have a SimHash but no MinHash | Prompts logged after 2026-12-18 with a `sim` but no `bag`: an old client, or the bag was stripped. |
@@ -87,9 +88,11 @@ Neither is a verdict.
 | A day claims over 16 hours of credit | Honest marathons can trip this. |
 | Over 6 hours of credited time with no break of 20 minutes or more | People stop for food and rest. |
 | N minutes of typing time in one day come from receipts with prompts but no edit, test or commit | Several receipts of nothing but prompts typed while the AI ran. A script can hop between folders this way; so can an honest day of steering AIs in many projects. Look at what was made. |
-| N minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before | Over 2 hours, all of the account's receipts together. Reading looks like this, and so does something that moves the mouse. Ember only looks at the keyboard and mouse up to 30 minutes after an AI was used, so ask which AI was used, in which project, and what was read or made. |
+| N minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before | Over 2 hours, all of the account's receipts together. Reading looks like this, and so does something that moves the mouse. Ember only looks at the keyboard and mouse up to 30 minutes after an AI was used, so ask which AI was used, in which project, and what was read or made. A test run straight after a measured edit is left out. AI use in another project counts when an earlier receipt from the same computer shows it, isn't held, and the server saw it within 6 hours. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
 | N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| N min of this time is already on a held receipt made from another log | Over 10 minutes. Someone can use two computers at once, or have a server counted twice. It can also be the held work sent again after the log was changed. Compare the two receipts. |
+| N entries of this project are hidden here, though another receipt shows them | Ember never leaves those out, so the receipt was changed after it was made. Serious. |
 | More than 500 moves between projects | None of them were read. |
 
 ### Notes
@@ -97,12 +100,16 @@ Neither is a verdict.
 | Note | What to look at |
 | --- | --- |
 | **Many hours, few committed lines** | Shown first and in bold. 3+ hours of credit with over 10 minutes per committed line. Look at the repo: images and other binary files count 0 lines, docs and long debugging can end in small commits, and work may be committed on another branch. Not shown when the few-lines note below already says it. |
+| N min of M reached the server over an hour after they happened | Over 30 minutes, and most of the receipt. The server didn't see the work as it went on. Being offline, signing in later, or a tool whose log is read later does this. Ask which, and look at the commit times. |
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
-| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are only logged with `ember auto on hand-edits` or `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
+| No hand edits logged. | 20+ actions and no hand edit in the log. Hand edits are logged by newer clients unless turned off, by `ember auto on hand-edits` in older ones, or by `ember event human_edit`, and a person working only through an AI tool in a terminal has none. |
 | N min count only because the keyboard or mouse was in use | Over 30 minutes, and over a quarter of the credit, with no edit, test or commit within 30 minutes. It can be reading or planning. Something that moves the mouse looks the same. The card shows the whole of it as "Counted only because the keyboard or mouse was in use". |
+| In the held keyboard, mouse and test time: edits, test runs, commits, actions in other projects | Comes with the hold above, to help you judge it. Many edits and commits, and actions in other projects, fit someone coding by hand here while an AI works elsewhere. The count of other projects' actions is the sender's word. |
+| N min have no AI tool used in this project in the half hour before. They are not held | Another receipt from this account shows an AI in use then. Look at that one too. |
 | N min count only because the keyboard or mouse was in use, between M logged actions | Over 2 hours, and over three quarters of the credit, even with some work near it. A day of coding by hand looks like this. Compare it with what the commits changed. |
+| N min were spent in the project's own program | Over an hour, and over half of the credit. The person was using a game or app run from the project's folder. Someone testing their game a lot looks like this, and so does someone playing a game that isn't theirs. Try the project, and ask what was tested. The card shows this time whenever there is any. It is the sender's word, and an older Ember doesn't tell it apart. |
 | N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |

@@ -6,10 +6,16 @@
 //! Every installer merges into what is already there instead of replacing it,
 //! keeps a backup of the file it changes, and is safe to run twice.
 
+use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+
+use crate::logread::env_dir;
 
 /// Forward slashes work everywhere hooks run (cmd, PowerShell, Git Bash, sh),
 /// while backslashes can be eaten by sh on Windows.
@@ -97,8 +103,13 @@ fn set_on_ember_entries(v: &mut Value, tool: &str, key: &str, value: &str) {
     }
 }
 
+/// `text` without the byte-order mark some Windows programs put in front.
+fn no_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>, String> {
-    match existing.map(str::trim) {
+    match existing.map(|t| no_bom(t).trim()) {
         None | Some("") => Ok(Map::new()),
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(m)) => Ok(m),
@@ -139,19 +150,87 @@ pub fn claude_keep_days_note(existing: Option<&str>) -> Option<String> {
 const CLAUDE_TURN_HOOKS_SINCE: (u64, u64, u64) = (2, 1, 335);
 
 /// Whether the Claude Code used under `home` has every hook in
-/// [`CLAUDE_TURN_HOOKS`], from the version it notes in `~/.claude.json`.
+/// [`CLAUDE_TURN_HOOKS`], from the version it notes in `~/.claude.json`. Before
+/// its first start there is no note, so the installed program is asked.
 pub fn claude_has_turn_hooks(home: &Path) -> bool {
-    let version = || {
-        let v: Value =
-            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).ok()?).ok()?;
-        let mut parts = v
-            .get("lastReleaseNotesSeen")?
-            .as_str()?
-            .split('.')
-            .map(|n| n.parse::<u64>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
+    turn_hooks_with(home, std::env::var_os("PATH"))
+}
+
+fn turn_hooks_with(home: &Path, path: Option<OsString>) -> bool {
+    noted_claude_version(home)
+        .or_else(|| installed_claude_version(home, path))
+        .is_some_and(|v| v >= CLAUDE_TURN_HOOKS_SINCE)
+}
+
+/// `2.1.335`, with anything after a space left out.
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text
+        .split_whitespace()
+        .next()?
+        .split('.')
+        .map(|n| n.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+fn noted_claude_version(home: &Path) -> Option<(u64, u64, u64)> {
+    let text = fs::read_to_string(home.join(".claude.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    parse_version(v.get("lastReleaseNotesSeen")?.as_str()?)
+}
+
+/// What `claude --version` says, for the first `claude` on `PATH` or where its
+/// installers put it (the desktop app is not started with your `PATH`).
+fn installed_claude_version(home: &Path, path: Option<OsString>) -> Option<(u64, u64, u64)> {
+    let dirs = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        // A relative entry would run whatever is in the folder you're in.
+        .filter(|d| d.is_absolute())
+        .chain([
+            home.join(".local").join("bin"),
+            home.join(".claude").join("local"),
+        ]);
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
     };
-    version().is_some_and(|v| v >= CLAUDE_TURN_HOOKS_SINCE)
+    let claude = dirs
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())?;
+    version_of(&claude, Duration::from_secs(5))
+}
+
+/// The version `program --version` prints, giving up after `wait`.
+fn version_of(program: &Path, wait: Duration) -> Option<(u64, u64, u64)> {
+    let mut cmd = crate::store::outside(program);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // The desktop app runs this too: no console window may flash up.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) if status.success() => break,
+            Some(_) => return None,
+            None if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    parse_version(&text)
 }
 
 /// Hooks that say when Claude stopped without a normal `Stop`: it asked you
@@ -527,13 +606,27 @@ pub fn antigravity_hooks_path() -> Result<PathBuf, String> {
     Ok(home()?.join(".gemini").join("config").join("hooks.json"))
 }
 
-/// Where Amp loads user-level plugins: `$XDG_CONFIG_HOME/amp/plugins`, else `~/.config/amp/plugins`.
-pub fn amp_plugin_path() -> Result<PathBuf, String> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(x) => PathBuf::from(x),
-        None => home()?.join(".config"),
-    };
-    Ok(base.join("amp").join("plugins").join("ember.js"))
+/// A settings folder the person moved. Unit tests work in a made-up home and
+/// must never reach the real folder of whoever runs them.
+fn moved_to(var: &str) -> Option<PathBuf> {
+    env_dir(var).filter(|_| !cfg!(test))
+}
+
+/// Where opencode, Kilo and Amp keep their settings folder: `$XDG_CONFIG_HOME`,
+/// else `~/.config`.
+fn config_home(home: &Path) -> PathBuf {
+    moved_to("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))
+}
+
+/// The settings folder of a tool that lets you move it, wherever it is now.
+pub fn tool_folder(home: &Path, tool: &str) -> Option<PathBuf> {
+    Some(match tool {
+        "claude-code" => moved_to("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+        "copilot" => moved_to("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
+        "junie" => junie_home(home),
+        "opencode" | "kilo" | "amp" => config_home(home).join(tool),
+        _ => return None,
+    })
 }
 
 const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
@@ -643,7 +736,7 @@ fn collect_commands(v: &Value, out: &mut Vec<String>) {
 
 /// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
 pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
+    let Ok(v) = serde_json::from_str::<Value>(no_bom(text)) else {
         return Install::No;
     };
     let mut commands = Vec::new();
@@ -656,6 +749,30 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
     } else {
         Install::No
     }
+}
+
+/// The programs the Ember commands for `tool` in this hooks file run, when
+/// every one of them is there: a second copy, such as the desktop app beside the
+/// command.
+pub fn hook_programs(text: &str, tool: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(no_bom(text)).ok()?;
+    let mut commands = Vec::new();
+    collect_commands(&v, &mut commands);
+    let suffix = format!("\" hook {tool}");
+    let mut programs: Vec<String> = commands
+        .iter()
+        .filter(|c| is_ember_command(c, tool))
+        .filter_map(|c| {
+            c.strip_prefix("& ")
+                .unwrap_or(c)
+                .strip_prefix('"')?
+                .strip_suffix(suffix.as_str())
+                .map(String::from)
+        })
+        .collect();
+    programs.sort();
+    programs.dedup();
+    (!programs.is_empty() && programs.iter().all(|p| Path::new(p).is_file())).then_some(programs)
 }
 
 /// Look at the text of a git `post-commit` hook.
@@ -687,38 +804,21 @@ pub fn opencode_state(text: &str, exe: &str) -> Install {
 
 /// Where each tool's hook file lives under `home` (git is per repository, so it is not here).
 pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
+    if let Some(folder) = tool_folder(home, tool) {
+        return match tool {
+            "claude-code" => folder.join("settings.json"),
+            "copilot" => folder.join("hooks").join("ember.json"),
+            "junie" => folder.join("config.json"),
+            _ => folder.join("plugins").join("ember.js"),
+        };
+    }
     match tool {
-        "claude-code" => home.join(".claude").join("settings.json"),
         "cursor" => home.join(".cursor").join("hooks.json"),
-        "copilot" => match std::env::var_os("COPILOT_HOME") {
-            Some(c) => PathBuf::from(c),
-            None => home.join(".copilot"),
-        }
-        .join("hooks")
-        .join("ember.json"),
         "gemini" => home.join(".gemini").join("settings.json"),
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
-        "junie" => junie_home(home).join("config.json"),
-        "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
-        "kilo" => home
-            .join(".config")
-            .join("kilo")
-            .join("plugins")
-            .join("ember.js"),
-        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x),
-            None => home.join(".config"),
-        }
-        .join("amp")
-        .join("plugins")
-        .join("ember.js"),
-        _ => home
-            .join(".config")
-            .join("opencode")
-            .join("plugins")
-            .join("ember.js"),
+        _ => home.join(".codeium").join("windsurf").join("hooks.json"),
     }
 }
 
@@ -807,16 +907,18 @@ fn strip_ember(v: &mut Value) -> bool {
 /// Take Ember's hooks out of a JSON hooks file (Claude Code, Cursor, Copilot,
 /// Gemini, Qwen, Antigravity), keeping everything else in it.
 pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String> {
-    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
-        return Err("it is not valid JSON; not touching it".into());
+    let Ok(mut v) = serde_json::from_str::<Value>(no_bom(text)) else {
+        return Err("is not valid JSON; not touching it".into());
     };
     if !strip_ember(&mut v) {
         return Ok(Removal::Nothing);
     }
     // Ember's own file (copilot's ember.json) has nothing left but a version.
+    // `strip_ember` takes out an emptied `hooks`, so one that is left holds
+    // hooks someone added themselves.
     let only_version = v
         .as_object()
-        .is_some_and(|m| m.keys().all(|k| k == "version" || k == "hooks"));
+        .is_some_and(|m| m.keys().all(|k| k == "version"));
     if file_name == "ember.json" && only_version {
         return Ok(Removal::DeleteFile);
     }
@@ -862,10 +964,37 @@ pub fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not find your home folder".to_string())
 }
 
+/// The settings already at `path`; `None` only when there is no file. A file
+/// that is there but can't be read as text (another encoding, no permission) is
+/// an error: taking it for a missing one would write over the person's settings.
+pub fn read_existing(path: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(format!(
+            "{} is not saved as UTF-8 text; not touching it. Save it as UTF-8 and try again.",
+            path.display()
+        )),
+        Err(e) => Err(format!(
+            "cannot read {}: {e}; not touching it",
+            path.display()
+        )),
+    }
+}
+
+/// Whether `tool`'s hook file seems to hold Ember's hook, however it is saved.
+pub fn mentions_ember(path: &Path, tool: &str) -> bool {
+    fs::read(path).is_ok_and(|b| {
+        let text: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
+        String::from_utf8_lossy(&text).contains(&format!(" hook {tool}"))
+    })
+}
+
 /// Write `new` to `path`, saving the old file next to it as `<name>.ember-backup`.
 /// Returns false when nothing needed to change.
 pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
-    let old = fs::read_to_string(path).ok();
+    let old = read_existing(path)?;
     if old.as_deref() == Some(new) {
         return Ok(false);
     }
@@ -878,8 +1007,22 @@ pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
         backup.push(".ember-backup");
         fs::write(&backup, old).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
     }
-    fs::write(path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    write_or_put_back(path, new, old.as_deref())?;
     Ok(true)
+}
+
+/// Write `new` to `path`. When that fails half way (a full disk), `old` goes
+/// back, so the tool isn't left with half of its settings. The file itself is
+/// kept, with its permissions and any link to it (dotfiles in a repository).
+pub fn write_or_put_back(path: &Path, new: &str, old: Option<&str>) -> Result<(), String> {
+    fs::write(path, new).map_err(|e| {
+        let kept = match old {
+            Some(old) => fs::write(path, old).is_ok(),
+            None => fs::remove_file(path).is_ok(),
+        };
+        let note = if kept { "; nothing was changed" } else { "" };
+        format!("cannot write {}: {e}{note}", path.display())
+    })
 }
 
 /// Find the `.git` folder for `dir`, walking up.
@@ -1063,7 +1206,7 @@ mod tests {
     fn the_claude_version_is_read_from_its_own_notes() {
         let home = std::env::temp_dir().join(format!("ember-ccver-{}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
-        assert!(!claude_has_turn_hooks(&home), "unknown means no");
+        assert!(!turn_hooks_with(&home, None), "unknown means no");
         for (text, want) in [
             (r#"{"lastReleaseNotesSeen":"2.1.335"}"#, true),
             (r#"{"lastReleaseNotesSeen":"2.2.0"}"#, true),
@@ -1072,8 +1215,46 @@ mod tests {
             (r#"{"numStartups":3}"#, false),
         ] {
             fs::write(home.join(".claude.json"), text).unwrap();
-            assert_eq!(claude_has_turn_hooks(&home), want, "{text}");
+            assert_eq!(turn_hooks_with(&home, None), want, "{text}");
         }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Linux refuses to start a file just written while another test's new
+    /// process still holds it open ("text file busy").
+    #[cfg(unix)]
+    fn wait_until_runnable(script: &Path) {
+        while std::process::Command::new(script)
+            .output()
+            .is_err_and(|e| e.raw_os_error() == Some(26))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Before Claude Code's first start it has noted nothing, so the program
+    /// itself is asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_never_started_is_asked_its_version() {
+        let home = std::env::temp_dir().join(format!("ember-ccbin-{}", std::process::id()));
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        let path = || Some(bin.clone().into_os_string());
+        for (script, want) in [
+            ("echo '2.1.340 (Claude Code)'", true),
+            ("echo '2.0.1 (Claude Code)'", false),
+            ("echo '2.1.340'; exit 1", false),
+        ] {
+            fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+            make_executable(&claude).unwrap();
+            wait_until_runnable(&claude);
+            assert_eq!(turn_hooks_with(&home, path()), want, "{script}");
+        }
+        fs::write(&claude, "#!/bin/sh\n[ $# = 0 ] || exec sleep 30\n").unwrap();
+        wait_until_runnable(&claude);
+        assert_eq!(version_of(&claude, Duration::from_millis(100)), None);
         fs::remove_dir_all(&home).unwrap();
     }
 
@@ -1434,6 +1615,16 @@ mod tests {
         assert_eq!(
             remove_json_hooks(&copilot, "ember.json").unwrap(),
             Removal::DeleteFile
+        );
+        // Someone's own hook in the same file stays.
+        let mine = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let both = merge_copilot_hooks(Some(mine), EXE).unwrap();
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "ember.json").unwrap() else {
+            panic!("the file holds a hook of the person's own")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            serde_json::from_str::<Value>(mine).unwrap()
         );
         let gemini = merge_gemini_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
         let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json").unwrap() else {
