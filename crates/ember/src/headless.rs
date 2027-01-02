@@ -116,6 +116,114 @@ fn look_up(pid: u32) -> Option<(u32, String)> {
     ask_ps(pid)
 }
 
+/// The command lines of the programs above this one, the nearest first, up to the
+/// one the system started with. `None` in place of one that can't be read, and then
+/// nothing more. Each is only looked up when it is asked for.
+#[cfg(unix)]
+pub(crate) fn programs_above() -> impl Iterator<Item = Option<String>> {
+    let mut next = Some(std::os::unix::process::parent_id());
+    std::iter::from_fn(move || {
+        let pid = next.take().filter(|pid| *pid > 0)?;
+        Some(look_up(pid).map(|(parent, args)| {
+            next = Some(parent);
+            args
+        }))
+    })
+    .take(MAX_ABOVE)
+}
+
+/// More than any real chain has.
+#[cfg(any(unix, windows))]
+const MAX_ABOVE: usize = 40;
+
+/// The same on Windows, where only the name of each program is known.
+#[cfg(windows)]
+pub(crate) fn programs_above() -> impl Iterator<Item = Option<String>> {
+    let all = running_programs();
+    let parent_of = |pid| all.get(&pid).map_or(0, |(parent, _)| *parent);
+    let mut next = Some(parent_of(std::process::id()));
+    let mut names = Vec::new();
+    while let Some(pid) = next.take().filter(|pid| *pid > 0) {
+        let Some((parent, name)) = all.get(&pid) else {
+            // It has ended. Who started it isn't known any more.
+            names.push(None);
+            break;
+        };
+        names.push(Some(name.clone()));
+        if names.len() == MAX_ABOVE {
+            break;
+        }
+        next = Some(*parent);
+    }
+    names.into_iter()
+}
+
+/// Every program that runs now: its pid, its parent's pid and its name.
+#[cfg(windows)]
+fn running_programs() -> std::collections::HashMap<u32, (u32, String)> {
+    use std::ffi::c_void;
+
+    /// PROCESSENTRY32W.
+    #[repr(C)]
+    struct Program {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority: i32,
+        flags: u32,
+        name: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, program: *mut Program) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, program: *mut Program) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    /// TH32CS_SNAPPROCESS.
+    const PROGRAMS: u32 = 2;
+
+    let mut all = std::collections::HashMap::new();
+    let mut p = Program {
+        size: std::mem::size_of::<Program>() as u32,
+        usage: 0,
+        pid: 0,
+        heap: 0,
+        module: 0,
+        threads: 0,
+        parent: 0,
+        priority: 0,
+        flags: 0,
+        name: [0; 260],
+    };
+    // SAFETY: `p` is a PROCESSENTRY32W with its size filled in and outlives the
+    // calls, and the snapshot is closed once.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(PROGRAMS, 0);
+        if snapshot as isize == -1 {
+            return all;
+        }
+        let mut more = Process32FirstW(snapshot, &mut p);
+        while more != 0 {
+            let len = p.name.iter().position(|c| *c == 0).unwrap_or(p.name.len());
+            let name = String::from_utf16_lossy(&p.name[..len]);
+            all.insert(p.pid, (p.parent, name));
+            more = Process32NextW(snapshot, &mut p);
+        }
+        CloseHandle(snapshot);
+    }
+    all
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn programs_above() -> impl Iterator<Item = Option<String>> {
+    std::iter::once(None)
+}
+
 /// The first of the processes above this one, up to six, whose command line
 /// `wanted` accepts.
 #[cfg(unix)]

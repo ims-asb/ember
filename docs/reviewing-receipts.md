@@ -80,7 +80,7 @@ Neither is a verdict.
 | N of M edits report the same diffstat down to the byte | Over 40% of 12 or more measured edits share one exact (added, removed, bytes). |
 | N of M prompts are near-duplicates | Over 30% of the prompts have a near-twin (same words, salted SimHash within 3 bits). Probably one prompt sent in a loop. |
 | Edits reported by the submitter ... the N commits show X changed lines ... The edits claim over 8 times as many | Measured edits claim 400+ lines, over 8x what the commits show. Commit sizes are counts from the submitter's git; check a hash against the repo. |
-| N of M prompts were marked by the submitter's computer as non-interactive runs | Most of 10 or more prompts were logged under `claude -p`, `codex exec` or `CI`. |
+| N of M prompts were marked by the submitter's computer as non-interactive runs | Most of 10 or more prompts were logged under `claude -p`, `codex exec` or `CI`, with no AI tool behind them, or with nobody at the keyboard and mouse. Someone who steers the AI from another device with an app Ember doesn't know can get this too, so ask how they work before you deny it. |
 | Entry N differs from the one this account synced earlier | The log was rewritten after a sync. Serious. |
 | Entries timestamped after the server had received them, or in the future | The computer's clock was changed. |
 | Seals that fail their check | A checkpoint was forged or belongs to another account. |

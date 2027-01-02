@@ -12,10 +12,12 @@ the receipt with the project's repository and with what was actually made.
 - **Faking work on your own machine.** The log is hash-chained and the server seals
   it at each sync, so nobody can edit or backdate it afterwards. But a log of
   made-up activity, written live, looks like a log of real activity. Ember takes
-  your computer's word for what happened, including that a test ran. A script
-  that reports activity as it goes can get verified time with no hold, and the
-  reviewer may see only a mild note. No tracker that runs on the person's computer
-  can fully fix that.
+  your computer's word for what happened, including that a test ran. Prompts with no
+  AI tool behind them, or with nobody at the keyboard and mouse, are marked, and a
+  receipt that is mostly those is held ([events.md](events.md)). That stops simple scripts. One
+  that goes to more trouble can still get verified time with no hold, and the checks see less for
+  some tools and setups. The reviewer may then see only a mild note. No tracker that runs on
+  the person's computer can fully fix that.
 - **A script that really changes a file each time.** Rule 9 ignores edits that
   change zero lines, so the plain "touch a file every two minutes" cron earns
   nothing. A cron that really edits a file each time (with a bit of random timing)

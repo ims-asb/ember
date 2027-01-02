@@ -80,7 +80,7 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
     journal, kindle, logread, moves, native_host, plugins, preview, remote, session_notes, setup,
-    ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
+    ssh_seen, store, sync, taskui, tokens, turns, tz, unattended, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -437,6 +437,7 @@ fn run_hook(tool: &str) -> Result<(), String> {
                 e.ts = e.ts.max(last);
             }
         }
+        unattended::mark(&mut earlier, &input, &store::data_dir()?);
         store::append_all(earlier)?;
         sync::maybe_auto_sync();
         handedits::after_hook(&input, &event);

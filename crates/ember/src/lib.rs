@@ -64,6 +64,7 @@ pub mod taskui;
 pub mod tokens;
 pub mod turns;
 pub mod tz;
+mod unattended;
 pub mod update;
 pub mod wakatime;
 mod window_shot;

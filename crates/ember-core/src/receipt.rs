@@ -1015,7 +1015,7 @@ fn repeats_hold(events: &[Event]) -> Option<String> {
 fn headless_hold(events: &[Event]) -> Option<String> {
     let (headless, of) = headless_prompts(events);
     (of >= MIN_PROMPTS_FOR_HEADLESS && headless * 2 > of).then(|| format!(
-        "{headless} of {of} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p` or no terminal). Held out of verified time."
+        "{headless} of {of} prompts were marked by the submitter's computer as non-interactive runs (like `claude -p`, no AI tool behind them, or nobody at the keyboard). Held out of verified time."
     ))
 }
 
