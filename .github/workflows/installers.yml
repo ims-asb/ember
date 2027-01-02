@@ -172,6 +172,12 @@ jobs:
         shell: bash
         run: scripts/ci/e2e.sh "$LOCALAPPDATA/Ember/bin/ember.exe" target/release/ember-server.exe
 
+      - name: Uninstalling keeps files of your own
+        shell: bash
+        run: |
+          exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
+          scripts/ci/uninstall-keeps-yours.sh "target/release/ember$exe"
+
       - name: Size and speed
         shell: bash
         run: |
@@ -179,6 +185,11 @@ jobs:
           [ -f "$bin" ] || bin="target/release/ember"
           scripts/ci/measure.sh "$bin" 1000 | tee "$RUNNER_TEMP/measure.txt"
           { echo "### ${{ runner.os }}"; echo '```'; cat "$RUNNER_TEMP/measure.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install again and uninstall while Ember runs
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\ci\windows-running.ps1
 
       - name: Uninstall with uninstall.sh
         if: runner.os != 'Windows'

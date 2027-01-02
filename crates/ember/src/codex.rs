@@ -137,7 +137,7 @@ pub fn read_new(
     read_new_at(crate::store::now(), path, fp, project_of)
 }
 
-fn read_new_at(
+pub(crate) fn read_new_at(
     now: i64,
     path: &Path,
     fp: &mut FileProgress,

@@ -205,6 +205,7 @@ pub fn run() -> ExitCode {
         eprintln!("ember: {msg}");
         return ExitCode::from(2);
     }
+    let args = args::flags_last(&args);
     match args.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => {
             print!("{}", overview(&next_step()));
@@ -482,8 +483,9 @@ pub(crate) const DETECTED_TOOLS: &[(&str, &[&str])] = &[
     ("junie", &[".junie"]),
 ];
 
-pub(crate) fn detected(home: &std::path::Path, dirs: &[&str]) -> bool {
+pub(crate) fn detected(home: &std::path::Path, tool: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| home.join(d).is_dir())
+        || setup::tool_folder(home, tool).is_some_and(|d| d.is_dir())
 }
 
 /// `ember setup all`: set up every supported tool found in your home folder, and
@@ -492,7 +494,7 @@ fn setup_all(write: bool) -> Result<(), String> {
     let home = setup::home()?;
     let mut found: Vec<&str> = DETECTED_TOOLS
         .iter()
-        .filter(|(_, dirs)| detected(&home, dirs))
+        .filter(|(tool, dirs)| detected(&home, tool, dirs))
         .map(|(name, _)| *name)
         .collect();
     // `ember remote add` runs this on a server, and what it asked you about there
@@ -606,7 +608,7 @@ fn setup_guided(yes: bool) -> Result<(), String> {
             println!("  {}", plugins::plan(p.target, &p.editors));
         }
         if tools.iter().any(|t| t == "claude-code") {
-            let settings = home.join(".claude").join("settings.json");
+            let settings = setup::hook_file_under(&home, "claude-code");
             let old = std::fs::read_to_string(settings).ok();
             if let Some(note) = setup::claude_keep_days_note(old.as_deref()) {
                 println!("  {note}");
@@ -1006,7 +1008,7 @@ pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), Strin
     let (path, new, after) = match target {
         "claude-code" => {
             let home = setup::home()?;
-            let path = home.join(".claude").join("settings.json");
+            let path = setup::hook_file_under(&home, "claude-code");
             let old = setup::read_existing(&path)?;
             let newer = setup::claude_has_turn_hooks(&home);
             let new = setup::merge_claude_settings(old.as_deref(), &exe, newer)?;
@@ -1023,11 +1025,7 @@ pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), Strin
             (path, new, "Restart Cursor to pick it up.")
         }
         "copilot" => {
-            let dir = match std::env::var_os("COPILOT_HOME") {
-                Some(h) => std::path::PathBuf::from(h),
-                None => setup::home()?.join(".copilot"),
-            };
-            let path = dir.join("hooks").join("ember.json");
+            let path = setup::hook_file_under(&setup::home()?, "copilot");
             let old = setup::read_existing(&path)?;
             let new = setup::merge_copilot_hooks(old.as_deref(), &exe)?;
             (
@@ -1043,11 +1041,7 @@ pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), Strin
             (path, new, "Restart Gemini CLI to pick it up.")
         }
         "opencode" => {
-            let path = setup::home()?
-                .join(".config")
-                .join("opencode")
-                .join("plugins")
-                .join("ember.js");
+            let path = setup::hook_file_under(&setup::home()?, "opencode");
             let old = setup::read_existing(&path)?;
             let new = setup::opencode_plugin(old.as_deref(), &exe)?;
             (path, new, "Restart opencode to pick it up.")
@@ -1071,7 +1065,7 @@ pub(crate) fn run_setup(target: &str, write: bool, say: Say) -> Result<(), Strin
             (path, new, "Restart Antigravity to pick it up.")
         }
         "amp" => {
-            let path = setup::amp_plugin_path()?;
+            let path = setup::hook_file_under(&setup::home()?, "amp");
             let old = setup::read_existing(&path)?;
             let new = setup::amp_plugin(old.as_deref(), &exe)?;
             (
@@ -1252,11 +1246,8 @@ fn log_event(kind: &str, rest: &[&str]) -> Result<(), String> {
 fn report(rest: &[&str]) -> Result<(), String> {
     sync::print_revoked_hint();
     import_quietly();
-    let days: Option<i64> = match flag(rest, "--days")? {
-        Some(d) => Some(
-            d.parse()
-                .map_err(|_| format!("--days needs a number, got `{d}`"))?,
-        ),
+    let days = match flag(rest, "--days")? {
+        Some(_) => Some(days_flag(rest, 0)?),
         None => None,
     };
     let since = days.map(|d| store::now() - d * 86_400).unwrap_or(i64::MIN);
@@ -1392,7 +1383,7 @@ fn recap_cmd(rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `YYYY-MM-DD` with digits where they belong.
+/// A day that exists, written `YYYY-MM-DD`.
 pub(crate) fn valid_date(d: &str) -> bool {
     let b = d.as_bytes();
     b.len() == 10
@@ -1403,6 +1394,9 @@ pub(crate) fn valid_date(d: &str) -> bool {
                 c.is_ascii_digit()
             }
         })
+        // 30 February reads as 2 March.
+        && ember_core::parse_rfc3339(&format!("{d}T00:00:00Z"))
+            .is_some_and(|ts| ember_core::utc_date(ts) == d)
 }
 
 /// `ember goal`: show progress, `goal set HOURS`, or `goal clear`.
@@ -1489,9 +1483,7 @@ fn write_journal(rest: &[&str]) -> Result<(), String> {
         ))?;
     // Commit messages only come from the repository you're standing in.
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_since(p, since)))
-            .unwrap_or_default()
+        journal::commits_since(&cwd, since)
     } else {
         Vec::new()
     };
@@ -1655,9 +1647,7 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let from = to - hours * 3_600;
     let ledger = store::load()?;
     let commits = if project == here {
-        setup::git_dir(&cwd)
-            .and_then(|g| g.parent().map(|p| journal::commits_between(p, from, to)))
-            .unwrap_or_default()
+        journal::commits_between(&cwd, from, to)
     } else {
         Vec::new()
     };
@@ -1689,6 +1679,14 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
     let vouching = ember_core::receipt::projects_that_vouch(&receipt, &ledger);
     if let Some(hint) = vouch_hint(&vouching) {
         eprintln!("{hint}\n");
+    }
+    let out = flag(rest, "--out")?;
+    if let Some(out) = out {
+        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!(
+            "Wrote {out}: {} for `{project}`.",
+            duration(receipt.claimed_secs)
+        );
     }
     if submit {
         confirm_submit(&receipt, yes)?;
@@ -1723,12 +1721,8 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         if let Ok(server) = serde_json::from_value(reply["review"].clone()) {
             review = server;
         }
-    } else if let Some(out) = flag(rest, "--out")? {
-        std::fs::write(out, &json).map_err(|e| format!("cannot write {out}: {e}"))?;
-        println!(
-            "Wrote {out}: {} for `{project}`.",
-            duration(receipt.claimed_secs)
-        );
+    } else if out.is_some() {
+        // Written above.
     } else if std::io::stdout().is_terminal() {
         // A person is reading: the file itself is pages of hashes.
         print!(
@@ -1915,6 +1909,8 @@ fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
             .parse()
             .ok()
             .filter(|d| *d > 0)
+            // Everything there is, and still a number of seconds that fits.
+            .map(|d: i64| d.min(1_000_000))
             .ok_or(format!("--days needs a positive number, got `{d}`")),
         None => Ok(default),
     }

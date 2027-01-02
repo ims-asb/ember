@@ -46,6 +46,8 @@ pub mod plugins;
 pub mod preview;
 pub mod prices;
 #[cfg(test)]
+mod random_inputs;
+#[cfg(test)]
 pub mod reader_fixtures;
 pub mod recap;
 pub mod relay;
