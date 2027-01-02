@@ -172,6 +172,12 @@ jobs:
         shell: bash
         run: scripts/ci/e2e.sh "$LOCALAPPDATA/Ember/bin/ember.exe" target/release/ember-server.exe
 
+      - name: Uninstalling keeps files of your own
+        shell: bash
+        run: |
+          exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
+          scripts/ci/uninstall-keeps-yours.sh "target/release/ember$exe"
+
       - name: Size and speed
         shell: bash
         run: |
