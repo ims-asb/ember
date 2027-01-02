@@ -8,7 +8,7 @@
 //! When it can't be told, the answer is no, as for Kindle: a heartbeat holds the
 //! path of a file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{value::RawValue, Value};
 
@@ -86,7 +86,7 @@ impl Rules {
             // `hide_file_names` in the WakaTime settings: no telling where it is.
             return true;
         }
-        let real = real_path(path);
+        let real = control::real_path(path);
         let repo = real.parent().and_then(hooks::git_project_name);
         list.iter().any(|x| {
             path.starts_with(&x.path)
@@ -94,18 +94,4 @@ impl Rules {
                 || repo.as_deref() == Some(x.project.as_str())
         })
     }
-}
-
-/// With links resolved, as excluded folders are kept. For a file that is gone, the
-/// nearest folder that is still there counts.
-fn real_path(path: &Path) -> PathBuf {
-    for a in path.ancestors() {
-        if let Ok(real) = a.canonicalize() {
-            return match path.strip_prefix(a) {
-                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
-                _ => real,
-            };
-        }
-    }
-    path.to_path_buf()
 }

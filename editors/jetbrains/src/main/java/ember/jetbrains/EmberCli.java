@@ -15,8 +15,10 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -30,8 +32,16 @@ import java.util.stream.Stream;
 final class EmberCli {
     static final String TOOL = "jetbrains";
     private static final long TIMEOUT_SECS = 20;
-    /** The hand-edits watcher follows a repository this long after an AI tool was used in it. */
-    private static final long WATCH_SECS = 30 * 60;
+
+    // When Ember's own watcher looks at a repository: see handedits.rs.
+    /** This long after an AI tool was used in it. */
+    private static final long AI_SECS = 30 * 60;
+    /** With no AI around: this long after your last commit or counted edit in it. */
+    private static final long REMEMBER_SECS = 30 * 86_400;
+    /** And only for a change saved this shortly after you used a coding app. */
+    private static final long AT_WORK_SECS = 60;
+    /** At most this many repositories with AI around, and as many without. */
+    private static final int MAX_REPOS = 5;
 
     private EmberCli() {}
 
@@ -120,36 +130,78 @@ final class EmberCli {
 
     /**
      * Whether Ember's own watcher is looking at the repository {@code folder} is in. It logs your edits there
-     * itself, so they must not be sent too. It only does that where an AI tool was used in the last half hour,
-     * which its notes in the data folder say. Everywhere else, being switched on logs nothing.
+     * itself, so they must not be sent too. It does that where an AI tool was used in the last half hour, and,
+     * while you use a coding app, in the ones you used lately without one. Its notes in the data folder say
+     * which. Everywhere else, being switched on logs nothing.
      */
     static boolean watched(Map<String, String> env, String home, Path folder, long now) {
         String chosen = env.getOrDefault("EMBER_DIR", "");
         Path data = chosen.isEmpty() ? Path.of(home, ".ember") : Path.of(chosen);
         JsonObject control = json(data.resolve("control.json"));
-        if (control == null) return false;
-        // Not chosen: on once you were told about it.
-        JsonElement on = control.get("hand_edits");
-        if (on == null || on.isJsonNull()) on = control.get("hand_told");
         Path root = repository(folder);
-        if (on == null || !on.isJsonPrimitive() || !on.getAsBoolean() || root == null) return false;
-        try (Stream<Path> notes = Files.list(data.resolve("hand-edits"))) {
-            return notes.anyMatch(file -> watches(json(file), root, now));
+        if (control == null || root == null || !on(control, "hand_edits", "hand_told")) return false;
+        List<Note> notes;
+        try (Stream<Path> files = Files.list(data.resolve("hand-edits"))) {
+            notes = files.map(file -> Note.read(json(file))).filter(Objects::nonNull).toList();
         } catch (IOException e) {
+            return false;
+        }
+        List<Note> aroundAi = notes.stream()
+                .filter(note -> now - note.lastAi < AI_SECS)
+                .sorted(Comparator.comparingLong(Note::lastAi).reversed())
+                .limit(MAX_REPOS)
+                .toList();
+        if (aroundAi.stream().anyMatch(note -> note.isAt(root))) return true;
+        boolean alone = on(control, "activity", "activity_told") && on(control, "hand_coding", "hand_told");
+        return alone && atWork(data, now) && notes.stream()
+                .filter(note -> !aroundAi.contains(note) && now - note.lastUsed() < REMEMBER_SECS)
+                .sorted(Comparator.comparingLong(Note::lastUsed).reversed())
+                .limit(MAX_REPOS)
+                .anyMatch(note -> note.isAt(root));
+    }
+
+    /** A switch of Ember's. Not chosen: on once you were told about it. */
+    private static boolean on(JsonObject control, String name, String told) {
+        JsonElement on = control.get(name);
+        if (on == null || on.isJsonNull()) on = control.get(told);
+        return on != null && on.isJsonPrimitive() && on.getAsBoolean();
+    }
+
+    /** Whether you used a coding app just now, as Ember's activity watcher notes it. */
+    private static boolean atWork(Path data, long now) {
+        try {
+            return now - Long.parseLong(Files.readString(data.resolve("activity_at_work")).strip()) <= AT_WORK_SECS;
+        } catch (IOException | NumberFormatException e) {
             return false;
         }
     }
 
-    private static boolean watches(JsonObject note, Path root, long now) {
-        if (note == null || !note.has("root") || !note.has("last_ai")) return false;
-        try {
-            if (now - note.get("last_ai").getAsLong() >= WATCH_SECS) return false;
-            // Windows paths are noted in their long form, which Java can't read.
-            String noted = note.get("root").getAsString();
-            if (noted.startsWith("\\\\?\\")) noted = noted.substring(4);
-            return Files.isSameFile(root, Path.of(noted));
-        } catch (IOException | RuntimeException e) {
-            return false;
+    /** What the watcher noted about one repository. */
+    private record Note(String root, long lastAi, long lastYou) {
+        /** Null if it can't be read. */
+        static Note read(JsonObject note) {
+            try {
+                if (note == null || !note.has("root")) return null;
+                long you = note.has("last_you") ? note.get("last_you").getAsLong() : 0;
+                long ai = note.has("last_ai") ? note.get("last_ai").getAsLong() : 0;
+                return new Note(note.get("root").getAsString(), ai, you);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        long lastUsed() {
+            return Math.max(lastAi, lastYou);
+        }
+
+        boolean isAt(Path folder) {
+            try {
+                // Windows paths are noted in their long form, which Java can't read.
+                String noted = root.startsWith("\\\\?\\") ? root.substring(4) : root;
+                return Files.isSameFile(folder, Path.of(noted));
+            } catch (IOException | InvalidPathException e) {
+                return false;
+            }
         }
     }
 

@@ -291,6 +291,71 @@ fn active_repos(dir: &Path, now: i64) -> Vec<Repo> {
     repos
 }
 
+/// Folders that programs are installed in, anywhere in the path or where it starts.
+/// Nobody's own project runs from there, also not when someone made the folder a git
+/// repository. A name that a project could have needs the folder it is in as well.
+const INSTALLED_IN: &[&str] = &[
+    "steamapps",
+    "epic games",
+    "gog games",
+    "games/heroic",
+    "xboxgames",
+    "riot games",
+    "ubisoft game launcher",
+    ".minecraft",
+    "program files",
+    "program files (x86)",
+    "windowsapps",
+    "drive_c",
+    ".local/share/flatpak",
+    ".var/app",
+];
+const INSTALLED_UNDER: &[&str] = &[
+    "/usr",
+    "/opt",
+    "/snap",
+    "/var/lib/flatpak",
+    "/Applications",
+    "/System",
+];
+
+fn is_installed(program: &Path) -> bool {
+    let folders: Vec<String> = program
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    // A Mac also has one for each person.
+    let personal =
+        program.starts_with("/Users") && folders.get(3).is_some_and(|f| f == "applications");
+    let path = format!("/{}/", folders.join("/"));
+    personal
+        || INSTALLED_UNDER.iter().any(|d| program.starts_with(d))
+        || INSTALLED_IN
+            .iter()
+            .any(|d| path.contains(&format!("/{d}/")))
+}
+
+/// The project whose folder one of these files is in, among those an AI tool was
+/// used in lately.
+pub(crate) fn project_of_program(dir: &Path, program: &[PathBuf], now: i64) -> Option<String> {
+    // Not a repository that is your whole home folder (dotfiles kept in git): every
+    // game installed there would count.
+    let home = crate::setup::home()
+        .ok()
+        .and_then(|h| h.canonicalize().ok());
+    let whole = |r: &Repo| home.as_ref().is_some_and(|h| h.starts_with(&r.root));
+    let c = control::load(dir).ok()?;
+    // Excluding a folder above the repository has to stop it too.
+    let blocked = |r: &Repo| {
+        let nothing = probe(&r.project, now, DiffStat::default());
+        c.blocks(&nothing, Some(&r.root))
+    };
+    let inside = |r: &Repo, p: &PathBuf| p.starts_with(&r.root) && !is_installed(p);
+    let holds = |r: &Repo| !whole(r) && program.iter().any(|p| inside(r, p)) && !blocked(r);
+    let repos = active_repos(dir, now);
+    repos.into_iter().find(holds).map(|r| r.project)
+}
+
 /// Every repository noted, most recently used first. Notes that are no longer
 /// needed are deleted.
 fn known_repos(dir: &Path, now: i64) -> Vec<Repo> {
@@ -821,6 +886,66 @@ mod tests {
         assert!(!looked("excluded"));
         control::include(&data, &t.0).unwrap();
         assert!(looked("included"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn installed_programs_are_told_from_your_own() {
+        for path in [
+            "/usr/games/supertux2",
+            "/opt/game/game",
+            "/Applications/Chess.app/Contents/MacOS/Chess",
+            "/home/a/.local/share/Steam/steamapps/common/Game/game",
+            "/home/a/.wine/drive_c/Game/game.exe",
+            "/home/a/code/lib/SteamApps/common/Game/game",
+            "/home/a/Games/Heroic/Game/game",
+            "/var/lib/flatpak/app/org.game.Game/files/bin/game",
+            "/home/a/.local/share/flatpak/app/org.game.Game/files/bin/game",
+            "/home/a/.var/app/org.game.Game/data/game",
+            "/Users/a/Applications/Chess.app/Contents/MacOS/Chess",
+        ] {
+            assert!(is_installed(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/home/a/code/game/target/debug/game",
+            "/home/a/code/steamapps-viewer/main.py",
+            "/Users/a/game/dist/Game.app/Contents/MacOS/Game",
+            "/home/a/optical/usr/game",
+            // Projects that are called what a launcher is.
+            "/home/a/code/heroic/target/debug/heroic",
+            "/home/a/code/flatpak/main.py",
+            "/Users/a/code/applications/main.py",
+        ] {
+            assert!(!is_installed(Path::new(path)), "{path}");
+        }
+        #[cfg(windows)]
+        assert!(is_installed(Path::new(
+            r"C:\Program Files (x86)\Game\game.exe"
+        )));
+    }
+
+    #[test]
+    fn a_program_in_an_excluded_folder_names_no_project() {
+        let t = Temp::repo("program-excluded");
+        let data = t.0.with_extension("data");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        control::set_hand_coding(&data, true).unwrap();
+        control::set_hand_edits(&data, true).unwrap();
+        // An AI tool was just used there.
+        write_note(&data, t.0.clone(), |r| r.last_ai = store::now()).unwrap();
+        let project = Some(hooks::project_name(&t.0));
+        let program = [t.0.join("mygame")];
+        let asked = || project_of_program(&data, &program, store::now());
+        assert_eq!(asked(), project);
+        // A game library doesn't become a project by being made a repository.
+        let library = [t.0.join("steamapps/common/Big Game/game")];
+        assert_eq!(project_of_program(&data, &library, store::now()), None);
+        // Noted before, then a folder above it was excluded.
+        control::exclude(&data, t.0.parent().unwrap()).unwrap();
+        assert_eq!(asked(), None);
+        control::include(&data, t.0.parent().unwrap()).unwrap();
+        assert_eq!(asked(), project);
         let _ = std::fs::remove_dir_all(&data);
     }
 

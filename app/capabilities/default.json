@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may call Ember's own commands.",
-  "windows": ["main"],
+  "description": "Ember's two windows may call Ember's own commands.",
+  "windows": ["main", "panel"],
   "permissions": ["core:default"]
 }

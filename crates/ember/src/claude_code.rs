@@ -26,7 +26,7 @@ use ember_core::{Event, EventKind, PromptStats};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{hooks, session_notes, store};
+use crate::{control, hooks, session_notes, store};
 
 const FOLDER: &str = "claude-sessions";
 
@@ -254,7 +254,9 @@ fn event(ts: i64, project: String, kind: EventKind) -> Event {
 /// every `cd` Claude does.
 fn project(v: &Value, start: Option<&Path>) -> String {
     let cwd = Path::new(v.get("cwd").and_then(Value::as_str).unwrap_or("."));
-    hooks::git_project_name(cwd).unwrap_or_else(|| hooks::project_name(start.unwrap_or(cwd)))
+    control::excluded_project(cwd)
+        .or_else(|| hooks::git_project_name(cwd))
+        .unwrap_or_else(|| control::logged_project(start.unwrap_or(cwd)))
 }
 
 #[cfg(test)]

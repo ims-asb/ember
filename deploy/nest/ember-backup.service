@@ -9,5 +9,7 @@ Type=oneshot
 User=ember
 Group=ember
 Environment=EMBER_DB=/var/lib/ember/ember.db
+# For EMBER_MIN_FREE_MB: old backups go before the server runs short of disk.
+EnvironmentFile=-/etc/ember/ember.env
 ExecStartPre=/bin/mkdir -p /var/lib/ember/backups
 ExecStart=/usr/local/bin/ember-server backup --into /var/lib/ember/backups

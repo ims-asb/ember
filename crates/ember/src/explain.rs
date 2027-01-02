@@ -41,7 +41,7 @@ pub fn sentence(reason: Reason, rules: &Rules) -> String {
             "another commit within {}: earns nothing",
             short(rules.commit_gap)
         ),
-        Reason::Active => "you were using the keyboard or mouse in a terminal, editor or AI app".into(),
+        Reason::Active => "you were using the keyboard or mouse in a terminal, editor, AI app or your own program".into(),
         Reason::Art => "you were using the keyboard or mouse in an art app you chose".into(),
         Reason::ArtSpent => format!(
             "{} in art apps with no break of {}, so it stopped counting",

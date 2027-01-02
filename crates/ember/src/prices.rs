@@ -104,13 +104,14 @@ fn openai(model: &str) -> Option<(Price, bool)> {
 /// `[1m]` long-context tag, which don't change the price.
 fn base_name(model: &str) -> &str {
     let model = model.strip_suffix("[1m]").unwrap_or(model);
+    let without = |date: usize| &model[..model.len() - date - 1];
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let parts: Vec<&str> = model.rsplitn(4, '-').collect();
     match parts.as_slice() {
-        [date, ..] if date.len() == 8 && digits(date) => &model[..model.len() - 9],
+        [date, _, ..] if date.len() == 8 && digits(date) => without(8),
         [d, m, y, _] if d.len() == 2 && m.len() == 2 && y.len() == 4 => {
             if digits(d) && digits(m) && digits(y) {
-                &model[..model.len() - 11]
+                without(10)
             } else {
                 model
             }
@@ -223,6 +224,8 @@ mod tests {
             Some(2 * 5 * USD + 30 * USD * 3 / 2)
         );
         assert_eq!(cost("gpt-5.3-codex", io(M, M)), Some(15_750_000_000));
+        // Nothing but a date, which used to crash.
+        assert_eq!(cost("20260101", io(M, M)), None);
     }
 
     #[test]

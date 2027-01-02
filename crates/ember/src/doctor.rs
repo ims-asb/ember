@@ -122,7 +122,14 @@ pub fn run(env: &Env) -> Vec<Check> {
     checks.extend(wsl_checks(&env.data_dir));
     checks.extend(sync_checks(env));
     checks.extend(folder_checks(&env.data_dir));
+    checks.extend(startup_check(&env.data_dir));
     checks
+}
+
+/// Only for the window managers that often skip startup entries.
+fn startup_check(dir: &Path) -> Option<Check> {
+    let c = crate::control::load(dir).ok()?;
+    crate::activity::startup_hint_here(&c).map(|hint| Check::skip("Startup", hint))
 }
 
 /// Tools that aren't set up are not a problem, so they share one line instead

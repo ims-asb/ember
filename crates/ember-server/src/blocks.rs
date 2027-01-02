@@ -260,10 +260,7 @@ fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
 }
 
 fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
-    fail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    fail(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 /// Midnight (UTC) at the start of a `YYYY-MM-DD` day.
@@ -312,6 +309,7 @@ pub async fn list(
     Path(username): Path<String>,
     Query(q): Query<RangeQuery>,
 ) -> Result<Response, (StatusCode, String)> {
+    let username = username.to_lowercase();
     let conn = db::lock(&s.conn);
     let user = db::user_id(&conn, &username)
         .map_err(internal)?

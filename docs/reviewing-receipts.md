@@ -91,6 +91,8 @@ Neither is a verdict.
 | N minutes in one day count only because the keyboard or mouse was in use or a test run was reported, with no hand work on the receipt or no AI tool used in the half hour before | Over 2 hours, all of the account's receipts together. Reading looks like this, and so does something that moves the mouse. Ember only looks at the keyboard and mouse up to 30 minutes after an AI was used, so ask which AI was used, in which project, and what was read or made. A test run straight after a measured edit is left out. AI use in another project counts when an earlier receipt from the same computer shows it, isn't held, and the server saw it within 6 hours. |
 | Another account synced this same log first, or both presented the same log | One account is a copy. The copy is held; when neither synced it first, both are. |
 | N min of the time moved here from another project was already submitted | The same time is on an earlier receipt. `ember move` refuses this, so the client was changed or was not signed in. |
+| N min of this time is already on a held receipt made from another log | Over 10 minutes. Someone can use two computers at once, or have a server counted twice. It can also be the held work sent again after the log was changed. Compare the two receipts. |
+| N entries of this project are hidden here, though another receipt shows them | Ember never leaves those out, so the receipt was changed after it was made. Serious. |
 | More than 500 moves between projects | None of them were read. |
 
 ### Notes
@@ -98,6 +100,7 @@ Neither is a verdict.
 | Note | What to look at |
 | --- | --- |
 | **Many hours, few committed lines** | Shown first and in bold. 3+ hours of credit with over 10 minutes per committed line. Look at the repo: images and other binary files count 0 lines, docs and long debugging can end in small commits, and work may be committed on another branch. Not shown when the few-lines note below already says it. |
+| N min of M reached the server over an hour after they happened | Over 30 minutes, and most of the receipt. The server didn't see the work as it went on. Being offline, signing in later, or a tool whose log is read later does this. Ask which, and look at the commit times. |
 | Many generic prompts | 6+ prompts and over a third were short and named nothing ("continue", "make it better"). Each one is already capped at 60 s. |
 | Over an hour with no commits | Could be research or design. Ask what was made. |
 | AI ran alone more than 4x as long as the person worked | Mostly watching an agent. AI-alone time is never counted. |
@@ -106,6 +109,7 @@ Neither is a verdict.
 | In the held keyboard, mouse and test time: edits, test runs, commits, actions in other projects | Comes with the hold above, to help you judge it. Many edits and commits, and actions in other projects, fit someone coding by hand here while an AI works elsewhere. The count of other projects' actions is the sender's word. |
 | N min have no AI tool used in this project in the half hour before. They are not held | Another receipt from this account shows an AI in use then. Look at that one too. |
 | N min count only because the keyboard or mouse was in use, between M logged actions | Over 2 hours, and over three quarters of the credit, even with some work near it. A day of coding by hand looks like this. Compare it with what the commits changed. |
+| N min were spent in the project's own program | Over an hour, and over half of the credit. The person was using a game or app run from the project's folder. Someone testing their game a lot looks like this, and so does someone playing a game that isn't theirs. Try the project, and ask what was tested. The card shows this time whenever there is any. It is the sender's word, and an older Ember doesn't tell it apart. |
 | N prompts came from Pi or Hermes logs | Those tools do not record whether a prompt was typed or sent by a script (`pi -p`, `hermes chat -q`), so look for scripted-looking timing. 10 or more such prompts. |
 | N min credited for X changed lines | Over 10 minutes of credit a changed line, over at least an hour. Images and other binary files count 0 lines, and a long debug can end in a small fix. |
 | Entries first seen late, Codex entries imported late, or entries not synced yet | Not counted as verified, since the server did not see them in time. |

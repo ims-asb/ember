@@ -59,6 +59,26 @@ pub struct FileProgress {
     /// A question Codex asked that you haven't answered yet: its id and time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<(String, i64)>,
+    /// A subagent's file: the session that started it. What it does is that
+    /// session's AI at work, and nothing in it is you.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Commands whose result isn't in the file yet: their ids and times.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calls: BTreeMap<String, i64>,
+}
+
+/// The file of the session that events read from `file` belong to.
+pub fn session_file<'a>(file: &'a Path, fp: &FileProgress, all: &'a [PathBuf]) -> &'a Path {
+    let Some(parent) = &fp.parent else {
+        return file;
+    };
+    let ends = format!("-{parent}.jsonl");
+    let of = |f: &&PathBuf| {
+        let name = f.file_name().and_then(|n| n.to_str());
+        name.is_some_and(|n| n.ends_with(&ends))
+    };
+    all.iter().find(of).map_or(file, PathBuf::as_path)
 }
 
 /// Find every rollout file under `dir`. Symlinks are skipped, so a link can't
@@ -117,7 +137,7 @@ pub fn read_new(
     read_new_at(crate::store::now(), path, fp, project_of)
 }
 
-fn read_new_at(
+pub(crate) fn read_new_at(
     now: i64,
     path: &Path,
     fp: &mut FileProgress,
@@ -181,6 +201,10 @@ fn parse_line(
                 || p.get("thread_source")
                     .and_then(Value::as_str)
                     .is_some_and(|s| s != "user");
+            let subagent = source.is_some_and(|s| s.get("subagent").is_some());
+            fp.parent = subagent
+                .then(|| p.get("session_id")?.as_str().map(str::to_string))
+                .flatten();
             None
         }
         ("turn_context", _) => {
@@ -188,6 +212,13 @@ fn parse_line(
                 fp.cwd = Some(cwd.to_string());
             }
             None
+        }
+        // A subagent at work, also after the main agent has answered.
+        ("response_item", "function_call" | "function_call_output")
+        | ("event_msg", "task_complete" | "turn_aborted")
+            if fp.parent.is_some() =>
+        {
+            Some(event(ts, EventKind::AgentTool, fp, project_of))
         }
         _ if fp.skip => None,
         ("event_msg", "user_message") if !fp.items => prompt(
@@ -215,6 +246,7 @@ fn parse_line(
         // A turn that finished, or that you interrupted.
         ("event_msg", "task_complete" | "turn_aborted") => {
             fp.asked = None;
+            fp.calls.clear();
             Some(event(ts, EventKind::AgentStop, fp, project_of))
         }
         // Codex asks you something and waits.
@@ -224,15 +256,42 @@ fn parse_line(
             fp.asked = Some((p.get("call_id")?.as_str()?.into(), ts));
             Some(event(ts, EventKind::AgentStop, fp, project_of))
         }
+        ("response_item", "function_call") => {
+            fp.calls.insert(p.get("call_id")?.as_str()?.into(), ts);
+            None
+        }
         ("response_item", "function_call_output") => {
-            let id = p.get("call_id").and_then(Value::as_str);
-            let (_, asked) = fp.asked.take_if(|(asked, _)| Some(asked.as_str()) == id)?;
-            let stats = answer(p.get("output")?.as_str()?)?;
-            (ts - asked >= crate::hooks::MIN_ANSWER_SECS)
-                .then(|| event(ts, EventKind::Prompt(stats), fp, project_of))
+            let id = p.get("call_id")?.as_str()?;
+            let output = p.get("output").and_then(Value::as_str).unwrap_or("");
+            if let Some((_, asked)) = fp.asked.take_if(|(asked, _)| asked == id) {
+                let stats = answer(output)?;
+                return (ts - asked >= crate::hooks::MIN_ANSWER_SECS)
+                    .then(|| event(ts, EventKind::Prompt(stats), fp, project_of));
+            }
+            let mut ran = event(ts, EventKind::AgentTool, fp, project_of);
+            if let Some(secs) = fp.calls.remove(id).and_then(|at| waited(ts - at, output)) {
+                ran.diff.get_or_insert_default().secs = secs;
+            }
+            Some(ran)
         }
         _ => None,
     }
+}
+
+/// How long a command waited for your yes before it ran. Codex doesn't log when
+/// you gave it, but it writes how long the command itself took, so the rest of
+/// the `took` seconds was the wait: `Wall time: 9.8568 seconds`.
+fn waited(took: i64, output: &str) -> Option<u32> {
+    let line = output
+        .lines()
+        .take(5)
+        .find_map(|l| l.strip_prefix("Wall time: "))?;
+    let ran: f64 = line.split(' ').next()?.parse().ok()?;
+    let secs = took.saturating_sub(ran.ceil() as i64);
+    // Less than this is Codex starting the command.
+    (secs > 2)
+        .then(|| crate::session_notes::waiting(secs))
+        .flatten()
 }
 
 /// Your answers, as prompt counts:
@@ -389,11 +448,96 @@ mod tests {
             ],
         );
         let events = read_new_at(NOW, &file, &mut FileProgress::default(), &name).unwrap();
-        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events.len(), 4, "{events:?}");
         assert!(matches!(events[0].kind, EventKind::AgentStop));
-        assert!(matches!(&events[1].kind, EventKind::Prompt(s) if s.words == 2 && !s.generic));
-        assert_eq!(events[1].ts - events[0].ts, 40);
-        assert!(matches!(events[2].kind, EventKind::AgentStop));
+        // Something else it ran at the same time finished.
+        assert!(matches!(events[1].kind, EventKind::AgentTool));
+        assert!(matches!(&events[2].kind, EventKind::Prompt(s) if s.words == 2 && !s.generic));
+        assert_eq!(events[2].ts - events[0].ts, 40);
+        assert!(matches!(events[3].kind, EventKind::AgentStop));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn item(at: &str, payload: &str) -> String {
+        format!(r#"{{"timestamp":"2026-11-19T{at}Z","type":"response_item","payload":{payload}}}"#)
+    }
+
+    /// Lines as Codex 0.180.0 writes them.
+    #[test]
+    fn a_command_that_waited_for_your_yes_says_how_long() {
+        let dir = tmp("yes");
+        let file = dir.join("rollout-2026-11-19T09-59-59-s1.jsonl");
+        let ask = |id: &str| {
+            format!(
+                r#"{{"type":"function_call","name":"exec_command","arguments":"{{}}","call_id":"{id}"}}"#
+            )
+        };
+        let ran = |id: &str, secs: &str| {
+            format!(
+                r#"{{"type":"function_call_output","call_id":"{id}","output":"Chunk ID: 1\nWall time: {secs} seconds\nProcess exited with code 0\nOutput:\n"}}"#
+            )
+        };
+        write(
+            &file,
+            &[
+                META,
+                ASK,
+                &item("10:00:10", &ask("c1")),
+                &item("10:00:20", &ran("c1", "9.8568")),
+                &item("10:00:25", &ask("c2")),
+                &item("10:03:01", &ran("c2", "30.0006")),
+                // No time given: nothing is known.
+                &item("10:03:10", &ask("c3")),
+                &item(
+                    "10:04:10",
+                    r#"{"type":"function_call_output","call_id":"c3","output":"no"}"#,
+                ),
+            ],
+        );
+        let mut fp = FileProgress::default();
+        let events = read_new_at(NOW, &file, &mut fp, &name).unwrap();
+        let waits: Vec<u32> = events[1..]
+            .iter()
+            .inspect(|e| assert!(matches!(e.kind, EventKind::AgentTool)))
+            .map(|e| e.diff.map_or(0, |d| d.secs))
+            .collect();
+        assert_eq!(waits, [0, 125, 0]);
+        assert!(fp.calls.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_subagent_is_its_sessions_ai_at_work_and_never_you() {
+        let dir = tmp("subagent");
+        let main = dir.join("2026/11/19/rollout-2026-11-19T09-59-59-s1.jsonl");
+        let sub = dir.join("2026/11/19/rollout-2026-11-19T10-00-05-s2.jsonl");
+        write(&main, &[META, ASK, DONE]);
+        write(
+            &sub,
+            &[
+                r#"{"timestamp":"2026-11-19T10:00:05Z","type":"session_meta","payload":{"session_id":"s1","id":"s2","cwd":"/w/game","source":{"subagent":{"thread_spawn":{"parent_thread_id":"s1"}}},"thread_source":"subagent"}}"#,
+                ASK,
+                &item(
+                    "10:02:00",
+                    r#"{"type":"function_call","name":"exec_command","call_id":"c1"}"#,
+                ),
+                &item(
+                    "10:02:30",
+                    r#"{"type":"function_call_output","call_id":"c1","output":"ok"}"#,
+                ),
+                DONE,
+            ],
+        );
+        let files = rollout_files(&dir);
+        let mut fp = FileProgress::default();
+        let events = read_new_at(NOW, &sub, &mut fp, &name).unwrap();
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(events
+            .iter()
+            .all(|e| matches!(e.kind, EventKind::AgentTool)));
+        assert_eq!(session_file(&sub, &fp, &files), main);
+        assert_eq!(session_file(&main, &FileProgress::default(), &files), main);
+        assert_eq!(session_file(&sub, &fp, &[]), sub);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

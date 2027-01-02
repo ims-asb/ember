@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use crate::logread::env_dir;
+
 /// Forward slashes work everywhere hooks run (cmd, PowerShell, Git Bash, sh),
 /// while backslashes can be eaten by sh on Windows.
 fn portable(exe: &str) -> String {
@@ -101,8 +103,13 @@ fn set_on_ember_entries(v: &mut Value, tool: &str, key: &str, value: &str) {
     }
 }
 
+/// `text` without the byte-order mark some Windows programs put in front.
+fn no_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn parse_object(existing: Option<&str>, what: &str) -> Result<Map<String, Value>, String> {
-    match existing.map(str::trim) {
+    match existing.map(|t| no_bom(t).trim()) {
         None | Some("") => Ok(Map::new()),
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(m)) => Ok(m),
@@ -599,13 +606,27 @@ pub fn antigravity_hooks_path() -> Result<PathBuf, String> {
     Ok(home()?.join(".gemini").join("config").join("hooks.json"))
 }
 
-/// Where Amp loads user-level plugins: `$XDG_CONFIG_HOME/amp/plugins`, else `~/.config/amp/plugins`.
-pub fn amp_plugin_path() -> Result<PathBuf, String> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(x) => PathBuf::from(x),
-        None => home()?.join(".config"),
-    };
-    Ok(base.join("amp").join("plugins").join("ember.js"))
+/// A settings folder the person moved. Unit tests work in a made-up home and
+/// must never reach the real folder of whoever runs them.
+fn moved_to(var: &str) -> Option<PathBuf> {
+    env_dir(var).filter(|_| !cfg!(test))
+}
+
+/// Where opencode, Kilo and Amp keep their settings folder: `$XDG_CONFIG_HOME`,
+/// else `~/.config`.
+fn config_home(home: &Path) -> PathBuf {
+    moved_to("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))
+}
+
+/// The settings folder of a tool that lets you move it, wherever it is now.
+pub fn tool_folder(home: &Path, tool: &str) -> Option<PathBuf> {
+    Some(match tool {
+        "claude-code" => moved_to("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+        "copilot" => moved_to("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
+        "junie" => junie_home(home),
+        "opencode" | "kilo" | "amp" => config_home(home).join(tool),
+        _ => return None,
+    })
 }
 
 const COMMIT_TAIL: &str = " event commit --tool git >/dev/null 2>&1 || true";
@@ -715,7 +736,7 @@ fn collect_commands(v: &Value, out: &mut Vec<String>) {
 
 /// Look at the text of a JSON hooks file (Claude Code, Cursor, Copilot, Gemini).
 pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
+    let Ok(v) = serde_json::from_str::<Value>(no_bom(text)) else {
         return Install::No;
     };
     let mut commands = Vec::new();
@@ -734,7 +755,7 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
 /// every one of them is there: a second copy, such as the desktop app beside the
 /// command.
 pub fn hook_programs(text: &str, tool: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(text).ok()?;
+    let v: Value = serde_json::from_str(no_bom(text)).ok()?;
     let mut commands = Vec::new();
     collect_commands(&v, &mut commands);
     let suffix = format!("\" hook {tool}");
@@ -783,38 +804,21 @@ pub fn opencode_state(text: &str, exe: &str) -> Install {
 
 /// Where each tool's hook file lives under `home` (git is per repository, so it is not here).
 pub fn hook_file_under(home: &Path, tool: &str) -> PathBuf {
+    if let Some(folder) = tool_folder(home, tool) {
+        return match tool {
+            "claude-code" => folder.join("settings.json"),
+            "copilot" => folder.join("hooks").join("ember.json"),
+            "junie" => folder.join("config.json"),
+            _ => folder.join("plugins").join("ember.js"),
+        };
+    }
     match tool {
-        "claude-code" => home.join(".claude").join("settings.json"),
         "cursor" => home.join(".cursor").join("hooks.json"),
-        "copilot" => match std::env::var_os("COPILOT_HOME") {
-            Some(c) => PathBuf::from(c),
-            None => home.join(".copilot"),
-        }
-        .join("hooks")
-        .join("ember.json"),
         "gemini" => home.join(".gemini").join("settings.json"),
         "qwen" => home.join(".qwen").join("settings.json"),
         "antigravity" => home.join(".gemini").join("config").join("hooks.json"),
         "droid" => home.join(".factory").join("settings.json"),
-        "junie" => junie_home(home).join("config.json"),
-        "windsurf" => home.join(".codeium").join("windsurf").join("hooks.json"),
-        "kilo" => home
-            .join(".config")
-            .join("kilo")
-            .join("plugins")
-            .join("ember.js"),
-        "amp" => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x),
-            None => home.join(".config"),
-        }
-        .join("amp")
-        .join("plugins")
-        .join("ember.js"),
-        _ => home
-            .join(".config")
-            .join("opencode")
-            .join("plugins")
-            .join("ember.js"),
+        _ => home.join(".codeium").join("windsurf").join("hooks.json"),
     }
 }
 
@@ -903,16 +907,18 @@ fn strip_ember(v: &mut Value) -> bool {
 /// Take Ember's hooks out of a JSON hooks file (Claude Code, Cursor, Copilot,
 /// Gemini, Qwen, Antigravity), keeping everything else in it.
 pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String> {
-    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
-        return Err("it is not valid JSON; not touching it".into());
+    let Ok(mut v) = serde_json::from_str::<Value>(no_bom(text)) else {
+        return Err("is not valid JSON; not touching it".into());
     };
     if !strip_ember(&mut v) {
         return Ok(Removal::Nothing);
     }
     // Ember's own file (copilot's ember.json) has nothing left but a version.
+    // `strip_ember` takes out an emptied `hooks`, so one that is left holds
+    // hooks someone added themselves.
     let only_version = v
         .as_object()
-        .is_some_and(|m| m.keys().all(|k| k == "version" || k == "hooks"));
+        .is_some_and(|m| m.keys().all(|k| k == "version"));
     if file_name == "ember.json" && only_version {
         return Ok(Removal::DeleteFile);
     }
@@ -958,10 +964,37 @@ pub fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not find your home folder".to_string())
 }
 
+/// The settings already at `path`; `None` only when there is no file. A file
+/// that is there but can't be read as text (another encoding, no permission) is
+/// an error: taking it for a missing one would write over the person's settings.
+pub fn read_existing(path: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(format!(
+            "{} is not saved as UTF-8 text; not touching it. Save it as UTF-8 and try again.",
+            path.display()
+        )),
+        Err(e) => Err(format!(
+            "cannot read {}: {e}; not touching it",
+            path.display()
+        )),
+    }
+}
+
+/// Whether `tool`'s hook file seems to hold Ember's hook, however it is saved.
+pub fn mentions_ember(path: &Path, tool: &str) -> bool {
+    fs::read(path).is_ok_and(|b| {
+        let text: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
+        String::from_utf8_lossy(&text).contains(&format!(" hook {tool}"))
+    })
+}
+
 /// Write `new` to `path`, saving the old file next to it as `<name>.ember-backup`.
 /// Returns false when nothing needed to change.
 pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
-    let old = fs::read_to_string(path).ok();
+    let old = read_existing(path)?;
     if old.as_deref() == Some(new) {
         return Ok(false);
     }
@@ -974,8 +1007,22 @@ pub fn write_with_backup(path: &Path, new: &str) -> Result<bool, String> {
         backup.push(".ember-backup");
         fs::write(&backup, old).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
     }
-    fs::write(path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    write_or_put_back(path, new, old.as_deref())?;
     Ok(true)
+}
+
+/// Write `new` to `path`. When that fails half way (a full disk), `old` goes
+/// back, so the tool isn't left with half of its settings. The file itself is
+/// kept, with its permissions and any link to it (dotfiles in a repository).
+pub fn write_or_put_back(path: &Path, new: &str, old: Option<&str>) -> Result<(), String> {
+    fs::write(path, new).map_err(|e| {
+        let kept = match old {
+            Some(old) => fs::write(path, old).is_ok(),
+            None => fs::remove_file(path).is_ok(),
+        };
+        let note = if kept { "; nothing was changed" } else { "" };
+        format!("cannot write {}: {e}{note}", path.display())
+    })
 }
 
 /// Find the `.git` folder for `dir`, walking up.
@@ -1568,6 +1615,16 @@ mod tests {
         assert_eq!(
             remove_json_hooks(&copilot, "ember.json").unwrap(),
             Removal::DeleteFile
+        );
+        // Someone's own hook in the same file stays.
+        let mine = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
+        let both = merge_copilot_hooks(Some(mine), EXE).unwrap();
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "ember.json").unwrap() else {
+            panic!("the file holds a hook of the person's own")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            serde_json::from_str::<Value>(mine).unwrap()
         );
         let gemini = merge_gemini_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
         let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json").unwrap() else {

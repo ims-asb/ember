@@ -461,7 +461,7 @@ fn erase(conn: &Connection, dir: Option<&Path>, link_hash: &str) -> Result<(), S
         "DELETE FROM timelapses WHERE link_hash = ?1",
         params![link_hash],
     )
-    .map_err(|e| format!("server error: {e}"))?;
+    .map_err(crate::fault::log)?;
     let Some(dir) = dir else { return Ok(()) };
     match std::fs::remove_file(file_of(dir, link_hash)) {
         Err(e) if e.kind() != ErrorKind::NotFound => {

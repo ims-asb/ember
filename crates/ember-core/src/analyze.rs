@@ -214,7 +214,7 @@ fn kind_label(k: &EventKind) -> &'static str {
 }
 
 fn mins(secs: i64) -> i64 {
-    (secs + 30) / 60
+    secs.saturating_add(30) / 60
 }
 
 fn clock(ts: i64) -> String {
@@ -237,6 +237,10 @@ pub fn analyze(r: &Receipt, ctx: &Context) -> Analysis {
         hours.entry(hour_of(e.ts)).or_default().push(e);
     }
     let patterns: HashMap<i64, String> = hour_patterns(&events).into_iter().collect();
+    let mut same_rhythm: HashMap<&str, usize> = HashMap::new();
+    for p in patterns.values() {
+        *same_rhythm.entry(p).or_default() += 1;
+    }
 
     let mut scores = Vec::new();
     for (&hour_start, evs) in &hours {
@@ -271,11 +275,7 @@ pub fn analyze(r: &Receipt, ctx: &Context) -> Analysis {
             ));
         }
         if let Some(p) = patterns.get(&hour_start) {
-            let twins = patterns
-                .iter()
-                .filter(|(h, q)| **h != hour_start && *q == p)
-                .count();
-            if twins > 0 {
+            if same_rhythm.get(p.as_str()).is_some_and(|hours| *hours > 1) {
                 findings.push(finding(
                     "replayed_hour",
                     Severity::High,
@@ -541,7 +541,7 @@ fn impossible_days(r: &Receipt, events: &[Event], out: &mut Vec<Finding>) {
 }
 
 fn claim_vs_window(r: &Receipt, out: &mut Vec<Finding>) {
-    let window = (r.to - r.from).max(0);
+    let window = r.to.saturating_sub(r.from).max(0);
     if r.claimed_secs > window {
         out.push(finding(
             "claim_exceeds_window",
@@ -657,16 +657,41 @@ fn no_breaks(events: &[Event], out: &mut Vec<Finding>) {
     }
 }
 
+/// Whether any of `times` (sorted) is at most `secs` away from `t`.
+fn any_within(times: &[i64], t: i64, secs: i64) -> bool {
+    let first = times.partition_point(|x| *x < t.saturating_sub(secs));
+    times
+        .get(first)
+        .is_some_and(|x| *x <= t.saturating_add(secs))
+}
+
+/// The most of `times` (sorted) that fall in any stretch shorter than `secs`.
+fn most_within(times: &[i64], secs: u64) -> usize {
+    let mut most = 0;
+    let mut first = 0;
+    for (i, t) in times.iter().enumerate() {
+        while t.abs_diff(times[first]) >= secs {
+            first += 1;
+        }
+        most = most.max(i + 1 - first);
+    }
+    most
+}
+
 fn git_mismatch(r: &Receipt, events: &[Event], out: &mut Vec<Finding>) {
     let commit_events: Vec<i64> = events
         .iter()
         .filter(|e| matches!(e.kind, EventKind::Commit))
         .map(|e| e.ts)
         .collect();
+    // In time order, so each look-up below is a binary search: one receipt can
+    // carry hundreds of thousands of commits.
+    let mut times: Vec<i64> = r.commits.iter().map(|c| c.time).collect();
+    times.sort_unstable();
     if commit_events.len() >= 3 && !r.commits.is_empty() {
         let matched = commit_events
             .iter()
-            .filter(|t| r.commits.iter().any(|c| (c.time - **t).abs() <= 120))
+            .filter(|t| any_within(&times, **t, 120))
             .count();
         if matched * 2 < commit_events.len() {
             out.push(finding(
@@ -682,17 +707,17 @@ fn git_mismatch(r: &Receipt, events: &[Event], out: &mut Vec<Finding>) {
             ));
         }
     }
-    let human: Vec<i64> = events
+    let mut human: Vec<i64> = events
         .iter()
         .filter(|e| e.kind.is_human())
         .map(|e| e.ts)
         .collect();
-    let lonely: Vec<&crate::receipt::Commit> = r
-        .commits
+    human.sort_unstable();
+    let lonely = times
         .iter()
-        .filter(|c| !human.iter().any(|t| (t - c.time).abs() <= 600))
-        .collect();
-    if !lonely.is_empty() && !human.is_empty() {
+        .filter(|t| !any_within(&human, **t, 600))
+        .count();
+    if lonely > 0 && !human.is_empty() {
         out.push(finding(
             "commits_without_activity",
             Severity::Warn,
@@ -700,22 +725,12 @@ fn git_mismatch(r: &Receipt, events: &[Event], out: &mut Vec<Finding>) {
             format!(
                 "{} of {} commits have no logged activity within 10 minutes. The \
                  code may have been written somewhere Ember was not watching.",
-                lonely.len(),
+                lonely,
                 r.commits.len()
             ),
         ));
     }
-    let mut times: Vec<i64> = r.commits.iter().map(|c| c.time).collect();
-    times.sort_unstable();
-    let packed = (0..times.len())
-        .map(|i| {
-            times[i..]
-                .iter()
-                .take_while(|t| **t - times[i] < 60)
-                .count()
-        })
-        .max()
-        .unwrap_or(0);
+    let packed = most_within(&times, 60);
     if packed >= 5 {
         out.push(finding(
             "commit_batch",
@@ -725,7 +740,10 @@ fn git_mismatch(r: &Receipt, events: &[Event], out: &mut Vec<Finding>) {
         ));
     }
     if times.len() >= 8 {
-        let gaps: Vec<f64> = times.windows(2).map(|w| (w[1] - w[0]) as f64).collect();
+        let gaps: Vec<f64> = times
+            .windows(2)
+            .map(|w| w[1].abs_diff(w[0]) as f64)
+            .collect();
         let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
         if mean > 0.0 {
             let sd =

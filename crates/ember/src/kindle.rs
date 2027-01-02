@@ -527,7 +527,7 @@ fn record_cmd(args: &[&str]) -> Result<(), String> {
     );
     let low = args.contains(&"--low-cpu");
     let mut grab = |p: &Path| match &apps {
-        Some(a) => kindle_app::grab(a, p, low),
+        Some(a) => kindle_app::grab(a, p),
         None => grab_screen_with(p, low),
     };
     let mut grab_cam = |p: &Path| grab_camera(p, camera.unwrap_or("default"), low);

@@ -35,6 +35,9 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
 use zbus::wire::DynamicDeserialize;
 use zbus::{block_on, Connection as Dbus, DynamicType, Proxy as Bus};
 
+#[path = "desk_wayland_shot.rs"]
+pub mod shot;
+
 const NOTIFIER: &str = "ext_idle_notifier_v1";
 /// The first version that reports input even while something (a video, a
 /// "stay awake" tool) asks the screen not to sleep. With the older one, you would
@@ -559,7 +562,7 @@ pub fn install_extension() -> Result<(), String> {
             .map_err(|e| format!("couldn't write {}: {e}", dir.display()))
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
-    write("extension.js", include_str!("gnome_extension/extension.js"))?;
+    write("extension.js", &extension_js())?;
     write(
         "metadata.json",
         include_str!("gnome_extension/metadata.json"),
@@ -567,6 +570,21 @@ pub fn install_extension() -> Result<(), String> {
     enable(true).ok_or_else(|| {
         format!("it is in place but couldn't be switched on: gnome-extensions enable {EXTENSION}")
     })
+}
+
+/// The extension may only picture the apps `ember apps` lists, so that list is
+/// written into it: any program can ask it, not just Ember.
+fn extension_js() -> String {
+    let names = serde_json::json!(crate::apps::every_alias()).to_string();
+    include_str!("gnome_extension/extension.js").replace("[/* apps */]", &names)
+}
+
+/// Whether the extension on this computer is an older Ember's. If so it is replaced,
+/// which GNOME notices at the next login.
+fn refresh_extension() -> bool {
+    let file = extension_dir().map(|d| d.join("extension.js"));
+    let old = file.and_then(|f| std::fs::read_to_string(f).ok());
+    old.is_some_and(|t| t != extension_js()) && install_extension().is_ok()
 }
 
 pub fn has_extension() -> bool {

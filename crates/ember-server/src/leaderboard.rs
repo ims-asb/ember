@@ -15,7 +15,7 @@
 //! hours are as synced, not reviewed. Reviewed hours come from receipts.
 
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -243,7 +243,7 @@ fn board_value(b: &Board) -> serde_json::Value {
 fn cached(mut res: Response) -> Response {
     res.headers_mut().insert(
         header::CACHE_CONTROL,
-        "public, max-age=60".parse().expect("valid header"),
+        HeaderValue::from_static("public, max-age=60"),
     );
     res
 }

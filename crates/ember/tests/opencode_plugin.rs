@@ -35,10 +35,28 @@ await later(2100)
 await on("question.replied", { sessionID: "me", answers: [["Red"], ["Blue"]] })
 await on("question.asked", { sessionID: "me" })
 await on("question.replied", { sessionID: "me", answers: [["Red"]] })
+await on("permission.asked", { sessionID: "me", id: "p1" })
+await on("permission.asked", { sessionID: "me", id: "p2" })
+await later(1000)
+await on("permission.replied", { sessionID: "me", requestID: "p1", reply: "once" })
+await later(1000)
+await on("permission.replied", { sessionID: "me", requestID: "p2", reply: "once" })
 await on("session.status", { sessionID: "me", status: { type: "idle" } })
 await on("session.idle", { sessionID: "me" })
 await say("me", { type: "text", text: "task finished", synthetic: true })
 await say("me", { type: "file" })
+// Kilo Code stops for a moment, then goes on with a prompt that was typed ahead.
+await say("me", typed("two"))
+await on("session.idle", { sessionID: "me" })
+await on("session.status", { sessionID: "me", status: { type: "busy" } })
+await later(1100)
+await p["tool.execute.after"]({ sessionID: "me" })
+await later(150)
+await on("session.idle", { sessionID: "me" })
+await later(1100)
+// A new prompt later on is only that.
+await on("session.status", { sessionID: "me", status: { type: "busy" } })
+await later(1100)
 "#;
 
 #[test]
@@ -67,11 +85,13 @@ fn only_what_you_typed_or_answered_is_reported_as_yours() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+    let mut waits = Vec::new();
     let seen: Vec<(String, String)> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
         .map(|l| {
             let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            waits.extend(v["waited"].as_i64());
             let get = |k: &str| v[k].as_str().unwrap_or("").to_string();
             (get("event"), get("prompt"))
         })
@@ -83,11 +103,20 @@ fn only_what_you_typed_or_answered_is_reported_as_yours() {
         ("stop", ""),
         ("answer", "Red\nBlue"),
         ("stop", ""),
+        ("tool", ""),
         ("stop", ""),
         ("tool", ""),
         ("prompt", ""),
+        ("prompt", "two"),
+        ("stop", ""),
+        ("tool", ""),
+        ("tool", ""),
+        ("stop", ""),
     ]
     .map(|(a, b)| (a.to_string(), b.to_string()));
     assert_eq!(seen, want);
+    // Two commands waited for a yes at once: one wait, until the last answer.
+    assert_eq!(waits.len(), 1);
+    assert!((2..=6).contains(&waits[0]), "{waits:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -10,10 +10,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod panel;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -41,6 +43,12 @@ async fn snapshot() -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn set_paused(paused: bool) -> Result<bool, String> {
     ember::appctl::set_paused(paused)
+}
+
+/// Pause for `1h`, `30m` or until `tomorrow`.
+#[tauri::command]
+fn pause_for(how_long: String) -> Result<i64, String> {
+    ember::appctl::pause_for(&how_long)
 }
 
 #[tauri::command]
@@ -74,6 +82,38 @@ async fn open_profile() -> Result<(), String> {
 #[tauri::command]
 async fn open_explain() -> Result<(), String> {
     blocking(ember::explain_page::open_week).await.map(|_| ())
+}
+
+/// What Ember has for a stretch of a day, and why the rest isn't there.
+#[tauri::command]
+async fn missing_check(
+    date: String,
+    start: String,
+    end: String,
+) -> Result<serde_json::Value, String> {
+    json(blocking(move || ember::missing::check_times(&date, &start, &end)).await?)
+}
+
+/// Tell the people who run the server. Only the send button calls this.
+#[tauri::command]
+async fn missing_send(
+    date: String,
+    start: String,
+    end: String,
+    kind: String,
+    note: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let found = ember::missing::check_times(&date, &start, &end)?;
+        ember::missing::send(&found, &kind, &note)
+    })
+    .await
+}
+
+/// Your reports that have an answer.
+#[tauri::command]
+async fn missing_sent() -> Result<serde_json::Value, String> {
+    json(blocking(ember::missing::sent).await?)
 }
 
 /// The newer version's number, if there is one and notices are on.
@@ -402,12 +442,19 @@ fn main() -> std::process::ExitCode {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             set_paused,
+            pause_for,
+            panel::panel_fit,
+            panel::panel_close,
+            panel::open_main,
             settings,
             setup_all,
             sign_in,
             sign_out,
             open_profile,
             open_explain,
+            missing_check,
+            missing_send,
+            missing_sent,
             exclude_folder,
             include_folder,
             art_apps,
@@ -438,13 +485,38 @@ fn main() -> std::process::ExitCode {
             let open = MenuItem::with_id(app, "open", "Open ember", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop timelapse", false, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &stop, &quit])?;
+            let today = MenuItem::with_id(app, "today", "Today", true, None::<&str>)?;
+            let on = ember::appctl::tray_time();
+            let beside = CheckMenuItem::with_id(
+                app,
+                "beside",
+                "Show today's time beside the icon",
+                true,
+                on,
+                None::<&str>,
+            )?;
+            // Windows has no room for text beside a tray icon.
+            let menu = if cfg!(windows) {
+                Menu::with_items(app, &[&today, &open, &stop, &quit])?
+            } else {
+                Menu::with_items(app, &[&today, &open, &beside, &stop, &quit])?
+            };
+            let chosen = beside.clone();
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             let tray = TrayIconBuilder::new()
                 .icon(icon.clone())
                 .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| panel::clicked(tray, &event))
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => show(app),
+                    "today" => panel::from_menu(app),
+                    "beside" => {
+                        let on = chosen.is_checked().unwrap_or(false);
+                        if let Err(e) = ember::appctl::set_tray_time(on) {
+                            eprintln!("ember: {e}");
+                        }
+                    }
                     // Stopping can wait on a slow screenshot: not on this thread.
                     "stop" => {
                         std::thread::spawn(ember::kindle::stop);
@@ -453,6 +525,7 @@ fn main() -> std::process::ExitCode {
                     _ => {}
                 })
                 .build(app)?;
+            panel::watch_today(tray.clone(), today, beside);
             watch_recording(app.handle().clone(), tray, stop, icon.to_owned());
             watch_streak(app.handle().clone());
             watch_sessions();
@@ -460,6 +533,17 @@ fn main() -> std::process::ExitCode {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == panel::LABEL {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        panel::close(window.app_handle());
+                    }
+                    tauri::WindowEvent::Focused(false) => panel::close(window.app_handle()),
+                    _ => {}
+                }
+                return;
+            }
             // Closing the window keeps Ember in the tray; Quit really quits.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

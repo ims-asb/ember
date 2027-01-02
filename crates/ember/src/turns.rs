@@ -69,11 +69,8 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
             .collect());
     }
     let answered = question_tool(tool, &v);
-    // Runs after every tool call. Only Qwen has anything to look up then.
+    // Runs after every tool call.
     let tool_ran = matches!(&plain, Some(e) if matches!(e.kind, EventKind::AgentTool)) && !answered;
-    if tool_ran && tool != "qwen" {
-        return Ok(plain.into_iter().collect());
-    }
 
     let id = ["session_id", "sessionId"]
         .iter()
@@ -87,7 +84,14 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
     if tool_ran {
         out.extend(plain);
         if let Some(asked) = turn.permission.take() {
-            if let Some(secs) = session_notes::permission_wait(asked, &v, now) {
+            let said_yes = (tool == "copilot")
+                .then(|| allowed(id, asked, now))
+                .flatten();
+            let secs = match said_yes {
+                Some(at) => session_notes::waiting(at - asked),
+                None => session_notes::permission_wait(asked, &v, now),
+            };
+            if let Some(secs) = secs {
                 out[0].diff.get_or_insert_default().secs = secs;
             }
             session_notes::save(&file, &turn);
@@ -146,7 +150,7 @@ pub fn from_hook(tool: &str, input: &str, now: i64, dir: &Path) -> Result<Vec<Ev
             // Qwen also says this right after a normal stop.
             let idle = tool == "qwen" && kind_of(&v) == "idle_prompt" && turn.running.is_some();
             if !asks && !idle {
-                if tool == "qwen" && kind_of(&v) == "permission_prompt" {
+                if wants_a_yes(tool, &v) {
                     turn.permission.get_or_insert(now);
                     session_notes::save(&file, &turn);
                 }
@@ -217,6 +221,33 @@ fn asks_you(tool: &str, v: &Value) -> bool {
     }
 }
 
+/// Whether the agent waits for you to allow a command. Only the time matters:
+/// until you do, it isn't working.
+fn wants_a_yes(tool: &str, v: &Value) -> bool {
+    let kind = if tool == "gemini" {
+        "ToolPermission"
+    } else {
+        "permission_prompt"
+    };
+    kind_of(v) == kind
+}
+
+/// When you allowed (or refused) what Copilot asked for at `asked`. Its hooks
+/// don't say; its session file does. For Gemini nothing does, so the time its
+/// command ran counts as waiting too: too little AI time rather than a guess.
+fn allowed(id: &str, asked: i64, now: i64) -> Option<i64> {
+    allowed_in(&tail(&copilot_log(id)?)?, asked, now)
+}
+
+fn allowed_in(log: &str, asked: i64, now: i64) -> Option<i64> {
+    log.lines().rev().find_map(|line| {
+        let l: Value = serde_json::from_str(line).ok()?;
+        let done = l.get("type").and_then(Value::as_str) == Some("permission.completed");
+        let ts = parse_rfc3339(l.get("timestamp")?.as_str()?)?;
+        (done && (asked..=now).contains(&ts)).then_some(ts)
+    })
+}
+
 /// Whether this is the hook after a question was closed, or a plan approved.
 fn question_tool(tool: &str, v: &Value) -> bool {
     let names: &[&str] = match tool {
@@ -283,7 +314,7 @@ fn last_interruption(tool: &str, log: &str, since: i64, now: i64) -> Option<i64>
 }
 
 /// `~/.copilot/session-state/<session>/events.jsonl`.
-fn copilot_log(id: &str) -> Option<PathBuf> {
+pub(crate) fn copilot_log(id: &str) -> Option<PathBuf> {
     // The id becomes part of a path, so it may only be a plain name.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -293,7 +324,7 @@ fn copilot_log(id: &str) -> Option<PathBuf> {
     Some(home.join("session-state").join(id).join("events.jsonl"))
 }
 
-fn tail(file: &Path) -> Option<String> {
+pub(crate) fn tail(file: &Path) -> Option<String> {
     if !std::fs::symlink_metadata(file).ok()?.is_file() {
         return None;
     }
@@ -412,6 +443,52 @@ mod tests {
         );
         let t = credit(&c.log, Rules::default())["game"];
         assert_eq!((t.credited, t.agent_alone), (0, 100 + 50 + 150));
+    }
+
+    #[test]
+    fn copilot_and_gemini_waiting_for_your_yes_are_not_ai_time_either() {
+        for (tool, after, asks) in [
+            (
+                "copilot",
+                "PostToolUse",
+                json!({"notification_type": "permission_prompt"}),
+            ),
+            (
+                "gemini",
+                "AfterTool",
+                json!({"notification_type": "ToolPermission", "details": {"type": "exec"}}),
+            ),
+        ] {
+            let mut c = Chat::new(tool, "yes");
+            c.say(0, "run the tests");
+            assert_eq!(c.hook(100, "Notification", asks), []);
+            let ran = json!({"tool_name": "Bash"});
+            assert_eq!(c.hook(700, after, ran.clone()), [EventKind::AgentTool]);
+            assert_eq!(c.hook(720, after, ran), [EventKind::AgentTool]);
+            c.hook(
+                750,
+                if tool == "gemini" {
+                    "AfterAgent"
+                } else {
+                    "Stop"
+                },
+                json!({}),
+            );
+            let t = credit(&c.log, Rules::default())["game"];
+            assert_eq!((t.credited, t.agent_alone), (0, 100 + 50), "{tool}");
+        }
+    }
+
+    #[test]
+    fn copilots_file_says_when_you_said_yes() {
+        let log = r#"{"type":"permission.completed","timestamp":"2026-11-19T10:00:05.481Z","data":{}}
+{"type":"permission.requested","timestamp":"2026-11-19T10:01:40.961Z","data":{}}
+{"type":"permission.completed","timestamp":"2026-11-19T10:03:28.481Z","data":{}}
+{"type":"tool.execution_complete","timestamp":"2026-11-19T10:09:00.690Z","data":{}}
+"#;
+        assert_eq!(allowed_in(log, T0 + 100, T0 + 541), Some(T0 + 208));
+        // Not yet, or from before.
+        assert_eq!(allowed_in(log, T0 + 300, T0 + 541), None);
     }
 
     #[test]

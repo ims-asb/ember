@@ -368,7 +368,18 @@ fn a_session_goes_from_hooks_to_receipt_and_the_numbers_agree() {
     assert!(codex > 0, "the Codex session earned nothing: {export}");
 
     // The receipt: submitted to the server, which re-runs the rules itself.
-    let submitted = client.run(&["receipt", "--project", "e2e-proj", "--submit", "--yes"]);
+    let copy = client.data.join("copy.json");
+    let submitted = client.run(&[
+        "receipt",
+        "--project",
+        "e2e-proj",
+        "--submit",
+        "--yes",
+        "--out",
+        copy.to_str().unwrap(),
+    ]);
+    let copy: Value = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(copy["project"], "e2e-proj");
     let url = submitted
         .split_whitespace()
         .find_map(|w| w.find("/s/").map(|i| &w[i..]))
@@ -703,4 +714,100 @@ fn a_timelapse_is_shared_only_after_the_word_and_can_be_taken_back() {
     let left = std::fs::read_dir(temp.0.join("timelapses")).unwrap();
     assert_eq!(left.count(), 0, "the file is gone from the server's disk");
     assert!(list().contains("no timelapse links"));
+}
+
+#[test]
+fn one_odd_entry_does_not_stop_every_sync() {
+    wait_out_midnight();
+    let temp = Temp::new();
+    let (_server, base) = start_server(&temp.0);
+    let res = http()
+        .post(format!("{base}/api/signup"))
+        .send_json(json!({"username": "ada"}))
+        .unwrap();
+    let signup: Value = res.into_body().read_json().unwrap();
+    let project = temp.0.join("game");
+    std::fs::create_dir_all(&project).unwrap();
+    let client = Client {
+        data: temp.0.join("ember-data"),
+        codex: temp.0.join("codex-home"),
+        project: &project,
+    };
+    // Real work, work under an empty name, and work logged while this
+    // computer's clock was three days ahead.
+    let ahead = 3 * 24 * 60;
+    write_log(
+        &client,
+        now() - 3_600,
+        &[("game", 0, 20), ("", 22, 30), ("game", ahead, ahead + 10)],
+    );
+    // And a tool with a name longer than the server takes.
+    let tool = "an-editor-with-quite-a-long-name-of-its-own";
+    client.run(&["event", "human_edit", "--tool", tool]);
+    std::thread::sleep(Duration::from_millis(1_200));
+    client.run(&["event", "human_edit", "--tool", tool]);
+    let out = client
+        .command(&["login", "--server", &base], &project)
+        .env("EMBER_TOKEN", signup["token"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    client.run(&["sync"]);
+    let profile = get_json(&base, "/api/users/ada");
+    let names: Vec<&str> = profile["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["project"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"game"), "{profile}");
+    // The log itself keeps every entry, the ones from the future too.
+    client.run(&["verify"]);
+    let total = profile["total_credited_secs"].as_i64().unwrap();
+    assert!((1_200..2_400).contains(&total), "{profile}");
+}
+
+#[test]
+fn a_long_folder_name_can_be_hidden_and_linked() {
+    wait_out_midnight();
+    let temp = Temp::new();
+    let (_server, base) = start_server(&temp.0);
+    let res = http()
+        .post(format!("{base}/api/signup"))
+        .send_json(json!({"username": "ada"}))
+        .unwrap();
+    let signup: Value = res.into_body().read_json().unwrap();
+    // 40 characters, 120 bytes: a sync cuts it to the 100 the server takes.
+    let long = "\u{30d7}".repeat(40);
+    let project = temp.0.join(&long);
+    std::fs::create_dir_all(&project).unwrap();
+    let client = Client {
+        data: temp.0.join("ember-data"),
+        codex: temp.0.join("codex-home"),
+        project: &project,
+    };
+    write_log(&client, now() - 3_600, &[(&long, 0, 20)]);
+    let out = client
+        .command(&["login", "--server", &base], &project)
+        .env("EMBER_TOKEN", signup["token"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    client.run(&["sync"]);
+    client.run(&["link", "https://github.com/ada/game"]);
+    client.run(&["private", "on"]);
+    let (_, page) = get(&base, "/api/users/ada");
+    assert!(!page.contains('\u{30d7}'), "{page}");
+    assert!(page.contains("Private project"), "{page}");
+
+    // A receipt can't carry the name, and says what to do about it.
+    let out = client
+        .command(&["receipt", "--submit", "--yes"], &project)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("ember move --from OLD --to NEW"), "{said}");
+    client.run(&["move", "--from", &long, "--to", "game"]);
+    client.run(&["receipt", "--project", "game", "--submit", "--yes"]);
 }
