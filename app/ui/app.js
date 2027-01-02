@@ -116,6 +116,8 @@ function show(next) {
   $("app").hidden = view !== "main" || !lastOk;
   $("setup").hidden = view !== "setup";
   $("lapse").hidden = view !== "lapse";
+  $("gaps").hidden = view !== "gaps";
+  if (view === "gaps") openMissing();
   if (view === "lapse") { loadLapses(); checkAuto(); }
   if (view === "setup") return loadSettings();
 }
@@ -427,6 +429,74 @@ $("auto-lapse").onchange = () => setAuto($("auto-lapse").checked, $("auto-msg"))
 
 $("open-lapse").onclick = () => show("lapse");
 $("lapse-back").onclick = () => { show("main"); refresh(); };
+
+// ---- time that is missing ----
+const localDate = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+// The stretch the list on screen is about, and what the send button sends.
+let looked = null;
+
+async function openMissing() {
+  const picked = $("miss-day").value;
+  $("miss-day").replaceChildren(...[0, 1, 2, 3, 4, 5, 6].map((ago) => {
+    const d = new Date();
+    d.setDate(d.getDate() - ago);
+    const o = el("option", "", ago === 0 ? "today" : ago === 1 ? "yesterday"
+      : d.toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" }));
+    o.value = localDate(d);
+    return o;
+  }));
+  if ([...$("miss-day").options].some((o) => o.value === picked)) $("miss-day").value = picked;
+  let sent = [];
+  try { sent = await call("missing_sent"); } catch (e) { /* offline: no answers to show */ }
+  const answered = sent.filter((s) => s.answer);
+  $("miss-answers").hidden = !answered.length;
+  $("miss-answer-rows").replaceChildren(...answered.map((s) => el("p", "", `${s.day}: ${s.answer}`)));
+}
+
+// Commands are marked `like this` in the text Ember gives.
+function marked(tag, cls, text) {
+  const e = el(tag, cls);
+  text.split("`").forEach((part, i) => part && e.append(i % 2 ? el("code", "", part) : part));
+  return e;
+}
+
+// "9", "930" and "9:30" are times too.
+function typedTime(text, empty) {
+  const m = text.trim().match(/^(\d{1,2})(?::?(\d{2}))?$/);
+  return m ? `${m[1].padStart(2, "0")}:${m[2] || "00"}` : text.trim() || empty;
+}
+
+$("miss-form").onsubmit = (ev) => {
+  ev.preventDefault();
+  const at = {
+    date: $("miss-day").value,
+    start: typedTime($("miss-from").value, "00:00"),
+    end: typedTime($("miss-to").value, "24:00"),
+  };
+  $("miss-found").hidden = $("miss-report").hidden = true;
+  return busy($("miss-look"), $("miss-msg"), "looking", async () => {
+    const f = await call("missing_check", at);
+    looked = at;
+    $("miss-counted").textContent = `${dur(f.counted)} counted of ${dur(f.to - f.from)}`;
+    $("miss-projects").replaceChildren(...f.projects.map(([p, secs]) => row(p, dur(secs), "on")));
+    $("miss-causes").replaceChildren(...(f.causes.length ? f.causes.map((c) => {
+      const li = marked("li", "", c.text);
+      if (c.fix) li.append(marked("p", "msg", c.fix));
+      return li;
+    }) : [el("li", "", "All of it counted.")]));
+    $("miss-sent").textContent = "";
+    $("miss-send").hidden = false;
+    $("miss-found").hidden = $("miss-report").hidden = false;
+  });
+};
+$("miss-send").onclick = () => busy($("miss-send"), $("miss-sent"), "sending", async () => {
+  await call("missing_send", { ...looked, kind: $("miss-kind").value, note: $("miss-note").value });
+  $("miss-note").value = "";
+  $("miss-send").hidden = true;
+  return "sent";
+});
+$("open-missing").onclick = () => show("gaps");
+$("miss-back").onclick = () => { show("main"); refresh(); };
 
 refresh();
 setInterval(refresh, 3000);

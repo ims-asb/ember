@@ -131,6 +131,11 @@ stays on your computer: it goes to that place only, never to the Ember server.
 from while you were paused, or from a folder you excluded. The other place still gets
 it, as it would without Ember.
 
+**Reports of missing time.** Only when you run `ember missing --send` or press send in the app, and
+`ember missing --send` shows all of it first: the day and times, what you wrote, your Ember version, system
+and connected tools, how many minutes counted, and fixed words for what was found (such as `paused`).
+No project, folder or file names, unless you write them. Whoever runs the server reads it, with your username.
+
 **Hand edits.** The time, the project and how many lines and bytes you changed, like any other edit. No
 file name or code (see [below](#hand-edits-on-by-default)).
 
@@ -207,6 +212,7 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |
+| Reports of missing time you sent, and the answers (`missing_reports`) | until you delete the account | only you and whoever runs the server can see them |
 | Private-project flags, linked repo URLs | until you delete the account | |
 | A program you asked for at `/programs` (`program_requests`: what you wrote, your Hack Club and Slack ids, the decision) | until you delete the account, unless it was approved | an approved program stays, since its reviewers and members still use it |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |

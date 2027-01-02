@@ -388,6 +388,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     crate::review_queue::init(&conn)?;
     crate::timelapse::init(&conn)?;
     crate::program_requests::init(&conn)?;
+    crate::missing::init(&conn)?;
     Ok(conn)
 }
 
@@ -2547,7 +2548,9 @@ mod prune_tests {
                      reason, reviewer, at)
                    VALUES ('prog', 'sub{id}', {id}, 60, 'why', 'rev', 1);
                  INSERT INTO manual_hours (program, user_id, week, secs, evidence_url, note, reviewer, at)
-                   VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);"
+                   VALUES ('prog', {id}, '2026-W49', 600, 'https://x', '', 'rev', 1);
+                 INSERT INTO missing_reports (user_id, at, kind, day, start_time, end_time, note, facts)
+                   VALUES ({id}, 1, 'missing', '2026-12-01', '14:00', '16:00', 'n', '[]');"
             ))
             .unwrap();
         }
@@ -2592,7 +2595,7 @@ mod prune_tests {
     fn delete_removes_every_row_of_one_account_only() {
         let mut conn = two_accounts();
         let gone = delete_account(&mut conn, 1).unwrap();
-        assert_eq!(gone, 24);
+        assert_eq!(gone, 25);
         let tables: Vec<String> = conn
             .prepare(
                 "SELECT m.name FROM sqlite_master m WHERE m.type = 'table'

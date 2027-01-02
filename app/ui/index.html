@@ -35,7 +35,7 @@
     <div class="num" id="total"></div>
     <div id="strip" class="strip" role="img"></div>
     <div class="axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>12am</span></div>
-    <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span></div></section>
+    <div class="split"><span><b class="you"></b>you</span><span><b class="ai"></b><span id="ai"></span></span><button id="open-missing" class="x">time missing?</button></div></section>
   <section id="empty" hidden><p id="empty-msg"></p><div class="actions" id="empty-tools"><button id="empty-setup" class="btn on">set up your tools</button></div>
     <div id="empty-account" hidden><p class="msg">Submitting hours to a program? Sign in before you start.</p><div class="actions"><button id="empty-sign-in" class="btn">sign in</button></div></div></section>
   <section id="agents-sec"><details id="agents-d"><summary id="agents-n"></summary><div id="agents" class="rows"></div></details></section>
@@ -83,6 +83,21 @@
       <label for="every" class="msg">a picture every</label><select id="every"><option value="10">10 seconds</option><option value="30">30 seconds</option><option value="60">minute</option></select></div>
     <p id="lapse-msg" class="msg" role="status"></p></section>
   <section id="lapse-list-sec"><h2>on this computer</h2><div id="lapses" class="rows"></div></section>
+</main>
+<main id="gaps" hidden>
+  <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg><span class="name">time missing</span><button id="miss-back" class="btn small r">back</button></header>
+  <section id="miss-answers" hidden><h2>answers to your reports</h2><div id="miss-answer-rows" class="rows"></div></section>
+  <section><form id="miss-form">
+    <div class="when"><span><label for="miss-day">day</label><select id="miss-day"></select></span>
+      <span><label for="miss-from">from</label><input id="miss-from" inputmode="numeric" maxlength="5" placeholder="14:00"></span>
+      <span><label for="miss-to">to</label><input id="miss-to" inputmode="numeric" maxlength="5" placeholder="16:00"></span></div>
+    <div class="actions"><button class="btn on" id="miss-look">see why</button><span id="miss-msg" class="msg" role="status"></span></div></form></section>
+  <section id="miss-found" hidden><h2><span id="miss-counted"></span></h2><div id="miss-projects" class="rows"></div><ul id="miss-causes"></ul></section>
+  <section id="miss-report" hidden><h2>none of this explains it?</h2>
+    <label for="miss-kind">what's wrong</label><select id="miss-kind"><option value="missing">time is missing</option><option value="too_much">too much counted</option><option value="project">wrong project</option><option value="other">something else</option></select>
+    <label for="miss-note" class="next">what were you doing?</label><textarea id="miss-note" rows="3" maxlength="1000"></textarea>
+    <p class="msg">Sends the day, the times, your note, the connected tools, your Ember version and system, and which kinds of reason were found. No project or file names. It doesn't add time. Your answer shows up here.</p>
+    <div class="actions"><button id="miss-send" class="btn">send to your Ember server</button><span id="miss-sent" class="msg" role="status"></span></div></section>
 </main>
 <script src="common.js"></script>
 <script src="app.js"></script>

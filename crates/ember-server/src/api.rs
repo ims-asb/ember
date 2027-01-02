@@ -257,6 +257,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::program_requests::routes())
         .merge(crate::review_queue::routes())
         .merge(crate::live::routes())
+        .merge(crate::missing::routes())
         .merge(crate::leaderboard::routes())
         .merge(crate::program_board::routes())
         .merge(crate::recap::routes())

@@ -84,6 +84,38 @@ async fn open_explain() -> Result<(), String> {
     blocking(ember::explain_page::open_week).await.map(|_| ())
 }
 
+/// What Ember has for a stretch of a day, and why the rest isn't there.
+#[tauri::command]
+async fn missing_check(
+    date: String,
+    start: String,
+    end: String,
+) -> Result<serde_json::Value, String> {
+    json(blocking(move || ember::missing::check_times(&date, &start, &end)).await?)
+}
+
+/// Tell the people who run the server. Only the send button calls this.
+#[tauri::command]
+async fn missing_send(
+    date: String,
+    start: String,
+    end: String,
+    kind: String,
+    note: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let found = ember::missing::check_times(&date, &start, &end)?;
+        ember::missing::send(&found, &kind, &note)
+    })
+    .await
+}
+
+/// Your reports that have an answer.
+#[tauri::command]
+async fn missing_sent() -> Result<serde_json::Value, String> {
+    json(blocking(ember::missing::sent).await?)
+}
+
 /// The newer version's number, if there is one and notices are on.
 #[tauri::command]
 async fn update_notice() -> Result<Option<String>, String> {
@@ -419,6 +451,9 @@ fn main() -> std::process::ExitCode {
             sign_out,
             open_profile,
             open_explain,
+            missing_check,
+            missing_send,
+            missing_sent,
             exclude_folder,
             include_folder,
             art_apps,

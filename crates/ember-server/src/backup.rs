@@ -292,6 +292,7 @@ const FROM_BOTH: &[&str] = &[
     "private_projects",
     "project_repos",
     "goals",
+    "missing_reports",
     "devices",
     "admin_log",
     "audit_log",

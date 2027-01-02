@@ -55,6 +55,18 @@ const COMMANDS: &[Command] = &[
         switches: &["--all", "--web"],
     },
     Command {
+        name: "missing",
+        positional: &[],
+        valued: &[
+            ("--date", "YYYY-MM-DD"),
+            ("--start", "HH:MM"),
+            ("--end", "HH:MM"),
+            ("--kind", "missing|too_much|project|other"),
+            ("--note", "TEXT"),
+        ],
+        switches: &["--send", "--yes"],
+    },
+    Command {
         name: "recap",
         positional: &[],
         valued: &[("--date", "YYYY-MM-DD")],

@@ -92,6 +92,7 @@ const USAGE: &str = "usage:
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
+  ember missing [--date YYYY-MM-DD] [--start HH:MM] [--end HH:MM] [--send [--kind KIND] [--note TEXT] [--yes]]
   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
   ember move [list | undo [NUMBER]]
   ember verify
@@ -144,6 +145,7 @@ fn overview(next: &str) -> String {
          \x20 ember setup               connect your AI tools and editors, then offer to sign in\n\
          \x20 ember doctor              check that tracking works, with a fix for anything that doesn't\n\
          \x20 ember report              see your time\n\
+         \x20 ember missing             time isn't there? see why\n\
          \n\
          When you want a profile and receipts\n\
          \x20 ember login --browser                sign in (add --server URL for your program's own server)\n\
@@ -240,6 +242,10 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["missing", rest @ ..] => {
+            import_quietly();
+            result(crate::missing::run(rest))
+        }
         ["move", rest @ ..] => {
             import_quietly();
             result(moves::run(rest))

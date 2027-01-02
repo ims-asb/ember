@@ -62,6 +62,8 @@ async function call(cmd, args) {
   if (cmd === "server_offer") return (await fetch("offer.json")).json();
   if (cmd === "kindle_live") return (await fetch("kindle_live.json")).json();
   if (cmd === "kindle_sessions") return (await fetch("kindle_sessions.json")).json();
+  if (cmd === "missing_check") return (await fetch("missing.json")).json();
+  if (cmd === "missing_sent") return (await fetch("missing_sent.json")).json();
   if (cmd === "kindle_auto") return (await fetch("kindle_auto.json")).json();
 }
 

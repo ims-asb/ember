@@ -38,6 +38,7 @@ pub mod kindle_review;
 pub mod kindle_share;
 pub mod live;
 pub mod logread;
+pub mod missing;
 pub mod moves;
 pub mod native_host;
 pub mod pi;

@@ -53,6 +53,7 @@ mod keys;
 mod leaderboard;
 mod limit;
 mod live;
+mod missing;
 mod mp4;
 mod program;
 mod program_board;
@@ -107,6 +108,7 @@ const USAGE: &str = "usage:
   ember-server users <list|suspend|unsuspend|rename|log> ...   moderation (run `ember-server users`)
   ember-server programs <create|list|key|cap> ...   programs and their keys (run `ember-server programs`)
   ember-server timelapses <list|remove> ...   shared timelapse videos (run `ember-server timelapses`)
+  ember-server reports <list|answer|close> ...   reports of missing time (run `ember-server reports`)
   ember-server backup <file>        write a consistent copy of the database (safe while the server runs)
   ember-server backup --into <dir>  the same, named by time, then tidy old backups in <dir>
   ember-server restore <file>       put a backup in place of the database (stop the server first;
@@ -115,7 +117,10 @@ const USAGE: &str = "usage:
 /// The server takes no flags: anything but an admin command is a mistake.
 fn check_args(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("keys" | "users" | "programs" | "timelapses" | "backup" | "restore") => Ok(()),
+        None
+        | Some("keys" | "users" | "programs" | "timelapses" | "reports" | "backup" | "restore") => {
+            Ok(())
+        }
         Some(other) => Err(format!(
             "unexpected argument `{other}`: ember-server takes no flags\n{USAGE}"
         )),
@@ -134,6 +139,7 @@ async fn main() {
         Some("keys") => run_admin_command(&path, keys::run, &args[1..]),
         Some("users") => run_admin_command(&path, users::run, &args[1..]),
         Some("programs") => run_admin_command(&path, programs::run, &args[1..]),
+        Some("reports") => run_admin_command(&path, missing::run, &args[1..]),
         Some("timelapses") => run_admin_command(&path, timelapse::run, &args[1..]),
         Some("backup") => finish(backup::run(&path, &args[1..])),
         Some("restore") => finish(backup::restore(&path, &args[1..])),
