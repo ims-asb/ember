@@ -319,6 +319,19 @@ struct Checked {
     held_intervals: Vec<(i64, i64)>,
 }
 
+impl Checked {
+    /// Hold all of the time, for a reason found in other accounts or projects.
+    fn hold(&mut self, flag: String) {
+        if !self.review.flags.contains(&flag) {
+            self.review.flags.push(flag);
+        }
+        self.held = true;
+        self.verified_secs = 0;
+        // Time that is held verifies nothing, so it takes none from others.
+        self.verified_intervals.clear();
+    }
+}
+
 /// The most other receipts (and bytes of them) read to judge a new one. Nobody
 /// honest sends this many in a day or two.
 const MAX_NEARBY: usize = 200;
@@ -597,53 +610,150 @@ fn check_receipt(
     }
 }
 
+/// Refuse a receipt no client would send, before doing any work on it.
+fn refuse_malformed(r: &Receipt) -> Result<(), (StatusCode, String)> {
+    let problem = if !(receipt::MIN_VERSION..=receipt::VERSION).contains(&r.version) {
+        "unsupported receipt version: update ember and make the receipt again"
+    } else if r.project.is_empty() || r.project.len() > 100 || r.from > r.to || r.entries.is_empty()
+    {
+        "receipt is empty or malformed"
+    } else if r.entries.len() > MAX_RECEIPT_ENTRIES {
+        // A guard well above any honest receipt: it bounds the work one request can
+        // ask for (re-running the credit rules, and the public JSON this receipt is
+        // later served as) so a single huge upload can't tie the server up.
+        "too many log entries in one receipt: make a receipt for a shorter window"
+    } else if r.from < EARLIEST_TS || r.to > now().saturating_add(SLACK) {
+        "the receipt's time window must be between 2020 and now"
+    } else if r.seals.len() > MAX_SEALS {
+        "too many seals"
+    } else if r.timelapse.as_ref().is_some_and(|t| !t.is_plausible()) {
+        "the receipt's timelapse summary doesn't add up"
+    } else {
+        return Ok(());
+    };
+    Err(err(StatusCode::BAD_REQUEST, problem))
+}
+
+/// The account's other receipts that bear on a new one.
+struct OnFile {
+    /// Receipts whose work overlaps it: project, first and last time.
+    earlier: Vec<(String, i64, i64)>,
+    /// The time already verified, per receipt.
+    verified: Vec<db::EarlierVerified>,
+    around: Around,
+}
+
+impl OnFile {
+    fn load(conn: &rusqlite::Connection, user: i64, r: &Receipt) -> rusqlite::Result<OnFile> {
+        let span = r.event_span();
+        Ok(OnFile {
+            earlier: match span {
+                Some((first, last)) => db::overlapping(conn, user, first, last)?,
+                None => Vec::new(),
+            },
+            verified: db::verified_intervals(conn, user)?,
+            around: Around::load(conn, user, r, span)?,
+        })
+    }
+
+    fn check(
+        &self,
+        r: &Receipt,
+        user: i64,
+        key: &[u8],
+        heads: &[db::SyncHead],
+        now: i64,
+    ) -> Checked {
+        check_receipt(
+            r,
+            user,
+            key,
+            heads,
+            &self.earlier,
+            &self.verified,
+            &self.around,
+            now,
+        )
+    }
+}
+
+/// One chain, one account. If another account already presented any entry
+/// of this chain (in a receipt or as a synced head), one of them is a copy.
+/// The account whose sync first covered the log owns it: only the other one
+/// is flagged and zeroed. Copying someone's public receipt can't hurt them.
+/// With no synced owner (two forgeries), both are flagged.
+fn hold_copies(
+    conn: &rusqlite::Connection,
+    user: i64,
+    r: &Receipt,
+    heads: &[db::SyncHead],
+    hashes: &[String],
+    checked: &mut Checked,
+) -> rusqlite::Result<()> {
+    let clashes = db::claim_conflicts(conn, user, hashes)?;
+    let mine = first_cover(conn, user, heads, &r.entries);
+    let mut others: Vec<i64> = clashes.iter().map(|c| c.0).collect();
+    others.dedup();
+    for other in others {
+        let heads = db::sync_heads(conn, other)?;
+        let who = owner(mine, first_cover(conn, other, &heads, &r.entries));
+        let flag = if who == Owner::Neither {
+            SHARED_CHAIN_FLAG
+        } else {
+            COPIED_CHAIN_FLAG
+        };
+        if who != Owner::Me {
+            checked.hold(flag.into());
+        }
+        if who != Owner::Them {
+            for (_, submission) in clashes
+                .iter()
+                .filter(|(u, sub)| *u == other && !sub.is_empty())
+            {
+                db::flag_submission(conn, submission, flag)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Time can't be submitted for one project and then again, moved, for
+/// another. `ember move` refuses to; this catches a client that doesn't.
+fn hold_moved_twice(
+    conn: &rusqlite::Connection,
+    user: i64,
+    r: &Receipt,
+    checked: &mut Checked,
+) -> rusqlite::Result<()> {
+    let sources: Vec<String> = receipt::moves(r)
+        .into_iter()
+        .filter_map(|m| m.from)
+        .collect();
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let before = db::submitted_elsewhere(conn, user, &r.project, &sources)?;
+    let again = intervals::overlap(&receipt::moved_in_intervals(r), &before);
+    if again > 0 {
+        checked.hold(format!(
+            "{} min of the time moved here from another project was already submitted on an earlier receipt.",
+            (again + 59) / 60
+        ));
+    }
+    Ok(())
+}
+
 async fn submit(
     State(s): State<AppState>,
     headers: HeaderMap,
     Json(r): Json<Receipt>,
 ) -> ApiResult {
     let token = bearer(&headers).ok_or(err(StatusCode::UNAUTHORIZED, "missing token"))?;
-    if !(receipt::MIN_VERSION..=receipt::VERSION).contains(&r.version) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "unsupported receipt version: update ember and make the receipt again",
-        ));
-    }
-    if r.project.is_empty() || r.project.len() > 100 || r.from > r.to || r.entries.is_empty() {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "receipt is empty or malformed",
-        ));
-    }
-    // A guard well above any honest receipt: it bounds the work one request can
-    // ask for (re-running the credit rules, and the public JSON this receipt is
-    // later served as) so a single huge upload can't tie the server up.
-    if r.entries.len() > MAX_RECEIPT_ENTRIES {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "too many log entries in one receipt: make a receipt for a shorter window",
-        ));
-    }
-    if r.from < EARLIEST_TS || r.to > now().saturating_add(SLACK) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "the receipt's time window must be between 2020 and now",
-        ));
-    }
-    if r.seals.len() > MAX_SEALS {
-        return Err(err(StatusCode::BAD_REQUEST, "too many seals"));
-    }
-    if r.timelapse.as_ref().is_some_and(|t| !t.is_plausible()) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "the receipt's timelapse summary doesn't add up",
-        ));
-    }
-    let span = r.event_span();
+    refuse_malformed(&r)?;
     let receipt_text = serde_json::to_string(&r).map_err(internal)?;
-    let (user, username, heads, earlier, earlier_verified, around) = {
+    let (user, heads, on_file) = {
         let conn = db::lock(&s.conn);
-        let (user, username) = writer(&conn, token)?;
+        let (user, _) = writer(&conn, token)?;
         // Same rule as sync: the server only vouches for time it could have
         // seen arrive, so a window can't start before the account existed
         // (less one day of slack).
@@ -658,13 +768,8 @@ async fn submit(
         let device = device_name(Some(&r.device))?;
         s.charge_storage(user, receipt_text.len())?;
         let heads = db::sync_heads_for(&conn, user, &device).map_err(internal)?;
-        let earlier = match span {
-            Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
-            None => Vec::new(),
-        };
-        let earlier_verified = db::verified_intervals(&conn, user).map_err(internal)?;
-        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
-        (user, username, heads, earlier, earlier_verified, around)
+        let on_file = OnFile::load(&conn, user, &r).map_err(internal)?;
+        (user, Arc::new(heads), Arc::new(on_file))
     };
     // The server never trusts the client's own review: it re-runs it, without
     // holding the database, so a big receipt can't stall everyone else.
@@ -673,160 +778,77 @@ async fn submit(
     // submissions. Hints for a reviewer; it never changes credit.
     let prior_rows = crate::blue::recent_receipts(&s)?;
     let analysis = crate::blue::analyze_blocking(Arc::clone(&r), prior_rows, user, now()).await?;
-    let my_heads = heads.clone();
-    let seen_verified = earlier_verified.clone();
-    let (rr, key, at) = (Arc::clone(&r), Arc::clone(&s.seal_key), now());
-    let checked = tokio::task::spawn_blocking(move || {
-        check_receipt(
-            &rr,
-            user,
-            &key,
-            &heads,
-            &earlier,
-            &earlier_verified,
-            &around,
-            at,
-        )
-    })
-    .await
-    .map_err(internal)?;
+    let at = now();
+    let mut checked = {
+        let (r, key) = (Arc::clone(&r), Arc::clone(&s.seal_key));
+        let (heads, on_file) = (Arc::clone(&heads), Arc::clone(&on_file));
+        tokio::task::spawn_blocking(move || on_file.check(&r, user, &key, &heads, at))
+            .await
+            .map_err(internal)?
+    };
     let id = random_hex(16)?;
+
+    // The lock is held from here to the save, so nothing else can slip in.
     let conn = db::lock(&s.conn);
+    // The account may have been deleted, suspended or signed out meanwhile.
+    let (user, username) = writer(&conn, token)?;
+    // All of it is saved, or none of it.
+    let tx = conn.unchecked_transaction().map_err(internal)?;
     // Another receipt from this account may have been saved while this one was
     // checked without the lock. Its verified time would then be counted twice,
-    // so check again against what is saved now. The lock is held from here to
-    // the save, so nothing else can slip in.
-    let now_verified = db::verified_intervals(&conn, user).map_err(internal)?;
-    let checked = if now_verified == seen_verified {
-        checked
-    } else {
-        let earlier = match span {
-            Some((first, last)) => db::overlapping(&conn, user, first, last).map_err(internal)?,
-            None => Vec::new(),
-        };
-        let around = Around::load(&conn, user, &r, span).map_err(internal)?;
-        check_receipt(
-            &r,
-            user,
-            &s.seal_key,
-            &my_heads,
-            &earlier,
-            &now_verified,
-            &around,
-            at,
-        )
-    };
-    let Checked {
-        mut review,
-        anchored,
-        sealed,
-        witnessed_secs,
-        mut verified_secs,
-        mut held,
-        card,
-        intervals,
-        mut verified_intervals,
-        held_intervals,
-    } = checked;
-    // One chain, one account. If another account already presented any entry
-    // of this chain (in a receipt or as a synced head), one of them is a copy.
-    // The account whose sync first covered the log owns it: only the other one
-    // is flagged and zeroed. Copying someone's public receipt can't hurt them.
-    // With no synced owner (two forgeries), both are flagged.
+    // so check again against what is saved now.
+    if db::verified_intervals(&tx, user).map_err(internal)? != on_file.verified {
+        let on_file = OnFile::load(&tx, user, &r).map_err(internal)?;
+        checked = on_file.check(&r, user, &s.seal_key, &heads, at);
+    }
     let hashes: Vec<String> = r.entries.iter().map(|e| e.hash().to_string()).collect();
-    let clashes = db::claim_conflicts(&conn, user, &hashes).map_err(internal)?;
-    let mine = first_cover(&conn, user, &my_heads, &r.entries);
-    let mut others: Vec<i64> = clashes.iter().map(|c| c.0).collect();
-    others.dedup();
-    for other in others {
-        let heads = db::sync_heads(&conn, other).map_err(internal)?;
-        let who = owner(mine, first_cover(&conn, other, &heads, &r.entries));
-        let flag = if who == Owner::Neither {
-            SHARED_CHAIN_FLAG
-        } else {
-            COPIED_CHAIN_FLAG
-        };
-        if who != Owner::Me {
-            if !review.flags.iter().any(|f| f == flag) {
-                review.flags.push(flag.into());
-            }
-            verified_secs = 0;
-            held = true;
-            // A copied chain verifies nothing, so it holds no time either.
-            verified_intervals.clear();
-        }
-        if who != Owner::Them {
-            for (_, submission) in clashes
-                .iter()
-                .filter(|(u, sub)| *u == other && !sub.is_empty())
-            {
-                db::flag_submission(&conn, submission, flag).map_err(internal)?;
-            }
-        }
-    }
-    // Time can't be submitted for one project and then again, moved, for
-    // another. `ember move` refuses to; this catches a client that doesn't.
-    let sources: Vec<String> = receipt::moves(&r)
-        .into_iter()
-        .filter_map(|m| m.from)
-        .collect();
-    if !sources.is_empty() {
-        let before =
-            db::submitted_elsewhere(&conn, user, &r.project, &sources).map_err(internal)?;
-        let again = intervals::overlap(&receipt::moved_in_intervals(&r), &before);
-        if again > 0 {
-            review.flags.push(format!(
-                "{} min of the time moved here from another project was already submitted on an earlier receipt.",
-                (again + 59) / 60
-            ));
-            verified_secs = 0;
-            held = true;
-            verified_intervals.clear();
-        }
-    }
-    db::record_claims(&conn, user, &id, &hashes).map_err(internal)?;
-    let review_json = json!({
-        "review": review,
-        "held": held,
-        "anchored_heads": anchored,
-        "sealed": sealed,
-        "witnessed_secs": witnessed_secs,
-        "card": card,
+    hold_copies(&tx, user, &r, &heads, &hashes, &mut checked).map_err(internal)?;
+    hold_moved_twice(&tx, user, &r, &mut checked).map_err(internal)?;
+    db::record_claims(&tx, user, &id, &hashes).map_err(internal)?;
+
+    let review = json!({
+        "review": checked.review,
+        "held": checked.held,
+        "anchored_heads": checked.anchored,
+        "sealed": checked.sealed,
+        "witnessed_secs": checked.witnessed_secs,
+        "card": checked.card,
         "analysis": analysis,
     });
-    let review_text = review_json.to_string();
+    let (first_ts, last_ts) = r.event_span().unwrap_or_default();
     let new = db::NewSubmission {
         id: &id,
         user,
         project: &r.project,
         claimed_secs: r.claimed_secs,
         receipt: &receipt_text,
-        review: &review_text,
+        review: &review.to_string(),
         from: r.from,
         to: r.to,
-        verified_secs,
-        first_ts: span.map_or(0, |s| s.0),
-        last_ts: span.map_or(0, |s| s.1),
-        intervals: Some(&intervals),
-        verified_intervals: Some(&verified_intervals),
+        verified_secs: checked.verified_secs,
+        first_ts,
+        last_ts,
+        intervals: Some(&checked.intervals),
+        verified_intervals: Some(&checked.verified_intervals),
     };
-    db::save_submission(&conn, &new, now()).map_err(internal)?;
-    if held {
-        crate::release::remember(&conn, &id, &held_intervals).map_err(internal)?;
+    db::save_submission(&tx, &new, now()).map_err(internal)?;
+    if checked.held {
+        crate::release::remember(&tx, &id, &checked.held_intervals).map_err(internal)?;
     }
-    crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, verified_secs);
+    tx.commit().map_err(internal)?;
+    crate::blue::audit_submission(&conn, &id, &analysis, r.claimed_secs, checked.verified_secs);
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id": id,
             "url": format!("/s/{id}"),
             "username": username,
-            "review": review,
-            "held": held,
-            "anchored_heads": anchored,
-            "sealed": sealed,
-            "witnessed_secs": witnessed_secs,
-            "verified_secs": verified_secs,
+            "review": checked.review,
+            "held": checked.held,
+            "anchored_heads": checked.anchored,
+            "sealed": checked.sealed,
+            "witnessed_secs": checked.witnessed_secs,
+            "verified_secs": checked.verified_secs,
         })),
     )
         .into_response())

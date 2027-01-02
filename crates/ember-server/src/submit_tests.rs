@@ -2,7 +2,7 @@
 // Copyright (C) Ember contributors. See LICENSE.
 
 use super::*;
-use crate::api::tests::{parse, receipt_at};
+use crate::api::tests::{app_and_conn, call, parse, receipt_at, receipt_json, signup_token};
 
 const BASE: i64 = 1_700_000_000;
 
@@ -316,4 +316,59 @@ fn the_first_account_to_sync_a_log_owns_it() {
     assert_eq!(owner(None, Some((5, 1))), Owner::Them);
     assert_eq!(owner(None, None), Owner::Neither);
     assert_eq!(owner(Some((5, 1)), Some((5, 1))), Owner::Neither);
+}
+
+/// How many rows each table that a submission writes to has.
+fn saved(conn: &rusqlite::Connection) -> (i64, i64) {
+    let count = |sql| conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    (
+        count("SELECT COUNT(*) FROM submissions"),
+        count("SELECT COUNT(*) FROM chain_claims WHERE source != ''"),
+    )
+}
+
+#[tokio::test]
+async fn a_receipt_is_saved_whole_or_not_at_all() {
+    let (app, conn) = app_and_conn();
+    let token = signup_token(&app, "luke").await;
+    db::lock(&conn)
+        .execute_batch(
+            "CREATE TRIGGER no_receipts BEFORE INSERT ON submissions
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    let send = || {
+        let receipt = receipt_json().0;
+        call(&app, "POST", "/api/submissions", Some(&token), receipt)
+    };
+    let (code, body) = send().await;
+    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(!body.contains("no"), "the reason stays in the log: {body}");
+    // A claim left behind would make someone else's log look copied.
+    assert_eq!(saved(&db::lock(&conn)), (0, 0));
+
+    db::lock(&conn)
+        .execute_batch("DROP TRIGGER no_receipts")
+        .unwrap();
+    let (code, body) = send().await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    let (receipts, claims) = saved(&db::lock(&conn));
+    assert!(receipts == 1 && claims > 0, "{receipts} {claims}");
+}
+
+#[tokio::test]
+async fn an_account_suspended_during_the_check_saves_nothing() {
+    let (app, conn) = app_and_conn();
+    let token = signup_token(&app, "luke").await;
+    let receipt = receipt_json().0;
+    let send = call(&app, "POST", "/api/submissions", Some(&token), receipt);
+    // On one thread, this runs when `send` first waits: after it has read the
+    // account, while the receipt is being checked.
+    let suspend = async {
+        let args = ["suspend", "luke"].map(String::from);
+        crate::users::run(&db::lock(&conn), &args, now()).unwrap();
+    };
+    let ((code, body), ()) = tokio::join!(send, suspend);
+    assert_eq!(code, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(saved(&db::lock(&conn)), (0, 0));
 }

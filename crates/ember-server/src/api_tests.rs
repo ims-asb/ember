@@ -13,7 +13,7 @@ fn app() -> Router {
     router(AppState::new(db::open(":memory:").unwrap(), true))
 }
 
-async fn call(
+pub(crate) async fn call(
     app: &Router,
     method: &str,
     uri: &str,
@@ -107,7 +107,7 @@ pub(crate) fn day(project: &str, credited: i64) -> serde_json::Value {
 
 const HEAD: &str = "9e6cc4d7dfb19749be3808b07b230d2e67781686b1ac0dec606dc7f33739461c";
 
-async fn signup_token(app: &Router, name: &str) -> String {
+pub(crate) async fn signup_token(app: &Router, name: &str) -> String {
     let (code, body) = call(app, "POST", "/api/signup", None, json!({"username": name})).await;
     assert_eq!(code, StatusCode::CREATED, "{body}");
     serde_json::from_str::<serde_json::Value>(&body).unwrap()["token"]
@@ -449,7 +449,7 @@ pub(crate) fn receipt_at(base: i64) -> (serde_json::Value, Vec<ember_core::Entry
 }
 
 /// The same, an hour ago by the real clock, so it is recent but over.
-fn receipt_json() -> (serde_json::Value, Vec<ember_core::Entry>) {
+pub(crate) fn receipt_json() -> (serde_json::Value, Vec<ember_core::Entry>) {
     receipt_at(now() - 3_600)
 }
 
@@ -596,7 +596,7 @@ async fn a_public_receipt_never_shows_the_device_id() {
 }
 
 /// An app plus its database, so a test can act as the operator.
-fn app_and_conn() -> (Router, Arc<Mutex<Connection>>) {
+pub(crate) fn app_and_conn() -> (Router, Arc<Mutex<Connection>>) {
     let state = AppState::new(db::open(":memory:").unwrap(), true);
     let conn = state.conn.clone();
     (router(state), conn)

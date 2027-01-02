@@ -2930,27 +2930,21 @@ mod prune_tests {
     }
 }
 
-/// Note that `user` presented these log hashes.
+/// Note that `user` presented these log hashes. With more than one, call it in
+/// a transaction: on its own, each of tens of thousands would wait for the disk.
 pub fn record_claims(
     conn: &Connection,
     user: i64,
     source: &str,
     hashes: &[String],
 ) -> rusqlite::Result<()> {
-    // One transaction, not one per hash. A receipt can carry tens of thousands
-    // of entries; committing each insert on its own fsyncs the WAL that many
-    // times, and the whole server shares one connection, so a single large
-    // receipt would hold the lock for seconds and stall every other request.
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
-        )?;
-        for h in hashes {
-            stmt.execute(params![h, user, source])?;
-        }
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO chain_claims (hash, user_id, source) VALUES (?1, ?2, ?3)",
+    )?;
+    for h in hashes {
+        stmt.execute(params![h, user, source])?;
     }
-    tx.commit()
+    Ok(())
 }
 
 /// Other accounts that presented any of these hashes: (account, source),
