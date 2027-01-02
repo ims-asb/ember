@@ -120,7 +120,7 @@ pub fn credit_by_day_at<E: Filing + Clone>(
 ) -> BTreeMap<(String, String), ProjectTotals> {
     let mut days: BTreeMap<String, Vec<E>> = BTreeMap::new();
     for e in events {
-        days.entry(utc_date(e.event().ts + offset_secs))
+        days.entry(utc_date(e.event().ts.saturating_add(offset_secs)))
             .or_default()
             .push(e.clone());
     }
@@ -155,14 +155,15 @@ pub fn agent_alone_by_day_at<E: Filing>(
     let mut days: BTreeMap<String, Vec<Block>> = BTreeMap::new();
     for mut b in crate::blocks::agent_alone(events, rules) {
         while b.start < b.end {
-            let day = (b.start + offset_secs).div_euclid(86_400);
-            let cut = b.end.min((day + 1) * 86_400 - offset_secs);
-            days.entry(utc_date(b.start + offset_secs))
-                .or_default()
-                .push(Block {
-                    end: cut,
-                    ..b.clone()
-                });
+            let local = b.start.saturating_add(offset_secs);
+            // From the start, so it can't pass the end or stand still, whatever
+            // the clock said.
+            let left = 86_400 - local.rem_euclid(86_400);
+            let cut = b.end.min(b.start.saturating_add(left));
+            days.entry(utc_date(local)).or_default().push(Block {
+                end: cut,
+                ..b.clone()
+            });
             b.start = cut;
         }
     }
