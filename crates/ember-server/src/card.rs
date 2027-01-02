@@ -11,8 +11,9 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::api::{escape, holds_and_notes_html, hours, review_list, PRIVATE_NAME};
+use crate::api::{escape, hours, PRIVATE_NAME};
 use crate::db;
+use crate::receipt_page::{holds_and_notes_html, review_list};
 
 /// The server's own source, written once (see `api::SOURCE_FOOTER`).
 #[macro_export]
@@ -250,6 +251,12 @@ pub fn rows(i: &Input) -> Vec<(String, String)> {
                     hours(c("active_secs") as i64),
                     hours(c("active_unbacked_secs") as i64)
                 ),
+            );
+        }
+        if c("own_program_secs") > 0 {
+            row(
+                "In the project's own program, a game or app run from its folder (from the submitter's computer)",
+                hours(c("own_program_secs") as i64),
             );
         }
         if c("art_secs") > 0 {

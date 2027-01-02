@@ -230,6 +230,7 @@ async fn page(
     Path(username): Path<String>,
     Query(q): Query<RecapQuery>,
 ) -> ApiResult {
+    let username = username.to_lowercase();
     let asked = match &q.date {
         None => None,
         Some(d) => Some(crate::leaderboard::parse_day(d).ok_or(api::err(

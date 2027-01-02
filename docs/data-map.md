@@ -23,7 +23,7 @@ Not legal advice.
 | Editor time passed on | `wakatime-relay.json`, `wakatime-relay.lock`, `wakatime-queue/`, `wakatime-backup.json`, one startup entry for your user | Only if you ran `ember wakatime on`. Your WakaTime settings from before, with the key for Hackatime or whichever place you used, a key that only works on this computer, and requests that place or Ember hasn't answered yet, as the plugin wrote them (file paths and branches included). Private file mode. A request is deleted once it is taken. The key is sent to its own place only. |
 | Art apps you chose | `control.json` (`apps`), `activity-watch.lock`, one startup entry for your user | Only if you added one. The app's id and the project you gave it. The entry runs `ember apps start`. Never sent. |
 | Hand edits switch and notes | `control.json` (`hand_edits`, `hand_coding`, `hand_told`), `hand-edits/`, `hand-watch.lock` | The two switches and whether you were told. For each git repository you used lately: its folder, project name, when an AI tool was last used and when you last did something there, and hashed ids of agent sessions still working. Deleted after 30 days (30 minutes with `hand-coding` off) or when you turn hand edits off. Never sent. |
-| Activity switch | `control.json` (`activity`, `activity_told`, `activity_more`), `activity_excluded`, `activity_at_work`, `activity-watch.lock`, one startup entry for your user | Whether reading and hand coding count, whether you were told, and a lock while the process runs. The entry (`ember apps start`) is there while coding with no AI around counts. `activity_at_work` is the time you last used a coding app: a time only, never sent. When you were active goes into the log as seconds. The app in front and the one under the mouse are never stored. `activity_excluded` is the time you last did something in an excluded folder, so that work isn't counted for another project: a time only, not which folder. |
+| Activity switch | `control.json` (`activity`, `activity_told`, `activity_more`), `activity_excluded`, `activity_at_work`, `activity-watch.lock`, one startup entry for your user | Whether reading and hand coding count, whether you were told, and a lock while the process runs. The entry (`ember apps start`) is there while coding with no AI around counts. `activity_at_work` is the time you last used a coding app: a time only, never sent. When you were active goes into the log as seconds, labelled `own-program` when it was the project's own program. The app in front and the one under the mouse are never stored. `activity_excluded` is the time you last did something in an excluded folder, so that work isn't counted for another project: a time only, not which folder. |
 | Servers over SSH | `remotes.json`, `remote_pauses.json`, `ssh_hosts.json`; on the server `remote_reader.json` | Host names (also of servers you were seen using, for 30 days, or said no to), how far each log was read, the last error, and when Ember was paused. Private file mode, never sent. The server keeps only a hash of your computer's random device id. |
 | WSL distros | on Windows `wsl.json`, `wsl/` and `remote_pauses.json`; in the distro `wsl_link.json`, `wsl_mirror.json` and `remote_reader.json` | The distro's name and user, how far each was read, the last error. `wsl/` holds the events a distro logged that Windows has yet to read: the same lines as in the log. In the distro: where that folder is, your Windows home folder, and the clock difference. Private file mode, never sent. |
 | Progress and timers | `codex.json`, `junie_project.json` (the last Junie project name and when), `last_auto_sync`, `token_revoked`, `ledger.lock` | Bookkeeping only. |
@@ -61,7 +61,7 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 
 - Chosen project: every event with timestamp, kind, prompt counts and, for edits and commits, lines added, lines removed and bytes changed.
 - For events of an AI tool, a session number: a 32-bit hash of the tool's session id, salted with a random value that never leaves the computer. It shows which events came from the same AI session, not which session that was. It is public with the rest of the receipt, unless the project is private.
-- When you used the keyboard or mouse in a coding app, as stretches of seconds in the chosen project, unless you turned that off. Not which app.
+- When you used the keyboard or mouse in a coding app, as stretches of seconds in the chosen project, unless you turned that off. Not which app, except that time in the project's own program is labelled `own-program`.
 - The same for art apps you chose yourself, each with the app's name.
 - Same project, git commits in the window: hash, time, subject line.
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
@@ -69,6 +69,12 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 - Seals from earlier syncs.
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
+
+## Sent by `ember missing --send` only
+
+The day, start and end time, your note, and short fixed facts: Ember version, system, connected
+tools, minutes counted, and the kinds of reason found. No project or folder names.
+Source: `ember/src/missing.rs`.
 
 ## Sent by `ember kindle share` only
 
@@ -95,7 +101,10 @@ Source: `crates/ember/src/kindle_share.rs`, `crates/ember-server/src/timelapse.r
 | `hackatime_links`, `hackatime_spans`, `hackatime_pauses` | only with one total on: whether project names only Hackatime has may show, when you paused Ember, when Hackatime was last read and how it went; start, end and project of each stretch of time Hackatime has for you, AI coding left out. How it went is shown only to you and to programs with a key |
 | `hackatime_send`, `hackatime_sent` | only if you send hours to Hackatime: the projects you chose and since when; start, end, day and project of each stretch sent, or left out for good (Hackatime had it, or an earlier day had too much there). Kept until the account is deleted. Never public |
 | `timelapses` | only for timelapses shared as a link: a hash of the link, owner, size, length, the file's SHA-256, when it was shared and when it is deleted. The videos are files in `timelapses/` next to the database, named by the link's hash, and never in a backup |
+| `missing_reports` | only reports you sent with `ember missing --send`: what is listed above, when, and the answer |
 | `program_keys` | name and key hash for YSWS programs (operators, not users) |
+| `program_requests` | only if you asked for a program at `/programs`: its name, short name, link and what you wrote, your Hack Club id and Slack id, what was decided, when, and the Slack id of who decided |
+| `organizer_sessions` | only while you are signed in at `/programs` (an hour at most): a hash of the cookie, your Hack Club id and Slack id |
 | `settings` | server settings, including the seal key |
 
 Never stored from heartbeats: file path or URL, line number, branch.
@@ -109,7 +118,7 @@ a username made from the first name are kept; the name is not.
 | Anyone on the internet | Profile (and Hackatime hours, labelled, unless the person turned that off; names of projects only Hackatime has show as "Private project" until the person chooses to show them), per-project daily hours, when in the day they worked (rounded to 15 minutes), verified hours, last sync, linked repo, receipt list and pages (including hours per tool name), JSON versions; three totals for all public (opted-in) accounts together (hours, hours this week, number of accounts) at `/.well-known/trackertracker.json` |
 | Anyone with a timelapse's link | That video, your username, and when it was shared and will be deleted |
 | A receipt reviewer | Project name, commit subjects, claimed vs recomputed hours, prompt counts, holds and notes |
-| A program with a key | Per-user stats, project names (private ones show "Private project") |
+| A program with a key | For anyone on the server: per-user stats, the exact start and end of work blocks, project names (private ones show "Private project"). Keys are made by the server operator, or by an organizer the operator approved |
 | The server operator | The database above, and shared timelapses while they exist |
 | Nobody | Prompt text, code, files (never sent; a timelapse you share shows what was on your screen) |
 

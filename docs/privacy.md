@@ -66,7 +66,7 @@ Ember also edits the hook files of the tools you ask it to set up (for example
 
 ## Art apps (only the ones you choose)
 
-For an app added with `ember apps add`, Ember checks every 5 seconds how long ago you
+For an app added with `ember apps add`, Ember checks every 2 seconds how long ago you
 last used the keyboard or mouse and whether that app is in front. It logs stretches of
 time with the app's name and your project for it. It never reads keys, window titles,
 file names or what is on screen, and it logs nothing while another app is in front.
@@ -131,6 +131,11 @@ stays on your computer: it goes to that place only, never to the Ember server.
 from while you were paused, or from a folder you excluded. The other place still gets
 it, as it would without Ember.
 
+**Reports of missing time.** Only when you run `ember missing --send` or press send in the app, and
+`ember missing --send` shows all of it first: the day and times, what you wrote, your Ember version, system
+and connected tools, how many minutes counted, and fixed words for what was found (such as `paused`).
+No project, folder or file names, unless you write them. Whoever runs the server reads it, with your username.
+
 **Hand edits.** The time, the project and how many lines and bytes you changed, like any other edit. No
 file name or code (see [below](#hand-edits-on-by-default)).
 
@@ -171,7 +176,8 @@ available as JSON.
   at the top of a receipt also shows counts of hand edits, test runs, commit
   events, days with activity and non-interactive prompts, for private projects
   too. A private project's commit sizes and repo stay hidden. A YSWS program with a key
-  can read per-user totals and project names (private ones hidden).
+  can read per-user totals, the exact times you worked and project names (private ones hidden).
+  Whoever runs the server decides which programs get one.
 - Someone with the link to a timelapse you shared sees the video and your username.
 - Nobody can read prompts, code or files, because the server never gets them. (A
   timelapse you share shows whatever was on your screen.)
@@ -206,7 +212,9 @@ in memory. The host (Nest, in Helsinki, Finland, or Fly.io) may keep ordinary re
 | Hackatime totals you reported (`external_days`, `external_accounts`) | until you turn it off or delete the account | not on the 45-day prune |
 | Receipts | until you delete the account | they are public to anyone with the link |
 | Timelapses you shared as a link | the 1 to 30 days you chose (14 if you didn't), or until you delete it or the account | the video is a file on the server's disk, never in its backups |
+| Reports of missing time you sent, and the answers (`missing_reports`) | until you delete the account | only you and whoever runs the server can see them |
 | Private-project flags, linked repo URLs | until you delete the account | |
+| A program you asked for at `/programs` (`program_requests`: what you wrote, your Hack Club and Slack ids, the decision) | until you delete the account, unless it was approved | an approved program stays, since its reviewers and members still use it |
 | Hold releases and undos (`hold_releases`: program, reviewer, reason, time) | until you delete the account | your export has them without the written reason, which only the program and whoever runs the server can see. The server's audit log keeps the receipt id, the program and the reviewer's name after that |
 | Program reviewer decisions and reviewer-entered hours (`approvals`, `manual_hours`) | kept after you delete the account | a program's payout record; holds your user id, not your name, so the same hours can't be paid twice by signing up again |
 | Hashes of the log entries a program approved time for (`paid_entries`; not your other projects' entries) | kept after you delete the account | only the hashes, with no account id, name, project or time, for the same reason |
@@ -275,13 +283,17 @@ Turn both off with `ember update --notices off` or `EMBER_NO_UPDATE_CHECK=1`.
 ## Keyboard and mouse use (on by default)
 
 This is how reading and coding by hand count, with or without an AI tool in use. While your
-computer is on, a process on it asks the system these things every 5 seconds:
+computer is on, a process on it asks the system these things every 2 seconds:
 
 - **How many seconds ago the keyboard or mouse was last used.** Not which key.
 - **Which app is in front, and which one the mouse is over.** The second is how a video beside your
   terminal is told from work. To find it, Ember looks up where the mouse is and drops that at once. Each name is
   compared with lists of terminals, editors, AI coding apps and web browsers built into Ember, then dropped.
   Not which page a browser shows. It is never written down, and neither is a window title.
+- **Where the program in front is stored** and, for Python, Node and the like, which file it was told
+  to run, read from its command line. This is how trying your own game or app counts. Both are
+  compared with the folders of your projects, then dropped. On Windows only where the program is
+  stored is read, and on Wayland nothing.
 - **On Wayland** each desktop says it its own way. Sway, Hyprland and similar send every
   window's app and title to any program that asks for the list; Ember throws the titles
   away unread. On KDE it loads a small script into KWin while it watches, and on GNOME
@@ -290,8 +302,10 @@ computer is on, a process on it asks the system these things every 5 seconds:
   session, others can ask the GNOME extension too. Wayland tells no program where
   the mouse is, so that isn't looked up there.
 
-Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was
-(art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are the exception: theirs are named).
+Your log gets stretches like this: "active for 60 seconds, project my-game". Not which app it was,
+with two exceptions: art apps you [choose yourself](#art-apps-only-the-ones-you-choose) are named, and time in
+your project's own program is labelled `own-program` (not its name or where it is). A receipt you send
+shows how long that was, so a reviewer can tell testing from coding.
 They go where your other events go: into your daily totals when you sync, and into a receipt you
 submit. A receipt shows when you were at the keyboard in that project, like its prompts already do.
 
@@ -388,9 +402,11 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   of an app you named, only while it is in front, and matches the app by its
   window class or program name, never by window title. Depending on your desktop,
   something on top of that window (a pop-up, a notification) can show in the
-  picture or appear as a black patch. This works on Linux with X11 only. On
-  macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
-  whole screen. A session started with `--app` stays limited to those apps.
+  picture or appear as a black patch. Where one window can't be
+  pictured (some Wayland desktops), `--app` refuses to run instead of picturing
+  the whole screen. On GNOME with Wayland it works only for the apps `ember apps`
+  lists, through Ember's GNOME extension: any program on your computer can ask
+  that extension, so it pictures nothing else. A session started with `--app` stays limited to those apps.
   `--app` limits the screen pictures only: `--camera` still sees the room.
 - If a program asks for a timelapse as proof, you can send it the video yourself,
   or make a link to it with `ember kindle share` (below). Nothing shares it for you.
@@ -409,11 +425,12 @@ auto on`. `ember kindle auto off` turns it off, and stops one that is running.
   long ago you used the keyboard or mouse.
 - A timelapse starts when a creative app, one that [`ember apps`](../README.md)
   lists, has been in front for about 10 seconds, whether or not you chose it
-  there. Every 15 seconds it takes a picture of your screen, and keeps it only
+  there. Every 15 seconds it takes a picture of that app's window, and keeps it only
   if that app, or another of them, was in front and you were there both before
   and after. Nothing is pictured while you are in another app.
-- A picture shows everything on the screen then: a window beside the app, a
-  notification, on Windows your other monitors too.
+- The rest of the screen is not in the picture. On Linux, something on top of the
+  window (a pop-up, a notification) can be. Up to v0.2 these pictures showed the
+  whole screen.
 - Ember can't tell which file is open, so files from folders you excluded are
   pictured too. Pause Ember first.
 - No picture is taken while Ember is paused, while your last prompt, edit or

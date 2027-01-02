@@ -177,6 +177,51 @@ test('the hand-edits watcher has the project only while it is on and looking', (
   assert.equal(cli.watched(root, now), true, 'on by default');
 });
 
+test('with no AI around, the watcher has the projects you used lately while you code', (t) => {
+  const data = useDataDir(t);
+  const root = temp(t);
+  const now = 1_700_000_000;
+  const json = (name, value) => fs.writeFileSync(path.join(data, name), JSON.stringify(value));
+  const told = { hand_told: true, activity_told: true };
+  fs.mkdirSync(path.join(data, 'hand-edits'), { recursive: true });
+  json('control.json', told);
+  json('hand-edits/a.json', { root, project: 'x', last_ai: 0, last_you: now - 86_400, running: {} });
+  assert.equal(cli.watched(root, now), false, 'nothing says that you use a coding app');
+  fs.writeFileSync(path.join(data, 'activity_at_work'), String(now - 10));
+  assert.equal(cli.watched(root, now), true);
+  assert.equal(cli.watched(root, now + 51), false, 'the watcher takes only what is saved within a minute');
+  for (const off of ['hand_edits', 'hand_coding', 'activity']) {
+    json('control.json', { ...told, [off]: false });
+    assert.equal(cli.watched(root, now), false, `${off} switched off`);
+  }
+  json('control.json', told);
+  // It looks at five, the ones used last.
+  for (let i = 0; i < 5; i++) {
+    const file = `hand-edits/b${i}.json`;
+    json(file, { root: path.join(data, `other${i}`), project: 'y', last_ai: 0, last_you: now - 60 });
+  }
+  assert.equal(cli.watched(root, now), false, 'the sixth is not looked at');
+  json('hand-edits/a.json', { root, project: 'x', last_ai: 0, last_you: now - 31 * 86_400 });
+  assert.equal(cli.watched(root, now), false, 'forgotten after a month');
+});
+
+test('a linked worktree has the name of its repository', (t) => {
+  const dir = temp(t);
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd });
+  const game = path.join(dir, 'game');
+  fs.mkdirSync(game);
+  git(game, 'init', '-q');
+  git(game, 'commit', '-q', '--allow-empty', '-m', 'first');
+  git(game, 'worktree', 'add', '-q', 'trees/fix-jump');
+  const tree = path.join(game, 'trees', 'fix-jump');
+  assert.equal(placeOf(tree, tree).project, 'game');
+  assert.equal(placeOf(game, game).project, 'game');
+  git(dir, 'clone', '-q', '--bare', game, 'shop.git');
+  git(path.join(dir, 'shop.git'), 'worktree', 'add', '-q', path.join(dir, 'fix'));
+  assert.equal(placeOf(path.join(dir, 'fix'), dir).project, 'shop');
+});
+
 test("Ember.js's own `ember` is not mistaken for Ember", async (t) => {
   if (process.platform === 'win32') return t.skip('uses a shell script');
   const dir = temp(t);
