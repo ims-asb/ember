@@ -129,6 +129,7 @@ def privacy():
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
 <tr><td><code>explain.html</code></td><td>The page <code>ember explain --web</code> writes: times, project names, tools and the rule behind each stretch. It loads nothing from the web.</td></tr>
+<tr><td><code>map.html</code></td><td>The page <code>ember map --web</code> writes: file names, time and commit messages of one project, but no code. It loads nothing from the web.</td></tr>
 <tr><td><code>submitted.jsonl</code></td><td>The project, time span and device of each receipt you sent, so <code>ember move</code> leaves that time alone.</td></tr>
 <tr><td><code>reminder.json</code></td><td>Whether the desktop app's streak reminder is off, and the day it last reminded you.</td></tr>
 <tr><td><code>remotes.json</code></td><td>Servers you added with <code>ember remote add</code>.</td></tr>

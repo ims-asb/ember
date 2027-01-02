@@ -42,7 +42,7 @@ pub fn names_ai(message: &str) -> bool {
     })
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)

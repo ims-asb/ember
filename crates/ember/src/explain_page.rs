@@ -183,7 +183,7 @@ fn day<E: Filing>(
     }
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -425,25 +425,38 @@ pub fn render<E: Filing + Clone>(
         body.push_str(&section(n, d, offset, &rules));
     }
     let what = project.map_or("All projects".to_string(), esc);
-    Ok(format!(
+    Ok(frame(
+        "Why did this count?",
+        "",
+        &format!(
+            "<h1>Why did this count?</h1>\
+             <p class=rest>{what} &middot; local times &middot; this file is only on your computer</p>\
+             <nav aria-label=Days>{nav}</nav>\
+             <div id=show role=group aria-label='Show' hidden><button data-show=all aria-pressed=true>All</button>\
+             <button data-show=yes aria-pressed=false>Counted</button>\
+             <button data-show=no aria-pressed=false>Not counted</button></div>\
+             {body}"
+        ),
+        JS,
+    ))
+}
+
+/// A whole private page: `body` under Ember's name, in its font and colours. It
+/// loads nothing from the web.
+pub(crate) fn frame(title: &str, css: &str, body: &str, js: &str) -> String {
+    format!(
         "<!doctype html><html lang=en><head><meta charset=utf-8>\
          <meta name=viewport content='width=device-width,initial-scale=1'>\
          <meta name=referrer content=no-referrer>\
-         <title>Why did this count? ember</title>\
-         <style>@font-face{{font-family:Figtree;font-weight:300 900;src:url(data:font/woff2;base64,{font}) format('woff2')}}\n{CSS}</style></head>\
+         <title>{title} ember</title>\
+         <style>@font-face{{font-family:Figtree;font-weight:300 900;src:url(data:font/woff2;base64,{font}) format('woff2')}}\n{CSS}{css}</style></head>\
          <body><header><svg viewBox='0 0 100 100' aria-hidden=true>\
          <g fill='#ff8c37'><rect x=10 y=12 width=20 height=76 rx=5 /><rect x=10 y=12 width=56 height=20 rx=5 />\
          <rect x=72 y=12 width=18 height=20 rx=5 /><rect x=10 y=68 width=80 height=20 rx=5 /></g>\
          <rect x=10 y=40 width=62 height=20 rx=5 fill='#ec3750'/></svg>ember</header>\
-         <main><h1>Why did this count?</h1>\
-         <p class=rest>{what} &middot; local times &middot; this file is only on your computer</p>\
-         <nav aria-label=Days>{nav}</nav>\
-         <div id=show role=group aria-label='Show' hidden><button data-show=all aria-pressed=true>All</button>\
-         <button data-show=yes aria-pressed=false>Counted</button>\
-         <button data-show=no aria-pressed=false>Not counted</button></div>\
-         {body}</main><script>{JS}</script></body></html>\n",
+         <main>{body}</main><script>{js}</script></body></html>\n",
         font = base64(FONT),
-    ))
+    )
 }
 
 /// Today in local time, `YYYY-MM-DD`.

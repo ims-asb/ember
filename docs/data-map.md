@@ -31,6 +31,7 @@ Not legal advice.
 | AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
 | Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
+| Time map page | `~/.ember/map.html` | File names, time and commit messages of one project, made from git, the local log and Claude Code's session files when you run `ember map --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
 | Where the program is | `~/.ember/program` | Written when `ember setup` adds an editor plugin, so the plugin can find `ember` or the desktop app. Never sent. |

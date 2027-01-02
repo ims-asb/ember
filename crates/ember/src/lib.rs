@@ -61,6 +61,8 @@ pub mod ssh_seen;
 pub mod store;
 pub mod sync;
 pub mod taskui;
+pub mod timemap;
+pub mod timemap_page;
 pub mod tokens;
 pub mod turns;
 pub mod tz;

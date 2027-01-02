@@ -12,6 +12,11 @@
 //!                                 where one day's time went, and the rule behind each action
 //!   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
 //!                                 the same as a page, a week at a time
+//!   ember map [FILE] [--project NAME]
+//!                                 which files your hours went into, and what you changed again;
+//!                                 with FILE, its lines and the time behind them
+//!   ember map --web [--project NAME] [--out FILE]
+//!                                 the same as a page
 //!   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
 //!                                 put wrongly filed time under the right project
 //!                                 (the log itself is never edited)
@@ -80,7 +85,7 @@ use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
     journal, kindle, logread, moves, native_host, plugins, preview, remote, session_notes, setup,
-    ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
+    ssh_seen, store, sync, taskui, timemap, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -92,6 +97,8 @@ const USAGE: &str = "usage:
   ember report [--days N]
   ember explain [--date YYYY-MM-DD] [--project NAME] [--all]
   ember explain --web [--days N] [--date YYYY-MM-DD] [--project NAME] [--out FILE]
+  ember map [FILE] [--project NAME]
+  ember map --web [--project NAME] [--out FILE]
   ember missing [--date YYYY-MM-DD] [--start HH:MM] [--end HH:MM] [--send [--kind KIND] [--note TEXT] [--yes]]
   ember move --from OLD --to NEW [--date YYYY-MM-DD [--start HH:MM] [--end HH:MM]]
   ember move [list | undo [NUMBER]]
@@ -243,6 +250,7 @@ pub fn run() -> ExitCode {
             result(done)
         }
         ["explain", rest @ ..] => result(explain_cmd(rest)),
+        ["map", rest @ ..] => result(map_cmd(rest)),
         ["missing", rest @ ..] => {
             import_quietly();
             result(crate::missing::run(rest))
@@ -1359,6 +1367,23 @@ fn explain_cmd(rest: &[&str]) -> Result<(), String> {
             &rules
         )
     );
+    Ok(())
+}
+
+/// `ember map`: which files your hours went into.
+fn map_cmd(rest: &[&str]) -> Result<(), String> {
+    import_quietly();
+    let out = flag(rest, "--out")?;
+    let file = rest.first().copied().filter(|a| !a.starts_with("--"));
+    let web = rest.contains(&"--web");
+    let page = timemap::run(file, flag(rest, "--project")?, web, out.map(Into::into))?;
+    if let Some(path) = page {
+        println!("Wrote {}", path.display());
+        if out.is_none() {
+            sync::open_in_browser(&path.to_string_lossy());
+            println!("Opening it in your browser. If it can't read that folder, add `--out map.html` and open that file.");
+        }
+    }
     Ok(())
 }
 
