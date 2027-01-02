@@ -1531,6 +1531,7 @@ async fn profile_json(
     Path(username): Path<String>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
+    let username = username.to_lowercase();
     Ok(Json(profile_data(&s, &username, q.days.unwrap_or(7))?).into_response())
 }
 
@@ -1738,6 +1739,7 @@ async fn profile_html(
     Path(username): Path<String>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
+    let username = username.to_lowercase();
     let days = q.days.unwrap_or(7);
     let data = profile_data(&s, &username, days)?;
     if data["suspended"] == true {
@@ -1969,6 +1971,7 @@ async fn project_json(
     Path((username, project)): Path<(String, String)>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
+    let username = username.to_lowercase();
     Ok(Json(project_data(&s, &username, &project, q.days.unwrap_or(7))?).into_response())
 }
 
@@ -2003,6 +2006,7 @@ async fn project_html(
     Path((username, project)): Path<(String, String)>,
     Query(q): Query<ProfileQuery>,
 ) -> ApiResult {
+    let username = username.to_lowercase();
     let days = q.days.unwrap_or(30);
     let data = project_data(&s, &username, &project, days)?;
     if data["suspended"] == true {
@@ -6635,6 +6639,34 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(profile(&app, "luke").await["total_credited_secs"], 900);
+    }
+
+    #[tokio::test]
+    async fn a_username_in_any_case_finds_every_public_page() {
+        let app = app();
+        let token = signup_token(&app, "Luke").await; // stored as "luke"
+        sync_day(&app, &token, &today(), "Game", 600, None).await;
+        for page in [
+            "/u/Luke",
+            "/u/LUKE/Game",
+            "/recap/Luke",
+            "/api/users/Luke",
+            "/api/users/Luke/stats",
+            "/api/users/Luke/blocks",
+            "/api/users/Luke/live",
+            "/api/users/Luke/projects/Game",
+        ] {
+            let req = Request::get(page).body(Body::empty()).unwrap();
+            let code = app.clone().oneshot(req).await.unwrap().status();
+            assert_eq!(code, StatusCode::OK, "{page}");
+        }
+        // The page shows and links the name as it is stored.
+        let (_, html) = call(&app, "GET", "/u/Luke", None, json!(null)).await;
+        assert!(html.contains("/u/luke/Game"), "{html}");
+        // A project's name keeps its case: "game" is another project.
+        let (code, _) = call(&app, "GET", "/u/luke/game", None, json!(null)).await;
+        let (nope, _) = call(&app, "GET", "/u/luke/nothing", None, json!(null)).await;
+        assert_eq!(code, nope);
     }
 
     // ---- RT-09: day rows are the client's word ----
