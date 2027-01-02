@@ -164,7 +164,8 @@ jobs:
           ls -l dist
 
       # Install each one as a person would, run it as the command line, then
-      # open the window and check it is still running a few seconds later.
+      # open the window and check it is still running a few seconds later. Opening
+      # it again has to bring back that window, not start a second Ember.
       - name: Smoke test (AppImage)
         if: runner.os == 'Linux'
         shell: bash
@@ -179,8 +180,16 @@ jobs:
           grep -F "$app" "$HOME/.claude/settings.json" || { cat "$HOME/.claude/settings.json"; exit 1; }
           if grep -F '.mount_' "$HOME/.claude/settings.json"; then exit 1; fi
           echo "One hook call:"; time (echo '{"hook_event_name":"Stop","session_id":"s","cwd":"/tmp"}' | "$app" hook claude-code)
-          rc=0; timeout 15 xvfb-run -a "$app" || rc=$?
-          [ "$rc" = 124 ] || { echo "the app exited by itself ($rc)"; exit 1; }
+          cat > twice.sh <<'SH'
+          "$1" & pid=$!
+          sleep 10
+          kill -0 "$pid" || { echo "the app exited by itself"; exit 1; }
+          rc=0; timeout 15 "$1" || rc=$?
+          [ "$rc" = 0 ] || { echo "opened twice, it runs twice ($rc)"; exit 1; }
+          kill -0 "$pid" || { echo "the first one stopped"; exit 1; }
+          kill "$pid"
+          SH
+          xvfb-run -a dbus-run-session -- bash twice.sh "$app"
       - name: Smoke test (dmg)
         if: matrix.target == 'aarch64-apple-darwin'
         shell: bash
@@ -197,7 +206,29 @@ jobs:
           "$bin" & pid=$!
           sleep 10
           kill -0 "$pid" || { echo "the app exited by itself"; exit 1; }
+          "$bin" & again=$!
+          sleep 10
+          if kill -0 "$again"; then echo "opened twice, it runs twice"; exit 1; fi
+          kill -0 "$pid" || { echo "the first one stopped"; exit 1; }
           kill "$pid"
+      - name: A closed window comes back (Mac)
+        if: always() && matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          cat > windows.swift <<'SW'
+          import CoreGraphics
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+          print(all.filter { ($0["kCGWindowOwnerName"] as? String ?? "").lowercased().hasPrefix("ember") && ($0["kCGWindowLayer"] as? Int) == 0 }.count)
+          SW
+          swiftc -o windows windows.swift
+          pkill ember-app || true
+          open "$RUNNER_TEMP/Ember.app"; sleep 8
+          echo "opened: $(./windows)"; [ "$(./windows)" = 1 ]
+          osascript -e 'tell application "System Events" to click (first button of window 1 of process "ember-app" whose subrole is "AXCloseButton")'; sleep 2
+          echo "closed: $(./windows)"; [ "$(./windows)" = 0 ]
+          open "$RUNNER_TEMP/Ember.app"; sleep 4
+          echo "opened again: $(./windows)"; [ "$(./windows)" = 1 ]
+          pkill ember-app
       - name: Smoke test (msi)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -216,6 +247,9 @@ jobs:
           $gui = Start-Process $exe -PassThru
           Start-Sleep 10
           if ($gui.HasExited) { throw "the app exited by itself ($($gui.ExitCode))" }
+          $again = Start-Process $exe -PassThru
+          if (-not $again.WaitForExit(15000)) { throw 'opened twice, it runs twice' }
+          if ($gui.HasExited) { throw "the first one stopped ($($gui.ExitCode))" }
           Stop-Process -Id $gui.Id -Force
           $gui.WaitForExit()
           # Removing the app must not leave Claude Code running a missing program.
@@ -223,10 +257,15 @@ jobs:
           New-Item -ItemType Directory -Force (Split-Path $claude) | Out-Null
           Start-Process $exe -ArgumentList 'setup claude-code --write' -Wait
           if ((Get-Content -Raw $claude) -notlike '*ember-app.exe*') { throw 'the hooks were not added' }
+          # A second copy, such as the command, goes on counting.
+          $second = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\second").FullName + '\ember-app.exe'
+          Copy-Item $exe $second
+          Start-Process $second -ArgumentList 'setup cursor --write' -Wait
           $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
           if (Test-Path $exe) { throw 'still installed' }
           if ((Get-Content -Raw $claude) -like '*ember-app.exe*') { throw 'the hooks are still there' }
+          if ((Get-Content -Raw "$env:USERPROFILE\.cursor\hooks.json") -notlike '*second*ember-app.exe*') { throw 'the second copy lost its hooks' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}

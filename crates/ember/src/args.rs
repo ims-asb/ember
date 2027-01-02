@@ -135,7 +135,7 @@ const COMMANDS: &[Command] = &[
         name: "setup",
         positional: &["[tool|all]"],
         valued: &[],
-        switches: &["--write", "--remove", "--yes", "--check"],
+        switches: &["--write", "--remove", "--this-copy", "--yes", "--check"],
     },
     Command {
         name: "help",

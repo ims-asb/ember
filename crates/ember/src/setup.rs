@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -46,13 +46,18 @@ fn hook_cmd(exe: &str, tool: &str) -> String {
 /// Whether `command` is exactly the shape Ember writes: `"<path>" hook <tool>`.
 /// A user's own wrapper script that merely mentions it does not match.
 fn is_ember_command(command: &str, tool: &str) -> bool {
-    let suffix = format!("\" hook {tool}");
+    ember_program(command, tool).is_some()
+}
+
+/// The program such a command runs.
+fn ember_program<'a>(command: &'a str, tool: &str) -> Option<&'a str> {
     command
         .strip_prefix("& ")
         .unwrap_or(command)
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
-        .is_some_and(|path| !path.is_empty() && !path.contains('"'))
+        .strip_prefix('"')?
+        .strip_suffix(tool)?
+        .strip_suffix("\" hook ")
+        .filter(|path| !path.is_empty() && !path.contains('"'))
 }
 
 /// Point every existing Ember command for `tool` at `cmd` (the binary may have
@@ -203,7 +208,7 @@ fn installed_claude_version(home: &Path, path: Option<OsString>) -> Option<(u64,
 
 /// The version `program --version` prints, giving up after `wait`.
 fn version_of(program: &Path, wait: Duration) -> Option<(u64, u64, u64)> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::store::outside(program);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -755,24 +760,51 @@ pub fn json_hook_state(text: &str, tool: &str, exe: &str) -> Install {
 /// every one of them is there: a second copy, such as the desktop app beside the
 /// command.
 pub fn hook_programs(text: &str, tool: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(no_bom(text)).ok()?;
+    let programs = programs_in(text, tool);
+    (!programs.is_empty() && programs.iter().all(|p| Path::new(p).is_file())).then_some(programs)
+}
+
+/// The programs Ember's hooks or plugin for `tool` run, whether or not they
+/// are still there.
+pub fn programs_in(text: &str, tool: &str) -> Vec<String> {
+    if matches!(tool, "opencode" | "kilo" | "amp") {
+        return plugin_program(text).into_iter().collect();
+    }
+    let Ok(v) = serde_json::from_str::<Value>(no_bom(text)) else {
+        return Vec::new();
+    };
     let mut commands = Vec::new();
     collect_commands(&v, &mut commands);
-    let suffix = format!("\" hook {tool}");
     let mut programs: Vec<String> = commands
         .iter()
-        .filter(|c| is_ember_command(c, tool))
-        .filter_map(|c| {
-            c.strip_prefix("& ")
-                .unwrap_or(c)
-                .strip_prefix('"')?
-                .strip_suffix(suffix.as_str())
-                .map(String::from)
-        })
+        .filter_map(|c| ember_program(c, tool).map(String::from))
         .collect();
     programs.sort();
     programs.dedup();
-    (!programs.is_empty() && programs.iter().all(|p| Path::new(p).is_file())).then_some(programs)
+    programs
+}
+
+/// The program Ember's opencode, Kilo or Amp plugin runs.
+fn plugin_program(text: &str) -> Option<String> {
+    if !text.starts_with(OPENCODE_MARKER) {
+        return None;
+    }
+    let exe = text
+        .lines()
+        .find_map(|l| l.strip_prefix("const EMBER = "))?;
+    serde_json::from_str(exe.trim()).ok()
+}
+
+/// Whether `program` is another copy of Ember that is still there, such as the
+/// command beside the desktop app. What runs it has to stay when this copy goes.
+pub fn is_other_copy(program: &str) -> bool {
+    let own = crate::store::self_path();
+    let program = Path::new(program);
+    program.is_file()
+        && match (program.canonicalize(), Path::new(&own).canonicalize()) {
+            (Ok(a), Ok(b)) => a != b,
+            _ => program != Path::new(&own),
+        }
 }
 
 /// Look at the text of a git `post-commit` hook.
@@ -849,26 +881,23 @@ pub enum Removal {
     DeleteFile,
 }
 
-/// A command that is exactly Ember's own shape for any tool.
-fn is_any_ember_command(command: &str) -> bool {
-    TOOLS.iter().any(|t| is_ember_command(command, t))
-}
-
 /// Remove Ember's hook entries, and any group or list that is left empty by
-/// that. Returns whether anything was removed.
-fn strip_ember(v: &mut Value) -> bool {
+/// that, but not the entries whose program is one to `keep`. Returns whether
+/// anything was removed.
+fn strip_ember(v: &mut Value, keep: fn(&str) -> bool) -> bool {
     match v {
         Value::Array(items) => {
             let mut changed = false;
             for item in items.iter_mut() {
-                changed |= strip_ember(item);
+                changed |= strip_ember(item, keep);
             }
             let before = items.len();
             items.retain(|item| {
                 let own = item
                     .get("command")
                     .and_then(Value::as_str)
-                    .is_some_and(is_any_ember_command);
+                    .and_then(|c| TOOLS.iter().find_map(|t| ember_program(c, t)))
+                    .is_some_and(|program| !keep(program));
                 let emptied = item
                     .get("hooks")
                     .and_then(Value::as_array)
@@ -884,7 +913,7 @@ fn strip_ember(v: &mut Value) -> bool {
                 let Some(child) = map.get_mut(&k) else {
                     continue;
                 };
-                if strip_ember(child) {
+                if strip_ember(child, keep) {
                     changed = true;
                     // A list or table that only held Ember's entries goes too.
                     let empty = match child {
@@ -905,12 +934,17 @@ fn strip_ember(v: &mut Value) -> bool {
 }
 
 /// Take Ember's hooks out of a JSON hooks file (Claude Code, Cursor, Copilot,
-/// Gemini, Qwen, Antigravity), keeping everything else in it.
-pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String> {
+/// Gemini, Qwen, Antigravity), keeping everything else in it, and the hooks
+/// that run a program to `keep`.
+pub fn remove_json_hooks(
+    text: &str,
+    file_name: &str,
+    keep: fn(&str) -> bool,
+) -> Result<Removal, String> {
     let Ok(mut v) = serde_json::from_str::<Value>(no_bom(text)) else {
         return Err("is not valid JSON; not touching it".into());
     };
-    if !strip_ember(&mut v) {
+    if !strip_ember(&mut v, keep) {
         return Ok(Removal::Nothing);
     }
     // Ember's own file (copilot's ember.json) has nothing left but a version.
@@ -928,9 +962,9 @@ pub fn remove_json_hooks(text: &str, file_name: &str) -> Result<Removal, String>
 }
 
 /// Ember's plugin files (opencode, amp) are all Ember's: delete them, but only
-/// if they are really Ember's.
-pub fn remove_plugin(text: &str) -> Removal {
-    if text.starts_with(OPENCODE_MARKER) {
+/// if they are really Ember's and don't run a program to `keep`.
+pub fn remove_plugin(text: &str, keep: fn(&str) -> bool) -> Removal {
+    if text.starts_with(OPENCODE_MARKER) && !plugin_program(text).is_some_and(|p| keep(&p)) {
         Removal::DeleteFile
     } else {
         Removal::Nothing
@@ -1123,6 +1157,8 @@ mod tests {
     use super::*;
 
     const EXE: &str = "/usr/local/bin/ember";
+    /// Taking Ember out with no other copy to keep.
+    const NONE: fn(&str) -> bool = |_| false;
 
     #[test]
     fn claude_transcript_retention_is_added_never_changed() {
@@ -1193,7 +1229,7 @@ mod tests {
             new,
             "safe to run twice"
         );
-        let Removal::Rewrite(gone) = remove_json_hooks(&new, "settings.json").unwrap() else {
+        let Removal::Rewrite(gone) = remove_json_hooks(&new, "settings.json", NONE).unwrap() else {
             panic!("Ember was there");
         };
         assert!(!gone.contains("hook claude-code"));
@@ -1224,7 +1260,7 @@ mod tests {
     /// process still holds it open ("text file busy").
     #[cfg(unix)]
     fn wait_until_runnable(script: &Path) {
-        while Command::new(script)
+        while std::process::Command::new(script)
             .output()
             .is_err_and(|e| e.raw_os_error() == Some(26))
         {
@@ -1581,14 +1617,14 @@ mod tests {
         let theirs = r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
         let both = merge_claude_settings(Some(theirs), EXE, false).unwrap();
         // Only Ember's: everything empties out.
-        let Removal::Rewrite(out) = remove_json_hooks(&mine, "settings.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&mine, "settings.json", NONE).unwrap() else {
             panic!()
         };
         let v: Value = serde_json::from_str(&out).unwrap();
         // The retention setting stays; it is the user's transcripts, not a hook.
         assert_eq!(v, json!({"cleanupPeriodDays": CLAUDE_KEEP_DAYS}));
         // With the user's hook: it stays, and so does the rest.
-        let Removal::Rewrite(out) = remove_json_hooks(&both, "settings.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "settings.json", NONE).unwrap() else {
             panic!()
         };
         let v: Value = serde_json::from_str(&out).unwrap();
@@ -1598,28 +1634,28 @@ mod tests {
         assert!(!out.contains("ember"));
         // Nothing to remove.
         assert_eq!(
-            remove_json_hooks(theirs, "settings.json").unwrap(),
+            remove_json_hooks(theirs, "settings.json", NONE).unwrap(),
             Removal::Nothing
         );
-        assert!(remove_json_hooks("{ nope", "settings.json").is_err());
+        assert!(remove_json_hooks("{ nope", "settings.json", NONE).is_err());
     }
 
     #[test]
     fn removing_other_tools_hooks() {
         let cursor = merge_cursor_hooks(None, EXE).unwrap();
-        let Removal::Rewrite(out) = remove_json_hooks(&cursor, "hooks.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&cursor, "hooks.json", NONE).unwrap() else {
             panic!()
         };
         assert!(!out.contains("ember"));
         let copilot = merge_copilot_hooks(None, EXE).unwrap();
         assert_eq!(
-            remove_json_hooks(&copilot, "ember.json").unwrap(),
+            remove_json_hooks(&copilot, "ember.json", NONE).unwrap(),
             Removal::DeleteFile
         );
         // Someone's own hook in the same file stays.
         let mine = r#"{"version":1,"hooks":{"Stop":[{"type":"command","command":"say done"}]}}"#;
         let both = merge_copilot_hooks(Some(mine), EXE).unwrap();
-        let Removal::Rewrite(out) = remove_json_hooks(&both, "ember.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&both, "ember.json", NONE).unwrap() else {
             panic!("the file holds a hook of the person's own")
         };
         assert_eq!(
@@ -1627,7 +1663,8 @@ mod tests {
             serde_json::from_str::<Value>(mine).unwrap()
         );
         let gemini = merge_gemini_settings(Some(r#"{"theme":"dark"}"#), EXE).unwrap();
-        let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&gemini, "settings.json", NONE).unwrap()
+        else {
             panic!()
         };
         assert!(out.contains("dark") && !out.contains("ember"));
@@ -1636,8 +1673,8 @@ mod tests {
     #[test]
     fn removing_plugins_and_the_git_hook() {
         let plugin = opencode_plugin(None, EXE).unwrap();
-        assert_eq!(remove_plugin(&plugin), Removal::DeleteFile);
-        assert_eq!(remove_plugin("// mine"), Removal::Nothing);
+        assert_eq!(remove_plugin(&plugin, NONE), Removal::DeleteFile);
+        assert_eq!(remove_plugin("// mine", NONE), Removal::Nothing);
 
         let fresh = merge_post_commit(None, EXE);
         assert_eq!(remove_post_commit(&fresh), Removal::DeleteFile);
@@ -1763,7 +1800,7 @@ mod tests {
         assert_eq!(merge_junie_config(Some(&out), EXE).unwrap(), out);
         let moved = merge_junie_config(Some(&out), "/new/ember").unwrap();
         assert!(!moved.contains(EXE));
-        let Removal::Rewrite(left) = remove_json_hooks(&out, "config.json").unwrap() else {
+        let Removal::Rewrite(left) = remove_json_hooks(&out, "config.json", NONE).unwrap() else {
             panic!("the user's settings stay");
         };
         assert!(left.contains("echo mine") && !left.contains("hook junie"));
@@ -1817,7 +1854,7 @@ mod tests {
         assert!(w.contains("pre_read_code") && w.contains("pre_user_prompt"));
         assert_eq!(merge_windsurf_hooks(Some(&w), EXE).unwrap(), w);
         assert_eq!(json_hook_state(&w, "windsurf", EXE), Install::Current);
-        let Removal::Rewrite(out) = remove_json_hooks(&w, "hooks.json").unwrap() else {
+        let Removal::Rewrite(out) = remove_json_hooks(&w, "hooks.json", NONE).unwrap() else {
             panic!("rewrite")
         };
         assert!(out.contains("pre_read_code") && !out.contains("windsurf"));

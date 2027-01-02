@@ -75,15 +75,9 @@ fn names(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether some process is recording this folder: its lock is still being
-/// touched.
+/// Whether some process is recording this folder.
 fn locked(dir: &Path) -> bool {
-    let every = saved_every(dir).unwrap_or(10);
-    fs::metadata(dir.join("record.lock"))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age.as_secs() < (every * 5).max(60) as u64)
+    being_recorded(dir, saved_every(dir).unwrap_or(10))
 }
 
 fn count_frames(dir: &Path) -> usize {
@@ -205,35 +199,45 @@ pub(super) fn start_named(
         })
         .find(|(_, d)| !d.exists())
         .ok_or("could not name a new timelapse")?;
-    private_dirs(&dir.join("frames"))?;
-    let lock = Lock::take(&dir, every)?;
-    fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
-    // Paused Ember means no pictures at all, the first one included.
-    let first = if paused_in(&dir, &data)? {
-        Ok(())
-    } else {
-        capture_one(&dir, now, &mut *grab).map(|_| ())
+    let mut first = || {
+        private_dirs(&dir.join("frames"))?;
+        let lock = Lock::take(&dir, every)?;
+        fs::write(dir.join("every"), every.to_string()).map_err(|e| e.to_string())?;
+        // Paused Ember means no pictures at all, the first one included.
+        let taken = !paused_in(&dir, &data)?;
+        if taken {
+            capture_one(&dir, now, &mut *grab)?;
+        }
+        Ok((lock, i64::from(taken)))
     };
-    if let Err(e) = first {
-        drop(lock);
-        let _ = fs::remove_dir_all(&dir);
-        return Err(e);
-    }
+    let (lock, taken) = match first() {
+        Ok(got) => got,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, folder) = (stop.clone(), dir);
     let thread = std::thread::spawn(move || {
         // The first picture is taken; wait one interval before the next.
         for _ in 0..every {
             if flag.load(Ordering::Relaxed) {
-                return Ok(1);
+                break;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
             lock.touch();
         }
         let mut quiet = |_: &str| {};
-        record_loop(
-            &data, &folder, every, None, &flag, &lock, &mut *grab, None, &mut quiet,
-        )
+        let done = record_loop(
+            &data, &folder, every, None, taken, &flag, &lock, &mut *grab, None, &mut quiet,
+        );
+        drop(lock);
+        // Paused the whole time: there is nothing to keep, and no list shows it.
+        if count_frames(&folder) == 0 {
+            let _ = fs::remove_dir_all(&folder);
+        }
+        done
     });
     *slot = Some(Recorder {
         name: name.clone(),
@@ -245,14 +249,27 @@ pub(super) fn start_named(
     Ok(name)
 }
 
-/// Stop this app's recording and wait for it to finish its last picture.
+/// Stop this app's recording and wait for it to finish its last picture. Until
+/// then it is still this app's recording, so [`live`] keeps finding it here.
 pub fn stop() {
-    let Some(mut r) = recorder().take() else {
-        return;
+    let ours = match recorder().as_ref() {
+        Some(r) => r.stop.clone(),
+        None => return,
     };
-    r.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = r.thread.take() {
-        let _ = t.join();
+    ours.store(true, Ordering::Relaxed);
+    loop {
+        let mut slot = recorder();
+        match slot.as_ref() {
+            Some(r) if Arc::ptr_eq(&r.stop, &ours) => {
+                if r.thread.as_ref().is_none_or(JoinHandle::is_finished) {
+                    *slot = None;
+                    return;
+                }
+            }
+            _ => return,
+        }
+        drop(slot);
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -390,6 +407,41 @@ mod tests {
         fs::write(root.join(&name).join("paused"), b"").unwrap();
         assert_eq!(recording(&data), Recording::Auto { paused: true });
         stop();
+
+        // While the last picture is still being taken, it is still ours to stop.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut n = 0;
+        let slow: BoxedGrab = Box::new(move |p| {
+            n += 1;
+            if n > 1 {
+                let _ = wait.recv();
+            }
+            fs::write(p, b"picture").map_err(|e| e.to_string())
+        });
+        let name = start(slow).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let stopping = std::thread::spawn(stop);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!stopping.is_finished());
+        assert!(recorder()
+            .as_ref()
+            .is_some_and(|r| r.name == name && r.thread.is_some()));
+        go.send(()).unwrap();
+        stopping.join().unwrap();
+        assert!(recorder().is_none());
+
+        // Paused from start to stop leaves nothing behind.
+        let before = names(&root).len();
+        crate::control::set_paused(&data, true).unwrap();
+        start(fake()).unwrap();
+        assert_eq!(names(&root).len(), before + 1);
+        stop();
+        assert_eq!(names(&root).len(), before);
+
+        // Nor does one that can't tell whether Ember is paused.
+        fs::write(data.join("control.json"), "{oops").unwrap();
+        assert!(start(fake()).is_err());
+        assert_eq!(names(&root).len(), before);
         let _ = fs::remove_dir_all(&data);
     }
 }

@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::{store, update};
@@ -389,7 +389,7 @@ fn each_editor(
 
 /// Run an editor's command line, giving up after [`WAIT`].
 fn run(program: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
-    let mut command = Command::new(program);
+    let mut command = store::outside(program);
     command
         .args(args)
         .stdin(Stdio::null())

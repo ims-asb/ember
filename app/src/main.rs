@@ -57,6 +57,11 @@ async fn settings() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+async fn account() -> Result<serde_json::Value, String> {
+    blocking(|| json(ember::appctl::account())).await
+}
+
+#[tauri::command]
 async fn setup_all() -> Result<Vec<String>, String> {
     blocking(ember::appctl::setup_all).await
 }
@@ -414,6 +419,7 @@ fn watch_recording(
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
+        let _ = w.unminimize();
         let _ = w.set_focus();
     }
 }
@@ -433,9 +439,15 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::FAILURE;
         }
+        ember::store::leave_appimage();
         return ember::cli::run();
     }
     tauri::Builder::default()
+        // Opening Ember again brings back the one that is already running, often in
+        // the tray. This has to be the first plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            panel::open_main(app.clone());
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
@@ -446,6 +458,7 @@ fn main() -> std::process::ExitCode {
             panel::panel_close,
             panel::open_main,
             settings,
+            account,
             setup_all,
             sign_in,
             sign_out,
@@ -564,11 +577,13 @@ fn main() -> std::process::ExitCode {
         })
         .build(tauri::generate_context!())
         .expect("the Ember app failed to start")
-        .run(|_, event| {
+        .run(|_app, event| match event {
             // Quitting ends the recording cleanly, so it can be played at once.
-            if let tauri::RunEvent::Exit = event {
-                ember::kindle::stop();
-            }
+            tauri::RunEvent::Exit => ember::kindle::stop(),
+            // A Mac doesn't start a second copy: it tells the running one.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => panel::open_main(_app.clone()),
+            _ => {}
         });
     std::process::ExitCode::SUCCESS
 }
