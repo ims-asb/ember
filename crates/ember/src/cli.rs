@@ -774,6 +774,7 @@ fn other_copy(home: &std::path::Path) -> Option<String> {
         })
         .chain(crate::autostart::program(home))
         .chain(native_host::program())
+        .chain(terminal::program())
         .find(|program| setup::is_other_copy(program))
 }
 

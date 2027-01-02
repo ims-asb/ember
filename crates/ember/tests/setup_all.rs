@@ -227,6 +227,16 @@ fn removing_this_copy_leaves_another_one_set_up() {
     assert!(!read(&home, files[1]).unwrap().contains("hook cursor"));
     assert!(read(&home, files[2]).is_err());
 
+    // Only the terminal tells the second copy.
+    if !cfg!(windows) {
+        let home = root.join("terminal");
+        std::fs::create_dir_all(&home).unwrap();
+        run(&second, &home, &["setup", "terminal", "--write"]);
+        let before = read(&home, script).unwrap();
+        run(exe.as_ref(), &home, &this_copy);
+        assert_eq!(read(&home, script).unwrap(), before);
+    }
+
     // The hooks run this copy, or one that is gone: they all go.
     let home = set_up("own", exe.as_ref());
     run(exe.as_ref(), &home, &this_copy);
