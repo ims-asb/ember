@@ -8,6 +8,10 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 
+  // On a phone the row of a section's pages scrolls sideways: show the current one.
+  const subNow = $('.site-sub a[aria-current]');
+  if (subNow) { const row = subNow.parentElement; row.scrollLeft = subNow.offsetLeft - (row.clientWidth - subNow.offsetWidth) / 2; }
+
   // Light and dark. With no choice saved the page follows the system; the
   // small assets/theme.js in <head> applies a saved choice before the page draws.
   const themeBtn = $('.site-theme');

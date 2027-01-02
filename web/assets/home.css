@@ -2,8 +2,7 @@
    your time, stripes are the AI alone, and the end of your bars burns off into
    square sparks. Other pages are plain (pages.css and docs.css); shared header
    and footer are in site.css. */
-@font-face{font-family:Bricolage;src:url(fonts/bricolage-latin-wght-normal.woff2) format("woff2");font-weight:200 800;font-display:swap}
-.page-home{--flame:#f9761f;--deep:#c4480a;--pale:#ffd9b3;--paper:#fdf6ee;--ink:#3a1606;--soft:#80503a;--head:Bricolage,var(--site-sans);--body:Bricolage,var(--site-sans);color-scheme:light}
+.page-home{--flame:var(--site-orange);--deep:var(--site-deep);--pale:var(--site-pale);--paper:var(--site-bg);--ink:var(--site-fg);--soft:var(--site-muted);--card:var(--site-soft);--head:var(--site-sans);--body:var(--site-sans)}
 *{box-sizing:border-box;min-width:0}
 body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1.55 var(--body);overflow-x:clip}
 .page-home a{color:var(--deep);text-underline-offset:4px}
@@ -21,8 +20,8 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .h-top>div:first-child{flex:1 1 320px;max-width:34em}
 .h-lead{margin-top:8px!important}
 .h-cta{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin:20px 0 0!important;font-weight:700}
-.page-home a.h-btn{display:inline-block;background:var(--deep);color:var(--paper);text-decoration:none;border-radius:6px;padding:10px 26px}
-.page-home a.h-btn:hover{background:var(--ink)}
+.page-home a.h-btn{display:inline-block;background:var(--deep);color:var(--site-on-deep);text-decoration:none;border-radius:6px;padding:10px 26px}
+.page-home a.h-btn:hover{background:var(--ink);color:var(--paper)}
 
 .h-total{text-align:right;margin-left:auto}
 .h-total p{margin:0}
@@ -38,11 +37,11 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .h-player input{flex:1 1 180px;accent-color:var(--deep);height:32px}
 .h-key{display:flex;gap:8px 22px;flex-wrap:wrap;font-size:14px;font-weight:700;margin-top:10px!important}
 .h-key i{display:inline-block;width:14px;height:14px;margin-right:7px;vertical-align:-2px;background:var(--flame)}
-.h-key .ai i{background:repeating-linear-gradient(135deg,var(--pale) 0 4px,#fff 4px 7px)}
+.h-key .ai i{background:repeating-linear-gradient(135deg,var(--pale) 0 4px,var(--card) 4px 7px)}
 
 .h-days button{display:grid;grid-template-columns:120px 1fr 96px;gap:20px;align-items:center;width:100%;min-height:52px;padding:0 8px;text-align:left;font:600 17px var(--body);color:var(--ink);background:none;border:0;border-top:2px solid var(--pale);cursor:pointer}
-.h-days button:hover{background:#fff}
-.h-days button[aria-pressed=true]{background:#fff;box-shadow:inset 5px 0 0 var(--deep)}
+.h-days button:hover{background:var(--card)}
+.h-days button[aria-pressed=true]{background:var(--card);box-shadow:inset 5px 0 0 var(--deep)}
 .h-days .mini{position:relative;height:22px}
 .h-days .mini i{position:absolute;top:0;bottom:0;background:var(--flame)}
 .h-days .mini i.ai{background:var(--pale)}
@@ -53,7 +52,7 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 
 .h-rows li{display:grid;grid-template-columns:minmax(0,17em) 1fr;gap:4px 24px;padding:14px 0;border-top:2px solid var(--pale)}
 .h-rows b{font-family:var(--head);font-weight:800}
-.h-steps code{display:block;width:fit-content;max-width:100%;font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#fff;border-radius:4px;padding:4px 10px;margin-bottom:6px;overflow-wrap:anywhere}
+.h-steps code{display:block;width:fit-content;max-width:100%;font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);border-radius:4px;padding:4px 10px;margin-bottom:6px;overflow-wrap:anywhere}
 .h-after{margin-top:14px!important}
 .h-after a{margin-right:14px;white-space:nowrap;font-weight:700}
 .h-lists{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px;margin-top:22px}
@@ -65,10 +64,11 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .h-end{padding-bottom:64px}
 
 /* The same header and footer as the other pages, on the page's own colour,
-   without search or the theme switch: this page has one look. */
+   without search. */
 .page-home .site-head{background:var(--paper);color:var(--ink);border:0}
 .page-home .site-bar{max-width:1208px;margin:0 auto;padding-inline:24px}
-.page-home .site-find,.page-home .site-theme{display:none}
+.page-home .site-find{display:none}
+.page-home .site-theme{margin:0 -12px 0 0}
 .page-home .site-brand{font-family:var(--head);font-weight:800;font-size:26px;color:var(--ink)}
 .page-home .site-nav{margin-left:auto}
 .page-home .site-nav a{color:var(--ink);font-weight:700}
@@ -76,6 +76,7 @@ body.page-home{margin:0;background:var(--paper);color:var(--ink);font:500 18px/1
 .page-home .site-foot a{color:var(--ink)}
 .page-home .site-foot .site-in{max-width:1208px;padding-inline:24px}
 
+@media(max-width:980px){.page-home .site-theme{margin-left:auto}}
 @media(max-width:640px){
   .h-total{text-align:left;margin-left:0}
   .h-stage canvas{height:190px}

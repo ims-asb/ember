@@ -10,6 +10,16 @@
   const SECONDS = 9; // to play a day
   let day = week[week.length - 1], t = 1440, playing = false, last = 0, sparks = [], W = 0, H = 0, speed = 0;
 
+  // The canvas can't read light-dark() from the stylesheet, so it has its own two.
+  const prefersDark = matchMedia("(prefers-color-scheme: dark)");
+  const LOOKS = {
+    light: { track: "#f4e6d8", label: "#80503a", aiBack: "#fff", aiLine: "#ffd9b3", head: "#3a1606" },
+    dark: { track: "#2b180c", label: "#cda58a", aiBack: "#3a2112", aiLine: "#7a441c", head: "#fbeadb" },
+  };
+  const look = () => {
+    const set = document.documentElement.dataset.theme;
+    return LOOKS[set === "dark" || (set !== "light" && prefersDark.matches) ? "dark" : "light"];
+  };
   const dur = (m) => m >= 60 ? Math.floor(m / 60) + " h " + (m % 60) + " m" : m + " m";
   const hm = (m) => m >= 1440 ? "24:00" : String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(Math.floor(m % 60)).padStart(2, "0");
   const X = (m) => m / 1440 * W;
@@ -38,10 +48,11 @@
   }
   function draw() {
     x.clearRect(0, 0, W, H);
+    const c = look();
     const top = H * 0.3, h = H - top - 24;
     x.font = "700 13px " + getComputedStyle(document.body).fontFamily;
-    x.fillStyle = "#f4e6d8"; x.fillRect(0, top, W, h);
-    x.fillStyle = "#80503a";
+    x.fillStyle = c.track; x.fillRect(0, top, W, h);
+    x.fillStyle = c.label;
     for (let m = 0; m <= 1440; m += W < 500 ? 360 : 180) {
       x.fillRect(Math.min(X(m), W - 2), H - 24, 2, 6);
       x.textAlign = m === 0 ? "left" : m === 1440 ? "right" : "center";
@@ -50,7 +61,7 @@
     for (const [a, b] of day.ai) if (t > a) {
       const l = X(a), w = X(Math.min(b, t)) - l;
       x.save(); x.beginPath(); x.rect(l, top, w, h); x.clip();
-      x.fillStyle = "#fff"; x.fillRect(l, top, w, h); x.strokeStyle = "#ffd9b3"; x.lineWidth = 6;
+      x.fillStyle = c.aiBack; x.fillRect(l, top, w, h); x.strokeStyle = c.aiLine; x.lineWidth = 6;
       for (let k = l - h; k < l + w + h; k += 12) { x.beginPath(); x.moveTo(k, top + h); x.lineTo(k + h, top); x.stroke(); }
       x.restore();
     }
@@ -66,7 +77,7 @@
     });
     for (const s of sparks) { x.globalAlpha = Math.max(0, s.life); x.fillStyle = s.col; x.fillRect(Math.round(s.x / 6) * 6, Math.round(s.y / 6) * 6, 6, 6); }
     x.globalAlpha = 1;
-    if (playing) { x.fillStyle = "#3a1606"; x.fillRect(Math.min(X(t), W - 3), top - 8, 3, h + 8); }
+    if (playing) { x.fillStyle = c.head; x.fillRect(Math.min(X(t), W - 3), top - 8, 3, h + 8); }
   }
   function words() {
     const so_far = day.you.reduce((n, [a, b]) => n + Math.max(0, Math.min(t, b) - a), 0);
@@ -116,6 +127,8 @@
   $("seek").addEventListener("input", (e) => stop(Number(e.target.value)));
   canvas.addEventListener("click", (e) => stop(e.offsetX / W * 1440));
   addEventListener("resize", fit);
+  prefersDark.addEventListener("change", draw);
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   document.fonts.ready.then(draw);
   fit();
   if (!calm) play(0);

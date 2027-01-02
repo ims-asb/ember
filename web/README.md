@@ -22,8 +22,8 @@ the right address (the default is a guess: `https://ims-asb.github.io/ember/`).
   HTML.
 - `review-demo/` and `wrapped/`: written by hand. The build only swaps in the
   shared header and footer between their `<!--site:...-->` markers.
-- `assets/`: shared styles (`site.css`, `pages.css` and
-  `home.css`, the home page's own look), `home.js`, which plays the home
+- `assets/`: shared styles (`site.css` holds the colours, the font and the
+  burnt bar under page titles; `pages.css` and `home.css` add to it), `home.js`, which plays the home
   page's day strip from the example week in `build/example_week.py`, the theme switch
   (`theme.js`), search (`site.js`, `search-index.js`), fonts, the logo, the
   share pictures, and `credit.js`, a port of Ember's counting rules that drives

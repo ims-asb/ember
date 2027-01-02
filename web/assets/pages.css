@@ -6,17 +6,17 @@ body{margin:0;background:var(--site-bg);color:var(--site-fg);font:17px/1.6 var(-
 main{max-width:1120px;margin:0 auto;padding:0 24px 72px;display:block}
 a{color:inherit;text-decoration-color:var(--site-orange);text-decoration-thickness:2px;text-underline-offset:3px}
 a:hover{color:var(--site-link)}
-h1,h2,h3,h4{font-weight:700;letter-spacing:-.015em;line-height:1.2;margin:0}
+h1,h2,h3,h4{font-weight:800;letter-spacing:-.015em;line-height:1.2;margin:0}
 h1{font-size:clamp(30px,4vw,42px);letter-spacing:-.025em;line-height:1.12}
 p,ul,ol{margin:0 0 16px}
 code{font:.88em var(--site-mono);background:var(--site-soft);border-radius:3px;padding:2px 4px;overflow-wrap:anywhere}
 pre{margin:0;font:14px/1.5 var(--site-mono)}
 pre code{background:none;padding:0;font:inherit}
-.btn{display:inline-flex;align-items:center;min-height:44px;background:var(--site-fg);color:var(--site-bg);border-radius:4px;padding:8px 18px;font-weight:600;text-decoration:none}
-.btn:hover{color:var(--site-bg);background:light-dark(#3a3a44,#fff)}
+.btn{display:inline-flex;align-items:center;min-height:44px;background:var(--site-deep);color:var(--site-on-deep);border-radius:6px;padding:8px 22px;font-weight:700;text-decoration:none}
+.btn:hover{color:var(--site-bg);background:var(--site-fg)}
 
 /* Command rows and Mac/Windows/Linux tabs (the same markup as the help). */
-.cmd{display:flex;align-items:center;border-radius:4px;margin:0 0 20px;background:var(--site-soft)}
+.cmd{display:flex;align-items:center;border-radius:6px;margin:0 0 20px;background:var(--site-soft)}
 .cmd pre{flex:1;padding:12px 0 12px 14px;white-space:pre-wrap}
 .cmd pre code{overflow-wrap:anywhere}
 .cmd button{flex:none;font:15px var(--site-sans);border:0;background:none;color:var(--site-muted);cursor:pointer;min-height:44px;min-width:76px;padding:8px 14px}
@@ -38,8 +38,8 @@ pre code{background:none;padding:0;font:inherit}
 .dl-detect[hidden]{display:none}
 .dl-get{margin-top:20px}
 .dl-get p{margin-bottom:10px}
-.dl-files{list-style:none;padding:0;margin:0 0 16px;border-top:1px solid var(--site-line)}
-.dl-files li{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px;padding:10px 0;border-bottom:1px solid var(--site-line)}
+.dl-files{list-style:none;padding:0;margin:0 0 16px;border-top:2px solid var(--site-line)}
+.dl-files li{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px;padding:10px 0;border-bottom:2px solid var(--site-line)}
 .dl-meta{font-size:15px;color:var(--site-muted)}
 .dl-missing>span:first-child{color:var(--site-muted)}
 .dl-badge{order:9;font-size:15px;color:var(--site-muted)}
@@ -50,7 +50,7 @@ pre code{background:none;padding:0;font:inherit}
 .wn-jump a{display:inline-flex;align-items:center;min-height:44px}
 .wn-rel>h2{font-size:26px;margin:44px 0 10px}
 .wn-date{font-weight:400;font-size:17px;letter-spacing:0;color:var(--site-muted);margin-left:6px}
-.wn-block{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.6fr);gap:0 48px;border-top:1px solid var(--site-line);margin-top:20px;padding-top:18px}
+.wn-block{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.6fr);gap:0 48px;border-top:2px solid var(--site-line);margin-top:20px;padding-top:18px}
 .wn-body .wn-group{font-size:18px;margin:0}
 .wn-list{list-style:none;margin:0;padding:0;max-width:660px}
 .wn-list>li{margin-bottom:20px}

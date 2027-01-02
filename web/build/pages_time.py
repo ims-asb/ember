@@ -123,9 +123,9 @@ def time_page():
  <div class="axis" aria-hidden="true"></div>
  <div class="keyrow" aria-hidden="true">
   <span><i style="background:var(--orange)"></i>You</span>
-  <span><i style="background:repeating-linear-gradient(135deg,var(--orange) 0 3px,#ffc48f 3px 6px)"></i>Inferred (reading)</span>
+  <span><i style="background:repeating-linear-gradient(135deg,var(--orange) 0 3px,#ffd9b3 3px 6px)"></i>Inferred (reading)</span>
   <span><i style="background:var(--line)"></i>AI alone</span>
-  <span><i style="background:repeating-linear-gradient(90deg,transparent 0 3px,#338eda 3px 6px)"></i>Break</span>
+  <span><i style="background:repeating-linear-gradient(90deg,transparent 0 3px,var(--blue) 3px 6px)"></i>Break</span>
  </div>
  <p class="out" style="margin:0 0 6px">P prompt · AI the AI finishes · E hand edit · T test run · C commit. Click one to change it. Keys: Tab to it, ← → to move 15 s (Shift for 1 min), Delete to remove. On a break, + and − change its length.</p>
  <div class="sum" aria-hidden="true">

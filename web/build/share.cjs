@@ -9,11 +9,11 @@ const { chromium: pw } = require('playwright-core');
 const WEB = path.resolve(__dirname, '..');
 const OUT = path.join(WEB, 'assets', 'share');
 // Inlined, because a page made with setContent can't load file:// addresses.
-const FONT = 'data:font/woff2;base64,' + fs.readFileSync(path.join(WEB, 'assets', 'fonts', 'figtree-latin.woff2'), 'base64');
+const FONT = 'data:font/woff2;base64,' + fs.readFileSync(path.join(WEB, 'assets', 'fonts', 'bricolage-latin-wght-normal.woff2'), 'base64');
 
-// [file, title, line under it, orange like the home page]
+// [file, title, line under it]
 const CARDS = [
-  ['home', 'Show you did it.', 'A time tracker for building with AI.', true],
+  ['home', 'Show you did it.', 'A time tracker for building with AI.'],
   ['help', 'Ember help', 'Install it, connect your AI tools, read your time, send a receipt.'],
   ['download', 'Download Ember', 'For Mac, Windows and Linux.'],
   ['whats-new', 'What\u2019s new in Ember', 'What changed in each release.'],
@@ -21,18 +21,21 @@ const CARDS = [
   ['review-demo', 'Reviewing Ember receipts', 'A made-up week to practice on.'],
 ];
 
-const MARK = '<svg viewBox="0 0 100 100" width="120" height="120"><g fill="#ff8c37"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#ec3750"/></svg>';
+const MARK = '<svg viewBox="0 0 100 100" width="120" height="120"><g fill="#f9761f"><rect x="10" y="12" width="20" height="76" rx="5"/><rect x="10" y="12" width="56" height="20" rx="5"/><rect x="72" y="12" width="18" height="20" rx="5"/><rect x="10" y="68" width="80" height="20" rx="5"/></g><rect x="10" y="40" width="62" height="20" rx="5" fill="#b23c08"/></svg>';
 
-function page(title, line, orange) {
+// A bar of time burning off into square sparks, as on the site.
+const BURN = '<svg viewBox="0 0 408 40" width="408" height="40" fill="#f9761f"><rect width="280" height="40"/><rect x="280" y="20" width="20" height="20"/><rect x="300" width="20" height="20" opacity=".65"/><rect x="340" y="20" width="20" height="20" opacity=".65"/><rect x="380" width="20" height="20" opacity=".35"/></svg>';
+
+function page(title, line) {
   return `<!doctype html><html><head><style>
-@font-face{font-family:F;font-weight:300 900;src:url(${FONT}) format("woff2")}
+@font-face{font-family:F;font-weight:200 800;src:url(${FONT}) format("woff2")}
 html,body{margin:0;width:1200px;height:630px;overflow:hidden}
-body{background:${orange ? '#ff8c37' : '#fff'};color:#17171d;font-family:F,sans-serif;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;padding:72px 80px;box-sizing:border-box}
+body{background:#fdf6ee;color:#3a1606;font-family:F,sans-serif;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;padding:72px 80px;box-sizing:border-box}
 svg{margin-left:-12px}
-h1{margin:0;font-weight:700;font-size:84px;line-height:1.05;letter-spacing:-.03em}
-p{margin:18px 0 0;font-size:36px;color:${orange ? '#17171d' : '#55555c'}}
-${orange ? 'svg *{fill:#17171d}' : ''}
-</style></head><body>${MARK}<div><h1>${title}</h1><p>${line}</p></div></body></html>`;
+h1{margin:0;font-weight:800;font-size:84px;line-height:1.05;letter-spacing:-.03em}
+p{margin:18px 0 0;font-size:36px;color:#80503a}
+.burn{display:block;margin-top:34px}
+</style></head><body>${MARK}<div><h1>${title}</h1><p>${line}</p><div class="burn">${BURN}</div></div></body></html>`;
 }
 
 (async () => {
@@ -46,8 +49,8 @@ ${orange ? 'svg *{fill:#17171d}' : ''}
   const browser = await pw.launch({ executablePath, args, headless: true });
   const p = await browser.newPage({ viewport: { width: 1200, height: 630 } });
   fs.mkdirSync(OUT, { recursive: true });
-  for (const [file, title, line, orange] of CARDS) {
-    await p.setContent(page(title, line, orange), { waitUntil: 'load' });
+  for (const [file, title, line] of CARDS) {
+    await p.setContent(page(title, line), { waitUntil: 'load' });
     await p.evaluate(() => document.fonts.ready);
     await p.screenshot({ path: path.join(OUT, `${file}.png`) });
     console.log(`${file}.png`);

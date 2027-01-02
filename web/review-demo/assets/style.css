@@ -1,39 +1,26 @@
-/* The reviewer demo. Colours match crates/ember-server/src/brand.rs, so the
-   receipts here look like the server's. */
+/* The reviewer demo, in the website's colours (assets/site.css). */
 
 :root{
-  color-scheme:light dark;
-  --red:#ec3750;--orange:#ff8c37;--yellow:#f1c40f;--blue:#338eda;--slate:#8492a6;--grey:#b5ada3;
-  --ink:#17171d;--cream:#fff6eb;
-  --bg:#fff;--fg:#17171d;--panel:#f4f3f1;--line:#dcdad6;--muted:#55555c;--track:#f1ebe1;
-  --hold:#a33a00;--ok:#1d64a8;--sel:#fff0e0;--red-t:#c0203a;--blue-t:#1d64a8;
-  --sans:'Phantom Sans',Figtree,system-ui,-apple-system,'Segoe UI',sans-serif;
-  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme=light]){
-    --bg:#17171d;--fg:#fff6eb;--panel:#202028;--line:#3a3a42;--muted:#b5aea4;--track:#2a2a33;
-    --hold:#ffb366;--ok:#7cbcf2;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
-  }
-}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{
-  color-scheme:dark;
-  --bg:#17171d;--fg:#fff6eb;--panel:#202028;--line:#3a3a42;--muted:#b5aea4;--track:#2a2a33;
-  --hold:#ffb366;--ok:#7cbcf2;--sel:#2b2320;--red-t:#ff7a8c;--blue-t:#7cbcf2;
+  --red:#b8430a;--orange:#f9761f;--yellow:#ffc04d;--blue:#e0a374;--slate:#c08a63;--grey:#b5a092;
+  --ink:#3a1606;--cream:#fdf6ee;
+  --bg:var(--site-bg);--fg:var(--site-fg);--panel:var(--site-soft);--line:var(--site-line);--muted:var(--site-muted);
+  --track:light-dark(#f6e4d1,#3a2112);--sel:light-dark(#ffe9d3,#3d210f);
+  --hold:var(--site-link);--ok:var(--site-fg);--red-t:var(--site-red);--blue-t:var(--site-muted);
+  --sans:var(--site-sans);
+  --mono:var(--site-mono);
 }
 
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 var(--sans);overflow-x:clip}
 a{color:inherit}
-:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
-h1,h2,h3{font-weight:700;letter-spacing:-.015em;line-height:1.2;margin:0}
+:focus-visible{outline:3px solid var(--fg);outline-offset:3px}
+h1,h2,h3{font-weight:800;letter-spacing:-.015em;line-height:1.2;margin:0}
 h2{font-size:26px;margin-bottom:.6rem}
 h3{font-size:19px;letter-spacing:-.01em;line-height:1.2}
 p{margin:.6rem 0}
-code{font:.88em var(--mono);background:var(--panel);border-radius:3px;padding:2px 4px;overflow-wrap:anywhere}
-pre{overflow-x:auto;background:var(--panel);border-radius:4px;padding:12px 14px;margin:.8rem 0;font:14px/1.6 var(--mono)}
+code{font:.88em var(--mono);background:var(--track);border-radius:3px;padding:2px 4px;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--track);border-radius:4px;padding:12px 14px;margin:.8rem 0;font:14px/1.6 var(--mono)}
 pre code{background:none;color:inherit;border:0;padding:0;font:inherit;overflow-wrap:normal}
 .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
 @media (max-width:640px){.wrap{padding:0 20px}}
@@ -43,9 +30,9 @@ pre code{background:none;color:inherit;border:0;padding:0;font:inherit;overflow-
 [hidden]{display:none!important}
 
 /* Buttons: 6px corners, 44px targets. */
-button,.btn{font:600 16px var(--sans);border-radius:4px;min-height:44px;padding:8px 16px;cursor:pointer;border:1px solid transparent;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:8px}
-.btn{background:var(--fg);color:var(--bg)}
-.btn:hover{opacity:.85}
+button,.btn{font:700 16px var(--sans);border-radius:6px;min-height:44px;padding:8px 16px;cursor:pointer;border:1px solid transparent;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn{background:var(--site-deep);color:var(--site-on-deep)}
+.btn:hover{background:var(--fg);color:var(--bg)}
 .chip{background:transparent;color:var(--fg);border-color:var(--line);min-height:44px;padding:6px 14px;font-size:15px}
 .chip:hover,.chip[aria-pressed=true]{border-color:var(--orange)}
 
@@ -62,7 +49,7 @@ button,.btn{font:600 16px var(--sans);border-radius:4px;min-height:44px;padding:
 @media (max-width:860px){.demo{grid-template-columns:minmax(0,1fr)}}
 .queue{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 @media (min-width:861px){.queue{position:sticky;top:76px}}
-.qi{width:100%;text-align:left;display:block;background:var(--bg);color:var(--fg);border:1px solid var(--line);padding:12px 14px;font-weight:400;min-height:0}
+.qi{width:100%;text-align:left;display:block;background:var(--panel);color:var(--fg);border:1px solid var(--line);padding:12px 14px;font-weight:400;min-height:0}
 .qi:hover{border-color:var(--muted)}
 .qi[aria-current=true]{border-color:var(--orange);background:var(--sel)}
 .qi .who{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
@@ -75,9 +62,9 @@ button,.btn{font:600 16px var(--sans);border-radius:4px;min-height:44px;padding:
 .tag.held{color:var(--hold)}
 .tag.note{color:var(--muted)}
 
-.receipt{border:1px solid var(--line);border-radius:4px;padding:clamp(16px,2.4vw,28px);background:var(--bg);min-height:320px}
+.receipt{border:2px solid var(--line);border-radius:6px;padding:clamp(16px,2.4vw,28px);background:var(--panel);min-height:320px}
 .receipt:focus{outline:none}
-.receipt:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.receipt:focus-visible{outline:3px solid var(--fg);outline-offset:3px}
 .receipt .empty{display:grid;place-content:center;min-height:270px;text-align:center;max-width:46ch;margin:0 auto}
 .rhead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px;align-items:start}
 .rhead h3{font-size:clamp(24px,3vw,32px);letter-spacing:-.03em}
@@ -124,7 +111,7 @@ dl.card{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:6px
 dl.card dt{color:var(--muted)}
 dl.card dd{margin:0;overflow-wrap:anywhere}
 @media (max-width:480px){dl.card{grid-template-columns:minmax(0,1fr)}dl.card dd{margin-bottom:6px}}
-textarea{width:100%;font:15px/1.5 var(--sans);color:var(--fg);background:var(--bg);border:1px solid var(--muted);border-radius:4px;padding:10px}
+textarea{width:100%;font:15px/1.5 var(--sans);color:var(--fg);background:var(--panel);border:1px solid var(--muted);border-radius:4px;padding:10px}
 .paste textarea{font:13px/1.5 var(--mono)}
 table{width:100%;border-collapse:collapse;font-size:14px}
 td,th{text-align:left;padding:6px 6px 6px 0;border-bottom:1px solid var(--line)}
@@ -136,17 +123,15 @@ ul.commits li{margin:.2rem 0;overflow-wrap:anywhere}
 .decide h4{font-size:20px;font-weight:700;margin:0 0 8px;letter-spacing:-.02em}
 .choices{display:flex;flex-wrap:wrap;gap:8px}
 .choices button{flex:1 1 9em}
-.c-approve{background:var(--fg);color:var(--bg)}
-.c-ask{background:transparent;color:var(--fg);border-color:var(--blue)}
-.c-reject{background:transparent;color:var(--fg);border-color:var(--red)}
+.c-approve{background:var(--site-deep);color:var(--site-on-deep)}
+.c-ask{background:transparent;color:var(--fg);border-color:var(--fg)}
+.c-reject{background:transparent;color:var(--fg);border-color:var(--red-t)}
 .choices button[aria-pressed=true]{box-shadow:0 0 0 3px var(--orange)}
-.form{margin-top:12px;padding:14px;background:var(--panel);border-radius:4px}
+.form{margin-top:12px;padding:14px;background:var(--bg);border-radius:4px}
 .form label{display:block;font-weight:700;font-size:15px;margin:.6rem 0 .2rem}
 .form input{width:100%;font:16px var(--sans);color:var(--fg);background:var(--bg);border:1px solid var(--muted);border-radius:4px;padding:9px 10px;min-height:44px}
 .form .hint{font-size:13px;color:var(--muted);margin:.2rem 0}
 .form .err{color:var(--red-t);font-weight:700}
-:root[data-theme=dark] .form .err{color:#ff8a9b}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .form .err{color:#ff8a9b}}
 .form .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .cancel{background:transparent;color:var(--fg);border-color:var(--line)}
 
@@ -165,7 +150,7 @@ ul.commits li{margin:.2rem 0;overflow-wrap:anywhere}
 
 /* Sections */
 .band,#accept,#message{padding:44px 0 8px}
-.band>.wrap::before,#accept>.wrap::before,#message>.wrap::before{content:"";display:block;border-top:1px solid var(--line);margin-bottom:36px}
+.band>.wrap::before,#accept>.wrap::before,#message>.wrap::before{content:"";display:block;border-top:2px solid var(--line);margin-bottom:36px}
 
 /* Calculator */
 .fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 20px;max-width:900px}
