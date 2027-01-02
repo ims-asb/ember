@@ -1184,7 +1184,8 @@ const CANT_SEE: &str = "Ember can't see the app in front in WSL, over SSH, with 
                         this Wayland desktop";
 const GNOME_HINT: &str = "On GNOME it needs a small extension to see which app is in front. \
                           To add it: ember auto on activity";
-const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front. \
+const GNOME_ADDED: &str = "Added a small GNOME extension that tells Ember which app is in front, \
+                           and pictures art apps' windows for timelapses if you turn those on. \
                            Log out and back in once to start it.";
 
 fn state(c: &Control) -> &'static str {

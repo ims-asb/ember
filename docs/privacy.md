@@ -402,9 +402,11 @@ stitch` builds a video from the frames with `ffmpeg` on your computer.
   of an app you named, only while it is in front, and matches the app by its
   window class or program name, never by window title. Depending on your desktop,
   something on top of that window (a pop-up, a notification) can show in the
-  picture or appear as a black patch. This works on Linux with X11 only. On
-  macOS, Windows and Wayland, `--app` refuses to run instead of picturing the
-  whole screen. A session started with `--app` stays limited to those apps.
+  picture or appear as a black patch. Where one window can't be
+  pictured (some Wayland desktops), `--app` refuses to run instead of picturing
+  the whole screen. On GNOME with Wayland it works only for the apps `ember apps`
+  lists, through Ember's GNOME extension: any program on your computer can ask
+  that extension, so it pictures nothing else. A session started with `--app` stays limited to those apps.
   `--app` limits the screen pictures only: `--camera` still sees the room.
 - If a program asks for a timelapse as proof, you can send it the video yourself,
   or make a link to it with `ember kindle share` (below). Nothing shares it for you.
@@ -423,11 +425,12 @@ auto on`. `ember kindle auto off` turns it off, and stops one that is running.
   long ago you used the keyboard or mouse.
 - A timelapse starts when a creative app, one that [`ember apps`](../README.md)
   lists, has been in front for about 10 seconds, whether or not you chose it
-  there. Every 15 seconds it takes a picture of your screen, and keeps it only
+  there. Every 15 seconds it takes a picture of that app's window, and keeps it only
   if that app, or another of them, was in front and you were there both before
   and after. Nothing is pictured while you are in another app.
-- A picture shows everything on the screen then: a window beside the app, a
-  notification, on Windows your other monitors too.
+- The rest of the screen is not in the picture. On Linux, something on top of the
+  window (a pop-up, a notification) can be. Up to v0.2 these pictures showed the
+  whole screen.
 - Ember can't tell which file is open, so files from folders you excluded are
   pictured too. Pause Ember first.
 - No picture is taken while Ember is paused, while your last prompt, edit or

@@ -163,11 +163,14 @@ that made it, can be undone, and is logged both times.
   author has tried it.
 - Speed with many users comes from a load test on a shared cloud machine
   ([stress-tests.md](stress-tests.md)), not from the live server.
-- Kindle's `--app` (picture only the apps you name) works on Linux with X11 only.
-  It was tested on a virtual screen with no window manager, not on a real desktop.
+- Kindle's `--app` (picture only the apps you name) and timelapses that start on
+  their own picture one window. That was tried on virtual screens (Linux with X11,
+  GNOME 46 on Wayland, and the macOS and Windows machines GitHub lends), with test
+  windows and not real art apps. KDE (through `spectacle`), Sway and Hyprland
+  (through `grim`) are written but were never run. Other Wayland desktops refuse.
   The app list is not part of the hash chain, so a reviewer cannot tell from the
   log whether a session was limited to one app.
-- Timelapses in the desktop app picture the whole screen (on macOS, the main
+- Timelapses you start in the desktop app picture the whole screen (on macOS, the main
   display only). The app has no `--app` or `--camera`. On macOS the app needs the
   Screen Recording permission, and may ask again after an update because the
   app is not signed with a developer certificate.

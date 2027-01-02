@@ -1,0 +1,63 @@
+# TEMPORARY: removed before the pull request.
+name: tmp-window
+on:
+  push:
+    branches: ["claude/project-thread-vex2r6"]
+permissions:
+  contents: read
+jobs:
+  shot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      EMBER_SHOT: ${{ github.workspace }}/shots/window.png
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo test --locked -p ember --lib --no-run
+      - if: runner.os == 'macOS'
+        run: |
+          mkdir shots
+          cat > w.swift <<'S'
+          import AppKit
+          let a = NSApplication.shared; a.setActivationPolicy(.regular)
+          func win(_ r: NSRect, _ c: NSColor) -> NSWindow { let w = NSWindow(contentRect: r, styleMask: [.titled], backing: .buffered, defer: false); w.backgroundColor = c; return w }
+          let g = win(NSRect(x: 100, y: 200, width: 500, height: 400), .green)
+          g.makeKeyAndOrderFront(nil)
+          let top = win(NSRect(x: 200, y: 250, width: 200, height: 200), .red); top.level = .floating
+          top.orderFrontRegardless()
+          a.activate(ignoringOtherApps: true); a.run()
+          S
+          swiftc w.swift -o w; ./w & sleep 6
+          screencapture -x shots/screen.png || true
+          cargo test --locked -p ember --lib -- --ignored --nocapture the_window_in_front || true
+          cargo test --locked -p ember --lib -- window_shot kindle desk
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          mkdir shots
+          @'
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $f = New-Object Windows.Forms.Form; $f.Text='secret-file-name'; $f.BackColor='Lime'; $f.ClientSize='500,400'; $f.StartPosition='Manual'; $f.Location='100,100'
+          $r = New-Object Windows.Forms.Form; $r.BackColor='Red'; $r.ClientSize='150,150'; $r.StartPosition='Manual'; $r.Location='250,250'; $r.TopMost=$true; $r.ShowInTaskbar=$false
+          $f.Add_Shown({ $r.Show(); $f.Activate() })
+          [Windows.Forms.Application]::Run($f)
+          '@ | Set-Content w.ps1
+          Start-Process powershell -ArgumentList '-WindowStyle','Normal','-File','w.ps1'
+          Start-Sleep 8
+          cargo test --locked -p ember --lib -- --ignored --nocapture the_window_in_front
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $m=New-Object Drawing.Bitmap $b.Width,$b.Height
+          [Drawing.Graphics]::FromImage($m).CopyFromScreen(0,0,0,0,$m.Size); $m.Save("$pwd/shots/screen.png")
+          cargo test --locked -p ember --lib -- window_shot kindle desk
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shots-${{ matrix.os }}
+          path: shots

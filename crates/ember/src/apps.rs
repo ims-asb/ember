@@ -98,6 +98,11 @@ pub const CATALOG: &[App] = &[
     app!("freecad", "FreeCAD", "freecad", "org.freecad.freecad"),
 ];
 
+/// Every name an app in the list goes by.
+pub fn every_alias() -> Vec<&'static str> {
+    CATALOG.iter().flat_map(|a| a.aliases).copied().collect()
+}
+
 /// The app with this id.
 pub fn by_id(id: &str) -> Option<&'static App> {
     CATALOG.iter().find(|a| a.id.eq_ignore_ascii_case(id))
