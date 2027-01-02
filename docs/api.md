@@ -11,7 +11,7 @@ accounts, syncing daily totals, public profiles and receipt pages.
 ## Run it
 
 ```sh
-EMBER_OPEN_SIGNUP=1 cargo run --release -p ember-server   # http://127.0.0.1:8787
+EMBER_OPEN_SIGNUP=1 cargo run --profile server -p ember-server   # http://127.0.0.1:8787
 ```
 
 | Variable | Meaning |

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::{get, put};
@@ -68,6 +68,12 @@ impl Hub {
         if let Some(tx) = self.map().get(&user) {
             let _ = tx.send(());
         }
+    }
+
+    /// End every open stream, so a server that is stopping doesn't wait for
+    /// them. The pages reconnect by themselves once it is back.
+    pub fn close(&self) {
+        self.map().clear();
     }
 
     /// How many streams are open for this account.
@@ -252,7 +258,7 @@ pub fn stats(conn: &Connection, user: i64, username: &str, now: i64) -> rusqlite
 /// Stats for a username. A suspended account gets the same stand-in as its
 /// profile (`"suspended": true` and a message), with no numbers.
 pub fn stats_for(s: &AppState, username: &str) -> Result<Value, (StatusCode, String)> {
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     let user = db::user_id(&conn, username)
         .map_err(api::internal)?
         .ok_or(api::err(StatusCode::NOT_FOUND, "no such user"))?;
@@ -274,7 +280,7 @@ async fn stats_json(State(s): State<AppState>, Path(username): Path<String>) -> 
 /// getting numbers and holds no slot.
 async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::ApiResult {
     let user = {
-        let conn = s.conn.lock().map_err(api::internal)?;
+        let conn = db::lock(&s.conn);
         db::user_id(&conn, &username)
             .map_err(api::internal)?
             .ok_or(api::err(StatusCode::NOT_FOUND, "no such user"))?
@@ -315,9 +321,9 @@ async fn live(State(s): State<AppState>, Path(username): Path<String>) -> api::A
         .into_response();
     // Proxies must not hold the stream back.
     res.headers_mut()
-        .insert("x-accel-buffering", "no".parse().unwrap());
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
     res.headers_mut()
-        .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     Ok(res)
 }
 
@@ -346,7 +352,7 @@ async fn set_goals(
             ));
         }
     }
-    let conn = s.conn.lock().map_err(api::internal)?;
+    let conn = db::lock(&s.conn);
     // A suspended account can't change its goals, like every other write.
     let (user, _) = api::writer(&conn, token)?;
     let (daily, weekly) = goals_for(&conn, user).map_err(api::internal)?;

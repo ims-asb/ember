@@ -271,6 +271,7 @@ pub fn router(state: AppState) -> Router {
             crate::storage::refuse_when_full,
         ))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
+        .layer(middleware::from_fn(crate::fault::contain))
         .layer(middleware::from_fn(brand::error_pages))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -282,15 +283,24 @@ pub fn router(state: AppState) -> Router {
 async fn security_headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     let is_html = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"));
     if is_html {
-        headers.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
-        headers.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
-        headers.insert(header::CONTENT_SECURITY_POLICY, CSP.parse().unwrap());
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        );
     }
     res
 }
@@ -468,10 +478,7 @@ pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Stri
 }
 
 pub(crate) fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
-    err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    err(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 // Tests run on a frozen clock (13:30 UTC today), so none of them depends on

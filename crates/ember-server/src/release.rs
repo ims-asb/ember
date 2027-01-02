@@ -301,10 +301,7 @@ pub fn latest(conn: &Connection, slug: &str, id: &str) -> rusqlite::Result<Optio
 }
 
 fn internal(e: rusqlite::Error) -> (StatusCode, String) {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    (StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 /// Who is acting, for which program, and why. The caller has checked the
