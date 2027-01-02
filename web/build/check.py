@@ -284,8 +284,10 @@ def main():
             problems.append(f"docs/commands.html: `ember {name}` missing")
         for f in sorted(valued | switches):
             # remote's --reader, --after and --claim belong to a hidden command
-            # the laptop runs on the server.
-            if f not in ref and not (name == "remote" and f in ("--reader", "--after", "--claim")):
+            # the laptop runs on the server. read-check's --lines, --seen and
+            # --check are for the VS Code extension.
+            hidden = {"remote": ("--reader", "--after", "--claim"), "read-check": ("--lines", "--seen", "--check")}
+            if f not in ref and f not in hidden.get(name, ()):
                 problems.append(f"docs/commands.html: flag {f} of {name} missing")
     for t in sorted(targets):
         if f"<code>{t}</code>" not in ref:

@@ -9,10 +9,13 @@ const { Typing, KEYBOARD, MAX_WAIT_MS } = require('./typing');
 const { Edits, placeOf } = require('./edits');
 const { startedByYou, stillThere, agentIn } = require('./runs');
 const { Panel, details } = require('./panel');
+const { ReadCheck } = require('./readcheck');
 
 const INSTALL_URL = 'https://github.com/ims-asb/ember/blob/main/docs/install.md';
 const LIVE_EVERY_MS = 60_000;
 const DETAILS_EVERY_MS = 5 * 60_000;
+/** A scroll this soon after an edit may be the edit's own doing. */
+const MOVED_BY_EDIT_MS = 500;
 const MOUSE = vscode.TextEditorSelectionChangeKind.Mouse;
 
 const seconds = () => Math.floor(Date.now() / 1000);
@@ -121,7 +124,12 @@ async function activate(context) {
     wait: wait > 0 ? () => wait : undefined,
   });
 
+  const readCheck = new ReadCheck({ ember: () => ember, say, here, memory: context.workspaceState });
+  /** When a file last changed by something else than your keys. */
+  let changedAt = 0;
+
   context.subscriptions.push(
+    readCheck,
     vscode.workspace.onDidChangeTextDocument((e) => {
       const { document, contentChanges } = e;
       if (document.uri.scheme !== 'file' || contentChanges.length === 0) return;
@@ -130,16 +138,16 @@ async function activate(context) {
       if (!t) typing.set(key, (t = new Typing()));
       const isHere =
         vscode.window.state.focused && vscode.window.activeTextEditor?.document === document;
-      t.change(
-        contentChanges.map((c) => ({
-          line: c.range.start.line,
-          char: c.range.start.character,
-          endLine: c.range.end.line,
-          removed: c.rangeLength,
-          text: c.text,
-        })),
-        { here: isHere, undo: e.reason !== undefined, now: Date.now() },
-      );
+      const changes = contentChanges.map((c) => ({
+        line: c.range.start.line,
+        char: c.range.start.character,
+        endLine: c.range.end.line,
+        removed: c.rangeLength,
+        text: c.text,
+      }));
+      readCheck.changed(document, changes, saving.has(key) || e.reason !== undefined);
+      if (changes.some((c) => c.text.length > 2)) changedAt = Date.now();
+      t.change(changes, { here: isHere, undo: e.reason !== undefined, now: Date.now() });
       // A formatter that runs on save is not someone else at work.
       if (saving.has(key) || e.reason !== undefined) return;
       const { pending } = t;
@@ -160,10 +168,19 @@ async function activate(context) {
       const pending = t?.pending;
       const cursors = e.selections.map((s) => ({ line: s.active.line, char: s.active.character }));
       const typed = t?.cursor(cursors, e.kind, Date.now()) ?? false;
-      if (typed) edits?.started(document.uri.fsPath);
+      if (typed) {
+        edits?.started(document.uri.fsPath);
+        readCheck.typed(document, cursors.map((c) => c.line));
+      }
+      if (typed || (!pending && e.kind !== undefined)) readCheck.sign();
       if (typed || (!pending && (e.kind === KEYBOARD || e.kind === MOUSE))) lastHand = seconds();
       else if (pending?.changes.some((c) => c.text.trim() !== '')) lastOther = seconds();
     }),
+
+    vscode.window.onDidChangeTextEditorVisibleRanges(() => {
+      if (vscode.window.state.focused && Date.now() - changedAt > MOVED_BY_EDIT_MS) readCheck.sign();
+    }),
+    vscode.window.onDidChangeVisibleTextEditors(() => readCheck.show()),
 
     vscode.workspace.onWillSaveTextDocument((e) => saving.add(e.document.uri.toString())),
     vscode.workspace.onDidSaveTextDocument((document) => {
@@ -172,6 +189,8 @@ async function activate(context) {
       const got = typing.get(key)?.take();
       const at = got && place(document.uri);
       if (at) void edits?.saved(document.uri.fsPath, document.getText(), at, got);
+      readCheck.saved(document);
+      void readCheck.refresh();
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
       const key = document.uri.toString();
@@ -375,6 +394,7 @@ async function activate(context) {
     ['ember.refresh', () => refresh(true)],
     ['ember.showPanel', () => vscode.commands.executeCommand('ember.panel.focus')],
     ['ember.installHelp', installHelp],
+    ['ember.nextUnseen', () => readCheck.next()],
   ];
   for (const [name, run] of commands) {
     context.subscriptions.push(vscode.commands.registerCommand(name, run));
@@ -388,16 +408,21 @@ async function activate(context) {
   context.subscriptions.push(
     { dispose: () => clearInterval(timer) },
     vscode.window.onDidChangeWindowState((s) => {
-      if (s.focused) void refresh();
+      if (!s.focused) return;
+      void refresh();
+      void readCheck.refresh();
     }),
     vscode.window.onDidChangeActiveTextEditor(() => {
       if (ember && here()?.project !== (moreFor || undefined)) void refresh();
+      void readCheck.refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('ember.path')) void refresh(true);
+      if (e.affectsConfiguration('ember.readCheck')) void readCheck.refresh();
     }),
   );
   await refresh(true);
+  await readCheck.refresh();
 }
 
 /** Log what was saved but not logged yet. */

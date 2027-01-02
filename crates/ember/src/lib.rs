@@ -47,6 +47,7 @@ pub mod preview;
 pub mod prices;
 #[cfg(test)]
 mod random_inputs;
+pub mod readcheck;
 #[cfg(test)]
 pub mod reader_fixtures;
 pub mod recap;

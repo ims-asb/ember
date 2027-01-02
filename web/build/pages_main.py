@@ -212,12 +212,16 @@ def privacy():
 <p>The desktop app can start a timelapse by itself while you work in a creative app like Blender or Krita. It asks you once and is off until you say yes. A picture shows everything on your screen, and Ember can't tell which file is open, so files from folders you excluded are pictured too. Pause Ember first. The pictures can take up to 5 GB.</p>
 <p>If you run <code>ember receipt --kindle NAME</code>, the receipt gets a short summary of that timelapse: the first and last picture times, how many pictures, pauses and repeats, active time, and a hash of the last picture. No pictures, no video, no session name and no app list. The server can't check it, and it changes no hours. A reviewer who wants to see the timelapse has to ask you for it.</p>
 
+<h2 id="read-check">Read check</h2>
+<p>Ember's VS Code extension puts a blue edge beside new lines you didn't type, until they've been on your screen long enough to read. When you commit, Ember saves two numbers on your computer: how many of those lines there were, and how many had been on your screen. No code and no file names.</p>
+<p>They're only sent if you run <code>ember receipt --read-check</code>, and then they show on the public receipt. The server can't check them, and they change no hours. Turn it off with <code>ember.readCheck</code> in VS Code's settings.</p>
+
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>
 <div class="pager"><a href="time.html">← How time counts</a><a href="organizers.html">For organizers →</a></div>
 '''
     toc = [("never", "Never collected"), ("local", "On your computer"), ("sent", "What gets sent"),
-           ("activity", "Keyboard and mouse"), ("who", "Who can see what"), ("export", "Get a copy"), ("delete", "Delete"), ("kindle", "Kindle"), ("tokens", "Token stats")]
+           ("activity", "Keyboard and mouse"), ("who", "Who can see what"), ("export", "Get a copy"), ("delete", "Delete"), ("kindle", "Kindle"), ("read-check", "Read check"), ("tokens", "Token stats")]
     return page("privacy.html", "Privacy",
                 "Ember's privacy page: which files stay on your computer, exactly what a sync or receipt sends, who can see your profile, and how to export or delete your data.",
                 body, toc=toc)

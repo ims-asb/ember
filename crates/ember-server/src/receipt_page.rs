@@ -201,6 +201,21 @@ fn timelapse_html(receipt: &Receipt) -> String {
     )
 }
 
+/// The read check, when the submitter added one: two numbers, and what they
+/// can't say. None of it changes the hours.
+fn read_check_html(receipt: &Receipt) -> String {
+    let Some(c) = receipt.read_check.filter(|c| c.is_plausible()) else {
+        return String::new();
+    };
+    format!(
+        "<h2>Read check (reported by the submitter, not checked)</h2>\
+         <p>{c}, before they were committed.</p>\
+         <p class=muted>\"AI lines\" are new lines the submitter didn't type in VS Code. That can include \
+         lines they pasted or typed in another editor. It can't tell whether they read a line, or what they \
+         read in an AI tool's own window. It doesn't change any hours.</p>"
+    )
+}
+
 /// A short commit hash, linked to the commit on GitHub when the project has a
 /// linked repo and the hash is really hex.
 fn commit_hash(repo: Option<&str>, hash: &str) -> String {
@@ -266,7 +281,7 @@ pub(crate) fn holds_and_notes_html(r: &serde_json::Value) -> String {
     out
 }
 
-/// What a receipt says was done: time by tool, the timelapse summary and the
+/// What a receipt says was done: time by tool, the timelapse summary, the read check and the
 /// commits. A private project's commits are counted, not shown.
 pub(crate) fn work_html(
     receipt: &Receipt,
@@ -297,10 +312,11 @@ pub(crate) fn work_html(
         format!("<ul>{commits}</ul>")
     };
     format!(
-        "{}{}<h2>Commits</h2>\
+        "{}{}{}<h2>Commits</h2>\
          <p class=muted>Reported by the submitter, not checked: the server can't see the repository.</p>{commits}",
         tools_html(receipt, checked),
-        timelapse_html(receipt)
+        timelapse_html(receipt),
+        read_check_html(receipt)
     )
 }
 

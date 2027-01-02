@@ -67,6 +67,8 @@ const EXTENSION: &[(&str, &[u8])] = &[
     extension_file!("src/edits.js"),
     extension_file!("src/extension.js"),
     extension_file!("src/panel.js"),
+    extension_file!("src/readcheck.js"),
+    extension_file!("src/reads.js"),
     extension_file!("src/runs.js"),
     extension_file!("src/typing.js"),
     (

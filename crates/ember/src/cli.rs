@@ -65,7 +65,9 @@
 //!                                 a daily or weekly time goal, and your progress
 //!   ember private <on|off> [--project NAME]
 //!                                 hide (or show) a project's name on your public profile
-//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
+//!   ember read-check [--days N]   how many AI lines were on your screen in VS Code before you
+//!                                 committed them (never changes your time)
+//!   ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--out FILE] [--submit [--yes]]
 //!                                 proof for submitted hours (other projects redacted);
 //!                                 --submit shows what will be public and asks first
 //!   ember tokens <on|off>         opt in to local token stats per model (never uploaded)
@@ -79,8 +81,8 @@ use std::io::{IsTerminal, Read};
 use crate::{
     activity, appctl, args, claude_code, codex, commits, control, device, diffstat, doctor,
     editors, explain, explain_page, goals, gone, hackatime, hackatime_send, handedits, hooks,
-    journal, kindle, logread, moves, native_host, plugins, preview, remote, session_notes, setup,
-    ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
+    journal, kindle, logread, moves, native_host, plugins, preview, readcheck, remote,
+    session_notes, setup, ssh_seen, store, sync, taskui, tokens, turns, tz, update, wakatime, wsl,
 };
 use std::process::ExitCode;
 
@@ -111,7 +113,8 @@ const USAGE: &str = "usage:
   ember setup <claude-code|cursor|copilot|gemini|opencode|kilo|qwen|amp|antigravity|droid|windsurf|junie|git|browser|vscode|jetbrains|all> [--write] [--remove]
   ember goal [set HOURS [--daily|--weekly] [--project NAME] | clear [--daily|--weekly] [--project NAME]]
   ember private <on|off> [--project NAME]
-  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--out FILE] [--submit [--yes]]
+  ember read-check [--days N]
+  ember receipt [--project NAME] [--hours N] [--kindle NAME] [--read-check] [--out FILE] [--submit [--yes]]
   ember tokens <on|off>
   ember tokens [--days N]
   ember token rotate
@@ -264,6 +267,7 @@ pub fn run() -> ExitCode {
         ["goal", rest @ ..] => result(goal(rest)),
         ["private", mode, rest @ ..] => result(set_private(mode, rest)),
         ["receipt", rest @ ..] => result(make_receipt(rest)),
+        ["read-check", rest @ ..] => result(readcheck::run(rest)),
         ["update", rest @ ..] => result(update::run(rest)),
         [update::REFRESH_COMMAND] => {
             update::refresh();
@@ -1660,6 +1664,9 @@ fn make_receipt(rest: &[&str]) -> Result<(), String> {
         }
     }
     receipt.timelapse = timelapse;
+    if rest.contains(&"--read-check") {
+        receipt.read_check = Some(readcheck::summary(&project, from, to)?);
+    }
     // Someone who chose the hours knows the rest is left out.
     let left_out = if flag(rest, "--hours")?.is_none() {
         store::load_filed()
@@ -1903,7 +1910,7 @@ fn hours_flag(rest: &[&str], default: i64) -> Result<i64, String> {
 /// Print per-day totals as JSON. This is the whole of what a future sync to the
 /// server would send for logged hours: numbers per project per day, and the
 /// ledger head so the server can later check the chain it came from.
-fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
+pub(crate) fn days_flag(rest: &[&str], default: i64) -> Result<i64, String> {
     match flag(rest, "--days")? {
         Some(d) => d
             .parse()
@@ -2781,7 +2788,7 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {

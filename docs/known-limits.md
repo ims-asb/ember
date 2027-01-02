@@ -190,6 +190,11 @@ that made it, can be undone, and is logged both times.
   video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
+- **The read check knows what was on screen, not what you read.** It can't see an AI
+  tool's own window or another editor, and it takes any new line you didn't type in
+  VS Code for an AI line, pastes too. The numbers come from your computer, and the
+  server can't check them, so they change no hours and hold nothing. A server older
+  than this feature drops them without saying so.
 - `ember wakatime on` sends a WakaTime editor plugin's time to Ember and still to
   Hackatime. It was tested with WakaTime's own command line tool and stand-in servers,
   not with Hackatime itself. While you have an excluded folder, Ember gets no time for files
