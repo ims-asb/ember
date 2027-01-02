@@ -31,6 +31,14 @@ jobs:
       # Includes crates/ember/tests/e2e.rs, which builds and runs the real
       # ember and ember-server binaries against each other on localhost.
       - run: cargo test --workspace --locked
+      # The kit's tests start the ember-server built above. Neither these nor the VS Code
+      # plugin's need anything installed: the runner has Node and Python.
+      - if: runner.os == 'Linux'
+        run: cargo build -p ember-server --locked && npm test
+        working-directory: kit
+      - if: runner.os == 'Linux'
+        run: npm test
+        working-directory: editors/vscode
 
   lint:
     runs-on: ubuntu-latest
