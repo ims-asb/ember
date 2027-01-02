@@ -56,7 +56,7 @@ fn still_in_front<W: PartialEq>(
 #[cfg(any(windows, target_os = "linux"))]
 fn write_png(path: &Path, bgrx: &[u8], width: u32, height: u32) -> Result<(), String> {
     let mut rgb = Vec::with_capacity(bgrx.len() / 4 * 3);
-    for p in bgrx.chunks_exact(4) {
+    for p in bgrx.as_chunks::<4>().0 {
         rgb.extend([p[2], p[1], p[0]]);
     }
     let fail = |e: &dyn std::fmt::Display| format!("can't save {}: {e}", path.display());

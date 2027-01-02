@@ -37,7 +37,19 @@ jobs:
           swiftc w.swift -o w; ./w & sleep 6
           screencapture -x shots/screen.png || true
           cargo test --locked -p ember --lib -- --ignored --nocapture the_window_in_front || true
-          cargo test --locked -p ember --lib -- window_shot kindle desk
+          cat > c.swift <<'S'
+          import AppKit
+          for f in CommandLine.arguments.dropFirst() {
+            guard let b = NSBitmapImageRep(data: try! Data(contentsOf: URL(fileURLWithPath: f))) else { print(f, "unreadable"); continue }
+            var g = 0, r = 0, n = 0
+            for x in stride(from: 2, to: b.pixelsWide, by: 5) { for y in stride(from: 2, to: b.pixelsHigh, by: 5) {
+              let c = b.colorAt(x: x, y: y)!; n += 1
+              if c.greenComponent > 0.8 && c.redComponent < 0.6 && c.blueComponent < 0.5 { g += 1 }
+              if c.redComponent > 0.8 && c.greenComponent < 0.4 && c.blueComponent < 0.4 { r += 1 } } }
+            print("COLOURS", f, b.pixelsWide, b.pixelsHigh, "green%", g*100/n, "red", r)
+          }
+          S
+          swiftc c.swift -o c; ./c shots/screen.png shots/window.png
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -55,9 +67,10 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $m=New-Object Drawing.Bitmap $b.Width,$b.Height
           [Drawing.Graphics]::FromImage($m).CopyFromScreen(0,0,0,0,$m.Size); $m.Save("$pwd/shots/screen.png")
-          cargo test --locked -p ember --lib -- window_shot kindle desk
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: shots-${{ matrix.os }}
-          path: shots
+          foreach ($f in 'screen','window') {
+            $m = New-Object Drawing.Bitmap "$pwd/shots/$f.png"; $g=0;$r=0;$n=0
+            for ($x=2;$x -lt $m.Width;$x+=5) { for ($y=2;$y -lt $m.Height;$y+=5) { $c=$m.GetPixel($x,$y); $n++
+              if ($c.G -gt 200 -and $c.R -lt 150 -and $c.B -lt 120) {$g++}
+              if ($c.R -gt 200 -and $c.G -lt 100 -and $c.B -lt 100) {$r++} } }
+            "COLOURS $f $($m.Width) $($m.Height) green% $([int]($g*100/$n)) red $r"
+          }

@@ -35,10 +35,7 @@ fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
 }
 
 fn internal(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    fail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    fail(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 pub fn routes() -> Router<AppState> {

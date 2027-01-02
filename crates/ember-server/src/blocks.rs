@@ -260,10 +260,7 @@ fn fail(code: StatusCode, msg: impl Into<String>) -> (StatusCode, String) {
 }
 
 fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
-    fail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("server error: {e}"),
-    )
+    fail(StatusCode::INTERNAL_SERVER_ERROR, crate::fault::log(e))
 }
 
 /// Midnight (UTC) at the start of a `YYYY-MM-DD` day.
