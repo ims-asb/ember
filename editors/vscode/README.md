@@ -14,7 +14,10 @@ Without it, the extension says so and counts nothing.
 
 - **Status bar:** today's time, split into yours and AI time. Click it for the panel.
 - **Panel:** today, this project, your streak and your goals.
-- **Commands** (`F1`, then "Ember"): pause, resume, make a receipt, submit a receipt.
+- **Commands** (`F1`, then "Ember"): pause, resume, make a receipt, submit a receipt,
+  show the next AI lines you haven't had on screen.
+- **Read check:** a blue edge beside new lines you didn't type, until they have been
+  on your screen long enough to read. More below.
 
 Making a receipt writes a file on your computer. Submitting one asks you first,
 then opens a terminal where Ember shows what would become public and asks again.
@@ -67,6 +70,32 @@ time for it unless you also type.
 
 Typing while an agent works does count: the key presses were seen.
 
+## Read check
+
+After you use an AI tool in a git project, new lines you didn't type get a blue
+edge, and the status bar says "12 of 340 AI lines": 12 were on your screen, out of
+340 you haven't committed yet. Click it to go to the next one.
+
+- A screen of code needs about 16 seconds. The seconds are shared by all the code
+  lines in view, so scrolling past counts as nothing. The window has to be in
+  front, with a key, click or scroll in the last minute.
+- Blank lines, lines with only brackets, lock files, minified files and files over
+  1 MB are left out.
+- When you commit, Ember keeps two numbers for that project and day: how many
+  lines, and how many were on your screen. See them with `ember read-check`.
+- `ember receipt --read-check` adds the two numbers to a receipt for a reviewer.
+  It never adds, removes or holds time.
+
+What it can't know:
+
+- Whether you read or understood a line. It only knows the line was on screen.
+- What you read in an AI tool's own window, such as a diff in a chat panel or a
+  terminal, or on GitHub.
+- Who wrote a line. Anything you didn't type in VS Code counts as an AI line: a
+  paste, or a line you wrote in another editor.
+- Commits made over a day ago while VS Code was closed. Those aren't counted. The
+  same folder open in two editors is counted twice.
+
 ## How events are sent, and why nothing is counted twice
 
 For anyone building an Ember plugin for another editor:
@@ -102,10 +131,15 @@ kind, the tool name `vscode`, a project's folder name where git doesn't give it,
 and for tests the seconds they took. No code, file names or paths are logged. What Ember
 itself keeps and sends: [privacy](https://github.com/ims-asb/ember/blob/main/docs/privacy.md).
 
-## Setting
+For the read check it reads your changed files and `git diff` inside VS Code. It
+gives `ember` two numbers a commit. To know lines again after a restart, VS Code
+keeps a scrambled code for each new line on your computer, never the line itself.
 
-`ember.path`: the full path of `ember`, if it isn't on your PATH or where Ember's
-installer puts it.
+## Settings
+
+- `ember.path`: the full path of `ember`, if it isn't on your PATH or where Ember's
+  installer puts it.
+- `ember.readCheck`: turns the read check off or on. On by default.
 
 ## Build and test
 

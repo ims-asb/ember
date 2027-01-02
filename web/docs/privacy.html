@@ -42,7 +42,7 @@
 <main id="content" tabindex="-1">
 
 <div class="docs-grid">
-<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#lookback">Before Ember</a><a href="#tokens">Token stats</a></nav>
+<nav class="toc" aria-label="On this page"><b>On this page</b><a href="#never">Never collected</a><a href="#local">On your computer</a><a href="#sent">What gets sent</a><a href="#activity">Keyboard and mouse</a><a href="#who">Who can see what</a><a href="#export">Get a copy</a><a href="#delete">Delete</a><a href="#kindle">Kindle</a><a href="#lookback">Before Ember</a><a href="#read-check">Read check</a><a href="#tries">Terminal tries</a><a href="#tokens">Token stats</a></nav>
 <article>
 
 <h1>Privacy</h1>
@@ -62,6 +62,7 @@
 <tr><td><code>seals.jsonl</code></td><td>Signed notes the server sends back after each sync. Receipts use them as proof.</td></tr>
 <tr><td><code>journal/</code></td><td>Devlog drafts from <code>ember journal</code>, made from your own commit messages.</td></tr>
 <tr><td><code>explain.html</code></td><td>The page <code>ember explain --web</code> writes: times, project names, tools and the rule behind each stretch. It loads nothing from the web.</td></tr>
+<tr><td><code>map.html</code></td><td>The page <code>ember map --web</code> writes: file names, time and commit messages of one project, but no code. It loads nothing from the web.</td></tr>
 <tr><td><code>submitted.jsonl</code></td><td>The project, time span and device of each receipt you sent, so <code>ember move</code> leaves that time alone.</td></tr>
 <tr><td><code>reminder.json</code></td><td>Whether the desktop app's streak reminder is off, and the day it last reminded you.</td></tr>
 <tr><td><code>remotes.json</code></td><td>Servers you added with <code>ember remote add</code>.</td></tr>
@@ -147,6 +148,14 @@
 
 <h2 id="lookback">Before Ember</h2>
 <p><code>ember lookback</code>, and <code>ember setup</code> the first time, read the sessions Claude Code keeps in <code>~/.claude/projects</code> to work out your hours from before you had Ember. They count the words of each prompt and drop the text, and look up when you made commits in those folders. Nothing is saved or sent, and folders you excluded are left out.</p>
+
+<h2 id="read-check">Read check</h2>
+<p>Ember's VS Code extension puts a blue edge beside new lines you didn't type, until they've been on your screen long enough to read. When you commit, Ember saves two numbers on your computer: how many of those lines there were, and how many had been on your screen. No code and no file names.</p>
+<p>They're only sent if you run <code>ember receipt --read-check</code>, and then they show on the public receipt. The server can't check them, and they change no hours. Turn it off with <code>ember.readCheck</code> in VS Code's settings.</p>
+
+<h2 id="tries">Terminal tries</h2>
+<p>Off until you run <code>ember setup terminal --write</code>. Then, when you run your program, its tests, a build or a board flash in bash or zsh, Ember saves which of the four it was, when, how long it took and whether it failed. It never saves the command. It stays off in the terminals of editors like VS Code and Cursor.</p>
+<p>The counts are only sent if you run <code>ember receipt --tries</code>, and then they show on the public receipt. The server can't check them, and they change no hours.</p>
 
 <h2 id="tokens">Token stats</h2>
 <p>Off until you run <code>ember tokens on</code>. Then <code>ember tokens</code> adds up how many tokens each AI model used, from Claude Code's and Codex's own logs. Only the model name, time and counts are read, and nothing is saved or sent. It also shows an estimated cost per model at API list prices, which isn't what a subscription bills you.</p>

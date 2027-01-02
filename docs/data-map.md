@@ -32,8 +32,13 @@ Not legal advice.
 | AI sessions running now | `running/` | One small file while a session works: its process id, project, tool, when it began and where its transcript is (only the time that file was last written is read). Deleted when it stops. Never sent. |
 | Copilot, Gemini and Qwen session notes | `tool-sessions/` | One small file a session: when you last prompted it, and when it last asked you something or asked for permission. Never any text. Deleted after 7 days without use. Never sent. |
 | Why did this count? page | `~/.ember/explain.html` | Made from the local log when you run `ember explain --web`. Private file mode. Never uploaded. |
+| Time map page | `~/.ember/map.html` | File names, time and commit messages of one project, made from git, the local log and Claude Code's session files when you run `ember map --web`. Private file mode. Never uploaded. |
 | Devlog drafts | `~/.ember/journal/<project>/` | From local credit and git commit subjects. Never uploaded. |
 | Timelapses | `~/.ember/kindle/` | Only if you ran `ember kindle record`. Pictures, log and videos stay here. `links.json` has the addresses of timelapses you shared, in private file mode, never sent. `share.mp4` is there only while `ember kindle share` asks you. |
+| Read check | `~/.ember/read-check.json` | Per project and day: how many AI lines you committed and how many had been on your screen in VS Code. Kept 91 days. Sent only with `ember receipt --read-check`. |
+| Read check marks | VS Code's own storage for the folder | Scrambled codes of new lines, not the lines. Never sent, and `ember` doesn't get them. |
+| Terminal tries | `~/.ember/tries.jsonl` | Only after `ember setup terminal --write`. When you ran your program, tests, a build or a board flash, in which project, how long it took and whether it failed. Never the command. Kept 91 days. Only counts are sent, with `ember receipt --tries`. |
+| Terminal hook | `~/.ember/terminal.sh`, and one line in `~/.zshrc`, `~/.bashrc` or `~/.bash_profile` | Made by `ember setup terminal --write`. |
 | Where the program is | `~/.ember/program` | Written when `ember setup` adds an editor plugin, so the plugin can find `ember` or the desktop app. Never sent. |
 | Hook backups | `<file>.ember-backup` next to each tool's settings | Made by `ember setup --write`. |
 
@@ -68,6 +73,8 @@ Source: `crates/ember/src/sync.rs`, `crates/ember-server/src/api.rs` (`sync`).
 - Other projects in that stretch: hash links only (no names, kinds or counts). The exception is time you moved here with `ember move`: those events are sent like the project's own, with the name of the project they were logged under. If that project is private, the public JSON leaves the events out.
 - Events you moved away from the chosen project, without the new project's name.
 - Seals from earlier syncs.
+- With `--read-check`: two numbers, AI lines committed and how many had been on your screen in VS Code.
+- With `--tries`: how many runs your terminal noted, how many failed, how many of those worked later, and for the one that failed most often: tests, program or board, how many times, over how many minutes, and whether it worked.
 
 Stored whole as JSON and shown at `/s/<id>`. Source: `ember-core/src/receipt.rs`.
 

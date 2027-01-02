@@ -192,6 +192,20 @@ that made it, can be undone, and is logged both times.
   video, not what it shows, and it can't cut a private part out. A server older than this
   feature drops the summary without saying so, and a receipt still needs tracked
   AI or editor time, so a timelapse alone cannot make one.
+- **The read check knows what was on screen, not what you read.** It can't see an AI
+  tool's own window or another editor, and it takes any new line you didn't type in
+  VS Code for an AI line, pastes too. The numbers come from your computer, and the
+  server can't check them, so they change no hours and hold nothing. A server older
+  than this feature drops them without saying so.
+- **Terminal tries are only what your own terminal says.** Anyone can run a command
+  that fails or works on purpose, and the server can't check it, so tries change no
+  hours and hold nothing. They miss runs in an editor's terminal, in fish or Windows
+  shells, in scripts, and commands Ember doesn't know. Only the last command of a line
+  is noted. In bash they stay off when something else uses the `DEBUG` trap, like
+  bash-preexec. Tests you stop with Ctrl+C are left out, but `make` and `pytest` can end
+  like a failure when stopped, and then count as one. In the old bash 3.2 that Macs have,
+  `PIPESTATUS` at the prompt shows only the last command while this is on (zsh is fine).
+  A server older than this feature drops them without saying so.
 - `ember wakatime on` sends a WakaTime editor plugin's time to Ember and still to
   Hackatime. It was tested with WakaTime's own command line tool and stand-in servers,
   not with Hackatime itself. While you have an excluded folder, Ember gets no time for files
@@ -213,6 +227,10 @@ that made it, can be undone, and is logged both times.
   - A program that adds Ember's and Hackatime's hours itself must skip projects that start
     with `ember - `. Ember also skips a project of your own with such a name.
   - `ember wakatime status` shows Hackatime's own total, with these hours in it.
+- `ember map` is a guess ([how](how-time-is-counted.md#which-files-your-hours-went-into)). It reads
+  file names only from Claude Code, so time with other AI tools goes by your commits. Code you
+  moved to another file shows as changed again. Only the 40 files with the most time are checked
+  for lines that are still there.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,

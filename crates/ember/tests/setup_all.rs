@@ -155,6 +155,8 @@ fn removing_this_copy_leaves_another_one_set_up() {
             .env("HOME", home)
             .env("USERPROFILE", home)
             .env("EMBER_DIR", home.join("data"))
+            .env("SHELL", "/bin/bash")
+            .env_remove("ZDOTDIR")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .output()
@@ -196,7 +198,18 @@ fn removing_this_copy_leaves_another_one_set_up() {
         )
         .unwrap();
     }
+    // So does the terminal's script.
+    let script = "data/terminal.sh";
+    if !cfg!(windows) {
+        run(exe.as_ref(), &home, &["setup", "terminal", "--write"]);
+        assert!(read(&home, script).unwrap().contains(exe));
+    }
     run(exe.as_ref(), &home, &this_copy);
+    if !cfg!(windows) {
+        let text = read(&home, script).unwrap();
+        assert!(text.contains(second.to_str().unwrap()), "{text}");
+        assert!(!text.contains(exe), "{text}");
+    }
     if cfg!(target_os = "linux") {
         let text = read(&home, entry).unwrap();
         assert!(text.contains(second.to_str().unwrap()), "{text}");
@@ -213,6 +226,16 @@ fn removing_this_copy_leaves_another_one_set_up() {
     assert_eq!(read(&home, files[0]).unwrap(), before[0]);
     assert!(!read(&home, files[1]).unwrap().contains("hook cursor"));
     assert!(read(&home, files[2]).is_err());
+
+    // Only the terminal tells the second copy.
+    if !cfg!(windows) {
+        let home = root.join("terminal");
+        std::fs::create_dir_all(&home).unwrap();
+        run(&second, &home, &["setup", "terminal", "--write"]);
+        let before = read(&home, script).unwrap();
+        run(exe.as_ref(), &home, &this_copy);
+        assert_eq!(read(&home, script).unwrap(), before);
+    }
 
     // The hooks run this copy, or one that is gone: they all go.
     let home = set_up("own", exe.as_ref());

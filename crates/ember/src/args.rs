@@ -55,6 +55,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--all", "--web"],
     },
     Command {
+        name: "map",
+        positional: &["[FILE]"],
+        valued: &[("--project", "NAME"), ("--out", "FILE")],
+        switches: &["--web"],
+    },
+    Command {
         name: "missing",
         positional: &[],
         valued: &[
@@ -182,7 +188,14 @@ const COMMANDS: &[Command] = &[
             ("--out", "FILE"),
             ("--kindle", "NAME"),
         ],
-        switches: &["--submit", "--yes"],
+        switches: &["--submit", "--yes", "--read-check", "--tries"],
+    },
+    // `--check`, `--lines` and `--seen` are for the editor extension.
+    Command {
+        name: "read-check",
+        positional: &[],
+        valued: &[("--days", "N"), ("--lines", "N"), ("--seen", "N")],
+        switches: &["--check"],
     },
     Command {
         name: "token",
@@ -303,6 +316,19 @@ const COMMANDS: &[Command] = &[
         name: "wakatime-relay",
         positional: &[],
         valued: &[],
+        switches: &[],
+    },
+    // Run by the shell hook that `ember setup terminal` puts in.
+    Command {
+        name: "tries-note",
+        positional: &["<test|run|build|flash>"],
+        valued: &[("--secs", "N"), ("--code", "N")],
+        switches: &[],
+    },
+    Command {
+        name: "tries",
+        positional: &[],
+        valued: &[("--days", "N")],
         switches: &[],
     },
     Command {
@@ -559,7 +585,16 @@ mod tests {
             &["export", "--days", "1"],
             &["verify"],
             &["update", "--check"],
+            &["tries", "--days", "30"],
+            &["tries-note", "test", "--secs", "4", "--code", "1"],
+            &["receipt", "--tries"],
+            &["setup", "terminal", "--write"],
             &["update", "--notices", "off"],
+            &["read-check"],
+            &["read-check", "--days", "30"],
+            &["read-check", "--check"],
+            &["read-check", "--lines", "40", "--seen", "12"],
+            &["receipt", "--read-check", "--submit"],
             &["kindle", "record", "--every", "5", "--count", "3"],
             &["kindle", "stitch", "--fps", "12", "--out", "t.mp4"],
             &["kindle", "record", "--low-cpu"],

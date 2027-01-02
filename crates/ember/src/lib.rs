@@ -48,6 +48,7 @@ pub mod preview;
 pub mod prices;
 #[cfg(test)]
 mod random_inputs;
+pub mod readcheck;
 #[cfg(test)]
 pub mod reader_fixtures;
 pub mod recap;
@@ -62,7 +63,11 @@ pub mod ssh_seen;
 pub mod store;
 pub mod sync;
 pub mod taskui;
+mod terminal;
+pub mod timemap;
+pub mod timemap_page;
 pub mod tokens;
+mod tries;
 pub mod turns;
 pub mod tz;
 pub mod update;

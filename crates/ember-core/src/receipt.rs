@@ -84,11 +84,52 @@ pub struct Receipt {
     /// computer's syncs. Empty (older receipts) means the default device.
     #[serde(default)]
     pub device: String,
+    /// What a terminal noted about runs that failed and worked, only when the
+    /// submitter asked for it (`ember receipt --tries`). It comes from the
+    /// submitter's computer. Nothing here looks at it: it changes no hours,
+    /// makes no hold and lifts none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<Tries>,
     /// A summary of a Kindle timelapse, only when the submitter asked for one
     /// (`ember receipt --kindle NAME`). Numbers and a hash, never pictures. It
     /// comes from the submitter's computer and never changes any hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timelapse: Option<Timelapse>,
+    /// How many AI lines were on the person's screen before they were committed,
+    /// only when the submitter asked for it (`ember receipt --read-check`). It
+    /// comes from the submitter's computer. Nothing here looks at it: it changes
+    /// no hours, makes no hold and lifts none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_check: Option<ReadCheck>,
+}
+
+/// Two counts, over the days a receipt covers. No file names and no code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadCheck {
+    /// New lines the person didn't type, in commits made while VS Code was open.
+    pub lines: u32,
+    /// How many of them were on their screen there long enough to read.
+    pub seen: u32,
+}
+
+impl ReadCheck {
+    /// Nobody commits more lines than this in 90 days.
+    pub const MAX_LINES: u32 = 10_000_000;
+
+    /// Whether the numbers fit together.
+    pub fn is_plausible(&self) -> bool {
+        (1..=Self::MAX_LINES).contains(&self.lines) && self.seen <= self.lines
+    }
+}
+
+impl std::fmt::Display for ReadCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} of {} AI lines were on screen in VS Code long enough to read",
+            self.seen, self.lines
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +145,105 @@ pub struct Timelapse {
     pub looks_frozen: bool,
     /// Hash of the last line of the timelapse's chain (64 hex digits).
     pub head: String,
+}
+
+/// Counts from a terminal, over the time a receipt covers. No commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tries {
+    /// Runs of the program, its tests, a build or a board flash.
+    pub runs: u32,
+    /// How many of them failed.
+    pub failed: u32,
+    /// How often something that failed worked later.
+    pub fixed: u32,
+    /// The one that failed most often before it worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest: Option<Stuck>,
+}
+
+/// What was run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tried {
+    Tests,
+    /// The program, or a build of it.
+    Program,
+    /// A flash to a board.
+    Board,
+}
+
+/// Failing again and again, until it worked or the work on it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stuck {
+    pub what: Tried,
+    pub failed: u32,
+    /// From the start of the first failure to the end of the last run.
+    pub mins: u32,
+    pub worked: bool,
+}
+
+impl Tries {
+    /// Nobody runs more than this in 90 days.
+    pub const MAX_RUNS: u32 = 1_000_000;
+
+    /// Whether the numbers fit together.
+    pub fn is_plausible(&self) -> bool {
+        (1..=Self::MAX_RUNS).contains(&self.runs)
+            && self.failed <= self.runs
+            && self.fixed <= self.failed
+            && self.fixed <= self.runs - self.failed
+            && self.longest.is_some() == (self.failed > 0)
+            && self.longest.is_none_or(|s| {
+                (1..=self.failed).contains(&s.failed)
+                    && (!s.worked || self.fixed > 0)
+                    // A receipt covers 90 days at most, and a run may end after it.
+                    && s.mins <= 100 * 24 * 60
+            })
+    }
+}
+
+/// `1 run`, `12 runs`.
+pub fn runs(n: u32) -> String {
+    format!("{n} run{}", if n == 1 { "" } else { "s" })
+}
+
+impl std::fmt::Display for Tries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} in a terminal, {} failed",
+            runs(self.runs),
+            self.failed
+        )?;
+        match &self.longest {
+            Some(s) => write!(f, ". Most in a row: {s}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self.what {
+            Tried::Tests => "tests",
+            Tried::Program => "the program",
+            Tried::Board => "flashing the board",
+        };
+        let times = match self.failed {
+            1 => "once".to_string(),
+            n => format!("{n} times"),
+        };
+        let end = if self.worked {
+            "then worked"
+        } else {
+            "and didn't work yet"
+        };
+        write!(
+            f,
+            "{what} failed {times} over {} min, {end}",
+            self.mins.max(1)
+        )
+    }
 }
 
 impl Timelapse {
@@ -205,7 +345,9 @@ pub fn build(ledger: &[Entry], project: &str, from: i64, to: i64, commits: Vec<C
         claimed_secs: 0,
         seals: Vec::new(),
         device: String::new(),
+        tries: None,
         timelapse: None,
+        read_check: None,
     };
     receipt.claimed_secs = recompute(&receipt).credited;
     receipt

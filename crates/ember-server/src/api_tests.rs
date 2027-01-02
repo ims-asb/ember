@@ -4022,6 +4022,86 @@ async fn a_timelapse_summary_is_shown_as_unchecked_and_bad_ones_are_refused() {
 }
 
 #[tokio::test]
+async fn a_read_check_is_shown_as_unchecked_and_changes_nothing_else() {
+    let app = app();
+    let token = signup_token(&app, "luke").await;
+    let (mut r, _) = receipt_json();
+    for bad in [
+        json!({"lines": 0, "seen": 0}),
+        json!({"lines": 5, "seen": 6}),
+        json!({"lines": 10_000_001, "seen": 0}),
+    ] {
+        r["read_check"] = bad;
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    }
+    r["read_check"] = json!({"lines": 340, "seen": 12});
+    let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+    assert!(code.is_success(), "{body}");
+    let with: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = with["id"].as_str().unwrap();
+    let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+    assert!(html.contains("Read check (reported by the submitter, not checked)"));
+    assert!(html.contains("12 of 340 AI lines"), "{html}");
+
+    // The same receipt without it, on a server of its own: same hours, same holds.
+    let app = self::app();
+    let token = signup_token(&app, "luke").await;
+    r.as_object_mut().unwrap().remove("read_check");
+    let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+    let without: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for key in ["claimed_secs", "verified_secs", "held", "review"] {
+        assert_eq!(with[key], without[key], "{key}");
+    }
+    let id = without["id"].as_str().unwrap();
+    let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+    assert!(!html.contains("Read check"));
+}
+
+#[tokio::test]
+async fn terminal_tries_are_shown_as_unchecked_and_change_nothing_else() {
+    let app = app();
+    let token = signup_token(&app, "luke").await;
+    let (mut r, _) = receipt_json();
+    let stuck = json!({"what": "tests", "failed": 4, "mins": 38, "worked": true});
+    for bad in [
+        json!({"runs": 0, "failed": 0, "fixed": 0}),
+        json!({"runs": 3, "failed": 4, "fixed": 1, "longest": stuck}),
+        json!({"runs": 9, "failed": 3, "fixed": 1, "longest": stuck}),
+        json!({"runs": 9, "failed": 5, "fixed": 0, "longest": stuck}),
+        json!({"runs": 9, "failed": 5, "fixed": 1}),
+    ] {
+        r["tries"] = bad;
+        let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    }
+    r["tries"] = json!({"runs": 12, "failed": 5, "fixed": 2, "longest": stuck});
+    let (code, body) = call(&app, "POST", "/api/submissions", Some(&token), r.clone()).await;
+    assert!(code.is_success(), "{body}");
+    let with: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = with["id"].as_str().unwrap();
+    let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+    assert!(html.contains("Terminal tries (reported by the submitter, not checked)"));
+    assert!(
+        html.contains("12 runs in a terminal, 5 failed. Most in a row: tests failed 4 times over 38 min, then worked."),
+        "{html}"
+    );
+
+    // The same receipt without them, on a server of its own: same hours, same holds.
+    let app = self::app();
+    let token = signup_token(&app, "luke").await;
+    r.as_object_mut().unwrap().remove("tries");
+    let (_, body) = call(&app, "POST", "/api/submissions", Some(&token), r).await;
+    let without: serde_json::Value = serde_json::from_str(&body).unwrap();
+    for key in ["claimed_secs", "verified_secs", "held", "review"] {
+        assert_eq!(with[key], without[key], "{key}");
+    }
+    let id = without["id"].as_str().unwrap();
+    let (_, html) = call(&app, "GET", &format!("/s/{id}"), None, json!(null)).await;
+    assert!(!html.contains("Terminal tries"));
+}
+
+#[tokio::test]
 async fn private_projects_are_hidden_but_counted() {
     let app = app();
     let token = signup_token(&app, "luke").await;

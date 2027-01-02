@@ -207,7 +207,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ember-proc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("a) b");
-        std::fs::copy("/bin/sh", &program).unwrap();
+        // A link, because a fresh copy is "text file busy" when another test starts
+        // a program while the copy is written.
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
         let mut child = std::process::Command::new(&program)
             .args(["-c", "read line", "x  y"])
             .stdin(std::process::Stdio::piped())

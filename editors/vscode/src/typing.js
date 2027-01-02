@@ -62,7 +62,7 @@ class Typing {
     // VS Code also sends empty changes, when only the "unsaved" mark changes.
     if (changes.length === 0) return;
     this.pending = undefined;
-    for (const c of changes) this.#shift(c);
+    for (const c of changes) this.touched = shifted(this.touched, c);
     if (!how.here || how.undo) return;
     this.pending = { changes, at: how.now };
   }
@@ -129,18 +129,26 @@ class Typing {
       }
     }
   }
+}
 
-  /** Keep line numbers right when lines are added or removed above. @param {Change} c */
-  #shift(c) {
-    const by = newlines(c.text) - (c.endLine - c.line);
-    if (by === 0) return;
-    const moved = new Set();
-    for (const line of this.touched) {
-      if (line <= c.line) moved.add(line);
-      else if (line > c.endLine) moved.add(line + by);
-    }
-    this.touched = moved;
+/**
+ * Line numbers after a change: lines may have been added or removed above them.
+ * @param {Set<number>} lines
+ * @param {Change} c
+ */
+function shifted(lines, c) {
+  const by = newlines(c.text) - (c.endLine - c.line);
+  if (by === 0) return lines;
+  // Whole lines put in above this one push it down too.
+  const above = c.char === 0 && c.endLine === c.line && /\n$/.test(c.text);
+  /** @type {Set<number>} */
+  const moved = new Set();
+  for (const line of lines) {
+    if (line < c.line || (line === c.line && !above)) moved.add(line);
+    else if (line === c.line) moved.add(line + by);
+    else if (line > c.endLine) moved.add(line + by);
   }
+  return moved;
 }
 
 /** @param {Change} c */
@@ -169,4 +177,4 @@ function lands(changes, cursors) {
   );
 }
 
-module.exports = { Typing, KEYBOARD, MAX_CHARS, MAX_WAIT_MS };
+module.exports = { Typing, shifted, KEYBOARD, MAX_CHARS, MAX_WAIT_MS };

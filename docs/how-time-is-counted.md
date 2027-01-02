@@ -378,6 +378,27 @@ It can come out lower than your real time:
 - If your Claude Code didn't write down when you allowed a command, that wait shows as
   AI alone. Your own time is the same.
 
+## Which files your hours went into
+
+Run `ember map` in your project's folder. It lists your files with the time that went
+into each, and how much of that is in lines that are still there. `ember map FILE` shows
+one file with the time beside its lines, and `--web` draws a page.
+
+It splits time that already counted, to the second. It never adds any, and it isn't in
+reports, syncs or receipts.
+
+- A prompt's time goes to the files Claude Code changed just before and after it, which
+  it reads from Claude Code's own session files.
+- Anything else goes to the files in your next commit, by how many lines changed. Files
+  Claude Code wrote don't count there, unless there are no others.
+- `git blame` says which lines are still there. Changing only the spaces in a line
+  doesn't count as changing it.
+- Commits by other people are left out, and so are lock files and other generated ones.
+
+It's a guess. In a made-up project where the right answer is known, about a tenth of
+the time landed on the wrong file with Claude Code. Coding by hand with six tasks in
+each commit, it was about a quarter, so commit often if you want a good map.
+
 ## When time is missing
 
 `ember missing --start 14:00 --end 16:00` (or "time missing?" in the desktop app) says how much

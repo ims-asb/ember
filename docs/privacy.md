@@ -54,6 +54,10 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
   loads nothing from the web. It is written again each time you ask.
+- `map.html`: the page `ember map --web` writes: the names of files in that project, the time
+  on each and your commit messages, but no code. Private file mode, never uploaded, and it loads
+  nothing from the web. `ember map` reads git and, in the sessions Claude Code keeps in
+  `~/.claude/projects`, which file it changed when. The log still has no file names in it.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
 
@@ -381,6 +385,48 @@ popup asks your local `ember` for your recent project names to suggest them.
 
 The tool name is part of the event, so it goes wherever your events go (a
 receipt you submit shows you used that chat site).
+
+## Read check (VS Code)
+
+In a git project where you used an AI tool in the last 7 days, Ember's VS Code
+extension marks new lines you didn't type until they were on your screen long
+enough to read. To do that it reads your changed files and `git diff` inside VS
+Code. Excluded folders and paused time are left out.
+
+- `~/.ember/read-check.json` keeps, for each project and day, two numbers: how many
+  such lines you committed, and how many had been on your screen. No code, file
+  names or commit hashes. Days older than 91 days are deleted.
+- VS Code's own storage for the folder keeps a scrambled code for each new line, so
+  it knows them again after a restart. The line itself is not kept.
+- **Nothing is sent unless you ask.** Sync leaves it out. `ember receipt
+  --read-check` adds the two numbers, added up over the receipt's days, to that
+  receipt. With `--submit`, the preview lists them before you say yes, and they are
+  shown on the public receipt page.
+- It is not time, and changes none. To turn it off, set `ember.readCheck` to false
+  in VS Code. Deleting `read-check.json` removes the numbers.
+
+## Terminal tries (opt-in)
+
+Off until you run `ember setup terminal --write`. That adds one line to your
+`~/.zshrc` or `~/.bashrc` (`~/.bash_profile` on a Mac), which reads
+`~/.ember/terminal.sh`. When a command you typed ends, the script looks at whether
+it was your program, its tests, a build or a board flash.
+
+- `~/.ember/tries.jsonl` gets one line for each: when it started, the project name,
+  which of the four it was, how many seconds it took, and whether it failed. Lines
+  older than 91 days are deleted.
+- **The command is never kept**, and doesn't leave your shell. Neither do its output,
+  arguments, file names or folder.
+- It stays off in the terminals of VS Code, Cursor, Zed and JetBrains editors, and in
+  AI tools that say so, because an AI's commands look like yours there. Nothing is
+  noted while Ember is paused or in an excluded folder.
+- **Nothing is sent unless you ask.** Sync leaves it out. `ember receipt --tries` adds
+  counts to that receipt: how many runs, how many failed, how many of those worked
+  later, and the one that failed most often (tests, program or board, how many times,
+  over how many minutes). With `--submit`, the preview lists them before you say yes,
+  and they are shown on the public receipt page.
+- It is not time, and changes none. `ember setup terminal --remove --write` takes the
+  line and the script out. Deleting `tries.jsonl` removes the notes.
 
 ## Kindle (opt-in)
 
