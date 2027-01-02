@@ -1,0 +1,14 @@
+name: probe
+on: {push: {branches: [duet/tries-probe]}}
+permissions: {contents: read}
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: cargo build -p ember --locked
+      - run: bash --version; /bin/bash --version; which bash zsh python3; zsh --version; python3 --version; cat /etc/zshrc; trap ":" DEBUG; false | true; echo "ps ${PIPESTATUS[*]}"
+      - run: python3 probe/stop.py target/debug/ember
+      - if: always()
+        run: python3 crates/ember/tests/tries_shell.py target/debug/ember bash zsh

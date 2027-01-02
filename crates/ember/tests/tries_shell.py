@@ -206,13 +206,17 @@ def stopped(shell):
     t = Terminal(shell)
     try:
         (t.game / "serve.py").write_text("import time\ntime.sleep(60)\n")
-        (t.game / "Makefile").write_text("test:\n\tsleep 60\n")
-        for typed in (b"python3 serve.py\n", b"make test\n"):
+        # Not make: stopped, it ends with 130 or with 2, whichever it sees first.
+        (t.game / "pytest").write_text("#!/bin/sh\nexec sleep 60\n")
+        (t.game / "pytest").chmod(0o755)
+        seen = ""
+        for typed in (b"python3 serve.py\n", b"./pytest\n"):
             os.write(t.fd, typed)
             time.sleep(1.5)
             os.write(t.fd, b"\x03")
-            t.ready()
-        return same("notes", [(n["what"], n["ok"]) for n in t.notes(1)], [("run", True)])
+            seen += t.ready()
+        bad = same("notes", [(n["what"], n["ok"]) for n in t.notes(1)], [("run", True)])
+        return [*bad, f"on screen: {seen!r}"] if bad else []
     finally:
         t.close()
 
