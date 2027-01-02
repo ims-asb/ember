@@ -79,9 +79,9 @@ func saves() -> void:
 	evidence.hand_change(FILE, 1005)
 	write("y")
 	check("second within seconds", not evidence.saved(FILE, 1005))
-	evidence.hand_change(FILE, 1000 + Evidence.MIN_GAP_SECS)
+	evidence.hand_change(FILE, 1000 + Evidence.MAX_GAP_SECS)
 	write("z")
-	check("later", evidence.saved(FILE, 1000 + Evidence.MIN_GAP_SECS))
+	check("later", evidence.saved(FILE, 1000 + Evidence.MAX_GAP_SECS))
 	# An AI tool writes the file, then you save the same text.
 	write("written by an AI tool")
 	evidence.hand_change(FILE, 2000)
@@ -96,7 +96,9 @@ func hand_edits_watching() -> void:
 	var folder := ProjectSettings.globalize_path("res://watch_test").simplify_path()
 	var data := folder.path_join("data")
 	var game := folder.path_join("game")
-	for dir: String in [data.path_join("hand-edits"), game.path_join(".git"), game.path_join("src")]:
+	for dir: String in [
+		data.path_join("hand-edits"), game.path_join(".git"), game.path_join("src")
+	]:
 		DirAccess.make_dir_recursive_absolute(dir)
 	var src := game.path_join("src")
 	var control := data.path_join("control.json")
@@ -120,6 +122,8 @@ func write_json(path: String, what: Dictionary) -> void:
 
 
 func finding_ember() -> void:
-	check("a chosen file that is gone", EmberCli.find_command("/no/such/ember").is_empty())
+	check("ember's own version", EmberCli.is_version("ember 0.1.3\n"))
+	check("Ember.js has the same name", not EmberCli.is_version("ember-cli: 6.1.0\nnode: 22.1.0"))
+	check("a chosen file that is gone", EmberCli.candidates("/no/such/ember").is_empty())
 	var here := ProjectSettings.globalize_path("res://project.godot")
-	check("a chosen file", EmberCli.find_command(here) == here)
+	check("a chosen file", EmberCli.candidates(here) == PackedStringArray([here]))

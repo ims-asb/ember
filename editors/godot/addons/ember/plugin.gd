@@ -15,6 +15,9 @@ const MENU := "Ember: what was counted"
 const SCENE_INPUT_SECS := 1.0
 const PLAY_INPUT_SECS := 3.0
 const POLL_SECS := 0.5
+## A longer play counts only if you touched the editor in its last two minutes:
+## the plugin can't see you play, and a game can be left running.
+const LONG_PLAY_SECS := 120.0
 
 var evidence := Evidence.new()
 var ember := EmberCli.new()
@@ -46,6 +49,7 @@ func _enter_tree() -> void:
 func _exit_tree() -> void:
 	# Closing Godot closes the game too.
 	_end_play()
+	ember.finish()
 	remove_tool_menu_item(MENU)
 	remove_export_plugin(_export_plugin)
 	get_undo_redo().history_changed.disconnect(_on_history_changed)
@@ -214,7 +218,9 @@ func _watch_play() -> void:
 
 func _end_play() -> void:
 	if _play_start >= 0.0:
-		ember.test_run(ceili(_now() - _play_start))
+		var secs := _now() - _play_start
+		if secs <= LONG_PLAY_SECS or _now() - _last_input <= LONG_PLAY_SECS:
+			ember.test_run(ceili(secs))
 	_play_start = -1.0
 	_hand_play = false
 

@@ -7,7 +7,8 @@ counted](../../docs/how-time-is-counted.md)) decide what that earns. The plugin
 has no rules of its own.
 
 Needs Godot 4.3 or newer and [Ember](../../README.md) installed. It has been
-tested in Godot 4.3, 4.4.1 and 4.5.1 on Linux and 4.5.1 on Windows, not on a Mac.
+tested in Godot 4.3, 4.5.1 and 4.8 on Linux. An earlier version was also tested in
+4.4.1 on Linux and 4.5.1 on Windows. It hasn't been tried on a Mac.
 
 ## Install
 
@@ -26,7 +27,7 @@ have one. Games you export don't contain it.
 
 | In Godot | Event | When |
 |---|---|---|
-| You type in a script and save it | `human_edit` | at most once every 20 seconds |
+| You type in a script and save it | `human_edit` | at most once every 15 to 35 seconds |
 | You change a scene and save it | `human_edit` | same |
 | You play the game | `test_run` with how many seconds it ran | when the game stops |
 
@@ -68,7 +69,9 @@ be sure it was you:
 - Running on a phone or in a browser from the editor (remote deploy).
 - Typing through a plugin that handles the keys itself, such as Vim keys.
 - A play that starts more than three seconds after you press the button, as a slow C# build can do.
-- The part of a play past Ember's two minutes between events.
+- A play of more than two minutes, unless you touched the editor in its last two
+  (stopping it there is enough). The plugin can't see you play. Ember gives a long
+  play at most the two minutes it allows between events.
 
 What it can't notice: an AI add-on running *inside* Godot that changes a scene
 within a second of you using the mouse, that puts in a character or two at the

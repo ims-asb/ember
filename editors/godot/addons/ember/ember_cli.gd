@@ -4,10 +4,9 @@
 extends RefCounted
 ## Runs the installed `ember` command. Nothing else in the plugin talks to Ember.
 ##
-## Only `ember event` is ever run, with no file name, path or project name in
-## the arguments. `ember` works out the
-## project from the folder Godot runs in, and it is `ember` that obeys
-## `ember pause` and `ember exclude`.
+## Only `ember --version` and `ember event` are ever run, with no file name, path
+## or project name in the arguments. `ember` works out the project from the folder
+## Godot runs in, and it is `ember` that obeys `ember pause` and `ember exclude`.
 
 const TOOL := "godot"
 ## Where to find `ember` if it isn't in a usual place. It is an editor setting,
@@ -24,6 +23,8 @@ var skipped_for_hand_edits := 0
 var problem := ""
 
 var _command := ""
+# The background task that looks for `ember`, while it runs.
+var _task := -1
 var _running: Array[int] = []
 
 
@@ -35,11 +36,9 @@ func setup() -> void:
 	settings.add_property_info(
 		{"name": SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_GLOBAL_FILE}
 	)
-	_command = find_command(str(settings.get_setting(SETTING)))
-	if _command.is_empty():
-		_complain(NOT_FOUND)
-	elif not _runs_in_project():
-		_command = ""
+	if _runs_in_project():
+		_task = WorkerThreadPool.add_task(_find.bind(str(settings.get_setting(SETTING))))
+	else:
 		_complain(WRONG_FOLDER)
 
 
@@ -47,9 +46,35 @@ func command() -> String:
 	return _command
 
 
-static func find_command(chosen: String) -> String:
+func _find(chosen: String) -> void:
+	for path in candidates(chosen):
+		var output := []
+		if OS.execute(path, ["--version"], output) == 0 and is_version("".join(output)):
+			_after_find.call_deferred(path)
+			return
+	_after_find.call_deferred("")
+
+
+func _after_find(path: String) -> void:
+	if not _task_done():
+		return
+	_command = path
+	if path.is_empty():
+		_complain(NOT_FOUND)
+
+
+## Ember.js, a web framework, has a command with the same name.
+static func is_version(output: String) -> bool:
+	return RegEx.create_from_string("^ember \\d+\\.\\d+").search(output) != null
+
+
+## Every place `ember` may be, best first.
+static func candidates(chosen: String) -> PackedStringArray:
+	var found := PackedStringArray()
 	if not chosen.is_empty():
-		return chosen if FileAccess.file_exists(chosen) else ""
+		if FileAccess.file_exists(chosen):
+			found.append(chosen)
+		return found
 	var windows := OS.get_name() == "Windows"
 	var folders := OS.get_environment("PATH").split(";" if windows else ":", false)
 	# An app started from the desktop often doesn't get the terminal's PATH.
@@ -64,8 +89,8 @@ static func find_command(chosen: String) -> String:
 		var path := folder.path_join("ember.exe" if windows else "ember")
 		# A relative entry in PATH would mean a file inside the project.
 		if folder.is_absolute_path() and FileAccess.file_exists(path):
-			return path
-	return ""
+			found.append(path)
+	return found
 
 
 ## You played the game for `secs` seconds.
@@ -159,7 +184,7 @@ func _start(kind: String, extra: Array) -> void:
 	var had := OS.has_environment("GIT_DIR")
 	var before := OS.get_environment("GIT_DIR")
 	if hide_git:
-		OS.set_environment("GIT_DIR", "ember-size-unknown")
+		OS.set_environment("GIT_DIR", _command.path_join("size-unknown"))
 	var pid := OS.create_process(_command, args)
 	if hide_git:
 		if had:
@@ -181,6 +206,19 @@ func poll() -> void:
 		_running.erase(pid)
 		if OS.get_process_exit_code(pid) != 0:
 			_complain("`ember` couldn't log an event. Run `ember doctor` in a terminal.")
+
+
+func finish() -> void:
+	_task_done()
+
+
+## Ends the background task. False when there was none, or Godot is closing.
+func _task_done() -> bool:
+	if _task == -1:
+		return false
+	WorkerThreadPool.wait_for_task_completion(_task)
+	_task = -1
+	return true
 
 
 ## `ember` takes the project's name and `ember exclude` from the folder it runs
