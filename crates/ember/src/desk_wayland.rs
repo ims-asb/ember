@@ -13,7 +13,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -521,7 +520,10 @@ fn extension_dir() -> Option<PathBuf> {
 }
 
 fn gsettings(args: &[&str]) -> Option<String> {
-    let out = Command::new("gsettings").args(args).output().ok()?;
+    let out = crate::store::outside("gsettings")
+        .args(args)
+        .output()
+        .ok()?;
     let text = String::from_utf8(out.stdout).ok()?;
     out.status.success().then(|| text.trim().to_string())
 }

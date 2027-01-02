@@ -721,7 +721,15 @@ fn start_auto_sync() -> Option<std::process::Child> {
 /// Sign in through the browser: ask the server for a pairing, open the
 /// sign-in page, and wait for the token. Nothing secret is in the URL.
 pub fn browser_login(server: &str) -> Result<String, String> {
-    browser_login_with(server, open_in_browser)
+    browser_login_while(server, &|| true)
+}
+
+/// Like [`browser_login`], and stops waiting once `wanted` says no.
+pub(crate) fn browser_login_while(
+    server: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    browser_login_with(server, wanted, open_in_browser)
 }
 
 /// An answer that says nothing about this sign-in: the server is busy (many
@@ -733,7 +741,11 @@ fn passing(status: u16) -> bool {
 /// How long to wait before asking a busy server again, in seconds.
 const BUSY_WAIT: u64 = 5;
 
-fn browser_login_with(server: &str, open: impl Fn(&str)) -> Result<String, String> {
+fn browser_login_with(
+    server: &str,
+    wanted: &dyn Fn() -> bool,
+    open: impl Fn(&str),
+) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(20)))
@@ -756,6 +768,9 @@ fn browser_login_with(server: &str, open: impl Fn(&str)) -> Result<String, Strin
             println!("The server is busy. Trying again for up to a minute.");
         }
         wait(BUSY_WAIT);
+        if !wanted() {
+            return Err("sign-in stopped".into());
+        }
     };
     if !(200..300).contains(&status) {
         return Err(format!("{server} said {status}: {}", body.trim()));
@@ -781,6 +796,9 @@ fn browser_login_with(server: &str, open: impl Fn(&str)) -> Result<String, Strin
     while std::time::Instant::now() < deadline {
         wait(pause);
         pause = interval;
+        if !wanted() {
+            return Err("sign-in stopped".into());
+        }
         let res = agent
             .post(format!("{server}/api/device/poll"))
             .send_json(serde_json::json!({ "device_code": device }));
@@ -820,25 +838,30 @@ fn browser_login_with(server: &str, open: impl Fn(&str)) -> Result<String, Strin
 
 /// Best effort: the URL is printed too, so a failure here is fine.
 pub fn open_in_browser(url: &str) {
-    use std::process::{Command, Stdio};
+    use crate::store::outside;
+    use std::process::Stdio;
     let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
+        let mut c = outside("open");
         c.arg(url);
         c
     } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
+        let mut c = outside("rundll32");
         c.args(["url.dll,FileProtocolHandler", url]);
         c
     } else {
-        let mut c = Command::new("xdg-open");
+        let mut c = outside("xdg-open");
         c.arg(url);
         c
     };
-    let _ = cmd
+    if let Ok(child) = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // The app runs for days: without this, each click leaves a dead process.
+        reap(child);
+    }
 }
 
 #[cfg(test)]
@@ -1102,7 +1125,10 @@ pub(crate) mod tests {
             ("502 Bad Gateway", ""),
             ("200 OK", r#"{"status":"done","token":"newtoken"}"#),
         ]);
-        assert_eq!(browser_login_with(&url, |_| {}).unwrap(), "newtoken");
+        assert_eq!(
+            browser_login_with(&url, &|| true, |_| {}).unwrap(),
+            "newtoken"
+        );
         assert_eq!(seen.join().unwrap().len(), 4);
     }
 
@@ -1115,7 +1141,7 @@ pub(crate) mod tests {
             ),
             ("410 Gone", "This sign-in expired."),
         ]);
-        let err = browser_login_with(&url, |_| {}).unwrap_err();
+        let err = browser_login_with(&url, &|| true, |_| {}).unwrap_err();
         assert!(err.contains("expired"), "{err}");
         assert_eq!(seen.join().unwrap().len(), 2);
     }
@@ -1170,6 +1196,37 @@ pub(crate) mod tests {
         // Port 1 on localhost refuses connections.
         let err = revoke_token(&cfg("http://127.0.0.1:1"), false).unwrap_err();
         assert!(err.contains("could not reach"), "{err}");
+    }
+
+    const PAIRING: &str =
+        r#"{"device_code":"d","verification_url":"http://127.0.0.1/x","interval":1}"#;
+
+    #[test]
+    fn a_dropped_answer_does_not_end_the_sign_in() {
+        let (url, server) = fake_server_seq(vec![
+            ("200 OK", PAIRING),
+            // Hung up without an answer.
+            ("", ""),
+            ("200 OK", r#"{"token":"t"}"#),
+        ]);
+        let opened = std::cell::Cell::new(0);
+        let open = |_: &str| opened.set(opened.get() + 1);
+        assert_eq!(browser_login_with(&url, &|| true, open), Ok("t".into()));
+        assert_eq!(opened.get(), 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_nobody_waits_for_ends() {
+        let stopped = Err("sign-in stopped".into());
+        let (url, server) = fake_server_seq(vec![("200 OK", PAIRING)]);
+        assert_eq!(browser_login_with(&url, &|| false, |_| {}), stopped);
+        server.join().unwrap();
+
+        // Also while a busy server has not started it yet.
+        let (url, server) = fake_server_seq(vec![("429 Too Many Requests", "")]);
+        assert_eq!(browser_login_with(&url, &|| false, |_| {}), stopped);
+        server.join().unwrap();
     }
 
     #[test]
