@@ -339,6 +339,14 @@ project and how many lines and bytes changed. No file name or code is written do
 - **You are told first,** in the same notice as [keyboard and mouse use](#keyboard-and-mouse-use-on-by-default).
 - **Off switch:** `ember auto off hand-edits`. This also stops counting coding with no AI around.
 
+## Before Ember (local only)
+
+`ember lookback` reads the sessions Claude Code keeps in `~/.claude/projects` to work
+out your hours from before you had Ember, and git for when you made commits in those
+folders. So does `ember setup`, until Ember has logged something itself, to tell you if
+there is anything to see. It counts the words of each prompt and drops the text, like
+the hooks do. It stores nothing, never uploads anything, and leaves out folders you excluded.
+
 ## Token stats (local only)
 
 Nothing is read until you run `ember tokens`, and `ember tokens off` stops that. It reads the token counts that

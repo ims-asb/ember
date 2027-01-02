@@ -210,7 +210,7 @@ pub(crate) fn short(secs: i64) -> String {
     }
 }
 
-fn trim(s: &str, n: usize) -> String {
+pub(crate) fn trim(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {

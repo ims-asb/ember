@@ -60,7 +60,7 @@ fn session_file(dir: &Path, v: &Value) -> Option<PathBuf> {
 }
 
 /// `text` without the messages Claude Code put in front of it itself.
-fn without_automatic(text: &str) -> &str {
+pub(crate) fn without_automatic(text: &str) -> &str {
     let mut rest = text.trim();
     'next: loop {
         for tag in AUTOMATIC {
