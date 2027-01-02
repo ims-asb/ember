@@ -213,6 +213,10 @@ that made it, can be undone, and is logged both times.
   - A program that adds Ember's and Hackatime's hours itself must skip projects that start
     with `ember - `. Ember also skips a project of your own with such a name.
   - `ember wakatime status` shows Hackatime's own total, with these hours in it.
+- `ember map` is a guess ([how](how-time-is-counted.md#which-files-your-hours-went-into)). It reads
+  file names only from Claude Code, so time with other AI tools goes by your commits. Code you
+  moved to another file shows as changed again. Only the 40 files with the most time are checked
+  for lines that are still there.
 - The browser extension is loaded by hand from the `extension/` folder; it is
   not in any browser store.
 - Plain syncs are self-reported: they show on the public profile as logged time,

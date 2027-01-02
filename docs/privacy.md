@@ -54,6 +54,10 @@ Everything starts in `~/.ember/` (or `$EMBER_DIR`):
 - `explain.html`: the page `ember explain --web` (or the app's "why did this count?") writes: times,
   project names, tools and the rule behind each stretch. Private file mode, never uploaded, and it
   loads nothing from the web. It is written again each time you ask.
+- `map.html`: the page `ember map --web` writes: the names of files in that project, the time
+  on each and your commit messages, but no code. Private file mode, never uploaded, and it loads
+  nothing from the web. `ember map` reads git and, in the sessions Claude Code keeps in
+  `~/.claude/projects`, which file it changed when. The log still has no file names in it.
 - `journal/`: devlog drafts from `ember journal`, built from your own git commit
   messages. Never uploaded.
 

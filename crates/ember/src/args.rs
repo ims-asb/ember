@@ -55,6 +55,12 @@ const COMMANDS: &[Command] = &[
         switches: &["--all", "--web"],
     },
     Command {
+        name: "map",
+        positional: &["[FILE]"],
+        valued: &[("--project", "NAME"), ("--out", "FILE")],
+        switches: &["--web"],
+    },
+    Command {
         name: "missing",
         positional: &[],
         valued: &[
