@@ -586,7 +586,7 @@ fn may_run(dir: &Path, c: &Control, desktop: bool) -> bool {
 
 /// Whether the AI is working in `project` and nothing finished there since you
 /// last did something. With two agents, one that finished is there to be read.
-fn only_working(log: &[Event], project: &str, now: i64) -> bool {
+pub(crate) fn only_working(log: &[Event], project: &str, now: i64) -> bool {
     let mut running = BTreeMap::new();
     let (mut you, mut finished) = (None, None);
     for e in log.iter().filter(|e| e.project == project) {

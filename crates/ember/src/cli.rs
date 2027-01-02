@@ -1523,16 +1523,8 @@ fn import_codex() -> Result<usize, String> {
             .unwrap_or_default();
         let mut events = Vec::new();
         let files = codex::rollout_files(&dir);
-        for file in &files {
-            let key = file.to_string_lossy().into_owned();
-            let fp = progress.files.entry(key).or_default();
-            match codex::read_new(file, fp, &control::logged_project) {
-                Ok(found) => {
-                    let session = codex::session_file(file, fp, &files).to_string_lossy();
-                    events.extend(session_notes::tagged(found, &session));
-                }
-                Err(e) => eprintln!("ember: skipped {}: {e}", file.display()),
-            }
+        for (session, found) in codex::read_all(&files, &mut progress, &control::logged_project) {
+            events.extend(session_notes::tagged(found, &session.to_string_lossy()));
         }
         events.sort_by_key(|e| e.ts);
         let n = events.len();

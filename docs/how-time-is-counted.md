@@ -429,6 +429,10 @@ running the real program with a fake model.
 | Hermes | Subagents, finished background work | Counted | Not recorded: the run ends at its last activity |
 | Pi | Has no subagents of its own | Has no questions of its own | The run ends there |
 
+Codex can answer while its subagents still work. The AI is then done when the last of them is.
+Until that, changes in the repository are not taken for yours, and after it, reading time counts
+from there.
+
 Closing the terminal while it works also ends the run in Copilot, Gemini and Qwen. If the
 tool goes on working after its window is gone, as Claude Code, Copilot and Gemini can, that
 is still AI alone time.

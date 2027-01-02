@@ -495,7 +495,7 @@ fn look(
 
 /// Whether the log shows an agent that may have changed `project` since
 /// `since`: it did something then, or its last event isn't a stop.
-fn agent_in_log(log: &[Event], project: &str, since: i64, now: i64) -> bool {
+pub(crate) fn agent_in_log(log: &[Event], project: &str, since: i64, now: i64) -> bool {
     let mut last: HashMap<&str, &Event> = HashMap::new();
     for e in log.iter().filter(|e| e.project == project) {
         if matches!(

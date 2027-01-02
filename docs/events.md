@@ -758,6 +758,8 @@ new part of those logs (`ember import` does it on demand) and take only:
 
 - each prompt you sent, as word and character counts (the text is dropped);
 - each finished turn, as an `agent_stop` (an interrupted turn logs nothing);
+- what its subagents do, as `agent_tool`. When one is done after Codex itself has answered
+  and no other still works, that is an `agent_stop`;
 - the session's folder, for the project name.
 
 Text Codex adds on its own (environment context, AGENTS.md instructions) is not
