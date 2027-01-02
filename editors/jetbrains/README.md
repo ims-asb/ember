@@ -47,7 +47,9 @@ exclude` work as usual, because `ember` itself obeys them.
 
 **Where `ember auto on hand-edits` is watching, the plugin sends no edits,** only
 runs: the same edit would be logged twice. That is in a repository where an AI
-tool was used in the last 30 minutes. Everywhere else the plugin sends them.
+tool was used in the last 30 minutes, and in the five you used last without one,
+if coding with no AI around counts on your computer. Everywhere else the plugin
+sends them.
 
 **Edits carry no size.** `ember event human_edit` measures everything that changed
 in the repository since the last edit, including lines an AI tool wrote, and would
